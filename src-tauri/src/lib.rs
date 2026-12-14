@@ -732,6 +732,7 @@ pub fn run() {
             database::db_restore,
             database::db_delete_backup,
             database::db_backup_path,
+            logs::logs_tail,
             logs::logs_follow,
             logs::logs_stop,
             logs::logs_stop_all,
@@ -787,6 +788,8 @@ pub fn run() {
             assistant::pr_results,
             assistant::ai_run,
             assistant::ai_cancel,
+            assistant::ai_explain,
+            assistant::ai_explain_cancel,
             assistant::review_create_tasks,
             assistant::save_summary,
             assistant::publish_summary

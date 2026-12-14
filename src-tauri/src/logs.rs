@@ -84,6 +84,25 @@ fn pump(mut command: Command, stop: &AtomicBool, deliver: &dyn Fn(Option<Vec<Str
     Ok(())
 }
 
+/// As últimas linhas, de uma vez: serve para pedir a explicação de um erro.
+#[tauri::command]
+pub async fn logs_tail(app: State<'_, App>, id: i64, service: Option<String>) -> Result<String, String> {
+    blocking(app, move |a| {
+        let location = a.load(&a.project(id)?, false)?.location;
+        let mut args = vec!["compose", "logs", "--no-color", "--tail", "200"];
+        if let Some(service) = &service {
+            if service.starts_with('-') {
+                return Err("Serviço inválido".into());
+            }
+            args.push(service);
+        }
+        let (program, args) = sail::docker(&sail::env(&location), &args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        location.runner.run_combined(Some(&location.exec_dir), program, &args)
+    })
+    .await
+}
+
 /// Começa a acompanhar um serviço (ou todos, sem `service`) e devolve o número para parar.
 #[tauri::command]
 pub async fn logs_follow(

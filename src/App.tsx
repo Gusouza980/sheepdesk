@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, Conflict, PortRow, Profile, Project, Snapshot, Update } from "./api";
 import TerminalsTab, { runSavedCommands, shellName } from "./TerminalsTab";
@@ -12,6 +13,7 @@ import PullRequests from "./PullRequests";
 import EnvTab, { EnvNotice, hasEnvDraft, useEnv } from "./Env";
 import Repos, { useCloneJob } from "./Repos";
 import Logs from "./Logs";
+import Explain, { ExplainRequest } from "./Explain";
 import DatabaseTab, { useDbServices } from "./Database";
 import Board, { clock, elapsed, useTasks } from "./Board";
 import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
@@ -36,6 +38,7 @@ export default function App() {
   const settings = screen === "settings";
   const repos = screen === "repos";
   const cloneJob = useCloneJob();
+  const [explaining, setExplaining] = useState<ExplainRequest | null>(null);
   const store = useTasks(setError);
   const { updates, reload: reloadUpdates } = useUpdates();
   const [activating, setActivating] = useState(false);
@@ -164,6 +167,27 @@ export default function App() {
   const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
   const conflict = pending?.conflicts[0];
 
+  /** `service`: inclui os logs dele; `logs`: texto já em mãos (a aba Logs). */
+  function explain(target: Project, what: { service?: string; error?: string; logs?: string }) {
+    setExplaining({
+      projectId: target.id,
+      title: what.service ? `Explicar o serviço ${what.service}` : "Explicar o erro",
+      collect: async () => {
+        const logs = what.logs ?? (await invoke<string>("logs_tail", { id: target.id, service: what.service ?? null }).catch(() => ""));
+        const services = target.services.map((s) => `${s.name} (${s.image}): ${s.state}`).join("\n");
+        return [
+          `Ambiente: ${target.env}`,
+          services && `Serviços:\n${services}`,
+          what.service && `Serviço com problema: ${what.service}`,
+          (what.error || target.error) && `Erro mostrado:\n${what.error || target.error}`,
+          logs.trim() && `Logs:\n${logs.trim()}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+      },
+    });
+  }
+
   return (
     <div className="layout">
       <nav>
@@ -255,6 +279,7 @@ export default function App() {
         {error && (
           <div role="alert" className="banner danger">
             <pre className="grow">{error}</pre>
+            {project && <button onClick={() => explain(project, { error })}>Explicar com IA</button>}
             <button onClick={() => setError("")}>Fechar</button>
           </div>
         )}
@@ -349,6 +374,7 @@ export default function App() {
             stop={(service) => act(project.id, () => api.stopService(project.id, service))}
             resetPorts={() => act(project.id, () => api.resetPorts(project.id))}
             applyEnv={() => up(project.id, null)}
+            explain={(what) => explain(project, what)}
             remove={() =>
               act(project.id, async () => {
                 closeProjectSessions(project.id);
@@ -360,6 +386,10 @@ export default function App() {
           />
         )}
       </main>
+
+      {explaining && (
+        <Explain request={explaining} openSettings={() => setScreen("settings")} close={() => setExplaining(null)} />
+      )}
 
       {adding && (
         <AddProject
@@ -470,6 +500,7 @@ function ProjectPage(props: {
   resetPorts: () => void;
   /** Recria o que mudou depois de editar o .env. */
   applyEnv: () => void;
+  explain: (what: { service?: string; error?: string; logs?: string }) => void;
   remove: () => void;
 }) {
   const p = props.project;
@@ -493,6 +524,7 @@ function ProjectPage(props: {
       {p.error && (
         <div className="banner danger">
           <pre className="grow">{p.error}</pre>
+          <button onClick={() => props.explain({})}>Explicar com IA</button>
         </div>
       )}
       <div className="tabs">
@@ -531,6 +563,7 @@ function ProjectPage(props: {
           service={logService}
           select={setLogService}
           running={running(p)}
+          explain={(logs) => props.explain({ service: logService || undefined, logs })}
         />
       )}
 
@@ -585,6 +618,11 @@ function ProjectPage(props: {
                 <div className="mono muted small">{s.image}</div>
               </div>
               <span className="muted state">{on ? "Rodando" : s.state === "restarting" ? "Reiniciando" : "Parado"}</span>
+              {(s.state === "exited" || s.state === "restarting" || s.state === "dead") && (
+                <button title="Analisar por que este serviço caiu" onClick={() => props.explain({ service: s.name })}>
+                  Explicar com IA
+                </button>
+              )}
               <span className="mono ports">
                 {s.ports.length ? s.ports.map((x) => `localhost:${x}`).join(" ") : "interna"}
               </span>

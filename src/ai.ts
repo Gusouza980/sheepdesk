@@ -12,6 +12,7 @@ export type Action = { provider: string; model: string };
 export type Settings = {
   review: Action;
   summary: Action;
+  explain: Action;
   compatible_url: string;
   use_git_login: boolean;
   review_skill: string | null;

@@ -13,10 +13,14 @@ const INSTALL: Record<string, { windows: string; linux: string }> = {
   "codex-cli": { windows: "npm install -g @openai/codex", linux: "curl -fsSL https://chatgpt.com/codex/install.sh | sh" },
 };
 
-const ACTIONS: { kind: AiKind; title: string; hint: string }[] = [
+const ACTIONS: { kind: AiKind | "explain"; title: string; hint: string }[] = [
   { kind: "review", title: "Code review", hint: "Encontra problemas no PR e os classifica por urgência." },
   { kind: "summary", title: "Resumo do PR", hint: "Descreve o que foi feito e escreve o guia de testes." },
+  { kind: "explain", title: "Explicar erros", hint: "Analisa o erro e os logs de um container e sugere a correção." },
 ];
+
+/** A explicação de erros não tem skill editável. */
+const SKILLS = ACTIONS.filter((a): a is { kind: AiKind; title: string; hint: string } => a.kind !== "explain");
 
 export default function AiSettings() {
   const [view, setView] = useState<SettingsView | null>(null);
@@ -456,7 +460,7 @@ function Skills({ view, save }: { view: SettingsView; save: (patch: Partial<Sett
     <section className="card">
       <div className="row">
         <div className="segmented grow-0">
-          {ACTIONS.map((a) => (
+          {SKILLS.map((a) => (
             <button key={a.kind} className={kind === a.kind ? "active" : ""} onClick={() => setKind(a.kind)}>
               {a.title}
               {drafts[a.kind] !== undefined ? " •" : ""}

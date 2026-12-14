@@ -23,6 +23,13 @@ export function parseLine(raw: string, n: number): Line {
 const clock = (time: string) => (time ? new Date(time).toLocaleTimeString("pt-BR") : "");
 const color = (source: string) => `hsl(${[...source].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 60% 72%)`;
 
+/** O fim do log, mais os erros que já tinham passado. */
+function forExplanation(lines: Line[]) {
+  const tail = lines.slice(-150);
+  const earlier = lines.slice(0, -150).filter((l) => l.level === "error").slice(-50);
+  return [...earlier, ...tail].map((l) => `${l.source} ${l.text}`.trim()).join("\n");
+}
+
 // Leituras abertas por uma página anterior (recarregada) não têm mais dono.
 const ready = invoke("logs_stop_all").catch(() => {});
 
@@ -34,9 +41,10 @@ type Props = {
   select: (service: string) => void;
   /** Muda quando containers sobem ou caem: a leitura é refeita. */
   running: number;
+  explain: (text: string) => void;
 };
 
-export default function Logs({ projectId, services, service, select, running }: Props) {
+export default function Logs({ projectId, services, service, select, running, explain }: Props) {
   const [lines, setLines] = useState<Line[]>([]);
   const [frozen, setFrozen] = useState<Line[] | null>(null);
   const [query, setQuery] = useState("");
@@ -119,6 +127,9 @@ export default function Logs({ projectId, services, service, select, running }: 
           {frozen ? `Continuar${fresh ? ` (+${fresh})` : ""}` : "Pausar"}
         </button>
         <button onClick={() => (setLines([]), setFrozen(null))}>Limpar</button>
+        <button disabled={!source.length} onClick={() => explain(forExplanation(source))}>
+          Explicar com IA
+        </button>
       </div>
 
       <div

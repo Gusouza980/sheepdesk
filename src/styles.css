@@ -294,3 +294,7 @@ textarea.env-editor:not(.xterm-helper-textarea) { min-height: max(320px, calc(10
 /* Repositórios */
 .banner.info { background: #16202f; border-color: #2d4a73; color: #b9d4ff; }
 .banner progress { display: block; width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+
+/* Explicar com IA */
+textarea.explain-text:not(.xterm-helper-textarea) { height: min(420px, 50vh); font: 12px/1.6 "Cascadia Mono", Consolas, monospace; }
+.answer { max-height: 60vh; overflow: auto; }
