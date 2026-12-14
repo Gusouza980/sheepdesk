@@ -1,0 +1,5 @@
+# Scripts .sh precisam de LF mesmo em um clone no Windows.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary

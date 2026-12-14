@@ -1,0 +1,401 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, GitBranch, Project, Task } from "./api";
+
+export const COLUMNS = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
+
+export const elapsed = (t: Task) =>
+  t.seconds + (t.running_since ? Math.max(0, Math.floor(Date.now() / 1000) - t.running_since) : 0);
+
+export function clock(total: number) {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${two(Math.floor(total / 3600))}:${two(Math.floor(total / 60) % 60)}:${two(total % 60)}`;
+}
+
+/** Tarefas de todos os projetos; redesenha a cada segundo enquanto há cronômetro. */
+export function useTasks(onError: (message: string) => void) {
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [, setTick] = useState(0);
+  const running = tasks.find((t) => t.running_since);
+
+  const reload = useCallback(async () => {
+    try {
+      setTasks(await api.listTasks());
+    } catch (e) {
+      onError(String(e));
+    }
+  }, [onError]);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [running?.id]);
+
+  /** Executa uma alteração e recarrega a lista. */
+  const change = useCallback(
+    async (work: () => Promise<unknown>) => {
+      try {
+        await work();
+      } catch (e) {
+        onError(String(e));
+      }
+      await reload();
+    },
+    [reload, onError],
+  );
+
+  return { tasks, running, reload, change };
+}
+
+type Props = {
+  projects: Project[];
+  /** Definido no quadro de um projeto; ausente no quadro geral. */
+  project?: Project;
+  store: ReturnType<typeof useTasks>;
+  /** Chamado quando o quadro cria ou troca de branch. */
+  onGit: () => void;
+};
+
+export default function Board({ projects, project, store, onGit }: Props) {
+  const [branching, setBranching] = useState<number | null>(null);
+  const [title, setTitle] = useState("");
+  const [filter, setFilter] = useState<number | 0>(0);
+  const [target, setTarget] = useState<number | 0>(0);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [dragging, setDragging] = useState<number | null>(null);
+
+  const scope = project?.id ?? filter;
+  const shown = store.tasks.filter((t) => !scope || t.project_id === scope);
+  const destination = project?.id ?? (filter || target || projects[0]?.id);
+  const nameOf = (id: number) => projects.find((p) => p.id === id)?.name ?? "—";
+  const edited = store.tasks.find((t) => t.id === editing);
+  const starting = store.tasks.find((t) => t.id === branching);
+  const hasGit = (id: number) => !!projects.find((p) => p.id === id)?.branch;
+  const currentBranch = (id: number) => projects.find((p) => p.id === id)?.branch;
+
+  const move = (id: number, status: number, before: number | null = null) =>
+    store.change(() => api.moveTask(id, status, before));
+
+  function drop(e: React.DragEvent, status: number, before: number | null) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (dragging !== null) move(dragging, status, before);
+    setDragging(null);
+  }
+
+  if (!projects.length) return <div className="empty muted">Cadastre um projeto para criar tarefas.</div>;
+
+  return (
+    <>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!title.trim() || !destination) return;
+          store.change(async () => {
+            await api.addTask(destination, title);
+            setTitle("");
+          });
+        }}
+      >
+        <input
+          aria-label="Nova tarefa"
+          className="grow"
+          placeholder={`Nova tarefa em ${nameOf(destination)}`}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+        {!project && (
+          <>
+            {!filter && (
+              <select aria-label="Projeto da nova tarefa" value={destination} onChange={(e) => setTarget(Number(e.target.value))}>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select aria-label="Filtrar por projeto" value={filter} onChange={(e) => setFilter(Number(e.target.value))}>
+              <option value={0}>Todos os projetos</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  Só {p.name}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        <button className="primary" disabled={!title.trim()}>
+          Adicionar
+        </button>
+      </form>
+
+      <div className="muted small">Tempo registrado: {clock(shown.reduce((sum, t) => sum + elapsed(t), 0))}</div>
+
+      <div className="board">
+        {COLUMNS.map((column, status) => {
+          const list = shown.filter((t) => t.status === status);
+          return (
+            <section key={column} className="column" onDragOver={(e) => e.preventDefault()} onDrop={(e) => drop(e, status, null)}>
+              <div className="row">
+                <strong className="grow">{column}</strong>
+                <span className="muted">{list.length}</span>
+              </div>
+              {list.map((t) => (
+                <article
+                  key={t.id}
+                  className={"task" + (t.running_since ? " running" : "")}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData("text/plain", String(t.id));
+                    setDragging(t.id);
+                  }}
+                  onDragEnd={() => setDragging(null)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => drop(e, status, t.id)}
+                >
+                  <button className="title" title="Editar" onClick={() => setEditing(t.id)}>
+                    {t.title}
+                  </button>
+                  <div className="row small muted">
+                    <span className="grow wrap">
+                      {[project ? "" : nameOf(t.project_id), t.completed_at && new Date(t.completed_at * 1000).toLocaleDateString("pt-BR")]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                    <span className="mono">{clock(elapsed(t))}</span>
+                  </div>
+                  {t.branch ? (
+                    <div className="row small">
+                      <button
+                        className="branch mono grow"
+                        title={currentBranch(t.project_id) === t.branch ? "Você está nesta branch" : "Mudar para esta branch"}
+                        disabled={currentBranch(t.project_id) === t.branch}
+                        onClick={async () => {
+                          await store.change(() => api.gitSwitch(t.project_id, t.branch!, false));
+                          onGit();
+                        }}
+                      >
+                        ⎇ {t.branch}
+                      </button>
+                      {t.commits.length > 0 && <span className="muted">{t.commits.length} commit(s)</span>}
+                    </div>
+                  ) : (
+                    status < 3 &&
+                    hasGit(t.project_id) && (
+                      <button className="branch" onClick={() => setBranching(t.id)}>
+                        ⎇ Iniciar com branch
+                      </button>
+                    )
+                  )}
+                  <div className="row actions">
+                    {t.running_since ? (
+                      <button className="pause grow" onClick={() => store.change(api.stopTimer)}>
+                        Pausar
+                      </button>
+                    ) : (
+                      <button className="grow" onClick={() => store.change(() => api.startTimer(t.id))}>
+                        Cronometrar
+                      </button>
+                    )}
+                    <button aria-label="Mover para a coluna anterior" disabled={status === 0} onClick={() => move(t.id, status - 1)}>
+                      ←
+                    </button>
+                    {status < 3 && (
+                      <>
+                        <button aria-label="Mover para a próxima coluna" onClick={() => move(t.id, status + 1)}>
+                          →
+                        </button>
+                        <button className="start" aria-label="Concluir" title="Concluir" onClick={() => move(t.id, 3)}>
+                          ✓
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </section>
+          );
+        })}
+      </div>
+
+      {edited && <EditTask key={edited.id} task={edited} projects={projects} store={store} close={() => setEditing(null)} />}
+
+      {starting && <StartBranch key={starting.id} task={starting} store={store} onGit={onGit} close={() => setBranching(null)} />}
+    </>
+  );
+}
+
+function EditTask({ task, projects, store, close }: { task: Task; projects: Project[]; store: Props["store"]; close: () => void }) {
+  const [title, setTitle] = useState(task.title);
+  const [notes, setNotes] = useState(task.notes);
+  const [projectId, setProjectId] = useState(task.project_id);
+  const initial = Math.round(task.seconds / 60);
+  const [minutes, setMinutes] = useState(String(initial));
+  const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => {
+    if (task.branch) store.change(() => api.refreshTaskCommits(task.id));
+  }, [task.id]);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    await store.change(async () => {
+      await api.updateTask(task.id, projectId, title, notes);
+      // Só ajusta o tempo se o campo mudou, para não arredondar os segundos.
+      if (Number(minutes) !== initial) await api.setTaskTime(task.id, Number(minutes) * 60);
+    });
+    close();
+  }
+
+  return (
+    <div className="overlay">
+      <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h2>Tarefa</h2>
+        <label>
+          Título
+          <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus required />
+        </label>
+        <label>
+          Anotações
+          <textarea rows={5} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </label>
+        <label>
+          Projeto
+          <select value={projectId} onChange={(e) => setProjectId(Number(e.target.value))}>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {task.running_since ? "Tempo registrado em minutos (pause o cronômetro para ajustar)" : "Tempo registrado em minutos"}
+          <input type="number" min={0} step={1} disabled={!!task.running_since} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
+        </label>
+        {task.branch && (
+          <div className="commits">
+            <div className="muted small mono">⎇ {task.branch}</div>
+            {task.commits.length ? (
+              task.commits.map((c) => (
+                <div key={c.hash} className="small wrap">
+                  <span className="mono muted">{c.hash}</span> {c.subject}
+                </div>
+              ))
+            ) : (
+              <div className="small muted">Nenhum commit nesta branch ainda.</div>
+            )}
+          </div>
+        )}
+        <div className="row">
+          {confirming ? (
+            <button
+              type="button"
+              className="stop"
+              onClick={async () => {
+                await store.change(() => api.deleteTask(task.id));
+                close();
+              }}
+            >
+              Confirmar exclusão
+            </button>
+          ) : (
+            <button type="button" onClick={() => setConfirming(true)}>
+              Excluir
+            </button>
+          )}
+          <span className="grow" />
+          <button type="button" onClick={close}>
+            Cancelar
+          </button>
+          <button className="primary">Salvar</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** Nome sugerido: `task/12-corrige-o-login`. */
+const branchName = (t: Task) => {
+  const slug = t.title
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 40)
+    .replace(/^-+|-+$/g, "");
+  return `task/${t.id}${slug && "-" + slug}`;
+};
+
+function StartBranch({ task, store, onGit, close }: { task: Task; store: Props["store"]; onGit: () => void; close: () => void }) {
+  const [name, setName] = useState(branchName(task));
+  const [branches, setBranches] = useState<GitBranch[]>([]);
+  const [base, setBase] = useState("");
+  const [changes, setChanges] = useState(0);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api.gitStatus(task.project_id).then(
+      (status) => {
+        setBranches(status?.branches ?? []);
+        setBase(status?.branches.find((b) => b.current)?.name ?? "");
+        setChanges(status?.files.length ?? 0);
+      },
+      (e) => setError(String(e)),
+    );
+  }, [task.project_id]);
+
+  async function start(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.startTaskBranch(task.id, name, base);
+      await store.reload();
+      onGit();
+      close();
+    } catch (err) {
+      setError(String(err));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="overlay">
+      <form className="modal" onSubmit={start} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h2>Iniciar “{task.title}”</h2>
+        <label>
+          Nova branch
+          <input className="mono" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        </label>
+        <label>
+          A partir de
+          <select value={base} onChange={(e) => setBase(e.target.value)}>
+            {branches.map((b) => (
+              <option key={b.name} value={b.name}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {changes > 0 && <div className="small muted">{changes} alteração(ões) ainda sem commit vão junto para a nova branch.</div>}
+        {!branches.length && !error && <div className="small muted">Lendo as branches... (o repositório precisa de ao menos um commit)</div>}
+        {error && <pre className="error small">{error}</pre>}
+        <div className="row end">
+          <button type="button" onClick={close}>
+            Cancelar
+          </button>
+          <button className="primary" disabled={saving || !base || !name.trim()}>
+            Criar branch e cronometrar
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

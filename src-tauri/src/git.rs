@@ -1,0 +1,447 @@
+//! Git do projeto, usando o `git` do sistema ou o do WSL.
+
+use crate::runner::{self, Location, Runner};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::OnceLock;
+
+pub struct Repo {
+    runner: Runner,
+    dir: String,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct FileChange {
+    pub path: String,
+    /// Caminho anterior, em renomeações.
+    pub orig: Option<String>,
+    pub code: char,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub untracked: bool,
+    pub conflict: bool,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Head {
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: Vec<FileChange>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Branch {
+    pub name: String,
+    pub upstream: Option<String>,
+    pub current: bool,
+    pub remote: bool,
+}
+
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub struct Commit {
+    pub hash: String,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Status {
+    #[serde(flatten)]
+    pub head: Head,
+    pub branches: Vec<Branch>,
+    pub log: Vec<Commit>,
+    /// Qual git está sendo usado: "Windows", "Linux" ou o nome da distro.
+    pub engine: String,
+}
+
+fn has_native_git() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| Runner::Native.run(None, "git", &["--version"]).is_ok())
+}
+
+pub fn locate(location: &Location) -> Result<Repo, String> {
+    let windows = location.host_dir.chars().nth(1) == Some(':');
+    if !windows {
+        return Ok(Repo { runner: location.runner.clone(), dir: location.exec_dir.clone() });
+    }
+    if has_native_git() {
+        return Ok(Repo { runner: Runner::Native, dir: location.host_dir.clone() });
+    }
+    let distro = match &location.runner {
+        Runner::Wsl(d) => d.clone(),
+        Runner::Native => runner::default_distro()?,
+    };
+    let runner = Runner::Wsl(distro);
+    let dir = runner.translate(&location.host_dir);
+    Ok(Repo { runner, dir })
+}
+
+impl Repo {
+    /// Monta o comando. No WSL, proíbe perguntas interativas: sem isso um push sem
+    /// credencial ficaria esperando para sempre.
+    fn command<'a>(&self, args: &[&'a str]) -> (&'static str, Vec<&'a str>) {
+        match self.runner {
+            // No Linux o ssh-agent e o askpass gráfico continuam valendo.
+            Runner::Native if cfg!(unix) => {
+                let mut all = vec!["GIT_TERMINAL_PROMPT=0", "timeout", "120", "git"];
+                all.extend(args);
+                ("env", all)
+            }
+            Runner::Native => ("git", args.to_vec()),
+            Runner::Wsl(_) => {
+                let mut all = vec!["GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=never", "timeout", "120", "git"];
+                all.extend(args);
+                ("env", all)
+            }
+        }
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        self.git_with_input(args, None)
+    }
+
+    fn git_with_input(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
+        let (program, args) = self.command(args);
+        self.runner.run_with_input(Some(&self.dir), program, &args, input)
+    }
+
+    /// Fetch, pull e push escrevem o resultado em stderr.
+    fn talk(&self, args: &[&str]) -> Result<String, String> {
+        let (program, args) = self.command(args);
+        self.runner.run_combined(Some(&self.dir), program, &args).map(|t| t.trim().to_string())
+    }
+
+    /// Passa a operar na raiz do repositório, pois o status usa caminhos relativos a ela.
+    /// `None` quando a pasta não é um repositório.
+    pub fn at_root(mut self) -> Result<Option<Repo>, String> {
+        match self.git(&["rev-parse", "--show-toplevel"]) {
+            Ok(top) => {
+                self.dir = top.trim_end_matches(['\r', '\n']).to_string();
+                Ok(Some(self))
+            }
+            Err(e) if e.contains("not a git repository") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn status(&self) -> Result<Status, String> {
+        let raw = self.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?;
+        let refs = self.git(&["for-each-ref", "--format=%(HEAD)%09%(refname)%09%(upstream:short)", "refs/heads", "refs/remotes"])?;
+        // Um repositório sem commits ainda não tem histórico.
+        let log = self
+            .git(&["log", "-n", "20", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"])
+            .unwrap_or_default();
+        let engine = match &self.runner {
+            Runner::Native => if cfg!(windows) { "Windows" } else { "Linux" }.to_string(),
+            Runner::Wsl(d) => d.clone(),
+        };
+        Ok(Status { head: parse_status(&raw), branches: parse_branches(&refs), log: parse_log(&log), engine })
+    }
+
+    /// Os caminhos vão pela entrada padrão: aguentam espaços, acentos e listas enormes.
+    fn with_paths(&self, args: &[&str], paths: &[String]) -> Result<(), String> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut all = vec!["--literal-pathspecs"];
+        all.extend(args);
+        all.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        self.git_with_input(&all, Some(&paths.join("\0"))).map(|_| ())
+    }
+
+    pub fn stage(&self, paths: &[String]) -> Result<(), String> {
+        self.with_paths(&["add", "-A"], paths)
+    }
+
+    pub fn unstage(&self, paths: &[String]) -> Result<(), String> {
+        self.with_paths(&["reset", "-q"], paths)
+    }
+
+    pub fn diff(&self, path: &str, staged: bool, untracked: bool) -> Result<String, String> {
+        if untracked {
+            // Sai com código 1 quando há diferença, o que aqui é o esperado.
+            let null = if cfg!(windows) && self.runner == Runner::Native { "NUL" } else { "/dev/null" };
+            return match self.git(&["diff", "--no-index", "--", null, path]) {
+                Ok(text) => Ok(text),
+                Err(text) if text.starts_with("diff ") => Ok(text),
+                Err(e) => Err(e),
+            };
+        }
+        let mut args = vec!["--literal-pathspecs", "diff"];
+        if staged {
+            args.push("--cached");
+        }
+        args.extend(["--", path]);
+        self.git(&args)
+    }
+
+    pub fn commit(&self, message: &str) -> Result<(), String> {
+        if message.trim().is_empty() {
+            return Err("Escreva a mensagem do commit".into());
+        }
+        self.git_with_input(&["commit", "-F", "-"], Some(message)).map(|_| ())
+    }
+
+    pub fn fetch(&self) -> Result<String, String> {
+        self.talk(&["fetch", "--all", "--prune"])
+    }
+
+    /// Só avança a branch; divergências ficam para o usuário decidir no terminal.
+    pub fn pull(&self) -> Result<String, String> {
+        self.talk(&["pull", "--ff-only"])
+    }
+
+    pub fn push(&self) -> Result<String, String> {
+        let head = self.status()?.head;
+        if head.upstream.is_some() {
+            return self.talk(&["push"]);
+        }
+        let remotes = self.git(&["remote"])?;
+        let remote = remotes
+            .lines()
+            .find(|r| *r == "origin")
+            .or_else(|| remotes.lines().next())
+            .ok_or("O repositório não tem remoto configurado")?;
+        self.talk(&["push", "-u", remote, &head.branch])
+    }
+
+    fn check_name(&self, name: &str) -> Result<(), String> {
+        if name.starts_with('-') || self.git(&["check-ref-format", "--branch", name]).is_err() {
+            return Err(format!("Nome de branch inválido: {name}"));
+        }
+        Ok(())
+    }
+
+    pub fn switch(&self, name: &str, remote: bool) -> Result<(), String> {
+        self.check_name(name)?;
+        if !remote {
+            return self.git(&["switch", name]).map(|_| ());
+        }
+        // Se já existe a branch local correspondente, basta mudar para ela.
+        let local = name.split_once('/').map(|x| x.1).unwrap_or(name);
+        if self.git(&["show-ref", "--verify", "--quiet", &format!("refs/heads/{local}")]).is_ok() {
+            return self.git(&["switch", local]).map(|_| ());
+        }
+        self.git(&["switch", "--track", name]).map(|_| ())
+    }
+
+    /// Commit para o qual uma branch aponta.
+    pub fn rev(&self, name: &str) -> Result<String, String> {
+        self.check_name(name)?;
+        Ok(self.git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")])?.trim().to_string())
+    }
+
+    /// Commits feitos na branch desde o ponto de partida, sem os trazidos por merge.
+    pub fn between(&self, base: &str, branch: &str) -> Result<Vec<Commit>, String> {
+        self.check_name(branch)?;
+        let range = format!("{base}..refs/heads/{branch}");
+        let log = self.git(&["log", "--first-parent", "--no-merges", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s", &range, "--"])?;
+        Ok(parse_log(&log))
+    }
+
+    pub fn create_branch(&self, name: &str, base: &str) -> Result<(), String> {
+        self.check_name(name)?;
+        self.check_name(base)?;
+        self.git(&["switch", "--no-track", "-c", name, base]).map(|_| ())
+    }
+}
+
+pub fn parse_status(raw: &str) -> Head {
+    let mut head = Head::default();
+    let mut entries = raw.split('\0');
+    while let Some(entry) = entries.next() {
+        let (kind, rest) = entry.split_once(' ').unwrap_or((entry, ""));
+        match kind {
+            "#" => match rest.split_once(' ') {
+                Some(("branch.head", v)) => head.branch = v.to_string(),
+                Some(("branch.upstream", v)) => head.upstream = Some(v.to_string()),
+                Some(("branch.ab", v)) => {
+                    let mut counts = v.split(' ').map(|n| n.trim_start_matches(['+', '-']).parse().unwrap_or(0));
+                    head.ahead = counts.next().unwrap_or(0);
+                    head.behind = counts.next().unwrap_or(0);
+                }
+                _ => {}
+            },
+            "?" => head.files.push(FileChange { path: rest.into(), code: 'N', unstaged: true, untracked: true, ..Default::default() }),
+            "1" | "2" | "u" => {
+                // Quantidade de campos antes do caminho em cada tipo de linha.
+                let fields = match kind {
+                    "1" => 8,
+                    "2" => 9,
+                    _ => 10,
+                };
+                let parts: Vec<&str> = rest.splitn(fields, ' ').collect();
+                if parts.len() < fields {
+                    continue;
+                }
+                let mut xy = parts[0].chars();
+                let (x, y) = (xy.next().unwrap_or('.'), xy.next().unwrap_or('.'));
+                let conflict = kind == "u";
+                head.files.push(FileChange {
+                    path: parts[fields - 1].into(),
+                    orig: if kind == "2" { entries.next().map(str::to_string) } else { None },
+                    code: if conflict { 'U' } else if x != '.' { x } else { y },
+                    staged: !conflict && x != '.',
+                    unstaged: conflict || y != '.',
+                    untracked: false,
+                    conflict,
+                });
+            }
+            _ => {}
+        }
+    }
+    head
+}
+
+fn parse_branches(text: &str) -> Vec<Branch> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.split('\t');
+            let (mark, full, upstream) = (f.next()?, f.next()?, f.next()?);
+            let remote = full.starts_with("refs/remotes/");
+            let name = full.strip_prefix("refs/heads/").or_else(|| full.strip_prefix("refs/remotes/"))?;
+            // "origin/HEAD" é só um apelido para a branch padrão.
+            if remote && name.ends_with("/HEAD") {
+                return None;
+            }
+            Some(Branch {
+                name: name.into(),
+                upstream: (!upstream.is_empty()).then(|| upstream.into()),
+                current: mark == "*",
+                remote,
+            })
+        })
+        .collect()
+}
+
+fn parse_log(text: &str) -> Vec<Commit> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.splitn(4, '\t');
+            Some(Commit { hash: f.next()?.into(), author: f.next()?.into(), date: f.next()?.into(), subject: f.next()?.into() })
+        })
+        .collect()
+}
+
+fn git_dir(host_dir: &str) -> Option<std::path::PathBuf> {
+    let dot_git = Path::new(host_dir).ancestors().map(|d| d.join(".git")).find(|p| p.exists())?;
+    if !dot_git.is_file() {
+        return Some(dot_git);
+    }
+    // Worktrees e submódulos guardam só um ponteiro.
+    let pointer = std::fs::read_to_string(&dot_git).ok()?;
+    Some(dot_git.parent()?.join(pointer.strip_prefix("gitdir:")?.trim()))
+}
+
+/// Commit atual, lido dos arquivos do repositório sem chamar o git.
+pub fn head_commit(host_dir: &str) -> Option<String> {
+    let dir = git_dir(host_dir)?;
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    let Some(name) = head.trim().strip_prefix("ref: ") else {
+        return Some(head.trim().to_string());
+    };
+    // Em worktrees as refs ficam no repositório principal.
+    let common = std::fs::read_to_string(dir.join("commondir")).map_or_else(|_| dir.clone(), |c| dir.join(c.trim()));
+    if let Ok(sha) = std::fs::read_to_string(common.join(name)) {
+        return Some(sha.trim().to_string());
+    }
+    let packed = std::fs::read_to_string(common.join("packed-refs")).ok()?;
+    packed.lines().find_map(|line| line.split_once(' ').filter(|(_, r)| *r == name).map(|(sha, _)| sha.to_string()))
+}
+
+/// Branch atual lida direto de `.git/HEAD`, barato o bastante para a visão geral.
+pub fn current_branch(host_dir: &str) -> Option<String> {
+    let head = std::fs::read_to_string(git_dir(host_dir)?.join("HEAD")).ok()?;
+    let head = head.trim();
+    Some(match head.strip_prefix("ref: refs/heads/") {
+        Some(branch) => branch.to_string(),
+        None => head.get(..7)?.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_o_status_porcelain() {
+        let raw = "# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0\
+                   1 M. N... 100644 100644 100644 a b com espaço.txt\0\
+                   2 R. N... 100644 100644 100644 a b R100 novo.txt\0velho.txt\0\
+                   ? solto.txt\0";
+        let head = parse_status(raw);
+        assert_eq!((head.branch.as_str(), head.ahead, head.behind), ("main", 2, 1));
+        assert_eq!(head.files[0].path, "com espaço.txt");
+        assert!(head.files[0].staged && !head.files[0].unstaged);
+        assert_eq!(head.files[1].orig.as_deref(), Some("velho.txt"));
+        assert!(head.files[2].untracked);
+    }
+
+    /// Fluxo completo com o git real e um remoto local: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn fluxo_de_git_de_verdade() {
+        let root = std::env::temp_dir().join("sheepdesk-git");
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("work com espaço");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(root.join("remote")).unwrap();
+        let open = |dir: &Path| locate(&runner::resolve(dir.to_str().unwrap()).unwrap()).unwrap();
+
+        open(&root.join("remote")).git(&["init", "--bare", "-b", "main"]).unwrap();
+        assert!(open(&work).at_root().unwrap().is_none());
+        let raw = open(&work);
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.name", "Teste"],
+            &["config", "user.email", "teste@example.com"],
+            &["remote", "add", "origin", "../remote"],
+        ] {
+            raw.git(args).unwrap();
+        }
+        let repo = open(&work).at_root().unwrap().unwrap();
+
+        let name = "ação nova.txt";
+        std::fs::write(work.join(name), "um\n").unwrap();
+        let status = repo.status().unwrap();
+        assert_eq!(status.head.files[0].path, name);
+        assert!(repo.diff(name, false, true).unwrap().contains("+um"));
+
+        repo.stage(&[name.into()]).unwrap();
+        assert!(repo.status().unwrap().head.files[0].staged);
+        repo.unstage(&[name.into()]).unwrap();
+        assert!(!repo.status().unwrap().head.files[0].staged);
+        repo.stage(&[name.into()]).unwrap();
+
+        let message = "feat: \"aspas\" $HOME 'e' acentuação";
+        repo.commit(message).unwrap();
+        assert_eq!(repo.status().unwrap().log[0].subject, message);
+        repo.push().unwrap();
+        assert_eq!(repo.status().unwrap().head.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(current_branch(work.to_str().unwrap()).as_deref(), Some("main"));
+
+        let base = repo.rev("origin/main").unwrap();
+        assert_eq!(head_commit(work.to_str().unwrap()).as_deref(), Some(base.as_str()));
+        repo.create_branch("feature/x", "origin/main").unwrap();
+        assert!(repo.between(&base, "feature/x").unwrap().is_empty());        let status = repo.status().unwrap();
+        assert_eq!((status.head.branch.as_str(), status.head.upstream), ("feature/x", None));
+        assert!(status.branches.iter().any(|b| b.remote && b.name == "origin/main"));
+        assert!(repo.create_branch("--force", "main").is_err());
+        repo.switch("origin/main", true).unwrap();
+        assert_eq!(repo.status().unwrap().head.branch, "main");
+
+        repo.switch("feature/x", false).unwrap();
+        std::fs::write(work.join("outro.txt"), "x").unwrap();
+        repo.stage(&["outro.txt".into()]).unwrap();
+        repo.commit("na branch").unwrap();
+        assert_eq!(repo.between(&base, "feature/x").unwrap()[0].subject, "na branch");
+        repo.switch("main", false).unwrap();
+        std::fs::write(work.join(name), "dois\n").unwrap();        assert!(repo.diff(name, false, false).unwrap().contains("+dois"));
+        repo.fetch().unwrap();
+        repo.pull().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

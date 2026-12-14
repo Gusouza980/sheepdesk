@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "category": "DeveloperTool",
+    "linux": {
+      "deb": { "depends": ["libayatana-appindicator3-1"] },
+      "rpm": { "depends": ["libayatana-appindicator-gtk3"] }
+    }
+  }
+}

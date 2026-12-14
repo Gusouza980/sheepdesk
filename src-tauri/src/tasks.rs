@@ -1,0 +1,288 @@
+//! Tarefas, ordem no kanban e tempo registrado.
+
+use crate::git::Commit;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+/// Colunas do kanban: 0 a fazer, 1 em andamento, 2 em revisão, 3 concluído.
+pub const DOING: i64 = 1;
+pub const DONE: i64 = 3;
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS tasks (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        status INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0,
+        completed_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS time_entries (
+        id INTEGER PRIMARY KEY,
+        task_id INTEGER NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER
+    );";
+
+/// Cria as tabelas e acrescenta colunas que bancos de versões anteriores não têm.
+pub fn prepare(db: &Connection) -> Result<(), String> {
+    db.execute_batch(SCHEMA).map_err(err)?;
+    for column in ["branch", "base", "commits"] {
+        match db.execute(&format!("ALTER TABLE tasks ADD COLUMN {column} TEXT"), []) {
+            Err(e) if !e.to_string().contains("duplicate column") => return Err(err(e)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct Task {
+    pub id: i64,
+    pub project_id: i64,
+    pub title: String,
+    pub notes: String,
+    pub status: i64,
+    /// Soma dos períodos já encerrados.
+    pub seconds: i64,
+    /// Início (epoch) do cronômetro, se estiver rodando nesta tarefa.
+    pub running_since: Option<i64>,
+    pub completed_at: Option<i64>,
+    /// Branch criada ao iniciar a tarefa e os commits feitos nela.
+    pub branch: Option<String>,
+    pub commits: Vec<Commit>,
+}
+
+fn err(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT t.id, t.project_id, t.title, t.notes, t.status,
+                    COALESCE(SUM(e.ended_at - e.started_at), 0),
+                    MAX(CASE WHEN e.ended_at IS NULL THEN e.started_at END),
+                    t.completed_at, t.branch, t.commits
+             FROM tasks t LEFT JOIN time_entries e ON e.task_id = t.id
+             GROUP BY t.id ORDER BY t.status, t.position, t.id",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Task {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                title: r.get(2)?,
+                notes: r.get(3)?,
+                status: r.get(4)?,
+                seconds: r.get(5)?,
+                running_since: r.get(6)?,
+                completed_at: r.get(7)?,
+                branch: r.get(8)?,
+                commits: r.get::<_, Option<String>>(9)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            })
+        })
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+fn title_of(title: &str) -> Result<&str, String> {
+    let title = title.trim();
+    if title.is_empty() { Err("Informe o título da tarefa".into()) } else { Ok(title) }
+}
+
+pub fn add(db: &Connection, project_id: i64, title: &str) -> Result<i64, String> {
+    db.execute(
+        "INSERT INTO tasks (project_id, title, position)
+         VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE status = 0))",
+        params![project_id, title_of(title)?],
+    )
+    .map_err(err)?;
+    Ok(db.last_insert_rowid())
+}
+
+pub fn update(db: &Connection, id: i64, project_id: i64, title: &str, notes: &str) -> Result<(), String> {
+    db.execute(
+        "UPDATE tasks SET title = ?3, notes = ?4,
+                branch = CASE WHEN project_id = ?2 THEN branch END,
+                base = CASE WHEN project_id = ?2 THEN base END,
+                commits = CASE WHEN project_id = ?2 THEN commits END,
+                project_id = ?2
+         WHERE id = ?1",
+        params![id, project_id, title_of(title)?, notes],
+    )
+    .map(|_| ())
+    .map_err(err)
+}
+
+/// Move para uma coluna, antes de `before` ou, sem ele, no fim.
+pub fn move_to(db: &Connection, id: i64, status: i64, before: Option<i64>, now: i64) -> Result<(), String> {
+    if !(0..=DONE).contains(&status) {
+        return Err("Coluna inválida".into());
+    }
+    if before == Some(id) {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction().map_err(err)?;
+    let mut column: Vec<i64> = {
+        let mut stmt = tx
+            .prepare("SELECT id FROM tasks WHERE status = ?1 AND id <> ?2 ORDER BY position, id")
+            .map_err(err)?;
+        let rows = stmt.query_map(params![status, id], |r| r.get(0)).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)?
+    };
+    let index = before.and_then(|b| column.iter().position(|x| *x == b)).unwrap_or(column.len());
+    column.insert(index, id);
+    // Concluir guarda a data; sair de "concluído" a apaga.
+    tx.execute(
+        "UPDATE tasks SET status = ?2,
+                completed_at = CASE WHEN ?2 = ?3 THEN COALESCE(completed_at, ?4) END
+         WHERE id = ?1",
+        params![id, status, DONE, now],
+    )
+    .map_err(err)?;
+    for (position, task) in column.iter().enumerate() {
+        tx.execute("UPDATE tasks SET position = ?2 WHERE id = ?1", params![task, position as i64])
+            .map_err(err)?;
+    }
+    if status == DONE {
+        tx.execute("UPDATE time_entries SET ended_at = ?2 WHERE task_id = ?1 AND ended_at IS NULL", params![id, now])
+            .map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
+pub fn stop_timer(db: &Connection, now: i64) -> Result<(), String> {
+    db.execute("UPDATE time_entries SET ended_at = ?1 WHERE ended_at IS NULL", [now])
+        .map(|_| ())
+        .map_err(err)
+}
+
+pub fn timer_running(db: &Connection) -> bool {
+    db.query_row("SELECT 1 FROM time_entries WHERE ended_at IS NULL", [], |_| Ok(()))
+        .optional()
+        .is_ok_and(|r| r.is_some())
+}
+
+/// Só um cronômetro por vez. Começar tira a tarefa de "a fazer" ou "concluído".
+pub fn start_timer(db: &Connection, id: i64, now: i64) -> Result<(), String> {
+    let status: i64 = db.query_row("SELECT status FROM tasks WHERE id = ?1", [id], |r| r.get(0)).map_err(err)?;
+    if status == 0 || status == DONE {
+        move_to(db, id, DOING, None, now)?;
+    }
+    stop_timer(db, now)?;
+    db.execute("INSERT INTO time_entries (task_id, started_at) VALUES (?1, ?2)", params![id, now])
+        .map(|_| ())
+        .map_err(err)
+}
+
+/// Corrige o total lançando um ajuste, sem apagar o que já foi registrado.
+pub fn set_time(db: &Connection, id: i64, seconds: i64, now: i64) -> Result<(), String> {
+    if seconds < 0 {
+        return Err("O tempo não pode ser negativo".into());
+    }
+    let closed: i64 = db
+        .query_row(
+            "SELECT COALESCE(SUM(ended_at - started_at), 0) FROM time_entries WHERE task_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if seconds != closed {
+        db.execute(
+            "INSERT INTO time_entries (task_id, started_at, ended_at) VALUES (?1, ?2, ?3)",
+            params![id, now, now + seconds - closed],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Projeto, branch e commit de partida de uma tarefa.
+pub fn branch_of(db: &Connection, id: i64) -> Result<(i64, Option<(String, String)>), String> {
+    db.query_row("SELECT project_id, branch, base FROM tasks WHERE id = ?1", [id], |r| {
+        let (branch, base): (Option<String>, Option<String>) = (r.get(1)?, r.get(2)?);
+        Ok((r.get(0)?, branch.zip(base)))
+    })
+    .map_err(err)
+}
+
+pub fn set_branch(db: &Connection, id: i64, branch: &str, base: &str) -> Result<(), String> {
+    db.execute("UPDATE tasks SET branch = ?2, base = ?3, commits = NULL WHERE id = ?1", params![id, branch, base])
+        .map(|_| ())
+        .map_err(err)
+}
+
+pub fn set_commits(db: &Connection, id: i64, commits: &[Commit]) -> Result<(), String> {
+    let json = serde_json::to_string(commits).map_err(|e| e.to_string())?;
+    db.execute("UPDATE tasks SET commits = ?2 WHERE id = ?1", params![id, json]).map(|_| ()).map_err(err)
+}
+
+pub fn delete(db: &Connection, id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM time_entries WHERE task_id = ?1", [id]).map_err(err)?;
+    db.execute("DELETE FROM tasks WHERE id = ?1", [id]).map(|_| ()).map_err(err)
+}
+
+pub fn delete_of_project(db: &Connection, project_id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM time_entries WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)", [project_id])
+        .map_err(err)?;
+    db.execute("DELETE FROM tasks WHERE project_id = ?1", [project_id]).map(|_| ()).map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(db: &Connection, status: i64) -> Vec<String> {
+        list(db).unwrap().into_iter().filter(|t| t.status == status).map(|t| t.title).collect()
+    }
+
+    #[test]
+    fn kanban_e_cronometro() {
+        let db = Connection::open_in_memory().unwrap();
+        prepare(&db).unwrap();
+        prepare(&db).unwrap();
+        assert!(add(&db, 1, "  ").is_err());
+        let a = add(&db, 1, "a").unwrap();
+        let b = add(&db, 1, "b").unwrap();
+        let c = add(&db, 2, "c").unwrap();
+
+        move_to(&db, c, 0, Some(a), 0).unwrap();
+        assert_eq!(titles(&db, 0), ["c", "a", "b"]);
+
+        start_timer(&db, a, 100).unwrap();
+        assert_eq!(titles(&db, DOING), ["a"]);
+        start_timer(&db, b, 160).unwrap();
+        let tasks = list(&db).unwrap();
+        let find = |id| tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!((find(a).seconds, find(a).running_since), (60, None));
+        assert_eq!(find(b).running_since, Some(160));
+
+        // Concluir encerra o cronômetro.
+        move_to(&db, b, DONE, None, 190).unwrap();
+        assert!(!timer_running(&db));
+        let done = list(&db).unwrap().into_iter().find(|t| t.id == b).unwrap();
+        assert_eq!((done.seconds, done.completed_at), (30, Some(190)));
+        move_to(&db, b, 2, None, 200).unwrap();
+        assert!(list(&db).unwrap().iter().all(|t| t.completed_at.is_none()));
+
+        set_time(&db, a, 10, 300).unwrap();
+        assert_eq!(list(&db).unwrap().iter().find(|t| t.id == a).unwrap().seconds, 10);
+
+        set_branch(&db, a, "task/a", "abc").unwrap();
+        assert_eq!(branch_of(&db, a).unwrap(), (1, Some(("task/a".into(), "abc".into()))));
+        set_commits(&db, a, &[Commit { hash: "1".into(), author: "x".into(), date: "d".into(), subject: "s".into() }]).unwrap();
+        update(&db, a, 1, "a", "").unwrap();
+        assert_eq!(list(&db).unwrap().iter().find(|t| t.id == a).unwrap().commits.len(), 1);
+        update(&db, a, 2, "a", "").unwrap();
+        assert_eq!(branch_of(&db, a).unwrap(), (2, None));
+        update(&db, a, 1, "a", "").unwrap();
+
+        delete_of_project(&db, 1).unwrap();
+        assert_eq!(titles(&db, 0), ["c"]);
+        delete(&db, c).unwrap();
+        assert!(list(&db).unwrap().is_empty());
+    }
+}

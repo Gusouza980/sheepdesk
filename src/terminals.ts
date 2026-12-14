@@ -1,0 +1,153 @@
+// Os terminais vivem aqui, fora do React, para continuarem rodando ao trocar de tela.
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+
+export type Shell = "default" | "wsl" | "container";
+
+export type Session = {
+  key: number;
+  projectId: number;
+  title: string;
+  term: Terminal;
+  fit: FitAddon;
+  el: HTMLDivElement;
+  backend: number | null;
+  exited: boolean;
+};
+
+let sessions: Session[] = [];
+const active = new Map<number, number>();
+const listeners = new Set<() => void>();
+let version = 0;
+let nextKey = 0;
+
+// Sessões abertas por uma página anterior (recarregada) não têm mais dono.
+const ready = invoke("term_close_all").catch(() => {});
+
+function changed() {
+  version++;
+  listeners.forEach((l) => l());
+}
+
+export const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+export const getVersion = () => version;
+export const sessionsOf = (projectId: number) => sessions.filter((s) => s.projectId === projectId);
+
+export function activeSession(projectId: number) {
+  const mine = sessionsOf(projectId);
+  return mine.find((s) => s.key === active.get(projectId)) ?? mine[mine.length - 1];
+}
+
+export function select(session: Session) {
+  active.set(session.projectId, session.key);
+  changed();
+}
+
+export function openTerminal(options: {
+  projectId: number;
+  title: string;
+  shell: Shell;
+  service?: string | null;
+  command?: string;
+}) {
+  const term = new Terminal({
+    fontFamily: '"Cascadia Mono", Consolas, monospace',
+    fontSize: 13,
+    cursorBlink: true,
+    scrollback: 5000,
+    theme: { background: "#0a0c10", foreground: "#e6e9ef" },
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  const el = document.createElement("div");
+  el.className = "term-host";
+  const session: Session = {
+    key: ++nextKey,
+    projectId: options.projectId,
+    title: options.title,
+    term,
+    fit,
+    el,
+    backend: null,
+    exited: false,
+  };
+
+  // As escritas são encadeadas para as teclas chegarem na ordem em que foram digitadas.
+  let queue: Promise<unknown> = Promise.resolve();
+  const send = (data: string) => {
+    queue = queue.then(() => session.backend && invoke("term_write", { term: session.backend, data })).catch(() => {});
+  };
+  let started: () => void;
+  queue = new Promise<void>((resolve) => (started = resolve));
+
+  term.onData(send);
+  term.onResize(({ cols, rows }) => {
+    if (session.backend) invoke("term_resize", { term: session.backend, cols, rows });
+  });
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== "keydown" || !e.ctrlKey) return true;
+    if (e.code === "KeyC" && term.hasSelection()) {
+      navigator.clipboard.writeText(term.getSelection());
+      term.clearSelection();
+      return false;
+    }
+    // Deixa o navegador disparar o "colar".
+    return e.code !== "KeyV";
+  });
+
+  const output = new Channel<ArrayBuffer | null>();
+  output.onmessage = (chunk) => {
+    if (chunk === null) {
+      session.exited = true;
+      session.backend = null;
+      term.write("\r\n\x1b[90m[processo encerrado]\x1b[0m\r\n");
+      changed();
+    } else {
+      term.write(new Uint8Array(chunk));
+    }
+  };
+
+  sessions = [...sessions, session];
+  select(session);
+
+  ready
+    .then(() =>
+      invoke<number>("term_open", {
+        id: options.projectId,
+        shell: options.shell,
+        service: options.service ?? null,
+        cols: term.cols,
+        rows: term.rows,
+        onOutput: output,
+      }),
+    )
+    .then((backend) => {
+      if (!sessions.includes(session)) return invoke("term_close", { term: backend });
+      session.backend = backend;
+      invoke("term_resize", { term: backend, cols: term.cols, rows: term.rows });
+      started();
+      // O shell precisa de um instante para começar a ler a entrada.
+      if (options.command) setTimeout(() => send(options.command + "\r"), 700);
+    })
+    .catch((e) => {
+      session.exited = true;
+      term.write(`\x1b[31m${String(e)}\x1b[0m\r\n`);
+      started();
+      changed();
+    });
+}
+
+export function closeSession(session: Session) {
+  if (session.backend) invoke("term_close", { term: session.backend });
+  session.term.dispose();
+  session.el.remove();
+  sessions = sessions.filter((s) => s !== session);
+  changed();
+}
+
+export const closeProjectSessions = (projectId: number) => sessionsOf(projectId).forEach(closeSession);

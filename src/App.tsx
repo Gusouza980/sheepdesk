@@ -1,0 +1,604 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, Conflict, PortRow, Profile, Project, Snapshot, Update } from "./api";
+import TerminalsTab, { runSavedCommands, shellName } from "./TerminalsTab";
+import GitTab from "./GitTab";
+import Profiles, { plan } from "./Profiles";
+import Updates, { useUpdates } from "./Updates";
+import Board, { clock, elapsed, useTasks } from "./Board";
+import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
+
+const running = (p: Project) => p.services.filter((s) => s.state === "running").length;
+const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.services.length ? "on" : "partial");
+
+type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
+type Tab = "containers" | "terminals" | "git" | "tasks";
+
+export default function App() {
+  const [data, setData] = useState<Snapshot | null>(null);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [busy, setBusy] = useState<Set<number>>(new Set());
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [tab, setTab] = useState<Tab>("containers");
+  const [allTasks, setAllTasks] = useState(false);
+  const store = useTasks(setError);
+  const { updates, reload: reloadUpdates } = useUpdates();
+  const [activating, setActivating] = useState(false);
+  const loading = useRef(false);
+  // Redesenha quando um terminal abre, fecha ou encerra.
+  useSyncExternalStore(subscribe, getVersion);
+
+  const reload = useCallback(async (refresh = false) => {
+    // Evita empilhar consultas quando o Docker está lento.
+    if (loading.current && !refresh) return;
+    loading.current = true;
+    try {
+      setData(await api.snapshot(refresh));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      loading.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    reload(true);
+    const timer = setInterval(() => {
+      if (!document.hidden) reload();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [reload]);
+
+  /** Executa uma ação marcando o projeto como ocupado e atualizando no final. */
+  async function act(id: number, work: () => Promise<void>) {
+    setBusy((b) => new Set(b).add(id));
+    setError("");
+    try {
+      await work();
+    } catch (e) {
+      setError(String(e));
+    }
+    await reload(true);
+    setBusy((b) => {
+      const next = new Set(b);
+      next.delete(id);
+      return next;
+    });
+  }
+
+  /** `environment`: depois de subir, abre também os comandos salvos do projeto. */
+  async function start(id: number, service: string | null, environment = false) {
+    const conflicts = await api.up(id, service);
+    setPending(conflicts.length ? { id, service, environment, conflicts } : null);
+    if (!conflicts.length && environment) {
+      await runSavedCommands(id);
+      setTab("terminals");
+    }
+  }
+
+  const up = (id: number, service: string | null) => act(id, () => start(id, service));
+  const down = (id: number) => act(id, () => api.down(id));
+  const toggle = (p: Project) => (level(p) === "off" ? up(p.id, null) : down(p.id));
+
+  /** Derruba o que está fora do perfil e sobe o ambiente dos projetos dele. */
+  async function activate(profile: Profile) {
+    if (!data) return;
+    const { stop, start } = plan(profile, data.projects);
+    const ids = [...stop, ...start].map((p) => p.id);
+    setActivating(true);
+    setBusy((b) => new Set([...b, ...ids]));
+    setError("");
+    setPending(null);
+    const problems: string[] = [];
+    let blocked: Pending | null = null;
+    // Primeiro libera portas e memória.
+    for (const p of stop) {
+      try {
+        closeProjectSessions(p.id);
+        if (running(p)) await api.down(p.id);
+      } catch (e) {
+        problems.push(`${p.name}: ${e}`);
+      }
+    }
+    for (const p of start) {
+      try {
+        const conflicts = await api.up(p.id, null);
+        if (conflicts.length) {
+          blocked ??= { id: p.id, service: null, environment: true, conflicts };
+          problems.push(`${p.name}: porta ${conflicts[0].port} em uso por ${conflicts[0].used_by}`);
+        } else {
+          await runSavedCommands(p.id);
+        }
+      } catch (e) {
+        problems.push(`${p.name}: ${e}`);
+      }
+    }
+    setPending(blocked);
+    setError(problems.join("\n"));
+    await reload(true);
+    setBusy((b) => new Set([...b].filter((id) => !ids.includes(id))));
+    setActivating(false);
+  }
+
+  async function runUpdate(id: number, update: Update, command: string) {
+    openTerminal({
+      projectId: id,
+      title: update.command,
+      shell: update.service ? "container" : "default",
+      service: update.service,
+      command,
+    });
+    setTab("terminals");
+    await dismissUpdate(id, update);
+  }
+
+  async function dismissUpdate(id: number, update: Update) {
+    try {
+      await api.acceptUpdate(id, update.key);
+    } catch (e) {
+      setError(String(e));
+    }
+    await reloadUpdates();
+  }
+
+  const project = allTasks ? undefined : data?.projects.find((p) => p.id === selected);
+  const openProject = (id: number | null) => {
+    setAllTasks(false);
+    setSelected(id);
+  };
+  const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
+  const conflict = pending?.conflicts[0];
+
+  return (
+    <div className="layout">
+      <nav>
+        <div className="brand">SheepDesk</div>
+        <button className={"nav" + (!project && !allTasks ? " active" : "")} onClick={() => openProject(null)}>
+          Visão geral
+        </button>
+        <button className={"nav" + (allTasks ? " active" : "")} onClick={() => setAllTasks(true)}>
+          Todas as tarefas
+        </button>
+        <div className="label">Projetos</div>
+        {data?.projects.map((p) => (
+          <button key={p.id} className={"nav" + (p.id === project?.id ? " active" : "")} onClick={() => openProject(p.id)}>
+            <span className={"dot " + level(p)} />
+            <span className="grow">{p.name}</span>
+            {updates[p.id] && (
+              <span className="update-mark" title="Há atualizações pendentes">
+                ↻
+              </span>
+            )}
+            {sessionsOf(p.id).some((s) => !s.exited) && (
+              <span className="muted small mono" title="Terminais abertos">
+                &gt;_
+              </span>
+            )}
+            <span className="muted small">{p.env}</span>
+          </button>
+        ))}
+        <button className="dashed" onClick={() => setAdding(true)}>
+          + Adicionar projeto
+        </button>
+      </nav>
+
+      <main>
+        <header>
+          <div>
+            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : "Visão geral"}</h1>
+            <div className="mono muted small">
+              {project
+                ? `${project.path} · ${project.env}${project.branch ? ` · ${project.branch}` : ""}`
+                : allTasks
+                  ? "Quadro de todos os projetos"
+                  : data
+                  ? `${total} de ${data.projects.length} projetos no ar · ${data.ports.length} portas em uso`
+                  : "Consultando o Docker..."}
+            </div>
+          </div>
+          <div className="row">
+            {store.running && (
+              <button className="pause" title="Parar o cronômetro" onClick={() => store.change(api.stopTimer)}>
+                Parar · <span className="mono">{clock(elapsed(store.running))}</span> {store.running.title}
+              </button>
+            )}
+            <button onClick={() => reload(true)}>Atualizar</button>
+            {project && (
+              <button
+                className={level(project) === "off" ? "start" : "stop"}
+                disabled={busy.has(project.id)}
+                onClick={() => toggle(project)}
+              >
+                {busy.has(project.id) ? "Aguarde..." : level(project) === "off" ? "Subir" : "Derrubar"}
+              </button>
+            )}
+            {project && (
+              <button
+                className="primary"
+                disabled={busy.has(project.id)}
+                onClick={() => act(project.id, () => start(project.id, null, true))}
+              >
+                Iniciar ambiente
+              </button>
+            )}
+          </div>
+        </header>
+
+        {error && (
+          <div role="alert" className="banner danger">
+            <pre className="grow">{error}</pre>
+            <button onClick={() => setError("")}>Fechar</button>
+          </div>
+        )}
+
+        {pending && conflict && (
+          <div role="alert" className="banner warning">
+            <div className="grow">
+              A porta {conflict.port} já está em uso por <b>{conflict.used_by}</b>. O serviço <b>{conflict.service}</b> não
+              pode subir nela.
+            </div>
+            <button
+              className="primary"
+              onClick={() =>
+                act(pending.id, async () => {
+                  await api.changePort(pending.id, conflict.service, conflict.port, conflict.suggested);
+                  await start(pending.id, pending.service, pending.environment);
+                })
+              }
+            >
+              Usar a porta {conflict.suggested}
+            </button>
+            {conflict.container_id && (
+              <button
+                onClick={() =>
+                  act(pending.id, async () => {
+                    await api.stopContainer(pending.id, conflict.container_id!);
+                    await start(pending.id, pending.service, pending.environment);
+                  })
+                }
+              >
+                Parar {conflict.used_by}
+              </button>
+            )}
+            <button onClick={() => setPending(null)}>Cancelar</button>
+          </div>
+        )}
+
+        {data && allTasks && <Board projects={data.projects} store={store} onGit={() => reload(true)} />}
+
+        {data && !allTasks && data.projects.length === 0 && (
+          <div className="empty">
+            <p>Nenhum projeto cadastrado.</p>
+            <button className="primary" onClick={() => setAdding(true)}>
+              Adicionar o primeiro projeto
+            </button>
+          </div>
+        )}
+
+        {data && !allTasks && !project && data.projects.length > 0 && (
+          <>
+            <Profiles projects={data.projects} busy={activating} activate={activate} onError={setError} />
+            <h2>Projetos</h2>
+            <Overview data={data} busy={busy} toggle={toggle} openProject={openProject} />
+          </>
+        )}
+
+        {project && (
+          <Updates
+            project={project}
+            items={updates[project.id] ?? []}
+            run={(update, command) => runUpdate(project.id, update, command)}
+            dismiss={(update) => dismissUpdate(project.id, update)}
+          />
+        )}
+
+        {project && (
+          <ProjectPage
+            key={project.id}
+            project={project}
+            busy={busy.has(project.id)}
+            tab={tab}
+            setTab={setTab}
+            projects={data!.projects}
+            store={store}
+            reload={() => reload(true)}
+            up={(service) => up(project.id, service)}
+            stop={(service) => act(project.id, () => api.stopService(project.id, service))}
+            resetPorts={() => act(project.id, () => api.resetPorts(project.id))}
+            remove={() =>
+              act(project.id, async () => {
+                closeProjectSessions(project.id);
+                await api.removeProject(project.id);
+                await store.reload();
+                setSelected(null);
+              })
+            }
+          />
+        )}
+      </main>
+
+      {adding && (
+        <AddProject
+          close={() => setAdding(false)}
+          added={async (id) => {
+            setAdding(false);
+            await reload(true);
+            openProject(id);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Overview(props: {
+  data: Snapshot;
+  busy: Set<number>;
+  toggle: (p: Project) => void;
+  openProject: (id: number) => void;
+}) {
+  return (
+    <>
+      <div className="cards">
+        {props.data.projects.map((p) => (
+          <section key={p.id} className="card">
+            <div className="row">
+              <span className={"dot " + level(p)} />
+              <strong className="grow">{p.name}</strong>
+              <span className="tag">{p.env}</span>
+            </div>
+            <div className="mono muted small wrap">{p.path}</div>
+            <div className="row">
+              <span className="mono small grow wrap">{p.branch ?? "sem Git"}</span>
+              <span className="muted">
+                {running(p)}/{p.services.length} containers
+              </span>
+            </div>
+            <div className="row chips">
+              {p.services
+                .filter((s) => s.state === "running")
+                .flatMap((s) => s.ports)
+                .map((port, i) => (
+                  <span key={i} className="chip mono">
+                    :{port}
+                  </span>
+                ))}
+            </div>
+            {p.error && <div className="error small wrap">{p.error.split("\n")[0]}</div>}
+            <div className="row">
+              <button
+                className={level(p) === "off" ? "start" : "stop"}
+                disabled={props.busy.has(p.id)}
+                onClick={() => props.toggle(p)}
+              >
+                {props.busy.has(p.id) ? "Aguarde..." : level(p) === "off" ? "Subir" : "Derrubar"}
+              </button>
+              <button onClick={() => props.openProject(p.id)}>Abrir</button>
+            </div>
+          </section>
+        ))}
+      </div>
+      <Ports rows={props.data.ports} />
+    </>
+  );
+}
+
+function Ports({ rows }: { rows: PortRow[] }) {
+  if (!rows.length) return null;
+  return (
+    <>
+      <h2>Portas em uso</h2>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Porta</th>
+            <th scope="col">Projeto</th>
+            <th scope="col">Serviço</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>
+              <th scope="row" className="mono">
+                {r.port}
+              </th>
+              <td>{r.project}</td>
+              <td className="mono">{r.service}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function ProjectPage(props: {
+  project: Project;
+  busy: boolean;
+  tab: Tab;
+  setTab: (tab: Tab) => void;
+  projects: Project[];
+  store: ReturnType<typeof useTasks>;
+  reload: () => void;
+  up: (service: string) => void;
+  stop: (service: string) => void;
+  resetPorts: () => void;
+  remove: () => void;
+}) {
+  const p = props.project;
+  const [log, setLog] = useState<{ service: string; text: string } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+
+  async function showLogs(service: string) {
+    setLog({ service, text: "Carregando..." });
+    try {
+      setLog({ service, text: (await api.logs(p.id, service)) || "Sem logs." });
+    } catch (e) {
+      setLog({ service, text: String(e) });
+    }
+  }
+
+  return (
+    <>
+      {p.error && (
+        <div className="banner danger">
+          <pre className="grow">{p.error}</pre>
+        </div>
+      )}
+      <div className="tabs">
+        <button className={props.tab === "containers" ? "active" : ""} onClick={() => props.setTab("containers")}>
+          Containers
+        </button>
+        <button className={props.tab === "terminals" ? "active" : ""} onClick={() => props.setTab("terminals")}>
+          Terminais ({sessionsOf(p.id).length})
+        </button>
+        <button className={props.tab === "git" ? "active" : ""} onClick={() => props.setTab("git")}>
+          Git
+        </button>
+        <button className={props.tab === "tasks" ? "active" : ""} onClick={() => props.setTab("tasks")}>
+          Tarefas ({props.store.tasks.filter((t) => t.project_id === p.id && t.status < 3).length})
+        </button>
+      </div>
+
+      {props.tab === "terminals" && <TerminalsTab project={p} />}
+
+      {props.tab === "tasks" && <Board projects={props.projects} project={p} store={props.store} onGit={props.reload} />}
+
+      {props.tab === "git" && (
+        <GitTab
+          project={p}
+          openTerminal={() => {
+            openTerminal({ projectId: p.id, title: shellName(p), shell: "default" });
+            props.setTab("terminals");
+          }}
+        />
+      )}
+
+      {props.tab === "containers" && <div className="list">
+        {p.services.map((s) => {
+          const on = s.state === "running";
+          return (
+            <div key={s.name} className="service">
+              <span className={"dot " + (on ? "on" : s.state === "restarting" ? "partial" : "off")} />
+              <div className="grow">
+                <strong>{s.name}</strong>
+                <div className="mono muted small">{s.image}</div>
+              </div>
+              <span className="muted state">{on ? "Rodando" : s.state === "restarting" ? "Reiniciando" : "Parado"}</span>
+              <span className="mono ports">
+                {s.ports.length ? s.ports.map((x) => `localhost:${x}`).join(" ") : "interna"}
+              </span>
+              <button
+                disabled={!on}
+                title={on ? "Abrir terminal dentro do container" : "Inicie o serviço para abrir um terminal"}
+                onClick={() => {
+                  openTerminal({ projectId: p.id, title: s.name, shell: "container", service: s.name });
+                  props.setTab("terminals");
+                }}
+              >
+                Terminal
+              </button>
+              <button onClick={() => showLogs(s.name)}>Logs</button>
+              <button
+                className={on ? "stop" : "start"}
+                disabled={props.busy}
+                onClick={() => (on ? props.stop(s.name) : props.up(s.name))}
+              >
+                {on ? "Parar" : "Iniciar"}
+              </button>
+            </div>
+          );
+        })}
+      </div>}
+
+      {props.tab === "containers" && log && (
+        <section className="log">
+          <div className="row">
+            <strong className="grow">Logs de {log.service}</strong>
+            <button onClick={() => showLogs(log.service)}>Recarregar</button>
+            <button onClick={() => setLog(null)}>Fechar</button>
+          </div>
+          <pre>{log.text}</pre>
+        </section>
+      )}
+
+      <div className="row">
+        {p.has_overrides && <button onClick={props.resetPorts}>Restaurar portas originais</button>}
+        {confirming ? (
+          <>
+            <span className="muted">Remover do SheepDesk? A pasta e os containers não são alterados, mas as tarefas e o tempo registrado do projeto serão apagados.</span>
+            <button className="stop" onClick={props.remove}>
+              Remover
+            </button>
+            <button onClick={() => setConfirming(false)}>Cancelar</button>
+          </>
+        ) : (
+          <button onClick={() => setConfirming(true)}>Remover projeto</button>
+        )}
+      </div>
+    </>
+  );
+}
+
+function AddProject({ close, added }: { close: () => void; added: (id: number) => void }) {
+  const [name, setName] = useState("");
+  const [path, setPath] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function pick() {
+    const dir = await open({ directory: true });
+    if (!dir) return;
+    setPath(dir);
+    setName((n) => n || dir.split(/[\\/]/).filter(Boolean).pop() || "");
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      added(await api.addProject(name, path));
+    } catch (err) {
+      setError(String(err));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="overlay">
+      <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h2>Adicionar projeto</h2>
+        <label>
+          Pasta (com o arquivo compose)
+          <div className="row">
+            <input
+              className="grow mono"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              placeholder={navigator.userAgent.includes("Windows") ? "C:\\projetos\\app ou ~/projetos/app" : "~/projetos/app"}
+              autoFocus
+            />
+            <button type="button" onClick={pick}>
+              Escolher
+            </button>
+          </div>
+        </label>
+        <label>
+          Nome
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        {error && <div className="error">{error}</div>}
+        <div className="row end">
+          <button type="button" onClick={close}>
+            Cancelar
+          </button>
+          <button className="primary" disabled={saving}>
+            Adicionar
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

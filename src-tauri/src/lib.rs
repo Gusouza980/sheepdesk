@@ -1,0 +1,736 @@
+mod awake;
+mod db;
+mod docker;
+mod git;
+mod profiles;
+mod runner;
+mod sail;
+mod tasks;
+mod terminal;
+mod updates;
+
+use awake::Awake;
+use docker::{Config, Conflict, Container};
+use runner::{Location, Runner};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use terminal::Terminals;
+
+/// Resultado em cache da leitura do compose de um projeto.
+#[derive(Clone)]
+struct Loaded {
+    location: Location,
+    config: Result<Config, String>,
+}
+
+#[derive(Clone)]
+struct App {
+    db: Arc<Mutex<rusqlite::Connection>>,
+    cache: Arc<Mutex<HashMap<i64, Loaded>>>,
+    terminals: Terminals,
+    awake: Awake,
+}
+
+#[derive(Serialize)]
+struct ServiceView {
+    name: String,
+    image: String,
+    state: String,
+    ports: Vec<u16>,
+}
+
+#[derive(Serialize)]
+struct ProjectView {
+    id: i64,
+    name: String,
+    path: String,
+    env: String,
+    services: Vec<ServiceView>,
+    error: Option<String>,
+    has_overrides: bool,
+    branch: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PortRow {
+    port: u16,
+    project: String,
+    service: String,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    projects: Vec<ProjectView>,
+    ports: Vec<PortRow>,
+}
+
+impl App {
+    fn project(&self, id: i64) -> Result<db::Project, String> {
+        db::get(&self.db.lock().unwrap(), id)
+    }
+
+    fn load(&self, project: &db::Project, refresh: bool) -> Result<Loaded, String> {
+        if !refresh {
+            if let Some(hit) = self.cache.lock().unwrap().get(&project.id) {
+                return Ok(hit.clone());
+            }
+        }
+        let location = runner::resolve(&project.path)?;
+        let (program, args) = sail::docker(&sail::env(&location), &["compose", "config", "--format", "json"]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let config = location
+            .runner
+            .run(Some(&location.exec_dir), program, &args)
+            .and_then(|json| docker::parse_config(&json));
+        let loaded = Loaded { location, config };
+        self.cache.lock().unwrap().insert(project.id, loaded.clone());
+        Ok(loaded)
+    }
+
+    fn snapshot(&self, refresh: bool) -> Result<Snapshot, String> {
+        let projects = db::list(&self.db.lock().unwrap())?;
+        let mut engines: HashMap<Runner, Result<Vec<Container>, String>> = HashMap::new();
+        let mut views = Vec::new();
+        let mut owners: HashMap<String, (String, String)> = HashMap::new();
+
+        for p in &projects {
+            let mut view = ProjectView {
+                id: p.id,
+                name: p.name.clone(),
+                path: p.path.clone(),
+                env: "?".into(),
+                services: Vec::new(),
+                error: None,
+                has_overrides: !p.overrides.is_empty(),
+                branch: None,
+            };
+            match self.load(p, refresh) {
+                Err(e) => view.error = Some(e),
+                Ok(Loaded { location, config }) => {
+                    view.branch = git::current_branch(&location.host_dir);
+                    view.env = match (p.path.trim().chars().nth(1), cfg!(windows)) {
+                        (Some(':'), true) => "Windows",
+                        (_, true) => "WSL",
+                        _ => "Linux",
+                    }
+                    .into();
+                    let containers = engines
+                        .entry(location.runner.clone())
+                        .or_insert_with(|| docker::list_containers(&location.runner));
+                    let mine: Vec<&Container> = match containers {
+                        Ok(list) => list.iter().filter(|c| docker::belongs_to(c, &location)).collect(),
+                        Err(e) => {
+                            view.error = Some(e.clone());
+                            Vec::new()
+                        }
+                    };
+                    // Serviços do compose, mais containers antigos que ainda existam na pasta.
+                    let mut services: BTreeMap<String, ServiceView> = BTreeMap::new();
+                    match config {
+                        Ok(cfg) => {
+                            for (name, s) in cfg.services {
+                                let ports = s
+                                    .ports
+                                    .iter()
+                                    .filter_map(|x| x.published)
+                                    .map(|x| docker::effective_port(&p.overrides, &name, x))
+                                    .collect();
+                                services.insert(
+                                    name.clone(),
+                                    ServiceView { name, image: s.image, state: "stopped".into(), ports },
+                                );
+                            }
+                        }
+                        Err(e) => view.error = Some(e),
+                    }
+                    for c in mine {
+                        owners.insert(c.name.clone(), (p.name.clone(), c.service.clone()));
+                        let entry = services.entry(c.service.clone()).or_insert_with(|| ServiceView {
+                            name: c.service.clone(),
+                            image: c.image.clone(),
+                            state: "stopped".into(),
+                            ports: Vec::new(),
+                        });
+                        // Com réplicas, basta uma no ar para o serviço contar como rodando.
+                        if entry.state != "running" {
+                            entry.state = c.state.clone();
+                        }
+                        if c.state == "running" && !c.ports.is_empty() {
+                            entry.ports = c.ports.clone();
+                        }
+                    }
+                    view.services = services.into_values().collect();
+                }
+            }
+            views.push(view);
+        }
+
+        let mut distros = Vec::new();
+        for (engine, list) in &engines {
+            if let Runner::Wsl(distro) = engine {
+                distros.push(distro.as_str());
+                // Em caso de erro, mantém como está.
+                if let Ok(list) = list {
+                    self.awake.set(distro, list.iter().any(|c| c.state == "running"));
+                }
+            }
+        }
+        self.awake.retain(&distros);
+
+        let mut ports = Vec::new();
+        for list in engines.values().filter_map(|r| r.as_ref().ok()) {
+            for c in list.iter().filter(|c| c.state == "running") {
+                let (project, service) = owners
+                    .get(&c.name)
+                    .cloned()
+                    .unwrap_or_else(|| (if c.project.is_empty() { "—".into() } else { c.project.clone() }, c.name.clone()));
+                for port in &c.ports {
+                    ports.push(PortRow { port: *port, project: project.clone(), service: service.clone() });
+                }
+            }
+        }
+        ports.sort_by_key(|p| p.port);
+        Ok(Snapshot { projects: views, ports })
+    }
+
+    fn compose(&self, project: &db::Project, loaded: &Loaded, rest: &[&str]) -> Result<String, String> {
+        let config = loaded.config.clone()?;
+        let (mut args, input) = docker::compose_args(&loaded.location, &config, &project.overrides)?;
+        args.extend(rest.iter().map(|s| s.to_string()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (program, args) = sail::docker(&sail::env(&loaded.location), &args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        loaded.location.runner.run_with_input(Some(&loaded.location.exec_dir), program, &args, input.as_deref())
+    }
+
+    fn repo(&self, id: i64) -> Result<git::Repo, String> {
+        let location = self.load(&self.project(id)?, false)?.location;
+        git::locate(&location)?.at_root()?.ok_or_else(|| "A pasta não é um repositório Git".into())
+    }
+
+    /// O que instalar ou migrar em um projeto depois de um pull ou troca de branch.
+    fn updates(&self, project: &db::Project) -> Result<Vec<updates::Update>, String> {
+        let loaded = self.load(project, false)?;
+        let host = &loaded.location.host_dir;
+        let Some(head) = git::head_commit(host) else { return Ok(Vec::new()) };
+        let current = updates::scan(host);
+        let pending = {
+            let db = self.db.lock().unwrap();
+            let (state, pending) = updates::compare(updates::load(&db, project.id)?.as_ref(), &head, &current);
+            if let Some(state) = state {
+                updates::store(&db, project.id, &state)?;
+            }
+            pending
+        };
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let services: Vec<String> = loaded.config.map(|c| c.services.keys().cloned().collect()).unwrap_or_default();
+        let sail = sail::app_service(host, &services);
+        Ok(pending.iter().filter_map(|key| updates::describe(key, &services, sail.as_deref())).collect())
+    }
+
+    /// Dá uma sugestão por resolvida.
+    fn accept_update(&self, id: i64, key: &str) -> Result<(), String> {
+        let host = self.load(&self.project(id)?, false)?.location.host_dir;
+        let mut current = updates::scan(&host);
+        let db = self.db.lock().unwrap();
+        if let (Some(mut state), Some(items)) = (updates::load(&db, id)?, current.remove(key)) {
+            state.files.insert(key.to_string(), items);
+            updates::store(&db, id, &state)?;
+        }
+        Ok(())
+    }
+
+    /// Atualiza a lista de commits da tarefa; sem a branch, mantém o que já estava guardado.
+    fn refresh_commits(&self, task: i64) -> Result<(), String> {
+        let (project, branch) = tasks::branch_of(&self.db.lock().unwrap(), task)?;
+        let Some((branch, base)) = branch else { return Ok(()) };
+        let commits = self.repo(project)?.between(&base, &branch)?;
+        tasks::set_commits(&self.db.lock().unwrap(), task, &commits)
+    }
+
+    /// Sobe o projeto (ou um serviço). Se houver porta ocupada, não sobe e devolve os conflitos.
+    fn up(&self, id: i64, service: Option<String>) -> Result<Vec<Conflict>, String> {
+        let project = self.project(id)?;
+        let loaded = self.load(&project, true)?;
+        let config = loaded.config.clone()?;
+        let wanted: Vec<String> = match &service {
+            Some(s) => vec![s.clone()],
+            None => config.services.keys().cloned().collect(),
+        };
+        let containers = docker::list_containers(&loaded.location.runner)?;
+        let conflicts = docker::find_conflicts(&loaded.location, &config, &project.overrides, &wanted, &containers);
+        if conflicts.is_empty() {
+            let mut args = vec!["up", "-d"];
+            args.extend(service.as_deref());
+            self.compose(&project, &loaded, &args)?;
+        }
+        Ok(conflicts)
+    }
+}
+
+/// Comandos do Docker demoram; rodam fora da thread da interface.
+async fn blocking<T: Send + 'static>(
+    app: State<'_, App>,
+    work: impl FnOnce(App) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let app = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || work(app)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn snapshot(app: State<'_, App>, refresh: bool) -> Result<Snapshot, String> {
+    blocking(app, move |a| a.snapshot(refresh)).await
+}
+
+#[tauri::command]
+async fn add_project(app: State<'_, App>, name: String, path: String) -> Result<i64, String> {
+    blocking(app, move |a| {
+        let (name, path) = (name.trim(), path.trim());
+        if name.is_empty() {
+            return Err("Informe o nome do projeto".into());
+        }
+        let location = runner::resolve(path)?;
+        if !std::path::Path::new(&location.host_dir).is_dir() {
+            return Err("Pasta não encontrada".into());
+        }
+        db::add(&a.db.lock().unwrap(), name, path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_project(app: State<'_, App>, id: i64) -> Result<(), String> {
+    blocking(app, move |a| {
+        a.cache.lock().unwrap().remove(&id);
+        db::remove(&a.db.lock().unwrap(), id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn up(app: State<'_, App>, id: i64, service: Option<String>) -> Result<Vec<Conflict>, String> {
+    blocking(app, move |a| a.up(id, service)).await
+}
+
+#[tauri::command]
+async fn down(app: State<'_, App>, id: i64) -> Result<(), String> {
+    blocking(app, move |a| {
+        let project = a.project(id)?;
+        let loaded = a.load(&project, true)?;
+        a.compose(&project, &loaded, &["down"]).map(|_| ())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stop_service(app: State<'_, App>, id: i64, service: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let project = a.project(id)?;
+        let loaded = a.load(&project, false)?;
+        a.compose(&project, &loaded, &["stop", &service]).map(|_| ())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stop_container(app: State<'_, App>, id: i64, container_id: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let loaded = a.load(&a.project(id)?, false)?;
+        loaded.location.runner.run(None, "docker", &["stop", &container_id]).map(|_| ())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn change_port(app: State<'_, App>, id: i64, service: String, from: u16, to: u16) -> Result<(), String> {
+    blocking(app, move |a| {
+        let project = a.project(id)?;
+        let mut overrides = project.overrides.clone();
+        let map = overrides.entry(service).or_default();
+        // `from` pode já ser uma porta trocada antes; a chave é sempre a original do compose.
+        let original = map.iter().find(|(_, v)| **v == from).map(|(k, _)| *k).unwrap_or(from);
+        map.insert(original, to);
+        db::set_overrides(&a.db.lock().unwrap(), id, &overrides)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reset_ports(app: State<'_, App>, id: i64) -> Result<(), String> {
+    blocking(app, move |a| db::set_overrides(&a.db.lock().unwrap(), id, &Default::default())).await
+}
+
+#[tauri::command]
+async fn logs(app: State<'_, App>, id: i64, service: String) -> Result<String, String> {
+    blocking(app, move |a| {
+        let loaded = a.load(&a.project(id)?, false)?;
+        let env = sail::env(&loaded.location);
+        let (program, args) = sail::docker(&env, &["compose", "logs", "--no-color", "--tail", "300", &service]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        loaded.location.runner.run_combined(Some(&loaded.location.exec_dir), program, &args)
+    })
+    .await
+}
+
+/// `None` quando a pasta do projeto não é um repositório.
+#[tauri::command]
+async fn git_status(app: State<'_, App>, id: i64) -> Result<Option<git::Status>, String> {
+    blocking(app, move |a| {
+        let location = a.load(&a.project(id)?, false)?.location;
+        git::locate(&location)?.at_root()?.map(|repo| repo.status()).transpose()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_stage(app: State<'_, App>, id: i64, paths: Vec<String>, staged: bool) -> Result<(), String> {
+    blocking(app, move |a| {
+        let repo = a.repo(id)?;
+        if staged { repo.stage(&paths) } else { repo.unstage(&paths) }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_diff(app: State<'_, App>, id: i64, path: String, staged: bool, untracked: bool) -> Result<String, String> {
+    blocking(app, move |a| a.repo(id)?.diff(&path, staged, untracked)).await
+}
+
+#[tauri::command]
+async fn git_commit(app: State<'_, App>, id: i64, message: String) -> Result<(), String> {
+    blocking(app, move |a| a.repo(id)?.commit(&message)).await
+}
+
+#[tauri::command]
+async fn git_sync(app: State<'_, App>, id: i64, action: String) -> Result<String, String> {
+    blocking(app, move |a| {
+        let repo = a.repo(id)?;
+        match action.as_str() {
+            "fetch" => repo.fetch(),
+            "pull" => repo.pull(),
+            "push" => repo.push(),
+            other => Err(format!("Ação desconhecida: {other}")),
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_switch(app: State<'_, App>, id: i64, name: String, remote: bool) -> Result<(), String> {
+    blocking(app, move |a| a.repo(id)?.switch(&name, remote)).await
+}
+
+#[tauri::command]
+async fn git_create_branch(app: State<'_, App>, id: i64, name: String, base: String) -> Result<(), String> {
+    blocking(app, move |a| a.repo(id)?.create_branch(name.trim(), &base)).await
+}
+
+#[tauri::command]
+async fn list_commands(app: State<'_, App>, id: i64) -> Result<Vec<db::SavedCommand>, String> {
+    blocking(app, move |a| db::commands(&a.db.lock().unwrap(), id)).await
+}
+
+#[tauri::command]
+async fn add_command(
+    app: State<'_, App>,
+    id: i64,
+    label: String,
+    command: String,
+    shell: String,
+    service: Option<String>,
+) -> Result<(), String> {
+    blocking(app, move |a| {
+        let (label, command) = (label.trim(), command.trim());
+        if command.is_empty() {
+            return Err("Informe o comando".into());
+        }
+        let label = if label.is_empty() { command } else { label };
+        db::add_command(&a.db.lock().unwrap(), id, label, command, &shell, service.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_command(app: State<'_, App>, command_id: i64) -> Result<(), String> {
+    blocking(app, move |a| db::remove_command(&a.db.lock().unwrap(), command_id)).await
+}
+
+#[tauri::command]
+async fn term_open(
+    app: State<'_, App>,
+    id: i64,
+    shell: String,
+    service: Option<String>,
+    cols: u16,
+    rows: u16,
+    on_output: Channel<InvokeResponseBody>,
+) -> Result<u32, String> {
+    blocking(app, move |a| {
+        let location = a.load(&a.project(id)?, false)?.location;
+        let env = if shell == "container" { sail::env(&location) } else { Vec::new() };
+        let spec = terminal::spec(&location, &shell, service.as_deref(), &env, runner::default_distro)?;
+        a.terminals.open(spec, cols, rows, on_output)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn term_write(app: State<'_, App>, term: u32, data: String) -> Result<(), String> {
+    blocking(app, move |a| a.terminals.write(term, &data)).await
+}
+
+#[tauri::command]
+fn term_resize(app: State<'_, App>, term: u32, cols: u16, rows: u16) {
+    app.terminals.resize(term, cols, rows);
+}
+
+#[tauri::command]
+fn term_close(app: State<'_, App>, term: u32) {
+    app.terminals.close(term);
+}
+
+/// Chamado quando a interface carrega: sessões de uma página anterior ficariam órfãs.
+#[tauri::command]
+fn term_close_all(app: State<'_, App>) {
+    app.terminals.close_all();
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Executa uma operação de tarefas com o banco travado.
+async fn with_db<T: Send + 'static>(
+    app: State<'_, App>,
+    work: impl FnOnce(&rusqlite::Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    blocking(app, move |a| work(&a.db.lock().unwrap())).await
+}
+
+#[tauri::command]
+async fn list_tasks(app: State<'_, App>) -> Result<Vec<tasks::Task>, String> {
+    with_db(app, tasks::list).await
+}
+
+#[tauri::command]
+async fn add_task(app: State<'_, App>, project_id: i64, title: String) -> Result<i64, String> {
+    with_db(app, move |db| tasks::add(db, project_id, &title)).await
+}
+
+#[tauri::command]
+async fn update_task(app: State<'_, App>, id: i64, project_id: i64, title: String, notes: String) -> Result<(), String> {
+    with_db(app, move |db| tasks::update(db, id, project_id, &title, &notes)).await
+}
+
+#[tauri::command]
+async fn move_task(app: State<'_, App>, id: i64, status: i64, before: Option<i64>) -> Result<(), String> {
+    blocking(app, move |a| {
+        tasks::move_to(&a.db.lock().unwrap(), id, status, before, now())?;
+        if status == tasks::DONE {
+            // A conclusão vale mesmo que o git falhe.
+            let _ = a.refresh_commits(id);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn start_task_branch(app: State<'_, App>, id: i64, name: String, base: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let (project, _) = tasks::branch_of(&a.db.lock().unwrap(), id)?;
+        let (repo, name) = (a.repo(project)?, name.trim());
+        let start = repo.rev(&base)?;
+        repo.create_branch(name, &base)?;
+        let db = a.db.lock().unwrap();
+        tasks::set_branch(&db, id, name, &start)?;
+        tasks::start_timer(&db, id, now())
+    })
+    .await
+}
+
+/// Atualiza os commits guardados; a lista volta junto com as tarefas.
+#[tauri::command]
+async fn refresh_task_commits(app: State<'_, App>, id: i64) -> Result<(), String> {
+    blocking(app, move |a| a.refresh_commits(id)).await
+}
+
+#[tauri::command]
+async fn all_updates(app: State<'_, App>) -> Result<HashMap<i64, Vec<updates::Update>>, String> {
+    blocking(app, |a| {
+        let projects = db::list(&a.db.lock().unwrap())?;
+        // Um projeto com problema não esconde os avisos dos outros.
+        Ok(projects
+            .iter()
+            .filter_map(|p| a.updates(p).ok().filter(|u| !u.is_empty()).map(|u| (p.id, u)))
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn accept_update(app: State<'_, App>, id: i64, key: String) -> Result<(), String> {
+    blocking(app, move |a| a.accept_update(id, &key)).await
+}
+
+#[tauri::command]
+async fn list_profiles(app: State<'_, App>) -> Result<Vec<profiles::Profile>, String> {
+    with_db(app, profiles::list).await
+}
+
+#[tauri::command]
+async fn save_profile(app: State<'_, App>, id: Option<i64>, name: String, projects: Vec<i64>) -> Result<(), String> {
+    with_db(app, move |db| profiles::save(db, id, &name, &projects)).await
+}
+
+#[tauri::command]
+async fn delete_profile(app: State<'_, App>, id: i64) -> Result<(), String> {
+    with_db(app, move |db| profiles::delete(db, id)).await
+}
+
+#[tauri::command]
+async fn delete_task(app: State<'_, App>, id: i64) -> Result<(), String> {
+    with_db(app, move |db| tasks::delete(db, id)).await
+}
+
+#[tauri::command]
+async fn start_timer(app: State<'_, App>, id: i64) -> Result<(), String> {
+    with_db(app, move |db| tasks::start_timer(db, id, now())).await
+}
+
+#[tauri::command]
+async fn stop_timer(app: State<'_, App>) -> Result<(), String> {
+    with_db(app, |db| tasks::stop_timer(db, now())).await
+}
+
+#[tauri::command]
+async fn set_task_time(app: State<'_, App>, id: i64, seconds: i64) -> Result<(), String> {
+    with_db(app, move |db| tasks::set_time(db, id, seconds, now())).await
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn create_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Abrir SheepDesk", true, None::<&str>)?;
+    let quit_label = if cfg!(windows) { "Sair (para o cronômetro; containers do WSL podem parar)" } else { "Sair (para o cronômetro)" };
+    let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
+    let mut tray = TrayIconBuilder::new()
+        .tooltip("SheepDesk")
+        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        // Precisa ser o primeiro: abrir de novo só mostra a janela que está na bandeja.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let db = db::open(&data_dir.join("sheepdesk.db"))?;
+            app.manage(App {
+                db: Arc::new(Mutex::new(db)),
+                cache: Default::default(),
+                terminals: Default::default(),
+                awake: Default::default(),
+            });
+            create_tray(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Com containers, terminais ou cronômetro ativos, fechar a janela só esconde o app.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.state::<App>();
+                let timing = tasks::timer_running(&app.db.lock().unwrap());
+                if timing || app.awake.active() || app.terminals.any() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            add_project,
+            remove_project,
+            up,
+            down,
+            stop_service,
+            stop_container,
+            change_port,
+            reset_ports,
+            logs,
+            list_commands,
+            add_command,
+            remove_command,
+            term_open,
+            term_write,
+            term_resize,
+            term_close,
+            term_close_all,
+            git_status,
+            git_stage,
+            git_diff,
+            git_commit,
+            git_sync,
+            git_switch,
+            git_create_branch,
+            list_tasks,
+            add_task,
+            update_task,
+            move_task,
+            delete_task,
+            start_timer,
+            stop_timer,
+            set_task_time,
+            start_task_branch,
+            refresh_task_commits,
+            all_updates,
+            accept_update,
+            list_profiles,
+            save_profile,
+            delete_profile
+        ])
+        .build(tauri::generate_context!())
+        .expect("erro ao iniciar o SheepDesk")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                let state = app.state::<App>();
+                // Tempo com o app fechado não é contado.
+                let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
+                state.terminals.close_all();
+                state.awake.release_all();
+            }
+        });
+}

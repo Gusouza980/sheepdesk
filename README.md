@@ -1,0 +1,115 @@
+# SheepDesk
+
+Painel local para gerenciar projetos dockerizados, para Windows (com ou sem WSL) e Linux.
+Tauri 2 + React + TypeScript.
+
+## Linux
+
+Compilado e testado no Ubuntu 24.04 (WSL). Para compilar no Ubuntu/Debian, instale as bibliotecas, o Node.js LTS e o Rust:
+
+```bash
+sudo sh scripts/linux-deps.sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Depois gere os pacotes e instale o .deb:
+
+```bash
+sh scripts/linux-build.sh
+sudo apt install ./src-tauri/target/release/bundle/deb/*.deb
+```
+
+Para desenvolver, use `CARGO_TARGET_DIR=src-tauri/target npm run tauri dev` se a pasta
+`.cargo` do Windows veio junto. No Linux:
+
+- o Docker precisa funcionar sem `sudo` (usuário no grupo `docker`);
+- o Git é o do sistema, com seu ssh-agent e credential helper;
+- o ícone da bandeja no GNOME exige a extensão AppIndicator; sem ela, abra o app de
+  novo pelo menu para mostrar a janela escondida;
+- prefira o `.deb`/`.rpm` ao AppImage, cujo ambiente pode afetar comandos nos terminais.
+
+## Requisitos no Windows
+
+- Windows 10/11 com WebView2
+- Node.js LTS, Rust (rustup) e Visual Studio Build Tools com "Desenvolvimento para desktop com C++"
+- Docker com `docker compose`, no Windows ou dentro do WSL
+
+## Comandos
+
+```powershell
+npm install
+```
+
+```powershell
+npm run tauri dev
+```
+
+```powershell
+npm run tauri build
+```
+
+Testes do backend:
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+## Onde o Docker roda (Windows)
+
+| Caminho do projeto | Execução |
+|---|---|
+| `C:\...` | Docker do Windows, se existir; senão o da distro padrão do WSL (`/mnt/c/...`) |
+| `/home/...` ou `~/...` | distro padrão do WSL |
+| `\\wsl.localhost\Distro\...` | a distro indicada |
+
+A troca de porta é salva no app e enviada ao `docker compose` pela entrada padrão
+(`-f -`); os arquivos do seu projeto não são modificados.
+
+## Janela e bandeja
+
+Enquanto há containers rodando no WSL, o app mantém a distro ativa (senão o WSL a
+desliga por ociosidade e o Docker para). Com containers ou terminais ativos, fechar
+a janela só a esconde; use **Sair** no ícone da bandeja para encerrar.
+
+## Git
+
+Pastas do Windows usam o Git do Windows, se houver; senão o do WSL. As credenciais
+(SSH ou credential helper) são as do Git em uso, e o app não pergunta senha: se
+falhar, use o terminal. No WSL, configure uma vez o autor dos commits:
+
+```powershell
+wsl git config --global user.name "Seu Nome"
+```n
+```powershell
+wsl git config --global user.email "voce@exemplo.com"
+```n
+## Tarefas
+
+Só um cronômetro roda por vez. Ele continua com a janela escondida na bandeja e é
+parado ao sair do app. Se o app for encerrado à força, o tempo segue contando; corrija
+abrindo a tarefa. Remover um projeto apaga as tarefas e o tempo dele.
+
+## Fluxo de trabalho
+
+- **Perfis** (visão geral): ativar um perfil derruba os outros projetos que estiverem no ar,
+  fecha os terminais deles e sobe o ambiente dos escolhidos.
+- **Atualizações**: se o commit muda (pull ou troca de branch) e há mudança nos locks ou
+  migrations novas, o app sugere o comando. Ele nunca roda sozinho.
+- **Tarefa com branch**: cria a branch, liga o cronômetro e, ao concluir, guarda os commits
+  feitos nela.
+
+## Laravel Sail
+
+O script `sail` define `WWWUSER` e `WWWGROUP`. O SheepDesk chama o `docker compose`
+direto, então preenche as duas com o seu usuário quando o compose é do Sail e o
+`.env` não as define. No terminal do container você entra como `root`: use
+`gosu sail ...` para comandos que criam arquivos.
+
+## Etapas
+
+1. Projetos e Docker
+2. Terminais
+3. Git
+4. Tarefas
+
+As quatro etapas do MVP estão implementadas.
