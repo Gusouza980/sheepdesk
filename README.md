@@ -105,6 +105,36 @@ direto, então preenche as duas com o seu usuário quando o compose é do Sail e
 `.env` não as define. No terminal do container você entra como `root`: use
 `gosu sail ...` para comandos que criam arquivos.
 
+## Publicar uma versão
+
+O GitHub Actions gera os instaladores de Windows e Linux quando uma tag `v*` chega, e o app
+instalado passa a oferecer a atualização.
+
+Uma vez só, crie a chave que assina as atualizações (ela pede uma senha):
+
+```powershell
+npx.cmd tauri signer generate -w "$env:USERPROFILE\.tauri\sheepdesk.key"
+```
+
+- A chave pública (`sheepdesk.key.pub`) vai em `plugins.updater.pubkey` no `tauri.conf.json`.
+- No GitHub, em Settings → Secrets and variables → Actions, crie
+  `TAURI_SIGNING_PRIVATE_KEY` (conteúdo de `sheepdesk.key`) e
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (a senha).
+- Nunca coloque a chave privada no repositório. Guarde uma cópia: sem ela, os apps já
+  instalados não aceitam novas versões.
+
+A cada versão:
+
+```powershell
+npm version 0.3.0 --no-git-tag-version
+git commit -am "Versão 0.3.0"
+git tag v0.3.0
+git push origin main v0.3.0
+```
+
+A release nasce como rascunho. Confira os arquivos em Releases e publique; só então os apps
+enxergam a versão nova. No Linux, atualizar um `.deb` ou `.rpm` pede a senha de administrador.
+
 ## Etapas
 
 1. Projetos e Docker

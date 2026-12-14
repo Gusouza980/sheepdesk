@@ -1,0 +1,61 @@
+# Publica os instaladores de Windows e Linux quando uma tag v* é enviada.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # O Ubuntu mais antigo disponível gera pacotes que rodam em mais distros.
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bibliotecas do Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo sh scripts/linux-deps.sh
+          sudo apt-get install -y patchelf rpm
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Conferir a chave de assinatura e a versão
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          test -n "$KEY" || { echo "::error::Falta o segredo TAURI_SIGNING_PRIVATE_KEY"; exit 1; }
+          version="v$(node -p "require('./package.json').version")"
+          test "$version" = "$GITHUB_REF_NAME" || { echo "::error::A tag $GITHUB_REF_NAME não bate com a versão $version do package.json"; exit 1; }
+
+      - run: npm ci
+
+      - name: Testes
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: SheepDesk ${{ github.ref_name }}
+          # Fica como rascunho até você conferir os arquivos e publicar.
+          releaseDraft: true
+          args: --config src-tauri/tauri.release.conf.json

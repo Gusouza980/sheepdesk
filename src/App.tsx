@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, Conflict, PortRow, Profile, Project, Snapshot, Update } from "./api";
 import TerminalsTab, { runSavedCommands, shellName } from "./TerminalsTab";
+import AppVersion from "./AppVersion";
 import GitTab from "./GitTab";
 import Profiles, { plan } from "./Profiles";
 import Updates, { useUpdates } from "./Updates";
@@ -182,6 +183,7 @@ export default function App() {
         <button className="dashed" onClick={() => setAdding(true)}>
           + Adicionar projeto
         </button>
+        <AppVersion />
       </nav>
 
       <main>
