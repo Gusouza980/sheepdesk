@@ -72,8 +72,9 @@ export const api = {
   logs: (id: number, service: string) => invoke<string>("logs", { id, service }),
   gitStatus: (id: number) => invoke<GitStatus | null>("git_status", { id }),
   gitStage: (id: number, paths: string[], staged: boolean) => invoke<void>("git_stage", { id, paths, staged }),
-  gitDiff: (id: number, path: string, staged: boolean, untracked: boolean) =>
-    invoke<string>("git_diff", { id, path, staged, untracked }),
+  gitDiff: (id: number, path: string, orig: string | null, staged: boolean, untracked: boolean, full: boolean) =>
+    invoke<string>("git_diff", { id, path, orig, staged, untracked, full }),
+  gitLineCounts: (id: number) => invoke<Record<string, [number, number]>>("git_line_counts", { id }),
   gitCommit: (id: number, message: string) => invoke<void>("git_commit", { id, message }),
   gitSync: (id: number, action: "fetch" | "pull" | "push") => invoke<string>("git_sync", { id, action }),
   gitSwitch: (id: number, name: string, remote: boolean) => invoke<void>("git_switch", { id, name, remote }),

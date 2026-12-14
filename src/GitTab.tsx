@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, FileChange, GitBranch, GitStatus, Project } from "./api";
-
-type Diff = { path: string; text: string };
+import DiffViewer from "./DiffViewer";
 
 export default function GitTab({ project, openTerminal }: { project: Project; openTerminal: () => void }) {
   const id = project.id;
@@ -10,7 +9,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const [error, setError] = useState("");
   const [output, setOutput] = useState("");
   const [message, setMessage] = useState("");
-  const [diff, setDiff] = useState<Diff | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [base, setBase] = useState("");
   const working = useRef(false);
@@ -74,7 +73,6 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
     setOutput("");
     try {
       setOutput((await work()) || "");
-      setDiff(null);
     } catch (e) {
       setError(String(e));
     }
@@ -99,15 +97,6 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const locals = branches.filter((b) => !b.remote);
   const remotes = branches.filter((b) => b.remote);
   const from = base && branches.some((b) => b.name === base) ? base : status.branch;
-
-  async function showDiff(f: FileChange) {
-    try {
-      const staged = f.staged && !f.unstaged;
-      setDiff({ path: f.path, text: (await api.gitDiff(id, f.path, staged, f.untracked)) || "Sem diferenças em texto." });
-    } catch (e) {
-      setError(String(e));
-    }
-  }
 
   const branchButton = (b: GitBranch) => (
     <button
@@ -182,6 +171,9 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
         <section className="panel changes">
           <div className="row">
             <strong className="grow">Alterações ({files.length})</strong>
+            <button disabled={!files.length} onClick={() => setViewing(files[0].path)}>
+              Ver alterações
+            </button>
             <button
               disabled={!!busy || !files.length}
               onClick={() => setStage(files.filter((f) => f.unstaged), true)}
@@ -194,7 +186,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
           </div>
           <div className="files">
             {files.map((f) => (
-              <div key={f.path} className={"file" + (diff?.path === f.path ? " active" : "")}>
+              <div key={f.path} className="file">
                 <input
                   type="checkbox"
                   aria-label={`Incluir ${f.path} no commit`}
@@ -208,7 +200,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
                 <span className={"code mono" + (f.conflict ? " error" : "")} title={f.conflict ? "Conflito" : ""}>
                   {f.code}
                 </span>
-                <button className="mono small wrap grow" onClick={() => showDiff(f)}>
+                <button className="mono small wrap grow" title="Ver o que mudou" onClick={() => setViewing(f.path)}>
                   {f.orig ? `${f.orig} → ` : ""}
                   {f.path}
                 </button>
@@ -247,20 +239,16 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
         </section>
       </div>
 
-      {diff && (
-        <section className="log">
-          <div className="row">
-            <strong className="grow wrap">{diff.path}</strong>
-            <button onClick={() => setDiff(null)}>Fechar</button>
-          </div>
-          <pre className="diff">
-            {diff.text.split("\n").map((line, i) => (
-              <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>
-                {line || " "}
-              </div>
-            ))}
-          </pre>
-        </section>
+      {viewing !== null && files.length > 0 && (
+        <DiffViewer
+          projectId={id}
+          files={files}
+          path={viewing}
+          select={setViewing}
+          stage={setStage}
+          revision={status}
+          close={() => setViewing(null)}
+        />
       )}
     </>
   );

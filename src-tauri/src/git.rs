@@ -185,25 +185,35 @@ impl Repo {
         self.with_paths(&["reset", "-q"], paths)
     }
 
-    pub fn diff(&self, path: &str, staged: bool, untracked: bool) -> Result<String, String> {
+    /// `orig` é o nome anterior de um arquivo renomeado; `full` mostra o arquivo inteiro.
+    pub fn diff(&self, path: &str, orig: Option<&str>, staged: bool, untracked: bool, full: bool) -> Result<String, String> {
+        let context = if full { "-U1000000" } else { "-U3" };
         if untracked {
             // Sai com código 1 quando há diferença, o que aqui é o esperado.
             let null = if cfg!(windows) && self.runner == Runner::Native { "NUL" } else { "/dev/null" };
             // Sem o aviso de CRLF do Git para Windows, que tomaria o lugar do diff.
-            return match self.git(&["-c", "core.safecrlf=false", "diff", "--no-index", "--", null, path]) {
+            return match self.git(&["-c", "core.safecrlf=false", "diff", "--no-index", "--no-color", "--no-ext-diff", "--", null, path]) {
                 Ok(text) => Ok(text),
                 Err(text) if text.starts_with("diff ") => Ok(text),
                 Err(e) => Err(e),
             };
         }
-        let mut args = vec!["--literal-pathspecs", "diff"];
+        let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "-M", context];
         if staged {
             args.push("--cached");
         }
-        args.extend(["--", path]);
+        args.push("--");
+        args.extend(orig);
+        args.push(path);
         self.git(&args)
     }
 
+    /// Linhas acrescentadas e removidas de cada arquivo em relação ao último commit.
+    pub fn line_counts(&self) -> Result<HashMap<String, (u32, u32)>, String> {
+        // Um repositório sem commits não tem com o que comparar.
+        let raw = self.git(&["--no-optional-locks", "diff", "--numstat", "-z", "-M", "HEAD", "--"]).unwrap_or_default();
+        Ok(parse_numstat(&raw))
+    }
     pub fn commit(&self, message: &str) -> Result<(), String> {
         if message.trim().is_empty() {
             return Err("Escreva a mensagem do commit".into());
@@ -322,6 +332,19 @@ pub fn parse_status(raw: &str) -> Head {
     head
 }
 
+/// Saída de `diff --numstat -z`. Binários vêm como `-`; renomeados, com os dois nomes à parte.
+fn parse_numstat(raw: &str) -> HashMap<String, (u32, u32)> {
+    let mut counts = HashMap::new();
+    let mut entries = raw.split('\0');
+    while let Some(entry) = entries.next() {
+        let mut fields = entry.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let path = if path.is_empty() { entries.next(); entries.next().unwrap_or_default() } else { path };
+        counts.insert(path.to_string(), (added.parse().unwrap_or(0), removed.parse().unwrap_or(0)));
+    }
+    counts
+}
+
 fn parse_branches(text: &str) -> Vec<Branch> {
     text.lines()
         .filter_map(|line| {
@@ -393,6 +416,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn le_a_contagem_de_linhas() {
+        let counts = parse_numstat("3\t1\tsrc/a.rs\0-\t-\tlogo.png\x002\t0\t\x00velho.txt\0novo.txt\0");
+        assert_eq!(counts["src/a.rs"], (3, 1));
+        assert_eq!(counts["logo.png"], (0, 0));
+        assert_eq!(counts["novo.txt"], (2, 0));
+    }
+
+    #[test]
     fn le_o_status_porcelain() {
         let raw = "# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0\
                    1 M. N... 100644 100644 100644 a b com espaço.txt\0\
@@ -434,7 +465,7 @@ mod tests {
         std::fs::write(work.join(name), "um\n").unwrap();
         let status = repo.status().unwrap();
         assert_eq!(status.head.files[0].path, name);
-        assert!(repo.diff(name, false, true).unwrap().contains("+um"));
+        assert!(repo.diff(name, None, false, true, false).unwrap().contains("+um"));
 
         repo.stage(&[name.into()]).unwrap();
         assert!(repo.status().unwrap().head.files[0].staged);
@@ -465,7 +496,7 @@ mod tests {
         repo.commit("na branch").unwrap();
         assert_eq!(repo.between(&base, "feature/x").unwrap()[0].subject, "na branch");
         repo.switch("main", false).unwrap();
-        std::fs::write(work.join(name), "dois\n").unwrap();        assert!(repo.diff(name, false, false).unwrap().contains("+dois"));
+        std::fs::write(work.join(name), "dois\n").unwrap();        assert!(repo.diff(name, None, false, false, false).unwrap().contains("+dois"));
         repo.fetch().unwrap();
         repo.pull().unwrap();
         std::fs::remove_dir_all(&root).unwrap();

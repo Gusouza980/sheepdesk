@@ -400,8 +400,21 @@ async fn git_stage(app: State<'_, App>, id: i64, paths: Vec<String>, staged: boo
 }
 
 #[tauri::command]
-async fn git_diff(app: State<'_, App>, id: i64, path: String, staged: bool, untracked: bool) -> Result<String, String> {
-    blocking(app, move |a| a.repo(id)?.diff(&path, staged, untracked)).await
+async fn git_diff(
+    app: State<'_, App>,
+    id: i64,
+    path: String,
+    orig: Option<String>,
+    staged: bool,
+    untracked: bool,
+    full: bool,
+) -> Result<String, String> {
+    blocking(app, move |a| a.repo(id)?.diff(&path, orig.as_deref(), staged, untracked, full)).await
+}
+
+#[tauri::command]
+async fn git_line_counts(app: State<'_, App>, id: i64) -> Result<HashMap<String, (u32, u32)>, String> {
+    blocking(app, move |a| a.repo(id)?.line_counts()).await
 }
 
 #[tauri::command]
@@ -715,6 +728,7 @@ pub fn run() {
             git_status,
             git_stage,
             git_diff,
+            git_line_counts,
             git_commit,
             git_sync,
             git_switch,
