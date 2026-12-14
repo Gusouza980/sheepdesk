@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, Conflict, PortRow, Profile, Project, Snapshot, Update } from "./api";
 import TerminalsTab, { runSavedCommands, shellName } from "./TerminalsTab";
 import AppVersion from "./AppVersion";
+import EditorButton from "./EditorButton";
 import GitTab from "./GitTab";
 import Profiles, { plan } from "./Profiles";
 import Updates, { useUpdates } from "./Updates";
@@ -207,6 +208,7 @@ export default function App() {
               </button>
             )}
             <button onClick={() => reload(true)}>Atualizar</button>
+            {project && <EditorButton projectId={project.id} onError={setError} />}
             {project && (
               <button
                 className={level(project) === "off" ? "start" : "stop"}

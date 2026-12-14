@@ -46,6 +46,7 @@ export type Task = {
   branch: string | null;
   commits: Commit[];
 };
+export type Editor = { id: string; name: string };
 export type Commit = { hash: string; author: string; date: string; subject: string };
 export type Profile = { id: number; name: string; projects: number[] };
 export type Update = { key: string; reason: string; command: string; service: string | null; sail: string | null };
@@ -93,6 +94,8 @@ export const api = {
   listProfiles: () => invoke<Profile[]>("list_profiles"),
   saveProfile: (id: number | null, name: string, projects: number[]) => invoke<void>("save_profile", { id, name, projects }),
   deleteProfile: (id: number) => invoke<void>("delete_profile", { id }),
+  listEditors: () => invoke<Editor[]>("list_editors"),
+  openEditor: (id: number, editor: string) => invoke<void>("open_editor", { id, editor }),
   listCommands: (id: number) => invoke<SavedCommand[]>("list_commands", { id }),
   addCommand: (id: number, label: string, command: string, shell: string, service: string | null) =>
     invoke<void>("add_command", { id, label, command, shell, service }),

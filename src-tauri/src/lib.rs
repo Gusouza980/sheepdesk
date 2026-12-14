@@ -1,6 +1,7 @@
 mod awake;
 mod db;
 mod docker;
+mod editor;
 mod git;
 mod profiles;
 mod runner;
@@ -433,6 +434,16 @@ async fn git_create_branch(app: State<'_, App>, id: i64, name: String, base: Str
 }
 
 #[tauri::command]
+async fn list_editors(app: State<'_, App>) -> Result<Vec<editor::Editor>, String> {
+    blocking(app, |_| Ok(editor::available())).await
+}
+
+#[tauri::command]
+async fn open_editor(app: State<'_, App>, id: i64, editor: String) -> Result<(), String> {
+    blocking(app, move |a| editor::open(&a.load(&a.project(id)?, false)?.location, &editor)).await
+}
+
+#[tauri::command]
 async fn list_commands(app: State<'_, App>, id: i64) -> Result<Vec<db::SavedCommand>, String> {
     blocking(app, move |a| db::commands(&a.db.lock().unwrap(), id)).await
 }
@@ -722,7 +733,9 @@ pub fn run() {
             accept_update,
             list_profiles,
             save_profile,
-            delete_profile
+            delete_profile,
+            list_editors,
+            open_editor
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o SheepDesk")

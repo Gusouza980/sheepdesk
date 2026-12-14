@@ -14,10 +14,18 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const [name, setName] = useState("");
   const [base, setBase] = useState("");
   const working = useRef(false);
+  // Marcações são aplicadas na tela na hora e enviadas ao Git em fila.
+  const [staging, setStaging] = useState(0);
+  const queue = useRef(Promise.resolve());
+  const pending = useRef(0);
+  const version = useRef(0);
 
   const reload = useCallback(async () => {
+    const started = version.current;
     try {
-      setStatus(await api.gitStatus(id));
+      const next = await api.gitStatus(id);
+      // Uma leitura anterior a uma marcação desfaria o que já está na tela.
+      if (started === version.current) setStatus(next);
     } catch (e) {
       setStatus(null);
       setError(String(e));
@@ -28,12 +36,38 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
     reload();
     // Acompanha o que muda no editor ou no terminal.
     const timer = setInterval(() => {
-      if (!document.hidden && !working.current) reload();
+      if (!document.hidden && !working.current && !pending.current) reload();
     }, 5000);
     return () => clearInterval(timer);
   }, [reload]);
 
+  function setStage(list: FileChange[], staged: boolean) {
+    const paths = list.flatMap((f) => (f.orig ? [f.path, f.orig] : [f.path]));
+    const chosen = new Set(list.map((f) => f.path));
+    version.current++;
+    setStatus((s) => s && { ...s, files: s.files.map((f) => (chosen.has(f.path) ? { ...f, staged, unstaged: !staged } : f)) });
+    setError("");
+    pending.current++;
+    setStaging(pending.current);
+    queue.current = queue.current.then(async () => {
+      try {
+        await api.gitStage(id, paths, staged);
+      } catch (e) {
+        setError(String(e));
+      }
+      // Só relê depois da última marcação da fila.
+      if (pending.current === 1) {
+        version.current++;
+        await reload();
+      }
+      pending.current--;
+      setStaging(pending.current);
+    });
+  }
+
   async function act(label: string, work: () => Promise<string | void>) {
+    // Commit, troca de branch etc. esperam as marcações terminarem.
+    await queue.current;
     working.current = true;
     setBusy(label);
     setError("");
@@ -65,7 +99,6 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const locals = branches.filter((b) => !b.remote);
   const remotes = branches.filter((b) => b.remote);
   const from = base && branches.some((b) => b.name === base) ? base : status.branch;
-  const pathsOf = (list: FileChange[]) => list.flatMap((f) => (f.orig ? [f.path, f.orig] : [f.path]));
 
   async function showDiff(f: FileChange) {
     try {
@@ -151,11 +184,11 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
             <strong className="grow">Alterações ({files.length})</strong>
             <button
               disabled={!!busy || !files.length}
-              onClick={() => act("Atualizando o stage", () => api.gitStage(id, pathsOf(files.filter((f) => f.unstaged)), true))}
+              onClick={() => setStage(files.filter((f) => f.unstaged), true)}
             >
               Marcar todas
             </button>
-            <button disabled={!!busy || !staged.length} onClick={() => act("Atualizando o stage", () => api.gitStage(id, pathsOf(staged), false))}>
+            <button disabled={!!busy || !staged.length} onClick={() => setStage(staged, false)}>
               Desmarcar
             </button>
           </div>
@@ -170,7 +203,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
                   ref={(el) => {
                     if (el) el.indeterminate = f.staged && f.unstaged;
                   }}
-                  onChange={() => act("Atualizando o stage", () => api.gitStage(id, pathsOf([f]), f.unstaged))}
+                  onChange={() => setStage([f], f.unstaged)}
                 />
                 <span className={"code mono" + (f.conflict ? " error" : "")} title={f.conflict ? "Conflito" : ""}>
                   {f.code}
@@ -194,7 +227,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
             }}
           >
             <textarea aria-label="Mensagem do commit" rows={3} placeholder="Mensagem do commit" value={message} onChange={(e) => setMessage(e.target.value)} />
-            <button className="primary" disabled={!!busy || !staged.length || !message.trim()}>
+            <button className="primary" disabled={!!busy || staging > 0 || !staged.length || !message.trim()}>
               Commit ({staged.length} {staged.length === 1 ? "arquivo" : "arquivos"})
             </button>
           </form>

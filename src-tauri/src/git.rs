@@ -1,9 +1,14 @@
 //! Git do projeto, usando o `git` do sistema ou o do WSL.
 
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use crate::runner::{self, Location, Runner};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::OnceLock;
+
+/// Raiz já descoberta de cada pasta: evita uma chamada a mais em toda ação, o que no WSL pesa.
+static ROOTS: LazyLock<Mutex<HashMap<(Runner, String), String>>> = LazyLock::new(Default::default);
 
 pub struct Repo {
     runner: Runner,
@@ -117,9 +122,15 @@ impl Repo {
     /// Passa a operar na raiz do repositório, pois o status usa caminhos relativos a ela.
     /// `None` quando a pasta não é um repositório.
     pub fn at_root(mut self) -> Result<Option<Repo>, String> {
+        let key = (self.runner.clone(), self.dir.clone());
+        if let Some(root) = ROOTS.lock().unwrap().get(&key) {
+            self.dir = root.clone();
+            return Ok(Some(self));
+        }
         match self.git(&["rev-parse", "--show-toplevel"]) {
             Ok(top) => {
                 self.dir = top.trim_end_matches(['\r', '\n']).to_string();
+                ROOTS.lock().unwrap().insert(key, self.dir.clone());
                 Ok(Some(self))
             }
             Err(e) if e.contains("not a git repository") => Ok(None),
@@ -128,12 +139,26 @@ impl Repo {
     }
 
     pub fn status(&self) -> Result<Status, String> {
-        let raw = self.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?;
-        let refs = self.git(&["for-each-ref", "--format=%(HEAD)%09%(refname)%09%(upstream:short)", "refs/heads", "refs/remotes"])?;
+        // As três leituras são independentes: em paralelo, custam o tempo de uma.
+        let (raw, refs, log) = std::thread::scope(|scope| {
+            let refs = scope.spawn(|| {
+                self.git(&["for-each-ref", "--format=%(HEAD)%09%(refname)%09%(upstream:short)", "refs/heads", "refs/remotes"])
+            });
+            let log = scope.spawn(|| {
+                self.git(&["log", "-n", "20", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"])
+            });
+            let raw = self.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]);
+            (raw, refs.join().unwrap(), log.join().unwrap())
+        });
+        let raw = raw.inspect_err(|e| {
+            // A pasta deixou de ser um repositório: esquece a raiz guardada.
+            if e.contains("not a git repository") {
+                ROOTS.lock().unwrap().retain(|_, root| *root != self.dir);
+            }
+        })?;
+        let refs = refs?;
         // Um repositório sem commits ainda não tem histórico.
-        let log = self
-            .git(&["log", "-n", "20", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"])
-            .unwrap_or_default();
+        let log = log.unwrap_or_default();
         let engine = match &self.runner {
             Runner::Native => if cfg!(windows) { "Windows" } else { "Linux" }.to_string(),
             Runner::Wsl(d) => d.clone(),
@@ -164,7 +189,8 @@ impl Repo {
         if untracked {
             // Sai com código 1 quando há diferença, o que aqui é o esperado.
             let null = if cfg!(windows) && self.runner == Runner::Native { "NUL" } else { "/dev/null" };
-            return match self.git(&["diff", "--no-index", "--", null, path]) {
+            // Sem o aviso de CRLF do Git para Windows, que tomaria o lugar do diff.
+            return match self.git(&["-c", "core.safecrlf=false", "diff", "--no-index", "--", null, path]) {
                 Ok(text) => Ok(text),
                 Err(text) if text.starts_with("diff ") => Ok(text),
                 Err(e) => Err(e),
