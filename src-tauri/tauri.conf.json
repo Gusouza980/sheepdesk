@@ -17,7 +17,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhCMzBBQTczNTBDMjMyN0IKUldSN01zSlFjNm93aTV1Q3RtdGxDU3RoeVdhejc5dzkvdzJDdytzaFdYRkQwUE9MWFEyaVlON24K",
       "endpoints": ["https://github.com/Gusouza980/sheepdesk/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
