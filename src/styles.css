@@ -284,3 +284,7 @@ textarea.summary-editor:not(.xterm-helper-textarea) { flex: 1; min-height: 420px
 .banner.success { background: #14291f; border-color: #2c6247; color: #7fe0b0; }
 .center { justify-content: center; }
 textarea.env-editor:not(.xterm-helper-textarea) { min-height: max(320px, calc(100vh - 440px)); font: 13px/1.7 "Cascadia Mono", Consolas, monospace; white-space: pre; tab-size: 4; }
+
+/* Repositórios */
+.banner.info { background: #16202f; border-color: #2d4a73; color: #b9d4ff; }
+.banner progress { display: block; width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }

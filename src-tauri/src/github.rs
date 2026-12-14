@@ -76,6 +76,35 @@ pub struct Pull {
     pub commits: Option<u64>,
 }
 
+#[derive(Debug, Serialize, Clone)]
+pub struct Repository {
+    pub owner: String,
+    pub name: String,
+    pub private: bool,
+    pub fork: bool,
+    pub archived: bool,
+    pub description: String,
+    pub language: String,
+    pub pushed_at: String,
+    pub url: String,
+}
+
+fn repository(v: &Value) -> Repository {
+    let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
+    let flag = |key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
+    Repository {
+        owner: text("/owner/login"),
+        name: text("/name"),
+        private: flag("private"),
+        fork: flag("fork"),
+        archived: flag("archived"),
+        description: text("/description"),
+        language: text("/language"),
+        pushed_at: text("/pushed_at"),
+        url: text("/html_url"),
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct PullFile {
     pub filename: String,
@@ -160,6 +189,24 @@ impl GitHub {
     /// Login da conta conectada.
     pub fn user(&self) -> Result<String, String> {
         Ok(self.call("GET", "/user", None)?["login"].as_str().unwrap_or_default().to_string())
+    }
+
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
+    /// Repositórios próprios, de colaboração e de organizações, os mais recentes primeiro (até 1000).
+    pub fn repositories(&self) -> Result<Vec<Repository>, String> {
+        let mut all = Vec::new();
+        for page in 1..=10 {
+            let list = self.call("GET", &format!("/user/repos?per_page=100&sort=pushed&page={page}"), None)?;
+            let items = list.as_array().ok_or("Resposta inesperada do GitHub")?;
+            all.extend(items.iter().map(repository));
+            if items.len() < 100 {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     pub fn open_pulls(&self, owner: &str, repo: &str) -> Result<Vec<Pull>, String> {

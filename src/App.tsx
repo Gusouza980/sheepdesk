@@ -10,6 +10,7 @@ import Updates, { useUpdates } from "./Updates";
 import AiSettings from "./AiSettings";
 import PullRequests from "./PullRequests";
 import EnvTab, { EnvNotice, hasEnvDraft, useEnv } from "./Env";
+import Repos, { useCloneJob } from "./Repos";
 import Board, { clock, elapsed, useTasks } from "./Board";
 import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
@@ -28,9 +29,11 @@ export default function App() {
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
-  const [screen, setScreen] = useState<"tasks" | "settings" | null>(null);
+  const [screen, setScreen] = useState<"tasks" | "settings" | "repos" | null>(null);
   const allTasks = screen === "tasks";
   const settings = screen === "settings";
+  const repos = screen === "repos";
+  const cloneJob = useCloneJob();
   const store = useTasks(setError);
   const { updates, reload: reloadUpdates } = useUpdates();
   const [activating, setActivating] = useState(false);
@@ -172,6 +175,10 @@ export default function App() {
         <button className={"nav" + (settings ? " active" : "")} onClick={() => setScreen("settings")}>
           IA e integrações
         </button>
+        <button className={"nav" + (repos ? " active" : "")} onClick={() => setScreen("repos")}>
+          <span className="grow">Repositórios do GitHub</span>
+          {cloneJob?.running && <span className="muted small">clonando...</span>}
+        </button>
         <div className="label">Projetos</div>
         {data?.projects.map((p) => (
           <button key={p.id} className={"nav" + (p.id === project?.id ? " active" : "")} onClick={() => openProject(p.id)}>
@@ -199,12 +206,14 @@ export default function App() {
       <main>
         <header>
           <div>
-            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : settings ? "IA e integrações" : "Visão geral"}</h1>
+            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : settings ? "IA e integrações" : repos ? "Repositórios do GitHub" : "Visão geral"}</h1>
             <div className="mono muted small">
               {project
                 ? `${project.path} · ${project.env}${project.branch ? ` · ${project.branch}` : ""}`
                 : settings
                   ? "Modelos, logins, chaves, GitHub e skills"
+                  : repos
+                  ? "Pesquise, clone e adicione ao SheepDesk"
                   : allTasks
                   ? "Quadro de todos os projetos"
                   : data
@@ -284,6 +293,18 @@ export default function App() {
         {data && allTasks && <Board projects={data.projects} store={store} onGit={() => reload(true)} />}
 
         {settings && <AiSettings />}
+
+        {data && repos && (
+          <Repos
+            projects={data.projects}
+            openSettings={() => setScreen("settings")}
+            openProject={(id) => {
+              setTab("containers");
+              openProject(id);
+            }}
+            changed={() => reload(true)}
+          />
+        )}
 
         {data && !screen && data.projects.length === 0 && (
           <div className="empty">

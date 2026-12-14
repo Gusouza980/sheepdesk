@@ -126,7 +126,7 @@ impl App {
     }
 
     /// Cliente do GitHub e de onde veio o login: "token", "gh", "git" ou "anonimo".
-    fn github(&self, runner: Option<&Runner>) -> Result<(GitHub, &'static str), String> {
+    pub(crate) fn github(&self, runner: Option<&Runner>) -> Result<(GitHub, &'static str), String> {
         let (token, source) = if let Some(t) = self.secrets.get(GITHUB) {
             (Some(t), "token")
         } else if let Some(t) = github::gh_token() {

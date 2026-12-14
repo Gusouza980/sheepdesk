@@ -85,6 +85,11 @@ pub fn locate(location: &Location) -> Result<Repo, String> {
 }
 
 impl Repo {
+    /// Pasta como o git a enxerga.
+    pub fn dir(&self) -> &str {
+        &self.dir
+    }
+
     /// Monta o comando. No WSL, proíbe perguntas interativas: sem isso um push sem
     /// credencial ficaria esperando para sempre.
     fn command<'a>(&self, args: &[&'a str]) -> (&'static str, Vec<&'a str>) {

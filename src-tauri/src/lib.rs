@@ -1,6 +1,7 @@
 mod ai;
 mod assistant;
 mod awake;
+mod clone;
 mod db;
 mod docker;
 mod editor;
@@ -768,6 +769,9 @@ pub fn run() {
             delete_profile,
             list_editors,
             open_editor,
+            clone::github_repos,
+            clone::github_clone,
+            clone::github_clone_cancel,
             envfile::env_files,
             envfile::env_read,
             envfile::env_create,

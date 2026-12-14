@@ -184,7 +184,7 @@ fn tool_command(tool: &Tool, args: &[&str], sandbox: &Path) -> std::process::Com
     command
 }
 
-fn kill(child: &mut std::process::Child) {
+pub(crate) fn kill(child: &mut std::process::Child) {
     // No Windows, matar o .cmd deixaria o programa de verdade rodando.
     if cfg!(windows) {
         let _ = Runner::Native.run(None, "taskkill", &["/T", "/F", "/PID", &child.id().to_string()]);
