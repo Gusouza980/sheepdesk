@@ -71,7 +71,6 @@ export const api = {
   changePort: (id: number, service: string, from: number, to: number) =>
     invoke<void>("change_port", { id, service, from, to }),
   resetPorts: (id: number) => invoke<void>("reset_ports", { id }),
-  logs: (id: number, service: string) => invoke<string>("logs", { id, service }),
   gitStatus: (id: number) => invoke<GitStatus | null>("git_status", { id }),
   gitStage: (id: number, paths: string[], staged: boolean) => invoke<void>("git_stage", { id, paths, staged }),
   gitDiff: (id: number, path: string, orig: string | null, staged: boolean, untracked: boolean, full: boolean) =>

@@ -11,6 +11,8 @@ import AiSettings from "./AiSettings";
 import PullRequests from "./PullRequests";
 import EnvTab, { EnvNotice, hasEnvDraft, useEnv } from "./Env";
 import Repos, { useCloneJob } from "./Repos";
+import Logs from "./Logs";
+import DatabaseTab, { useDbServices } from "./Database";
 import Board, { clock, elapsed, useTasks } from "./Board";
 import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
@@ -18,7 +20,7 @@ const running = (p: Project) => p.services.filter((s) => s.state === "running").
 const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.services.length ? "on" : "partial");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
-type Tab = "containers" | "env" | "terminals" | "git" | "prs" | "tasks";
+type Tab = "containers" | "logs" | "db" | "env" | "terminals" | "git" | "prs" | "tasks";
 
 export default function App() {
   const [data, setData] = useState<Snapshot | null>(null);
@@ -471,19 +473,11 @@ function ProjectPage(props: {
   remove: () => void;
 }) {
   const p = props.project;
-  const [log, setLog] = useState<{ service: string; text: string } | null>(null);
+  const [logService, setLogService] = useState("");
   const [confirming, setConfirming] = useState(false);
   const envStore = useEnv(p.id, p.error);
+  const databases = useDbServices(p.id, p.error);
   const [envFile, setEnvFile] = useState<string | null>(null);
-
-  async function showLogs(service: string) {
-    setLog({ service, text: "Carregando..." });
-    try {
-      setLog({ service, text: (await api.logs(p.id, service)) || "Sem logs." });
-    } catch (e) {
-      setLog({ service, text: String(e) });
-    }
-  }
 
   return (
     <>
@@ -505,6 +499,14 @@ function ProjectPage(props: {
         <button className={props.tab === "containers" ? "active" : ""} onClick={() => props.setTab("containers")}>
           Containers
         </button>
+        <button className={props.tab === "logs" ? "active" : ""} onClick={() => props.setTab("logs")}>
+          Logs
+        </button>
+        {databases.length > 0 && (
+          <button className={props.tab === "db" ? "active" : ""} onClick={() => props.setTab("db")}>
+            Banco
+          </button>
+        )}
         <button className={props.tab === "env" ? "active" : ""} onClick={() => props.setTab("env")}>
           .env{hasEnvDraft(p.id) ? " •" : ""}
         </button>
@@ -521,6 +523,29 @@ function ProjectPage(props: {
           Tarefas ({props.store.tasks.filter((t) => t.project_id === p.id && t.status < 3).length})
         </button>
       </div>
+
+      {props.tab === "logs" && (
+        <Logs
+          projectId={p.id}
+          services={p.services.map((s) => s.name)}
+          service={logService}
+          select={setLogService}
+          running={running(p)}
+        />
+      )}
+
+      {props.tab === "db" && databases.length > 0 && (
+        <DatabaseTab
+          projectId={p.id}
+          databases={databases}
+          services={p.services}
+          start={props.up}
+          console={(service, command) => {
+            openTerminal({ projectId: p.id, title: `banco (${service})`, shell: "container", service, command });
+            props.setTab("terminals");
+          }}
+        />
+      )}
 
       {props.tab === "env" && (
         <EnvTab
@@ -573,7 +598,14 @@ function ProjectPage(props: {
               >
                 Terminal
               </button>
-              <button onClick={() => showLogs(s.name)}>Logs</button>
+              <button
+                onClick={() => {
+                  setLogService(s.name);
+                  props.setTab("logs");
+                }}
+              >
+                Logs
+              </button>
               <button
                 className={on ? "stop" : "start"}
                 disabled={props.busy}
@@ -585,17 +617,6 @@ function ProjectPage(props: {
           );
         })}
       </div>}
-
-      {props.tab === "containers" && log && (
-        <section className="log">
-          <div className="row">
-            <strong className="grow">Logs de {log.service}</strong>
-            <button onClick={() => showLogs(log.service)}>Recarregar</button>
-            <button onClick={() => setLog(null)}>Fechar</button>
-          </div>
-          <pre>{log.text}</pre>
-        </section>
-      )}
 
       <div className="row">
         {p.has_overrides && <button onClick={props.resetPorts}>Restaurar portas originais</button>}

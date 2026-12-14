@@ -2,6 +2,7 @@ mod ai;
 mod assistant;
 mod awake;
 mod clone;
+mod database;
 mod db;
 mod docker;
 mod editor;
@@ -9,6 +10,7 @@ mod envfile;
 mod git;
 mod github;
 mod http;
+mod logs;
 mod profiles;
 mod review;
 mod runner;
@@ -382,18 +384,6 @@ async fn reset_ports(app: State<'_, App>, id: i64) -> Result<(), String> {
     blocking(app, move |a| db::set_overrides(&a.db.lock().unwrap(), id, &Default::default())).await
 }
 
-#[tauri::command]
-async fn logs(app: State<'_, App>, id: i64, service: String) -> Result<String, String> {
-    blocking(app, move |a| {
-        let loaded = a.load(&a.project(id)?, false)?;
-        let env = sail::env(&loaded.location);
-        let (program, args) = sail::docker(&env, &["compose", "logs", "--no-color", "--tail", "300", &service]);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        loaded.location.runner.run_combined(Some(&loaded.location.exec_dir), program, &args)
-    })
-    .await
-}
-
 /// `None` quando a pasta do projeto não é um repositório.
 #[tauri::command]
 async fn git_status(app: State<'_, App>, id: i64) -> Result<Option<git::Status>, String> {
@@ -735,7 +725,16 @@ pub fn run() {
             stop_container,
             change_port,
             reset_ports,
-            logs,
+            database::db_services,
+            database::db_databases,
+            database::db_backups,
+            database::db_backup,
+            database::db_restore,
+            database::db_delete_backup,
+            database::db_backup_path,
+            logs::logs_follow,
+            logs::logs_stop,
+            logs::logs_stop_all,
             list_commands,
             add_command,
             remove_command,
@@ -800,6 +799,7 @@ pub fn run() {
                 // Tempo com o app fechado não é contado.
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 state.terminals.close_all();
+                logs::stop_all();
                 state.awake.release_all();
             }
         });

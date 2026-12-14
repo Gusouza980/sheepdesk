@@ -69,8 +69,14 @@ tbody tr:last-child > * { border-bottom: 0; }
 .banner.warning { background: #2a2118; border-color: #6b4a26; color: #f5b57a; }
 .banner.danger { background: #2b181b; border-color: #6e343b; color: #ffa4ab; }
 
+.logs { background: #0a0c10; border: 1px solid var(--line); border-radius: 12px; padding: 10px 0; height: max(320px, calc(100vh - 340px)); overflow: auto; font-size: 12px; line-height: 1.6; }
+.logs > div { padding: 0 12px; }
 .log { background: #0a0c10; border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .log pre { max-height: 360px; overflow: auto; }
+.logline { white-space: pre-wrap; overflow-wrap: anywhere; }
+.logline.error { background: #2b181b; color: #ffb3b9; }
+.logline.warn { color: #f5c08a; }
+.logs mark { background: #f2d14e; color: #111; }
 
 .empty { border: 1px dashed var(--line2); border-radius: 12px; padding: 40px; text-align: center; }
 .overlay { position: fixed; inset: 0; background: #000a; display: grid; place-items: center; }
