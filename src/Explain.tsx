@@ -17,15 +17,17 @@ const SECRET = "[\\w.-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[
 export function redact(text: string) {
   return (
     text
+      // Primeiro as chaves privadas inteiras (mesmo cortadas), antes de qualquer outra regra.
+      .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "***")
       // Cores de terminal só atrapalham a leitura.
       .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
       // usuario:senha@ dentro de endereços
       .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/:@'"]*):[^\s@'"]+@/gi, "$1:***@")
-      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g, "$1 ***")
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***")
+      .replace(/\b(IDENTIFIED\s+(?:WITH\s+\w+\s+)?(?:BY|AS)\s+)('[^']*'|"[^"]*")/gi, "$1***")
       // NOME=valor, "nome": "valor" e nome: valor
       .replace(new RegExp(`(${SECRET}["']?\\s*(?:=>|=|:)\\s*)("[^"]*"|'[^']*'|[^\\s,;&}]+)`, "gi"), "$1***")
-      .replace(/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})/g, "***")
-      .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "***")
+      .replace(/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})/g, "***")
   );
 }
 

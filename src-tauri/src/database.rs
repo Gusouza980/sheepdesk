@@ -7,7 +7,7 @@ use crate::runner::Location;
 use crate::{blocking, sail, App};
 use serde::Serialize;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -50,7 +50,7 @@ fn script(engine: Engine, action: Action) -> String {
             match action {
                 Action::List => r#"echo "${POSTGRES_DB:-$U}"; exec psql -U "$U" -d template1 -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY 1""#,
                 Action::Dump => r#"exec pg_dump -U "$U" "$SD_DB""#,
-                Action::Recreate => r#"exec psql -U "$U" -d template1 -v ON_ERROR_STOP=1 -q -c "DROP DATABASE IF EXISTS \"$SD_DB\" WITH (FORCE)" -c "CREATE DATABASE \"$SD_DB\"""#,
+                Action::Recreate => r#"q() { psql -U "$U" -d template1 -v ON_ERROR_STOP=1 -q "$@"; }; if [ "$(q -Atc "SHOW server_version_num")" -ge 130000 ]; then q -c "DROP DATABASE IF EXISTS \"$SD_DB\" WITH (FORCE)"; else q -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$SD_DB' AND pid <> pg_backend_pid()" -o /dev/null && q -c "DROP DATABASE IF EXISTS \"$SD_DB\""; fi && q -c "CREATE DATABASE \"$SD_DB\"""#,
                 Action::Load => r#"exec psql -U "$U" -d "$SD_DB" -v ON_ERROR_STOP=1 -q -o /dev/null"#,
             },
         ),
@@ -80,6 +80,56 @@ fn valid_database(name: &str) -> bool {
         && !name.starts_with('-')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         && !SYSTEM.contains(&name)
+}
+
+/// O banco que a linha manda criar, apagar ou usar.
+fn database_in(engine: Engine, line: &str) -> Option<String> {
+    let line = line.trim_start_matches('\u{feff}').trim_start();
+    let lower = line.to_ascii_lowercase();
+    let rest = ["create database", "drop database", "create schema", "drop schema", "use ", "\\connect ", "\\c "]
+        .iter()
+        .filter(|command| match engine {
+            // No Postgres, "schema" fica dentro do banco e "use" não existe.
+            Engine::Postgres => !command.ends_with("schema") && **command != "use ",
+            Engine::MySql => !command.starts_with('\\'),
+        })
+        .find(|command| lower.starts_with(*command))
+        .map(|command| &line[command.len()..])?;
+    let mut words = rest.split_whitespace().peekable();
+    // Pula "IF [NOT] EXISTS" e os comentários condicionais do mysqldump.
+    while let Some(word) = words.peek() {
+        let skip = word.starts_with("/*") || word.ends_with("*/") || ["if", "not", "exists"].iter().any(|w| word.eq_ignore_ascii_case(w));
+        if !skip {
+            break;
+        }
+        words.next();
+    }
+    let name = words.next()?.trim_end_matches(';').trim_matches(['`', '"', '\'']);
+    Some(name.to_string())
+}
+
+/// Um arquivo que aponta para outro banco escreveria nele, sem backup: é recusado.
+fn other_database(engine: Engine, source: &Path, target: &str) -> Result<Option<String>, String> {
+    let failed = |e: std::io::Error| format!("Não foi possível ler o arquivo: {e}");
+    let mut reader = BufReader::new(File::open(source).map_err(failed)?);
+    let mut line = Vec::new();
+    let mut data = false;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).map_err(failed)? == 0 {
+            return Ok(None);
+        }
+        // Nas linhas de dados do Postgres qualquer texto pode aparecer.
+        if data {
+            data = !line.starts_with(b"\\.");
+            continue;
+        }
+        let start = String::from_utf8_lossy(&line[..line.len().min(400)]);
+        data = engine == Engine::Postgres && start.starts_with("COPY ") && start.trim_end().ends_with("FROM stdin;");
+        if let Some(name) = database_in(engine, &start).filter(|name| name != target) {
+            return Ok(Some(name));
+        }
+    }
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -214,11 +264,13 @@ impl Database {
         }
     }
 
-    fn replace(&self, database: &str, source: &Path) -> Result<(), String> {
+    fn load_file(&self, database: &str, source: &Path) -> Result<(), String> {
         let file = File::open(source).map_err(|e| format!("Não foi possível abrir o arquivo: {e}"))?;
-        self.run(Action::Recreate, database, None, None)?;
-        self.run(Action::Load, database, Some(file), None)?;
-        Ok(())
+        self.run(Action::Load, database, Some(file), None).map(|_| ())
+    }
+
+    fn exists(&self, database: &str) -> bool {
+        self.run(Action::List, "", None, None).is_ok_and(|out| out.lines().skip(1).any(|l| l.trim() == database))
     }
 
     /// Apaga o banco e o recria a partir do arquivo. O estado anterior é salvo antes e,
@@ -227,11 +279,22 @@ impl Database {
         if source.metadata().map(|m| !m.is_file() || m.len() == 0).unwrap_or(true) {
             return Err("O arquivo de backup está vazio ou não existe".into());
         }
+        if let Some(other) = other_database(self.engine, source, database)? {
+            return Err(format!("Nada foi alterado: este arquivo mexe no banco `{other}`, e não só em `{database}`. Escolha o banco certo ou tire essas linhas do arquivo."));
+        }
         let safety = self
             .backup(folder, database, true, now)
             .map_err(|e| format!("Nada foi alterado: não consegui salvar o estado atual antes.\n{e}"))?;
-        if let Err(problem) = self.replace(database, source) {
-            return Err(match self.replace(database, &folder.join(&safety.file)) {
+        let recreated = self.run(Action::Recreate, database, None, None);
+        if let Err(problem) = &recreated {
+            if self.exists(database) {
+                return Err(format!("Nada foi alterado: não foi possível recriar o banco.\n{problem}"));
+            }
+        }
+        if let Err(problem) = recreated.and_then(|_| self.load_file(database, source)) {
+            let previous = folder.join(&safety.file);
+            let back = self.run(Action::Recreate, database, None, None).and_then(|_| self.load_file(database, &previous));
+            return Err(match back {
                 Ok(()) => format!("A restauração falhou e o banco voltou ao estado anterior.\n{problem}"),
                 Err(e) => format!("A restauração falhou e o estado anterior não voltou sozinho. Ele está no backup automático da lista.\n{problem}\n{e}"),
             });
@@ -406,5 +469,18 @@ mod tests {
         assert_eq!(parse_backup("notas.sql", 1), None);
         assert!(backup_path(Path::new("x"), "../a~b~1~auto.sql").is_err());
         assert_ne!(folder_name("Loja", "~/a"), folder_name("Loja", "~/b"));
-    }
+
+        let my = |line| database_in(Engine::MySql, line);
+        assert_eq!(my("USE `prod`;").as_deref(), Some("prod"));
+        assert_eq!(my("CREATE DATABASE /*!32312 IF NOT EXISTS*/ `prod` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;").as_deref(), Some("prod"));
+        assert_eq!(my("drop database if exists prod;").as_deref(), Some("prod"));
+        assert_eq!(my("INSERT INTO t VALUES ('use prod');"), None);
+        assert_eq!(database_in(Engine::Postgres, "\\connect prod").as_deref(), Some("prod"));
+
+        let file = std::env::temp_dir().join(format!("sheepdesk-dump-{}.sql", std::process::id()));
+        std::fs::write(&file, "COPY public.t (x) FROM stdin;\ndrop database antiga\n\\.\nSELECT 1;\n").unwrap();
+        assert_eq!(other_database(Engine::Postgres, &file, "loja"), Ok(None));
+        std::fs::write(&file, "USE `loja`;\nDROP TABLE t;\nUSE prod;\n").unwrap();
+        assert_eq!(other_database(Engine::MySql, &file, "loja"), Ok(Some("prod".into())));
+        std::fs::remove_file(&file).unwrap();    }
 }

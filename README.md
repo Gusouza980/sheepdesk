@@ -72,6 +72,31 @@ avisa e cria o `.env` com um clique, sem nunca substituir um que já existe. A a
 edita os arquivos da raiz e das subpastas imediatas, aponta variáveis do exemplo que faltam
 e, com o projeto no ar, recria os containers para aplicar os novos valores.
 
+## Repositórios do GitHub
+
+Com o GitHub conectado em **IA e integrações**, a tela **Repositórios do GitHub** lista os seus
+repositórios e os das organizações, com busca. **Clonar** cria a pasta onde você escolher (um
+caminho como `~/projetos` clona dentro do WSL), já adiciona o projeto ao SheepDesk e, se quiser,
+a um perfil de trabalho. O token é entregue ao git só durante o clone e não fica gravado no
+repositório; para `pull` e `push` depois, vale o login que o seu Git já tem.
+
+## Logs
+
+A aba **Logs** acompanha os containers ao vivo, com filtro por serviço, busca, erros em destaque
+e pausa.
+
+## Banco de dados
+
+Projetos com MySQL, MariaDB ou PostgreSQL ganham a aba **Banco**: console, backup com um clique e
+restauração. Restaurar **apaga e recria o banco**; antes disso o estado atual é salvo sozinho e,
+se o arquivo falhar, ele volta. Um arquivo .sql que mexa em outro banco é recusado. Tudo roda dentro do container, com as credenciais que ele já tem.
+Os backups ficam na pasta de dados do SheepDesk, sem criptografia.
+
+## Explicar erros com IA
+
+Quando um container cai ou uma ação falha, **Explicar com IA** junta o erro e o fim do log. Senhas
+e chaves reconhecidas são ocultadas, mas o reconhecimento não é completo: o texto é mostrado para
+você revisar e só sai quando você clica em **Enviar**. A IA usada é escolhida em **IA e integrações**.
 ## Janela e bandeja
 
 Enquanto há containers rodando no WSL, o app mantém a distro ativa (senão o WSL a
@@ -164,10 +189,10 @@ npx.cmd tauri signer generate -w "$env:USERPROFILE\.tauri\sheepdesk.key"
 A cada versão:
 
 ```powershell
-npm version 0.5.0 --no-git-tag-version
-git commit -am "Versão 0.5.0"
-git tag v0.5.0
-git push origin main v0.5.0
+npm version 0.6.0 --no-git-tag-version
+git commit -am "Versão 0.6.0"
+git tag v0.6.0
+git push origin main v0.6.0
 ```
 
 A release nasce como rascunho. Confira os arquivos em Releases e publique; só então os apps

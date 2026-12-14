@@ -28,7 +28,10 @@ export default function App() {
   const [data, setData] = useState<Snapshot | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [busy, setBusy] = useState<Set<number>>(new Set());
-  const [error, setError] = useState("");
+  /** `project`: de quem é o erro; sem ele não dá para pedir explicação. */
+  const [failure, setFailure] = useState<{ text: string; project: number | null }>({ text: "", project: null });
+  const error = failure.text;
+  const setError = useCallback((text: string) => setFailure({ text, project: null }), []);
   const [pending, setPending] = useState<Pending | null>(null);
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>("containers");
@@ -74,7 +77,7 @@ export default function App() {
     try {
       await work();
     } catch (e) {
-      setError(String(e));
+      setFailure({ text: String(e), project: id });
     }
     await reload(true);
     setBusy((b) => {
@@ -279,7 +282,7 @@ export default function App() {
         {error && (
           <div role="alert" className="banner danger">
             <pre className="grow">{error}</pre>
-            {project && <button onClick={() => explain(project, { error })}>Explicar com IA</button>}
+            {project && failure.project === project.id && <button onClick={() => explain(project, { error })}>Explicar com IA</button>}
             <button onClick={() => setError("")}>Fechar</button>
           </div>
         )}
@@ -677,7 +680,10 @@ function ProjectPage(props: {
 function AddProject({ close, added }: { close: () => void; added: (id: number) => void }) {
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
-  const [error, setError] = useState("");
+  /** `project`: de quem é o erro; sem ele não dá para pedir explicação. */
+  const [failure, setFailure] = useState<{ text: string; project: number | null }>({ text: "", project: null });
+  const error = failure.text;
+  const setError = useCallback((text: string) => setFailure({ text, project: null }), []);
   const [saving, setSaving] = useState(false);
 
   async function pick() {

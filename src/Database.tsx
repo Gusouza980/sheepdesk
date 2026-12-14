@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Service } from "./api";
 
 export type DbService = { service: string; engine: string };
@@ -22,9 +22,19 @@ const size = (bytes: number) =>
   bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 const when = (seconds: number) => new Date(seconds * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
 
-// O que está rodando sobrevive a trocar de aba.
-const working = new Map<number, string>();
-
+// O que está rodando, o resultado e o banco escolhido sobrevivem a trocar de aba.
+type State = { busy: string; message: { text: string; error: boolean } | null; database: string; service: string };
+const EMPTY: State = { busy: "", message: null, database: "", service: "" };
+const states = new Map<number, State>();
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+function update(id: number, patch: Partial<State>) {
+  states.set(id, { ...(states.get(id) ?? EMPTY), ...patch });
+  listeners.forEach((l) => l());
+}
 type Props = {
   projectId: number;
   databases: DbService[];
@@ -33,17 +43,18 @@ type Props = {
   console: (service: string, command: string) => void;
 };
 
-type Restore = { source: string; label: string };
+/** `from`: o backup é de outro banco que não o que vai ser apagado. */
+type Restore = { source: string; label: string; from?: string };
 
 export default function DatabaseTab(props: Props) {
-  const [chosen, setChosen] = useState(props.databases[0]?.service ?? "");
+  const id = props.projectId;
+  const { busy, message, database, service: chosen } = useSyncExternalStore(subscribe, () => states.get(id) ?? EMPTY);
+  const setMessage = useCallback((message: State["message"]) => update(id, { message }), [id]);
+  const setDatabase = (database: string) => update(id, { database });
   const service = props.databases.find((d) => d.service === chosen) ?? props.databases[0];
   const running = props.services.find((s) => s.name === service?.service)?.state === "running";
   const [info, setInfo] = useState<Databases | null>(null);
-  const [database, setDatabase] = useState("");
   const [backups, setBackups] = useState<Backup[]>([]);
-  const [busy, setBusy] = useState(working.get(props.projectId) ?? "");
-  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [restoring, setRestoring] = useState<Restore | null>(null);
   const [deleting, setDeleting] = useState("");
 
@@ -67,12 +78,14 @@ export default function DatabaseTab(props: Props) {
       (found) => {
         if (!current) return;
         setInfo(found);
-        setMessage((m) => (m?.error ? null : m));
-        setDatabase(found.names.includes(found.default) ? found.default : (found.names[0] ?? ""));
+        const previous = states.get(id)?.database ?? "";
+        const fallback = found.names.includes(found.default) ? found.default : (found.names[0] ?? "");
+        update(id, { database: found.names.includes(previous) ? previous : fallback });
       },
       (e) => {
         if (!current) return;
-        setMessage({ text: String(e), error: true });
+        // O banco ainda subindo não pode apagar o resultado de uma operação.
+        if (!states.get(id)?.message) setMessage({ text: String(e), error: true });
         timer = window.setTimeout(() => setAttempt((a) => a + 1), 4000);
       },
     );
@@ -82,26 +95,14 @@ export default function DatabaseTab(props: Props) {
     };
   }, [props.projectId, name, running, attempt]);
 
-  // Acompanha uma operação iniciada antes de sair da aba.
-  useEffect(() => {
-    if (!busy) return;
-    const timer = setInterval(() => !working.has(props.projectId) && setBusy(""), 500);
-    return () => clearInterval(timer);
-  }, [busy, props.projectId]);
-
   async function work(label: string, job: () => Promise<string>) {
-    working.set(props.projectId, label);
-    setBusy(label);
-    setMessage(null);
+    update(id, { busy: label, message: null });
     try {
-      setMessage({ text: await job(), error: false });
+      update(id, { busy: "", message: { text: await job(), error: false } });
     } catch (e) {
-      setMessage({ text: String(e), error: true });
+      update(id, { busy: "", message: { text: String(e), error: true } });
     }
-    working.delete(props.projectId);
-    setBusy("");
   }
-
   const backup = () =>
     work(`Salvando ${database}...`, async () => {
       const done = await invoke<Backup>("db_backup", { id: props.projectId, service: name, database });
@@ -131,7 +132,7 @@ export default function DatabaseTab(props: Props) {
     <>
       <div className="row">
         {props.databases.length > 1 ? (
-          <select aria-label="Serviço de banco" value={name} onChange={(e) => setChosen(e.target.value)}>
+          <select aria-label="Serviço de banco" value={name} onChange={(e) => update(id, { service: e.target.value, database: "", message: null })}>
             {props.databases.map((d) => (
               <option key={d.service} value={d.service}>
                 {d.service} ({d.engine})
@@ -217,7 +218,13 @@ export default function DatabaseTab(props: Props) {
               ) : (
                 <button onClick={() => setDeleting(b.file)}>Excluir</button>
               )}
-              <button disabled={!ready} onClick={() => setRestoring({ source: b.file, label: `do backup de ${when(b.created)}` })}>
+              <button disabled={!ready} onClick={() =>
+                  setRestoring({
+                    source: b.file,
+                    label: `do backup de ${when(b.created)}`,
+                    from: b.database !== database || b.service !== name ? `${b.database} (serviço ${b.service})` : "",
+                  })
+                }>
                 Restaurar
               </button>
             </div>
@@ -233,6 +240,11 @@ export default function DatabaseTab(props: Props) {
               Tudo o que há hoje em <b className="mono">{database}</b> (serviço {name}) será apagado e substituído pelo conteúdo{" "}
               <b>{restoring.label}</b>.
             </div>
+            {restoring.from && (
+              <div className="banner warning">
+                Atenção: este backup é de <b>{restoring.from}</b>, e não do banco que será apagado.
+              </div>
+            )}
             <div className="muted">Antes disso, o SheepDesk salva o estado atual como um backup automático.</div>
             <div className="row end">
               <button autoFocus onClick={() => setRestoring(null)}>

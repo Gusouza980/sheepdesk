@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::menu::{Menu, MenuItem};
+use tauri_plugin_dialog::DialogExt;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use terminal::Terminals;
@@ -663,7 +664,17 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_window(app),
-            "quit" => app.exit(0),
+            "quit" => {
+                // Sair no meio de uma restauração deixaria o banco pela metade.
+                let restoring = app.state::<App>().jobs.lock().unwrap().keys().any(|k| k.starts_with("db:"));
+                if restoring {
+                    show_window(app);
+                    let message = "Há um backup ou uma restauração em andamento. Espere terminar para sair.";
+                    app.dialog().message(message).title("SheepDesk").show(|_| {});
+                } else {
+                    app.exit(0);
+                }
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -802,7 +813,7 @@ pub fn run() {
                 // Tempo com o app fechado não é contado.
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 state.terminals.close_all();
-                logs::stop_all();
+                logs::shutdown();
                 state.awake.release_all();
             }
         });

@@ -22,6 +22,15 @@ pub fn stop_all() {
     }
 }
 
+/// Ao sair: espera os processos serem encerrados, senão ficariam rodando sozinhos.
+pub fn shutdown() {
+    stop_all();
+    let started = Instant::now();
+    while !STREAMS.lock().unwrap().is_empty() && started.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn read_lines(pipe: impl Read + Send + 'static, send: mpsc::Sender<String>) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(pipe);
