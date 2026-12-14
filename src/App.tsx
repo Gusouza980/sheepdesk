@@ -9,6 +9,7 @@ import Profiles, { plan } from "./Profiles";
 import Updates, { useUpdates } from "./Updates";
 import AiSettings from "./AiSettings";
 import PullRequests from "./PullRequests";
+import EnvTab, { EnvNotice, hasEnvDraft, useEnv } from "./Env";
 import Board, { clock, elapsed, useTasks } from "./Board";
 import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
@@ -16,7 +17,7 @@ const running = (p: Project) => p.services.filter((s) => s.state === "running").
 const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.services.length ? "on" : "partial");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
-type Tab = "containers" | "terminals" | "git" | "prs" | "tasks";
+type Tab = "containers" | "env" | "terminals" | "git" | "prs" | "tasks";
 
 export default function App() {
   const [data, setData] = useState<Snapshot | null>(null);
@@ -324,6 +325,7 @@ export default function App() {
             up={(service) => up(project.id, service)}
             stop={(service) => act(project.id, () => api.stopService(project.id, service))}
             resetPorts={() => act(project.id, () => api.resetPorts(project.id))}
+            applyEnv={() => up(project.id, null)}
             remove={() =>
               act(project.id, async () => {
                 closeProjectSessions(project.id);
@@ -443,11 +445,15 @@ function ProjectPage(props: {
   up: (service: string) => void;
   stop: (service: string) => void;
   resetPorts: () => void;
+  /** Recria o que mudou depois de editar o .env. */
+  applyEnv: () => void;
   remove: () => void;
 }) {
   const p = props.project;
   const [log, setLog] = useState<{ service: string; text: string } | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const envStore = useEnv(p.id, p.error);
+  const [envFile, setEnvFile] = useState<string | null>(null);
 
   async function showLogs(service: string) {
     setLog({ service, text: "Carregando..." });
@@ -460,6 +466,15 @@ function ProjectPage(props: {
 
   return (
     <>
+      <EnvNotice
+        projectId={p.id}
+        store={envStore}
+        changed={props.reload}
+        edit={(file) => {
+          setEnvFile(file);
+          props.setTab("env");
+        }}
+      />
       {p.error && (
         <div className="banner danger">
           <pre className="grow">{p.error}</pre>
@@ -468,6 +483,9 @@ function ProjectPage(props: {
       <div className="tabs">
         <button className={props.tab === "containers" ? "active" : ""} onClick={() => props.setTab("containers")}>
           Containers
+        </button>
+        <button className={props.tab === "env" ? "active" : ""} onClick={() => props.setTab("env")}>
+          .env{hasEnvDraft(p.id) ? " •" : ""}
         </button>
         <button className={props.tab === "terminals" ? "active" : ""} onClick={() => props.setTab("terminals")}>
           Terminais ({sessionsOf(p.id).length})
@@ -482,6 +500,17 @@ function ProjectPage(props: {
           Tarefas ({props.store.tasks.filter((t) => t.project_id === p.id && t.status < 3).length})
         </button>
       </div>
+
+      {props.tab === "env" && (
+        <EnvTab
+          projectId={p.id}
+          store={envStore}
+          initial={envFile}
+          running={running(p) > 0}
+          changed={props.reload}
+          apply={props.applyEnv}
+        />
+      )}
 
       {props.tab === "terminals" && <TerminalsTab project={p} />}
 

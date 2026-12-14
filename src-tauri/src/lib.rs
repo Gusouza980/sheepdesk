@@ -4,6 +4,7 @@ mod awake;
 mod db;
 mod docker;
 mod editor;
+mod envfile;
 mod git;
 mod github;
 mod http;
@@ -767,6 +768,10 @@ pub fn run() {
             delete_profile,
             list_editors,
             open_editor,
+            envfile::env_files,
+            envfile::env_read,
+            envfile::env_create,
+            envfile::env_save,
             assistant::ai_settings,
             assistant::ai_save_settings,
             assistant::ai_set_key,

@@ -65,6 +65,13 @@ cargo test --manifest-path src-tauri/Cargo.toml
 A troca de porta é salva no app e enviada ao `docker compose` pela entrada padrão
 (`-f -`); os arquivos do seu projeto não são modificados.
 
+## Arquivos `.env`
+
+Se o projeto só tem o exemplo (`.env.example`, `.sample`, `.dist` ou `.template`), o SheepDesk
+avisa e cria o `.env` com um clique, sem nunca substituir um que já existe. A aba **.env**
+edita os arquivos da raiz e das subpastas imediatas, aponta variáveis do exemplo que faltam
+e, com o projeto no ar, recria os containers para aplicar os novos valores.
+
 ## Janela e bandeja
 
 Enquanto há containers rodando no WSL, o app mantém a distro ativa (senão o WSL a
@@ -157,10 +164,10 @@ npx.cmd tauri signer generate -w "$env:USERPROFILE\.tauri\sheepdesk.key"
 A cada versão:
 
 ```powershell
-npm version 0.4.0 --no-git-tag-version
-git commit -am "Versão 0.4.0"
-git tag v0.4.0
-git push origin main v0.4.0
+npm version 0.5.0 --no-git-tag-version
+git commit -am "Versão 0.5.0"
+git tag v0.5.0
+git push origin main v0.5.0
 ```
 
 A release nasce como rascunho. Confira os arquivos em Releases e publique; só então os apps
