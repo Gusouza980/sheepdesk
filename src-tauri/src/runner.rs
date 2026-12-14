@@ -42,7 +42,7 @@ fn decode(bytes: &[u8]) -> String {
 }
 
 impl Runner {
-    fn build(&self, dir: Option<&str>, program: &str, args: &[&str]) -> Command {
+    pub fn build(&self, dir: Option<&str>, program: &str, args: &[&str]) -> Command {
         match self {
             Runner::Native => {
                 let mut cmd = command(program);

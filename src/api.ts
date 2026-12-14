@@ -45,6 +45,8 @@ export type Task = {
   completed_at: number | null;
   branch: string | null;
   commits: Commit[];
+  /** Nível do achado de code review que originou a tarefa. */
+  priority: "urgente" | "alto" | "medio" | "baixo" | null;
 };
 export type Editor = { id: string; name: string };
 export type Commit = { hash: string; author: string; date: string; subject: string };

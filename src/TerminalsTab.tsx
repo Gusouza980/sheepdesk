@@ -16,7 +16,7 @@ function runCommand(projectId: number, c: SavedCommand) {
   openTerminal({ projectId, title: c.label, shell: c.shell as Shell, service: c.service, command: c.command });
 }
 
-function Screen({ session }: { session: Session }) {
+export function Screen({ session }: { session: Session }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const node = box.current!;

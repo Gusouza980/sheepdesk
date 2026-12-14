@@ -1,11 +1,17 @@
+mod ai;
+mod assistant;
 mod awake;
 mod db;
 mod docker;
 mod editor;
 mod git;
+mod github;
+mod http;
 mod profiles;
+mod review;
 mod runner;
 mod sail;
+mod secrets;
 mod tasks;
 mod terminal;
 mod updates;
@@ -13,6 +19,8 @@ mod updates;
 use awake::Awake;
 use docker::{Config, Conflict, Container};
 use runner::{Location, Runner};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -35,6 +43,10 @@ struct App {
     cache: Arc<Mutex<HashMap<i64, Loaded>>>,
     terminals: Terminals,
     awake: Awake,
+    secrets: secrets::Secrets,
+    data_dir: PathBuf,
+    /// Reviews e resumos em andamento, com o sinal de cancelamento de cada um.
+    jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 #[derive(Serialize)]
@@ -682,6 +694,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -691,6 +704,9 @@ pub fn run() {
                 cache: Default::default(),
                 terminals: Default::default(),
                 awake: Default::default(),
+                secrets: secrets::Secrets::new(app.config().identifier.clone(), data_dir.clone()),
+                data_dir,
+                jobs: Default::default(),
             });
             create_tray(app)?;
             Ok(())
@@ -700,7 +716,8 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
-                if timing || app.awake.active() || app.terminals.any() {
+                let working = !app.jobs.lock().unwrap().is_empty();
+                if timing || working || app.awake.active() || app.terminals.any() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -749,7 +766,22 @@ pub fn run() {
             save_profile,
             delete_profile,
             list_editors,
-            open_editor
+            open_editor,
+            assistant::ai_settings,
+            assistant::ai_save_settings,
+            assistant::ai_set_key,
+            assistant::ai_cli_status,
+            assistant::ai_models,
+            assistant::ai_login,
+            assistant::github_status,
+            assistant::pulls,
+            assistant::pull_detail,
+            assistant::pr_results,
+            assistant::ai_run,
+            assistant::ai_cancel,
+            assistant::review_create_tasks,
+            assistant::save_summary,
+            assistant::publish_summary
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o SheepDesk")

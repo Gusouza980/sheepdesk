@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
 
 export const COLUMNS = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
@@ -162,6 +163,7 @@ export default function Board({ projects, project, store, onGit }: Props) {
                   <button className="title" title="Editar" onClick={() => setEditing(t.id)}>
                     {t.title}
                   </button>
+                  {t.priority && <span className={"pill sev " + t.priority}>{SEVERITY_NAMES[t.priority]}</span>}
                   <div className="row small muted">
                     <span className="grow wrap">
                       {[project ? "" : nameOf(t.project_id), t.completed_at && new Date(t.completed_at * 1000).toLocaleDateString("pt-BR")]
@@ -263,7 +265,7 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
         </label>
         <label>
           Anotações
-          <textarea rows={5} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          <textarea rows={task.priority ? 12 : 5} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </label>
         <label>
           Projeto

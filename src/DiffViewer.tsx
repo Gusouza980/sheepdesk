@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, FileChange } from "./api";
-import { Line, pairLines, parseDiff, Row } from "./diff";
+import { parseDiff } from "./diff";
+import DiffView from "./DiffView";
 
-const LIMIT = 2000;
 const CODES: Record<string, string> = { M: "Modificado", A: "Adicionado", N: "Novo", D: "Removido", R: "Renomeado", U: "Conflito" };
 
 type Props = {
@@ -25,7 +25,6 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
   const [side, setSide] = useState<"worktree" | "staged">("worktree");
   const [text, setText] = useState<{ key: string; value: string; error?: boolean } | null>(null);
   const [counts, setCounts] = useState<Record<string, [number, number]>>({});
-  const [showAll, setShowAll] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
 
@@ -36,7 +35,6 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
 
   useEffect(() => root.current?.focus(), []);
   useEffect(() => {
-    setShowAll(false);
     body.current?.scrollTo(0, 0);
   }, [key]);
 
@@ -102,14 +100,6 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
     const folder = f.path.slice(0, f.path.lastIndexOf("/") + 1);
     folders.set(folder, [...(folders.get(folder) ?? []), f]);
   }
-
-  let budget = showAll ? Infinity : LIMIT;
-  const cell = (line: Line | null, which: "old" | "new", start?: boolean) => (
-    <>
-      <span className={"num " + (line?.kind ?? "blank")} data-change={start || undefined}>{line?.[which] ?? ""}</span>
-      <code className={line?.kind ?? "blank"} dangerouslySetInnerHTML={{ __html: line?.html || " " }} />
-    </>
-  );
 
   return (
     <div className="viewer" role="dialog" aria-label="Alterações" tabIndex={-1} ref={root} onKeyDown={onKeyDown}>
@@ -210,50 +200,7 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
         <div className={"code-view" + (split ? " split" : "") + (wrap ? " wrap-lines" : "")} ref={body}>
           {!ready && <div className="empty muted">Carregando...</div>}
           {ready?.error && <pre className="error">{ready.value}</pre>}
-          {parsed?.note && <div className="note">{parsed.note}</div>}
-          {parsed && !parsed.hunks.length && !parsed.note && <div className="empty muted">Sem diferenças em texto.</div>}
-          {parsed?.hunks.map((hunk, i) => {
-            const rows = split ? pairLines(hunk.lines) : hunk.lines;
-            const shown = rows.slice(0, Math.max(0, budget));
-            budget -= rows.length;
-            if (!shown.length) return null;
-            return (
-              <div key={i} className="hunk-block" data-hunk>
-                <div className="hunk-title mono">
-                  Linha {hunk.lines.find((l) => l.new)?.new ?? hunk.lines[0]?.old}
-                  {hunk.header && <span className="muted"> · {hunk.header}</span>}
-                </div>
-                <div className="grid mono">
-                  {split
-                    ? (shown as Row[]).map((row, j, list) => {
-                        const start = row.left !== row.right && (j === 0 || list[j - 1].left === list[j - 1].right);
-                        return (
-                          <Fragment key={j}>
-                            {cell(row.left, "old", start)}
-                            {cell(row.right, "new")}
-                          </Fragment>
-                        );
-                      })
-                    : (shown as Line[]).map((line, j, list) => (
-                        <Fragment key={j}>
-                          <span
-                            className={"num " + line.kind}
-                            data-change={(line.kind !== "context" && (j === 0 || list[j - 1].kind === "context")) || undefined}
-                          >
-                            {line.old ?? ""}
-                          </span>
-                          {cell(line, "new")}
-                        </Fragment>
-                      ))}
-                </div>
-              </div>
-            );
-          })}
-          {budget < 0 && (
-            <button className="dashed" onClick={() => setShowAll(true)}>
-              Mostrar as {-budget} linhas restantes
-            </button>
-          )}
+          {parsed && <DiffView key={key} parsed={parsed} split={split} />}
         </div>
       </section>
     </div>

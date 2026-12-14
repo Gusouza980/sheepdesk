@@ -1,6 +1,8 @@
 // Os terminais vivem aqui, fora do React, para continuarem rodando ao trocar de tela.
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
@@ -54,6 +56,8 @@ export function openTerminal(options: {
   shell: Shell;
   service?: string | null;
   command?: string;
+  /** Em vez de um shell, o login da ferramenta de IA com este id. */
+  login?: string;
 }) {
   const term = new Terminal({
     fontFamily: '"Cascadia Mono", Consolas, monospace',
@@ -64,6 +68,8 @@ export function openTerminal(options: {
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  // Os endereços de login abrem no navegador.
+  term.loadAddon(new WebLinksAddon((_, url) => openUrl(url)));
   const el = document.createElement("div");
   el.className = "term-host";
   const session: Session = {
@@ -117,14 +123,16 @@ export function openTerminal(options: {
 
   ready
     .then(() =>
-      invoke<number>("term_open", {
-        id: options.projectId,
-        shell: options.shell,
-        service: options.service ?? null,
-        cols: term.cols,
-        rows: term.rows,
-        onOutput: output,
-      }),
+      options.login
+        ? invoke<number>("ai_login", { provider: options.login, cols: term.cols, rows: term.rows, onOutput: output })
+        : invoke<number>("term_open", {
+            id: options.projectId,
+            shell: options.shell,
+            service: options.service ?? null,
+            cols: term.cols,
+            rows: term.rows,
+            onOutput: output,
+          }),
     )
     .then((backend) => {
       if (!sessions.includes(session)) return invoke("term_close", { term: backend });

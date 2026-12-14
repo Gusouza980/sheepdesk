@@ -1,0 +1,156 @@
+// IA e pull requests: tipos, comandos e os pedidos em andamento.
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useSyncExternalStore } from "react";
+
+export type AiKind = "review" | "summary";
+export type Severity = "urgente" | "alto" | "medio" | "baixo";
+export const SEVERITIES: Severity[] = ["urgente", "alto", "medio", "baixo"];
+export const SEVERITY_NAMES: Record<Severity, string> = { urgente: "Urgente", alto: "Alto", medio: "Médio", baixo: "Baixo" };
+
+export type Action = { provider: string; model: string };
+export type Settings = {
+  review: Action;
+  summary: Action;
+  compatible_url: string;
+  use_git_login: boolean;
+  review_skill: string | null;
+  summary_skill: string | null;
+};
+export type Provider = { id: string; name: string; kind: "cli" | "api"; has_key: boolean; models: string[] };
+export type SettingsView = {
+  settings: Settings;
+  providers: Provider[];
+  default_review_skill: string;
+  default_summary_skill: string;
+  review_format: string;
+  has_github_token: boolean;
+};
+export type CliStatus = { installed: boolean; place: string | null; logged_in: boolean | null; detail: string };
+export type GitHubStatus = { source: "token" | "gh" | "git" | "anonimo"; login: string | null; error: string | null };
+
+export type Pull = {
+  number: number;
+  title: string;
+  author: string;
+  head: string;
+  base: string;
+  head_sha: string;
+  draft: boolean;
+  state: string;
+  updated_at: string;
+  url: string;
+  body: string;
+  additions: number | null;
+  deletions: number | null;
+  changed_files: number | null;
+  commits: number | null;
+};
+export type PullFile = {
+  filename: string;
+  previous_filename: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string | null;
+};
+export type Badge = { review: Partial<Record<Severity, number>> | null; review_sha: string | null; summary_sha: string | null };
+export type Pulls = { repository: string; source: string; pulls: Pull[]; badges: Record<number, Badge> };
+export type Finding = {
+  severity: Severity;
+  file: string;
+  line: number | null;
+  title: string;
+  description: string;
+  suggestion: string | null;
+  task_id: number | null;
+};
+export type Stored = {
+  provider: string;
+  model: string;
+  head_sha: string;
+  created_at: number;
+  skipped: string[];
+  review: { summary: string; findings: Finding[]; unparsed: string[] } | null;
+  markdown: string | null;
+  published_at: number | null;
+  edited: boolean;
+};
+
+export const ai = {
+  settings: () => invoke<SettingsView>("ai_settings"),
+  saveSettings: (settings: Settings) => invoke<void>("ai_save_settings", { settings }),
+  setKey: (name: string, value: string) => invoke<void>("ai_set_key", { name, value }),
+  cliStatus: (provider: string) => invoke<CliStatus>("ai_cli_status", { provider }),
+  models: (provider: string) => invoke<string[]>("ai_models", { provider }),
+  login: (provider: string, cols: number, rows: number, onOutput: Channel<ArrayBuffer | null>) =>
+    invoke<number>("ai_login", { provider, cols, rows, onOutput }),
+  githubStatus: () => invoke<GitHubStatus>("github_status"),
+  pulls: (id: number) => invoke<Pulls>("pulls", { id }),
+  pullDetail: (id: number, number: number) => invoke<{ pull: Pull; files: PullFile[] }>("pull_detail", { id, number }),
+  results: (id: number, number: number) => invoke<{ review: Stored | null; summary: Stored | null }>("pr_results", { id, number }),
+  createTasks: (id: number, number: number, indexes: number[], url: string) =>
+    invoke<number>("review_create_tasks", { id, number, indexes, url }),
+  saveSummary: (id: number, number: number, markdown: string) => invoke<void>("save_summary", { id, number, markdown }),
+  publishSummary: (id: number, number: number, mode: "comment" | "description") =>
+    invoke<void>("publish_summary", { id, number, mode }),
+};
+
+// Os pedidos demoram: ficam aqui, fora do React, para continuarem ao trocar de tela.
+export type Job = { kind: AiKind; stage: string; chars: number; started: number; running: boolean; error: string | null };
+
+const jobs = new Map<string, Job>();
+const listeners = new Set<() => void>();
+let version = 0;
+
+const keyOf = (id: number, number: number, kind: AiKind) => `${id}:${number}:${kind}`;
+
+function changed() {
+  version++;
+  listeners.forEach((l) => l());
+}
+
+listen<{ key: string; stage: string; chars: number }>("ai-progress", ({ payload }) => {
+  const job = jobs.get(payload.key);
+  if (!job?.running) return;
+  jobs.set(payload.key, { ...job, stage: payload.stage, chars: payload.chars });
+  changed();
+});
+
+export function startJob(id: number, number: number, kind: AiKind) {
+  const key = keyOf(id, number, kind);
+  if (jobs.get(key)?.running) return;
+  jobs.set(key, { kind, stage: "Preparando", chars: 0, started: Date.now(), running: true, error: null });
+  changed();
+  invoke("ai_run", { id, number, kind }).then(
+    () => {
+      jobs.delete(key);
+      changed();
+    },
+    (e) => {
+      const error = String(e);
+      if (error === "Cancelado.") jobs.delete(key);
+      else jobs.set(key, { ...jobs.get(key)!, running: false, error });
+      changed();
+    },
+  );
+}
+
+export const cancelJob = (id: number, number: number, kind: AiKind) => invoke("ai_cancel", { id, number, kind });
+
+export function dismissJob(id: number, number: number, kind: AiKind) {
+  jobs.delete(keyOf(id, number, kind));
+  changed();
+}
+
+/** Redesenha quem usa sempre que um pedido muda. */
+export function useJobs() {
+  useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    () => version,
+  );
+  return (id: number, number: number, kind: AiKind) => jobs.get(keyOf(id, number, kind));
+}

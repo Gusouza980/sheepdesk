@@ -1,0 +1,654 @@
+//! Comandos da interface para a IA e os pull requests.
+
+use crate::ai::{self, Kind};
+use crate::github::{self, GitHub, Pull, PullFile};
+use crate::review::{self, Review};
+use crate::runner::Runner;
+use crate::terminal::Spec;
+use crate::{blocking, now, tasks, App};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Emitter, State};
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS ai_results (
+        project_id INTEGER NOT NULL,
+        pr INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (project_id, pr, kind)
+    );";
+
+/// Nome da chave do GitHub no cofre.
+const GITHUB: &str = "github";
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Action {
+    pub provider: String,
+    /// Vazio usa o padrão da ferramenta.
+    pub model: String,
+}
+
+impl Default for Action {
+    fn default() -> Self {
+        Action { provider: "claude-cli".into(), model: String::new() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Settings {
+    pub review: Action,
+    pub summary: Action,
+    pub compatible_url: String,
+    /// Usar no GitHub a mesma credencial guardada pelo Git.
+    pub use_git_login: bool,
+    /// Skills editadas pelo usuário; `None` usa a que vem no app.
+    pub review_skill: Option<String>,
+    pub summary_skill: Option<String>,
+}
+
+fn err(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+fn load_settings(db: &Connection) -> Result<Settings, String> {
+    let text: Option<String> =
+        db.query_row("SELECT value FROM settings WHERE key = 'ai'", [], |r| r.get(0)).optional().map_err(err)?;
+    Ok(text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+}
+
+fn store_settings(db: &Connection, settings: &Settings) -> Result<(), String> {
+    let text = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+    db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('ai', ?1)", [text]).map(|_| ()).map_err(err)
+}
+
+/// O que ficou guardado de um review ou de um resumo.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Stored {
+    pub provider: String,
+    pub model: String,
+    /// Versão do PR analisada.
+    pub head_sha: String,
+    pub created_at: i64,
+    #[serde(default)]
+    pub skipped: Vec<String>,
+    pub review: Option<Review>,
+    pub markdown: Option<String>,
+    pub published_at: Option<i64>,
+    /// O usuário mexeu no texto: gerar de novo pede confirmação.
+    #[serde(default)]
+    pub edited: bool,
+}
+
+fn load_result(db: &Connection, project: i64, pr: u64, kind: &str) -> Result<Option<Stored>, String> {
+    let text: Option<String> = db
+        .query_row(
+            "SELECT data FROM ai_results WHERE project_id = ?1 AND pr = ?2 AND kind = ?3",
+            params![project, pr as i64, kind],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+fn store_result(db: &Connection, project: i64, pr: u64, kind: &str, stored: &Stored) -> Result<(), String> {
+    let text = serde_json::to_string(stored).map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT OR REPLACE INTO ai_results (project_id, pr, kind, data) VALUES (?1, ?2, ?3, ?4)",
+        params![project, pr as i64, kind, text],
+    )
+    .map(|_| ())
+    .map_err(err)
+}
+
+pub fn forget_project(db: &Connection, project: i64) -> Result<(), String> {
+    db.execute("DELETE FROM ai_results WHERE project_id = ?1", [project]).map(|_| ()).map_err(err)
+}
+
+impl App {
+    fn settings(&self) -> Result<Settings, String> {
+        load_settings(&self.db.lock().unwrap())
+    }
+
+    fn ai_context(&self, settings: &Settings) -> ai::Context {
+        ai::Context {
+            secrets: self.secrets.clone(),
+            compatible_url: settings.compatible_url.clone(),
+            sandbox: self.data_dir.join("ai-sandbox"),
+        }
+    }
+
+    /// Cliente do GitHub e de onde veio o login: "token", "gh", "git" ou "anonimo".
+    fn github(&self, runner: Option<&Runner>) -> Result<(GitHub, &'static str), String> {
+        let (token, source) = if let Some(t) = self.secrets.get(GITHUB) {
+            (Some(t), "token")
+        } else if let Some(t) = github::gh_token() {
+            (Some(t), "gh")
+        } else {
+            let git = self.settings()?.use_git_login.then(|| github::git_token(runner.unwrap_or(&Runner::Native))).flatten();
+            match git {
+                Some(t) => (Some(t), "git"),
+                None => (None, "anonimo"),
+            }
+        };
+        Ok((GitHub::new(token), source))
+    }
+
+    /// Repositório do GitHub do projeto, a partir do remoto `origin`.
+    fn github_of(&self, project: i64) -> Result<(GitHub, &'static str, String, String), String> {
+        let repo = self.repo(project)?;
+        let url = repo.remote_url().map_err(|_| "O repositório não tem o remoto `origin`".to_string())?;
+        let (owner, name) = github::parse_remote(&url).ok_or("O remoto `origin` não é do GitHub. Por enquanto só o GitHub é suportado.")?;
+        let (client, source) = self.github(Some(repo.runner()))?;
+        Ok((client, source, owner, name))
+    }
+}
+
+// ---------------------------------------------------------------- configurações
+
+#[derive(Serialize)]
+pub struct ProviderView {
+    id: &'static str,
+    name: &'static str,
+    kind: &'static str,
+    has_key: bool,
+    models: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct SettingsView {
+    settings: Settings,
+    providers: Vec<ProviderView>,
+    default_review_skill: &'static str,
+    default_summary_skill: &'static str,
+    review_format: &'static str,
+    has_github_token: bool,
+}
+
+#[tauri::command]
+pub async fn ai_settings(app: State<'_, App>) -> Result<SettingsView, String> {
+    blocking(app, |a| {
+        Ok(SettingsView {
+            settings: a.settings()?,
+            providers: ai::PROVIDERS
+                .iter()
+                .map(|p| ProviderView {
+                    id: p.id,
+                    name: p.name,
+                    kind: if p.kind == Kind::Cli { "cli" } else { "api" },
+                    has_key: p.kind != Kind::Cli && a.secrets.get(p.id).is_some(),
+                    models: ai::default_models(p.id),
+                })
+                .collect(),
+            default_review_skill: review::REVIEW_SKILL,
+            default_summary_skill: review::SUMMARY_SKILL,
+            review_format: review::REVIEW_FORMAT,
+            has_github_token: a.secrets.get(GITHUB).is_some(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_save_settings(app: State<'_, App>, mut settings: Settings) -> Result<(), String> {
+    blocking(app, move |a| {
+        ai::provider(&settings.review.provider)?;
+        ai::provider(&settings.summary.provider)?;
+        // Uma skill igual à original (ou vazia) continua recebendo as melhorias do app.
+        settings.review_skill = settings.review_skill.filter(|s| !s.trim().is_empty() && s.trim() != review::REVIEW_SKILL.trim());
+        settings.summary_skill = settings.summary_skill.filter(|s| !s.trim().is_empty() && s.trim() != review::SUMMARY_SKILL.trim());
+        settings.compatible_url = settings.compatible_url.trim().to_string();
+        let previous = a.settings()?.compatible_url;
+        // A chave vale para um endereço: trocou o endereço, ela não é reaproveitada.
+        if !previous.is_empty() && previous != settings.compatible_url {
+            a.secrets.delete("compatible")?;
+        }
+        store_settings(&a.db.lock().unwrap(), &settings)
+    })
+    .await
+}
+
+/// Guarda (ou, com valor vazio, apaga) uma chave de API ou o token do GitHub.
+#[tauri::command]
+pub async fn ai_set_key(app: State<'_, App>, name: String, value: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        if name != GITHUB && ai::provider(&name)?.kind == Kind::Cli {
+            return Err("Este provedor usa o login da própria ferramenta".into());
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            a.secrets.delete(&name)
+        } else if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            Err("A chave não pode ter espaços ou quebras de linha".into())
+        } else {
+            a.secrets.set(&name, value)
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_cli_status(app: State<'_, App>, provider: String) -> Result<ai::CliStatus, String> {
+    blocking(app, move |a| {
+        let p = ai::provider(&provider)?;
+        if p.kind != Kind::Cli {
+            return Err("Provedor sem ferramenta".into());
+        }
+        Ok(ai::cli_status(p, &a.data_dir.join("ai-sandbox")))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_models(app: State<'_, App>, provider: String) -> Result<Vec<String>, String> {
+    blocking(app, move |a| ai::list_models(&provider, &a.ai_context(&a.settings()?))).await
+}
+
+/// Abre um terminal com o login oficial da ferramenta; a senha é digitada nela, não no app.
+#[tauri::command]
+pub async fn ai_login(
+    app: State<'_, App>,
+    provider: String,
+    cols: u16,
+    rows: u16,
+    on_output: Channel<InvokeResponseBody>,
+) -> Result<u32, String> {
+    blocking(app, move |a| {
+        let p = ai::provider(&provider)?;
+        if p.kind != Kind::Cli {
+            return Err("Provedor sem ferramenta".into());
+        }
+        let tool = ai::find_tool(p.target).ok_or_else(|| format!("O comando `{}` não foi encontrado", p.target))?;
+        let args = ai::login_args(p.id).join(" ");
+        let owned = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // O caminho vai como argumento ($0), sem passar pela interpretação do shell.
+        let script = format!("{}\"$0\" {args}; exec bash", ai::prelude());
+        let spec = match &tool.runner {
+            Runner::Native if cfg!(windows) => {
+                let command = format!("& '{}' {args}", tool.path.replace('\'', "''"));
+                Spec { program: "powershell.exe".into(), args: owned(&["-NoLogo", "-NoExit", "-Command", &command]), cwd: None }
+            }
+            Runner::Native => Spec { program: "bash".into(), args: owned(&["-lc", &script, &tool.path]), cwd: None },
+            Runner::Wsl(distro) => Spec {
+                program: "wsl.exe".into(),
+                args: owned(&["-d", distro, "--cd", "~", "--exec", "bash", "-lc", &script, &tool.path]),
+                cwd: None,
+            },
+        };
+        a.terminals.open(spec, cols, rows, on_output)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct GitHubStatus {
+    source: &'static str,
+    login: Option<String>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn github_status(app: State<'_, App>) -> Result<GitHubStatus, String> {
+    blocking(app, |a| {
+        let (client, source) = a.github(None)?;
+        let (login, error) = match source {
+            "anonimo" => (None, None),
+            _ => match client.user() {
+                Ok(login) => (Some(login), None),
+                Err(e) => (None, Some(e)),
+            },
+        };
+        Ok(GitHubStatus { source, login, error })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- pull requests
+
+#[derive(Serialize, Default)]
+pub struct Badge {
+    /// Quantidade de achados por nível.
+    review: Option<BTreeMap<String, usize>>,
+    review_sha: Option<String>,
+    summary_sha: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Pulls {
+    repository: String,
+    source: &'static str,
+    pulls: Vec<Pull>,
+    badges: HashMap<u64, Badge>,
+}
+
+fn badges(db: &Connection, project: i64) -> Result<HashMap<u64, Badge>, String> {
+    let mut stmt = db.prepare("SELECT pr, kind, data FROM ai_results WHERE project_id = ?1").map_err(err)?;
+    let rows = stmt
+        .query_map([project], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+        .map_err(err)?;
+    let mut all: HashMap<u64, Badge> = HashMap::new();
+    for row in rows {
+        let (pr, kind, data) = row.map_err(err)?;
+        let Ok(stored) = serde_json::from_str::<Stored>(&data) else { continue };
+        let badge = all.entry(pr as u64).or_default();
+        if kind == "review" {
+            let mut counts = BTreeMap::new();
+            for f in stored.review.iter().flat_map(|r| &r.findings) {
+                *counts.entry(f.severity.clone()).or_insert(0) += 1;
+            }
+            badge.review = Some(counts);
+            badge.review_sha = Some(stored.head_sha);
+        } else {
+            badge.summary_sha = Some(stored.head_sha);
+        }
+    }
+    Ok(all)
+}
+
+#[tauri::command]
+pub async fn pulls(app: State<'_, App>, id: i64) -> Result<Pulls, String> {
+    blocking(app, move |a| {
+        let (client, source, owner, name) = a.github_of(id)?;
+        let pulls = client.open_pulls(&owner, &name)?;
+        let badges = badges(&a.db.lock().unwrap(), id)?;
+        Ok(Pulls { repository: format!("{owner}/{name}"), source, pulls, badges })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct PullDetail {
+    pull: Pull,
+    files: Vec<PullFile>,
+}
+
+#[tauri::command]
+pub async fn pull_detail(app: State<'_, App>, id: i64, number: u64) -> Result<PullDetail, String> {
+    blocking(app, move |a| {
+        let (client, _, owner, name) = a.github_of(id)?;
+        Ok(PullDetail { pull: client.pull(&owner, &name, number)?, files: client.files(&owner, &name, number)? })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct Results {
+    review: Option<Stored>,
+    summary: Option<Stored>,
+}
+
+#[tauri::command]
+pub async fn pr_results(app: State<'_, App>, id: i64, number: u64) -> Result<Results, String> {
+    blocking(app, move |a| {
+        let db = a.db.lock().unwrap();
+        let mut review = load_result(&db, id, number, "review")?;
+        // Uma tarefa apagada libera o achado para virar tarefa de novo.
+        if let Some(review) = review.as_mut().and_then(|s| s.review.as_mut()) {
+            for finding in &mut review.findings {
+                finding.task_id = finding.task_id.filter(|task| tasks::exists(&db, *task));
+            }
+        }
+        Ok(Results { review, summary: load_result(&db, id, number, "summary")? })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- execução
+
+fn job_key(id: i64, number: u64, kind: &str) -> String {
+    format!("{id}:{number}:{kind}")
+}
+
+#[derive(Serialize, Clone)]
+struct Progress<'a> {
+    key: &'a str,
+    stage: &'a str,
+    /// Caracteres já respondidos pelo modelo.
+    chars: usize,
+}
+
+struct Run<'a> {
+    app: &'a AppHandle,
+    key: &'a str,
+    cancel: &'a AtomicBool,
+    context: ai::Context,
+    action: Action,
+}
+
+impl Run<'_> {
+    fn emit(&self, stage: &str, chars: usize) {
+        let _ = self.app.emit("ai-progress", Progress { key: self.key, stage, chars });
+    }
+
+    fn ask(&self, stage: &str, system: &str, user: &str) -> Result<String, String> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(ai::CANCELLED.into());
+        }
+        self.emit(stage, 0);
+        let mut shown = 0;
+        ai::ask(&self.action.provider, &self.action.model, system, user, &self.context, self.cancel, &mut |chars| {
+            if chars >= shown + 120 {
+                shown = chars;
+                self.emit(stage, chars);
+            }
+        })
+    }
+}
+
+fn part(label: &str, index: usize, total: usize) -> String {
+    if total == 1 { label.to_string() } else { format!("{label}: parte {} de {total}", index + 1) }
+}
+
+fn run_review(run: &Run, skill: &str, header: &str, batches: &[String]) -> Result<Review, String> {
+    let system = format!("{skill}\n\n{}\n\n{}", review::REVIEW_FORMAT, review::GUARD);
+    let mut answers = Vec::new();
+    for (i, batch) in batches.iter().enumerate() {
+        let user = format!("{header}\n## Diff\n{batch}");
+        answers.push(run.ask(&part("Revisando o código", i, batches.len()), &system, &user)?);
+    }
+    Ok(review::combine(&answers))
+}
+
+fn run_summary(run: &Run, skill: &str, header: &str, batches: &[String]) -> Result<String, String> {
+    let system = format!("{skill}\n\n{}", review::GUARD);
+    if batches.len() == 1 {
+        return run.ask("Escrevendo o resumo", &system, &format!("{header}\n## Diff\n{}", batches[0]));
+    }
+    // PR grande: primeiro anota cada parte, depois escreve um resumo só.
+    let notes_system = format!(
+        "Anote em tópicos, em português, tudo o que este trecho de um pull request muda, com os arquivos, riscos e o que precisa ser testado. {}",
+        review::GUARD
+    );
+    let mut notes = String::new();
+    for (i, batch) in batches.iter().enumerate() {
+        let user = format!("{header}\n## Diff\n{batch}");
+        let answer = run.ask(&part("Lendo as mudanças", i, batches.len()), &notes_system, &user)?;
+        notes.push_str(&format!("\n### Parte {}\n{answer}\n", i + 1));
+    }
+    run.ask("Escrevendo o resumo", &system, &format!("{header}\n## Anotações sobre o diff completo\n{notes}"))
+}
+
+fn execute(a: &App, handle: &AppHandle, id: i64, number: u64, kind: &str, key: &str, cancel: &AtomicBool) -> Result<Stored, String> {
+    let settings = a.settings()?;
+    let action = if kind == "review" { settings.review.clone() } else { settings.summary.clone() };
+    let context = a.ai_context(&settings);
+    let run = Run { app: handle, key, cancel, context, action };
+
+    run.emit("Baixando o PR do GitHub", 0);
+    let (client, _, owner, name) = a.github_of(id)?;
+    let pull = client.pull(&owner, &name, number)?;
+    let files = client.files(&owner, &name, number)?;
+    let plan = review::plan(&files, review::BATCH);
+    if plan.batches.is_empty() {
+        return Err("Este PR não tem texto para analisar (só binários ou arquivos gerados).".into());
+    }
+    let header = review::context(&pull, &files);
+    let mut stored = Stored {
+        provider: ai::provider(&run.action.provider)?.name.to_string(),
+        model: run.action.model.clone(),
+        head_sha: pull.head_sha.clone(),
+        created_at: 0,
+        skipped: plan.skipped,
+        review: None,
+        markdown: None,
+        published_at: None,
+        edited: false,
+    };
+    if kind == "review" {
+        let skill = settings.review_skill.as_deref().unwrap_or(review::REVIEW_SKILL);
+        stored.review = Some(run_review(&run, skill, &header, &plan.batches)?);
+    } else {
+        let skill = settings.summary_skill.as_deref().unwrap_or(review::SUMMARY_SKILL);
+        stored.markdown = Some(run_summary(&run, skill, &header, &plan.batches)?.trim().to_string());
+    }
+    stored.created_at = now();
+    store_result(&a.db.lock().unwrap(), id, number, kind, &stored)?;
+    Ok(stored)
+}
+
+#[tauri::command]
+pub async fn ai_run(handle: AppHandle, app: State<'_, App>, id: i64, number: u64, kind: String) -> Result<(), String> {
+    if kind != "review" && kind != "summary" {
+        return Err("Ação desconhecida".into());
+    }
+    let key = job_key(id, number, &kind);
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut jobs = app.jobs.lock().unwrap();
+        if jobs.contains_key(&key) {
+            return Err("Já está em andamento".into());
+        }
+        jobs.insert(key.clone(), cancel.clone());
+    }
+    let jobs = app.jobs.clone();
+    let job = key.clone();
+    let result = blocking(app, move |a| execute(&a, &handle, id, number, &kind, &job, &cancel).map(|_| ())).await;
+    jobs.lock().unwrap().remove(&key);
+    result
+}
+
+#[tauri::command]
+pub fn ai_cancel(app: State<'_, App>, id: i64, number: u64, kind: String) {
+    if let Some(cancel) = app.jobs.lock().unwrap().get(&job_key(id, number, &kind)) {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------- tarefas e publicação
+
+fn task_notes(finding: &review::Finding, number: u64, url: &str) -> String {
+    let place = match (finding.file.as_str(), finding.line) {
+        ("", _) => String::new(),
+        (file, Some(line)) => format!("{file}:{line}\n\n"),
+        (file, None) => format!("{file}\n\n"),
+    };
+    let suggestion = finding.suggestion.as_ref().map(|s| format!("\n\nSugestão:\n{s}")).unwrap_or_default();
+    format!("{place}{}{suggestion}\n\nCode review do PR #{number}: {url}", finding.description)
+}
+
+/// Cria uma tarefa para cada achado escolhido que ainda não tem uma.
+#[tauri::command]
+pub async fn review_create_tasks(app: State<'_, App>, id: i64, number: u64, indexes: Vec<usize>, url: String) -> Result<usize, String> {
+    blocking(app, move |a| {
+        let db = a.db.lock().unwrap();
+        let mut stored = load_result(&db, id, number, "review")?.ok_or("Faça o code review primeiro")?;
+        let review = stored.review.as_mut().ok_or("Faça o code review primeiro")?;
+        let mut created = 0;
+        for index in indexes {
+            let Some(finding) = review.findings.get_mut(index) else { continue };
+            if finding.task_id.is_some_and(|task| tasks::exists(&db, task)) {
+                continue;
+            }
+            let title = if finding.title.is_empty() { &finding.description } else { &finding.title };
+            let title: String = title.chars().take(160).collect();
+            let task = tasks::add_finding(&db, id, &title, &task_notes(finding, number, &url), &finding.severity)?;
+            finding.task_id = Some(task);
+            created += 1;
+        }
+        store_result(&db, id, number, "review", &stored)?;
+        Ok(created)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_summary(app: State<'_, App>, id: i64, number: u64, markdown: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let db = a.db.lock().unwrap();
+        let mut stored = load_result(&db, id, number, "summary")?.ok_or("Gere o resumo primeiro")?;
+        stored.markdown = Some(markdown);
+        stored.edited = true;
+        store_result(&db, id, number, "summary", &stored)
+    })
+    .await
+}
+
+/// `mode`: "comment" (comentário no PR) ou "description" (junto da descrição).
+#[tauri::command]
+pub async fn publish_summary(app: State<'_, App>, id: i64, number: u64, mode: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let mut stored = load_result(&a.db.lock().unwrap(), id, number, "summary")?.ok_or("Gere o resumo primeiro")?;
+        let text = stored.markdown.clone().filter(|t| !t.trim().is_empty()).ok_or("O resumo está vazio")?;
+        let (client, _, owner, name) = a.github_of(id)?;
+        match mode.as_str() {
+            "comment" => client.comment(&owner, &name, number, &text)?,
+            "description" => {
+                let current = client.pull(&owner, &name, number)?.body;
+                client.set_body(&owner, &name, number, &github::merge_body(&current, &text))?;
+            }
+            _ => return Err("Destino desconhecido".into()),
+        }
+        stored.published_at = Some(now());
+        store_result(&a.db.lock().unwrap(), id, number, "summary", &stored)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guarda_configuracoes_e_resultados() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        assert_eq!(load_settings(&db).unwrap().review.provider, "claude-cli");
+        let mut settings = Settings::default();
+        settings.summary.model = "haiku".into();
+        store_settings(&db, &settings).unwrap();
+        assert_eq!(load_settings(&db).unwrap().summary.model, "haiku");
+
+        let finding = review::Finding {
+            severity: "alto".into(),
+            file: "a.rs".into(),
+            line: Some(3),
+            title: "t".into(),
+            description: "d".into(),
+            suggestion: None,
+            task_id: None,
+        };
+        assert_eq!(task_notes(&finding, 7, "u"), "a.rs:3\n\nd\n\nCode review do PR #7: u");
+        let stored = Stored {
+            provider: "p".into(),
+            model: String::new(),
+            head_sha: "abc".into(),
+            created_at: 1,
+            skipped: Vec::new(),
+            review: Some(Review { summary: String::new(), findings: vec![finding], unparsed: Vec::new() }),
+            markdown: None,
+            published_at: None,
+            edited: false,
+        };
+        store_result(&db, 1, 7, "review", &stored).unwrap();
+        assert_eq!(badges(&db, 1).unwrap()[&7].review.as_ref().unwrap()["alto"], 1);
+        forget_project(&db, 1).unwrap();
+        assert!(load_result(&db, 1, 7, "review").unwrap().is_none());
+    }
+}

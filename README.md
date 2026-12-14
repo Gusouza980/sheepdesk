@@ -79,10 +79,12 @@ falhar, use o terminal. No WSL, configure uma vez o autor dos commits:
 
 ```powershell
 wsl git config --global user.name "Seu Nome"
-```n
+```
+
 ```powershell
 wsl git config --global user.email "voce@exemplo.com"
-```n
+```
+
 ## Tarefas
 
 Só um cronômetro roda por vez. Ele continua com a janela escondida na bandeja e é
@@ -97,6 +99,35 @@ abrindo a tarefa. Remover um projeto apaga as tarefas e o tempo dele.
   migrations novas, o app sugere o comando. Ele nunca roda sozinho.
 - **Tarefa com branch**: cria a branch, liga o cronômetro e, ao concluir, guarda os commits
   feitos nela.
+
+## IA e pull requests
+
+A aba **Pull Requests** de cada projeto lista os PRs abertos do repositório `origin` (só
+GitHub), mostra os diffs e roda duas ações:
+
+- **Code review**: os achados vêm como Urgente, Alto, Médio ou Baixo, aparecem na linha do
+  diff e podem virar tarefas do projeto.
+- **Resumo do PR**: descrição do que foi feito e guia de testes. Dá para editar, copiar,
+  comentar no PR ou colocar na descrição (o texto do autor é mantido). Nada é publicado sem
+  confirmação.
+
+Em **IA e integrações** você escolhe a IA e o modelo de cada ação e edita as skills:
+
+| Forma | Provedores |
+|---|---|
+| Login, pela ferramenta oficial instalada no Windows ou no WSL | Claude Code, OpenAI Codex, Cursor (experimental) |
+| Chave de API | Claude, OpenAI, Google Gemini, qualquer servidor compatível com OpenAI (ex.: Ollama) |
+
+Chaves e tokens ficam no Gerenciador de Credenciais do Windows ou no chaveiro do Linux (sem
+chaveiro, num arquivo que só o seu usuário lê). No GitHub o app usa, nesta ordem, o token
+guardado, o login do `gh` e, se você ligar a opção, a credencial do Git; sem nenhum, só
+repositórios públicos.
+
+**Privacidade e segurança.** O diff do PR é enviado à IA escolhida. Os modelos não recebem
+ferramentas, mas o Codex (sandbox só de leitura) e o Cursor (modo `ask`) ainda conseguem ler
+arquivos da máquina: um PR mal-intencionado pode tentar fazer a resposta incluir esses dados.
+Leia o texto antes de publicar. Nos modelos da API do Claude que permitem, o app liga o
+`fallbacks` do servidor: se um filtro recusar o pedido, outro modelo responde.
 
 ## Laravel Sail
 
@@ -126,10 +157,10 @@ npx.cmd tauri signer generate -w "$env:USERPROFILE\.tauri\sheepdesk.key"
 A cada versão:
 
 ```powershell
-npm version 0.3.0 --no-git-tag-version
-git commit -am "Versão 0.3.0"
-git tag v0.3.0
-git push origin main v0.3.0
+npm version 0.4.0 --no-git-tag-version
+git commit -am "Versão 0.4.0"
+git tag v0.4.0
+git push origin main v0.4.0
 ```
 
 A release nasce como rascunho. Confira os arquivos em Releases e publique; só então os apps
@@ -141,5 +172,4 @@ enxergam a versão nova. No Linux, atualizar um `.deb` ou `.rpm` pede a senha de
 2. Terminais
 3. Git
 4. Tarefas
-
-As quatro etapas do MVP estão implementadas.
+5. IA: code review e resumo de pull requests

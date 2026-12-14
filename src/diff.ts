@@ -34,7 +34,9 @@ export function languageOf(path: string): string | null {
   if (name.endsWith(".blade.php")) return "php-template";
   if (name === "dockerfile" || name.startsWith("dockerfile.")) return "dockerfile";
   if (name === ".env" || name.startsWith(".env.")) return "ini";
-  return BY_EXTENSION[name.split(".").pop()!] ?? null;
+  // Um arquivo chamado "x.constructor" não pode achar propriedades do próprio objeto.
+  const extension = name.split(".").pop()!;
+  return Object.prototype.hasOwnProperty.call(BY_EXTENSION, extension) ? BY_EXTENSION[extension] : null;
 }
 
 export type Line = { kind: "context" | "add" | "del"; old: number | null; new: number | null; text: string; html: string };

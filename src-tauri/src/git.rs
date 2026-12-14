@@ -119,6 +119,14 @@ impl Repo {
         self.runner.run_combined(Some(&self.dir), program, &args).map(|t| t.trim().to_string())
     }
 
+    pub fn runner(&self) -> &Runner {
+        &self.runner
+    }
+
+    pub fn remote_url(&self) -> Result<String, String> {
+        self.git(&["remote", "get-url", "origin"]).map(|u| u.trim().to_string())
+    }
+
     /// Passa a operar na raiz do repositório, pois o status usa caminhos relativos a ela.
     /// `None` quando a pasta não é um repositório.
     pub fn at_root(mut self) -> Result<Option<Repo>, String> {

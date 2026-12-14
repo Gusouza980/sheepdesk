@@ -1,0 +1,491 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { Action, ai, AiKind, CliStatus, GitHubStatus, Provider, Settings, SettingsView } from "./ai";
+import { closeSession, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
+import { Screen } from "./TerminalsTab";
+
+/** Os terminais de login não pertencem a nenhum projeto. */
+const LOGIN = 0;
+
+const INSTALL: Record<string, { windows: string; linux: string }> = {
+  "claude-cli": { windows: "irm https://claude.ai/install.ps1 | iex", linux: "curl -fsSL https://claude.ai/install.sh | bash" },
+  "cursor-cli": { windows: "irm 'https://cursor.com/install?win32=true' | iex", linux: "curl https://cursor.com/install -fsS | bash" },
+  "codex-cli": { windows: "npm install -g @openai/codex", linux: "curl -fsSL https://chatgpt.com/codex/install.sh | sh" },
+};
+
+const ACTIONS: { kind: AiKind; title: string; hint: string }[] = [
+  { kind: "review", title: "Code review", hint: "Encontra problemas no PR e os classifica por urgência." },
+  { kind: "summary", title: "Resumo do PR", hint: "Descreve o que foi feito e escreve o guia de testes." },
+];
+
+export default function AiSettings() {
+  const [view, setView] = useState<SettingsView | null>(null);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState("");
+
+  const reload = useCallback(() => ai.settings().then(setView, (e) => setError(String(e))), []);
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  async function save(patch: Partial<Settings>, message = "Salvo") {
+    if (!view) return;
+    const settings = { ...view.settings, ...patch };
+    setView({ ...view, settings });
+    setError("");
+    try {
+      await ai.saveSettings(settings);
+      setSaved(message);
+      setTimeout(() => setSaved(""), 2500);
+    } catch (e) {
+      setError(String(e));
+      await reload();
+      return false;
+    }
+    await reload();
+    return true;
+  }
+
+  if (!view) return error ? <div className="banner danger">{error}</div> : <div className="muted">Carregando...</div>;
+
+  return (
+    <>
+      {error && (
+        <div role="alert" className="banner danger">
+          <span className="grow">{error}</span>
+          <button onClick={() => setError("")}>Fechar</button>
+        </div>
+      )}
+      {saved && <div className="toast">✓ {saved}</div>}
+
+      <h2>O que usar em cada ação</h2>
+      <div className="cards">
+        {ACTIONS.map(({ kind, title, hint }) => (
+          <ActionCard
+            key={kind}
+            title={title}
+            hint={hint}
+            action={view.settings[kind]}
+            providers={view.providers}
+            change={(action) => save({ [kind]: action })}
+          />
+        ))}
+      </div>
+
+      <h2>Entrar com a sua conta</h2>
+      <p className="muted small flat">
+        Usa a ferramenta oficial de cada serviço, com a sua assinatura. A senha é digitada no navegador ou na própria ferramenta;
+        o SheepDesk nunca a vê.
+      </p>
+      <div className="cards">
+        {view.providers
+          .filter((p) => p.kind === "cli")
+          .map((p) => (
+            <CliCard key={p.id} provider={p} />
+          ))}
+      </div>
+
+      <h2>Usar uma chave de API</h2>
+      <p className="muted small flat">A chave fica no cofre de senhas do sistema e só é enviada ao próprio serviço.</p>
+      <div className="cards">
+        {view.providers
+          .filter((p) => p.kind === "api")
+          .map((p) => (
+            <ApiCard
+              key={p.id}
+              provider={p}
+              url={p.id === "compatible" ? view.settings.compatible_url : null}
+              saveUrl={(compatible_url) => save({ compatible_url }, "Endereço salvo")}
+              changed={reload}
+            />
+          ))}
+      </div>
+
+      <h2>GitHub</h2>
+      <GitHubCard view={view} useGit={(use_git_login) => save({ use_git_login })} changed={reload} />
+
+      <h2>Skills</h2>
+      <p className="muted small flat">As instruções que o modelo segue. Edite à vontade; dá para voltar ao original quando quiser.</p>
+      <Skills view={view} save={save} />
+    </>
+  );
+}
+
+function ActionCard(props: {
+  title: string;
+  hint: string;
+  action: Action;
+  providers: Provider[];
+  change: (action: Action) => void;
+}) {
+  const provider = props.providers.find((p) => p.id === props.action.provider);
+  const [model, setModel] = useState(props.action.model);
+  const [models, setModels] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => setModel(props.action.model), [props.action.model]);
+  useEffect(() => {
+    setModels([]);
+    setError("");
+  }, [props.action.provider]);
+
+  const options = models.length ? models : (provider?.models ?? []);
+  const list = `models-${props.title.replace(/\s/g, "-")}`;
+
+  async function fetchModels() {
+    setBusy(true);
+    setError("");
+    try {
+      const found = await ai.models(props.action.provider);
+      setModels(found);
+      if (!found.length) setError("O serviço não informou nenhum modelo.");
+    } catch (e) {
+      setError(String(e));
+    }
+    setBusy(false);
+  }
+
+  return (
+    <section className="card">
+      <div>
+        <strong>{props.title}</strong>
+        <div className="muted small">{props.hint}</div>
+      </div>
+      <label>
+        IA
+        <select
+          value={props.action.provider}
+          onChange={(e) => {
+            const next = props.providers.find((p) => p.id === e.target.value)!;
+            // Modelo de uma API é obrigatório: já entra com o primeiro conhecido.
+            props.change({ provider: next.id, model: next.kind === "api" ? (next.models[0] ?? "") : "" });
+          }}
+        >
+          {props.providers.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Modelo
+        <div className="row">
+          <input
+            className="grow mono"
+            list={list}
+            value={model}
+            placeholder={provider?.kind === "cli" ? "padrão" : "escolha ou digite"}
+            onChange={(e) => {
+              setModel(e.target.value);
+              // Escolher da lista já salva.
+              if (options.includes(e.target.value)) props.change({ ...props.action, model: e.target.value });
+            }}
+            onBlur={() => model !== props.action.model && props.change({ ...props.action, model })}
+          />
+          <button type="button" disabled={busy} onClick={fetchModels}>
+            {busy ? "Buscando..." : "Buscar modelos"}
+          </button>
+        </div>
+        <datalist id={list}>
+          {options.map((m) => (
+            <option key={m} value={m} />
+          ))}
+        </datalist>
+      </label>
+      {options.length > 0 && (
+        <div className="row">
+          {options.slice(0, 8).map((m) => (
+            <button key={m} className={"pick mono" + (m === props.action.model ? " active" : "")} onClick={() => props.change({ ...props.action, model: m })}>
+              {m}
+            </button>
+          ))}
+        </div>
+      )}
+      {error && <div className="error small wrap">{error}</div>}
+      {provider?.kind === "api" && !provider.has_key && provider.id !== "compatible" && (
+        <div className="small warn">Falta cadastrar a chave deste provedor, abaixo.</div>
+      )}
+      {provider?.kind === "api" && !props.action.model && <div className="small warn">Escolha um modelo.</div>}
+    </section>
+  );
+}
+
+function CliCard({ provider }: { provider: Provider }) {
+  const [status, setStatus] = useState<CliStatus | null>(null);
+  const [error, setError] = useState("");
+  useSyncExternalStore(subscribe, getVersion);
+  const session = sessionsOf(LOGIN).find((s) => s.title === provider.id);
+
+  const check = useCallback(() => {
+    setStatus(null);
+    setError("");
+    ai.cliStatus(provider.id).then(setStatus, (e) => setError(String(e)));
+  }, [provider.id]);
+  useEffect(check, [check]);
+
+  const install = INSTALL[provider.id];
+  const windows = navigator.userAgent.includes("Windows");
+  const state = !status ? "wait" : !status.installed ? "off" : status.logged_in ? "on" : "partial";
+
+  function close() {
+    if (session) closeSession(session);
+    check();
+  }
+
+  return (
+    <section className="card">
+      <div className="row">
+        <span className={"dot " + state} />
+        <strong className="grow">{provider.name}</strong>
+        {status?.place && <span className="tag">{status.place}</span>}
+      </div>
+      <div className="muted small wrap">
+        {!status && !error && "Verificando..."}
+        {status && !status.installed && "Não instalado."}
+        {status?.installed && (status.logged_in ? `Conectado${status.detail ? ` · ${status.detail}` : ""}` : "Instalado, sem login.")}
+        {error && <span className="error">{error}</span>}
+      </div>
+      {status && !status.installed && (
+        <div className="small">
+          <div className="muted">Para instalar, rode no {windows ? "PowerShell" : "terminal"}:</div>
+          <code className="command">{windows ? install.windows : install.linux}</code>
+        </div>
+      )}
+      <div className="row">
+        {status?.installed && (
+          <button
+            className={status.logged_in ? "" : "primary"}
+            onClick={() => openTerminal({ projectId: LOGIN, title: provider.id, shell: "default", login: provider.id })}
+          >
+            {status.logged_in ? "Trocar de conta" : "Fazer login"}
+          </button>
+        )}
+        <button onClick={check}>Verificar de novo</button>
+      </div>
+      {session && (
+        <div className="overlay">
+          <div className="modal wide">
+            <div className="row">
+              <strong className="grow">Login · {provider.name}</strong>
+              <button onClick={close}>Concluir</button>
+            </div>
+            <div className="muted small">Siga as instruções abaixo. Se aparecer um endereço, clique nele para abrir no navegador.</div>
+            <div className="term-panel">
+              <Screen session={session} />
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ApiCard(props: { provider: Provider; url: string | null; saveUrl: (url: string) => void; changed: () => void }) {
+  const { provider } = props;
+  const [key, setKey] = useState("");
+  const [url, setUrl] = useState(props.url ?? "");
+  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setUrl(props.url ?? ""), [props.url]);
+
+  async function store(value: string) {
+    setMessage(null);
+    try {
+      await ai.setKey(provider.id, value);
+      setKey("");
+      props.changed();
+    } catch (e) {
+      setMessage({ text: String(e), error: true });
+    }
+  }
+
+  async function test() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const models = await ai.models(provider.id);
+      setMessage({ text: `Funcionando: ${models.length} modelos disponíveis.`, error: false });
+    } catch (e) {
+      setMessage({ text: String(e), error: true });
+    }
+    setBusy(false);
+  }
+
+  return (
+    <section className="card">
+      <div className="row">
+        <span className={"dot " + (provider.has_key ? "on" : "off")} />
+        <strong className="grow">{provider.name}</strong>
+        {provider.has_key && <span className="tag">chave guardada</span>}
+      </div>
+      {props.url !== null && (
+        <label>
+          Endereço da API
+          <input
+            className="mono"
+            value={url}
+            placeholder="http://localhost:11434/v1"
+            onChange={(e) => setUrl(e.target.value)}
+            onBlur={() => url !== props.url && props.saveUrl(url)}
+          />
+        </label>
+      )}
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (key.trim()) store(key);
+        }}
+      >
+        <input
+          className="grow mono"
+          type="password"
+          autoComplete="off"
+          aria-label={`Chave de API de ${provider.name}`}
+          placeholder={provider.has_key ? "nova chave (substitui a atual)" : props.url !== null ? "chave (opcional)" : "cole a chave aqui"}
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+        />
+        <button disabled={!key.trim()}>Guardar</button>
+      </form>
+      <div className="row">
+        <button disabled={busy} onClick={test}>
+          {busy ? "Testando..." : "Testar"}
+        </button>
+        {provider.has_key && <button onClick={() => store("")}>Remover chave</button>}
+      </div>
+      {message && <div className={"small wrap " + (message.error ? "error" : "ok")}>{message.text}</div>}
+    </section>
+  );
+}
+
+const SOURCES = {
+  token: "token guardado no SheepDesk",
+  gh: "login do GitHub CLI (gh)",
+  git: "credencial do Git",
+  anonimo: "sem login",
+};
+
+function GitHubCard({ view, useGit, changed }: { view: SettingsView; useGit: (use: boolean) => void; changed: () => void }) {
+  const [status, setStatus] = useState<GitHubStatus | null>(null);
+  const [token, setToken] = useState("");
+  const [error, setError] = useState("");
+
+  const check = useCallback(() => {
+    setStatus(null);
+    ai.githubStatus().then(setStatus, (e) => setError(String(e)));
+  }, []);
+  useEffect(check, [check, view.has_github_token, view.settings.use_git_login]);
+
+  async function store(value: string) {
+    setError("");
+    try {
+      await ai.setKey("github", value);
+      setToken("");
+      changed();
+      check();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="row">
+        <span className={"dot " + (!status ? "wait" : status.login ? "on" : "partial")} />
+        <strong className="grow">
+          {!status ? "Verificando..." : status.login ? `Conectado como ${status.login}` : "Sem login: só repositórios públicos"}
+        </strong>
+        {status && <span className="tag">{SOURCES[status.source]}</span>}
+      </div>
+      {status?.error && <div className="error small wrap">{status.error}</div>}
+      <label className="check small">
+        <input type="checkbox" checked={view.settings.use_git_login} onChange={(e) => useGit(e.target.checked)} />
+        Usar a mesma credencial que o meu Git já usa no github.com
+      </label>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (token.trim()) store(token);
+        }}
+      >
+        <input
+          className="grow mono"
+          type="password"
+          autoComplete="off"
+          aria-label="Token do GitHub"
+          placeholder="ou cole um token de acesso pessoal"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+        />
+        <button disabled={!token.trim()}>Guardar</button>
+        {view.has_github_token && (
+          <button type="button" onClick={() => store("")}>
+            Remover token
+          </button>
+        )}
+      </form>
+      <div className="muted small">
+        Para publicar resumos, o token precisa de “Pull requests: leitura e escrita” e “Contents: leitura”.{" "}
+        <button className="link" onClick={() => openUrl("https://github.com/settings/personal-access-tokens/new")}>
+          Criar um token no GitHub
+        </button>
+      </div>
+      {error && <div className="error small">{error}</div>}
+    </section>
+  );
+}
+
+function Skills({ view, save }: { view: SettingsView; save: (patch: Partial<Settings>, message?: string) => Promise<boolean | undefined> }) {
+  const [kind, setKind] = useState<AiKind>("review");
+  const custom = kind === "review" ? view.settings.review_skill : view.settings.summary_skill;
+  const original = kind === "review" ? view.default_review_skill : view.default_summary_skill;
+  const [drafts, setDrafts] = useState<Partial<Record<AiKind, string>>>({});
+  const text = drafts[kind] ?? custom ?? original;
+  const dirty = text !== (custom ?? original);
+
+  async function apply(value: string | null) {
+    const ok = await save(kind === "review" ? { review_skill: value } : { summary_skill: value }, value ? "Skill salva" : "Skill original restaurada");
+    // Se não salvou, o texto digitado continua na tela.
+    if (ok) setDrafts((d) => ({ ...d, [kind]: undefined }));
+  }
+
+  return (
+    <section className="card">
+      <div className="row">
+        <div className="segmented grow-0">
+          {ACTIONS.map((a) => (
+            <button key={a.kind} className={kind === a.kind ? "active" : ""} onClick={() => setKind(a.kind)}>
+              {a.title}
+              {drafts[a.kind] !== undefined ? " •" : ""}
+            </button>
+          ))}
+        </div>
+        <span className="grow" />
+        <span className="tag">{custom ? "personalizada" : "original"}</span>
+      </div>
+      <textarea
+        className="mono skill"
+        aria-label="Texto da skill"
+        value={text}
+        onChange={(e) => setDrafts((d) => ({ ...d, [kind]: e.target.value }))}
+      />
+      {kind === "review" && (
+        <details className="small">
+          <summary className="muted">Trecho que o SheepDesk acrescenta para entender os achados (fixo)</summary>
+          <pre>{view.review_format}</pre>
+        </details>
+      )}
+      <div className="row end">
+        <button disabled={!custom && !dirty} onClick={() => apply(null)}>
+          Restaurar original
+        </button>
+        <button className="primary" disabled={!dirty} onClick={() => apply(text)}>
+          Salvar skill
+        </button>
+      </div>
+    </section>
+  );
+}

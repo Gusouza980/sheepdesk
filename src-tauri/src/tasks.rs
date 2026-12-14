@@ -28,7 +28,7 @@ pub const SCHEMA: &str = "
 /// Cria as tabelas e acrescenta colunas que bancos de versões anteriores não têm.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
-    for column in ["branch", "base", "commits"] {
+    for column in ["branch", "base", "commits", "priority"] {
         match db.execute(&format!("ALTER TABLE tasks ADD COLUMN {column} TEXT"), []) {
             Err(e) if !e.to_string().contains("duplicate column") => return Err(err(e)),
             _ => {}
@@ -52,6 +52,8 @@ pub struct Task {
     /// Branch criada ao iniciar a tarefa e os commits feitos nela.
     pub branch: Option<String>,
     pub commits: Vec<Commit>,
+    /// Nível do achado de code review que originou a tarefa.
+    pub priority: Option<String>,
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -64,7 +66,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
             "SELECT t.id, t.project_id, t.title, t.notes, t.status,
                     COALESCE(SUM(e.ended_at - e.started_at), 0),
                     MAX(CASE WHEN e.ended_at IS NULL THEN e.started_at END),
-                    t.completed_at, t.branch, t.commits
+                    t.completed_at, t.branch, t.commits, t.priority
              FROM tasks t LEFT JOIN time_entries e ON e.task_id = t.id
              GROUP BY t.id ORDER BY t.status, t.position, t.id",
         )
@@ -82,6 +84,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
                 completed_at: r.get(7)?,
                 branch: r.get(8)?,
                 commits: r.get::<_, Option<String>>(9)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+                priority: r.get(10)?,
             })
         })
         .map_err(err)?;
@@ -101,6 +104,17 @@ pub fn add(db: &Connection, project_id: i64, title: &str) -> Result<i64, String>
     )
     .map_err(err)?;
     Ok(db.last_insert_rowid())
+}
+
+/// Tarefa criada a partir de um achado de code review.
+pub fn add_finding(db: &Connection, project_id: i64, title: &str, notes: &str, priority: &str) -> Result<i64, String> {
+    let id = add(db, project_id, title)?;
+    db.execute("UPDATE tasks SET notes = ?2, priority = ?3 WHERE id = ?1", params![id, notes, priority]).map_err(err)?;
+    Ok(id)
+}
+
+pub fn exists(db: &Connection, id: i64) -> bool {
+    db.query_row("SELECT 1 FROM tasks WHERE id = ?1", [id], |_| Ok(())).optional().is_ok_and(|r| r.is_some())
 }
 
 pub fn update(db: &Connection, id: i64, project_id: i64, title: &str, notes: &str) -> Result<(), String> {
@@ -279,6 +293,11 @@ mod tests {
         update(&db, a, 2, "a", "").unwrap();
         assert_eq!(branch_of(&db, a).unwrap(), (2, None));
         update(&db, a, 1, "a", "").unwrap();
+
+        let found = add_finding(&db, 2, "achado", "notas", "urgente").unwrap();
+        assert_eq!(list(&db).unwrap().iter().find(|t| t.id == found).unwrap().priority.as_deref(), Some("urgente"));
+        delete(&db, found).unwrap();
+        assert!(!exists(&db, found) && exists(&db, a));
 
         delete_of_project(&db, 1).unwrap();
         assert_eq!(titles(&db, 0), ["c"]);

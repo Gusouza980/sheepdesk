@@ -7,6 +7,8 @@ import EditorButton from "./EditorButton";
 import GitTab from "./GitTab";
 import Profiles, { plan } from "./Profiles";
 import Updates, { useUpdates } from "./Updates";
+import AiSettings from "./AiSettings";
+import PullRequests from "./PullRequests";
 import Board, { clock, elapsed, useTasks } from "./Board";
 import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
@@ -14,7 +16,7 @@ const running = (p: Project) => p.services.filter((s) => s.state === "running").
 const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.services.length ? "on" : "partial");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
-type Tab = "containers" | "terminals" | "git" | "tasks";
+type Tab = "containers" | "terminals" | "git" | "prs" | "tasks";
 
 export default function App() {
   const [data, setData] = useState<Snapshot | null>(null);
@@ -24,7 +26,10 @@ export default function App() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>("containers");
-  const [allTasks, setAllTasks] = useState(false);
+  /** Telas que não pertencem a um projeto. */
+  const [screen, setScreen] = useState<"tasks" | "settings" | null>(null);
+  const allTasks = screen === "tasks";
+  const settings = screen === "settings";
   const store = useTasks(setError);
   const { updates, reload: reloadUpdates } = useUpdates();
   const [activating, setActivating] = useState(false);
@@ -145,9 +150,9 @@ export default function App() {
     await reloadUpdates();
   }
 
-  const project = allTasks ? undefined : data?.projects.find((p) => p.id === selected);
+  const project = screen ? undefined : data?.projects.find((p) => p.id === selected);
   const openProject = (id: number | null) => {
-    setAllTasks(false);
+    setScreen(null);
     setSelected(id);
   };
   const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
@@ -157,11 +162,14 @@ export default function App() {
     <div className="layout">
       <nav>
         <div className="brand">SheepDesk</div>
-        <button className={"nav" + (!project && !allTasks ? " active" : "")} onClick={() => openProject(null)}>
+        <button className={"nav" + (!project && !screen ? " active" : "")} onClick={() => openProject(null)}>
           Visão geral
         </button>
-        <button className={"nav" + (allTasks ? " active" : "")} onClick={() => setAllTasks(true)}>
+        <button className={"nav" + (allTasks ? " active" : "")} onClick={() => setScreen("tasks")}>
           Todas as tarefas
+        </button>
+        <button className={"nav" + (settings ? " active" : "")} onClick={() => setScreen("settings")}>
+          IA e integrações
         </button>
         <div className="label">Projetos</div>
         {data?.projects.map((p) => (
@@ -190,11 +198,13 @@ export default function App() {
       <main>
         <header>
           <div>
-            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : "Visão geral"}</h1>
+            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : settings ? "IA e integrações" : "Visão geral"}</h1>
             <div className="mono muted small">
               {project
                 ? `${project.path} · ${project.env}${project.branch ? ` · ${project.branch}` : ""}`
-                : allTasks
+                : settings
+                  ? "Modelos, logins, chaves, GitHub e skills"
+                  : allTasks
                   ? "Quadro de todos os projetos"
                   : data
                   ? `${total} de ${data.projects.length} projetos no ar · ${data.ports.length} portas em uso`
@@ -272,7 +282,9 @@ export default function App() {
 
         {data && allTasks && <Board projects={data.projects} store={store} onGit={() => reload(true)} />}
 
-        {data && !allTasks && data.projects.length === 0 && (
+        {settings && <AiSettings />}
+
+        {data && !screen && data.projects.length === 0 && (
           <div className="empty">
             <p>Nenhum projeto cadastrado.</p>
             <button className="primary" onClick={() => setAdding(true)}>
@@ -281,7 +293,7 @@ export default function App() {
           </div>
         )}
 
-        {data && !allTasks && !project && data.projects.length > 0 && (
+        {data && !screen && !project && data.projects.length > 0 && (
           <>
             <Profiles projects={data.projects} busy={activating} activate={activate} onError={setError} />
             <h2>Projetos</h2>
@@ -305,6 +317,7 @@ export default function App() {
             busy={busy.has(project.id)}
             tab={tab}
             setTab={setTab}
+            openSettings={() => setScreen("settings")}
             projects={data!.projects}
             store={store}
             reload={() => reload(true)}
@@ -423,6 +436,7 @@ function ProjectPage(props: {
   busy: boolean;
   tab: Tab;
   setTab: (tab: Tab) => void;
+  openSettings: () => void;
   projects: Project[];
   store: ReturnType<typeof useTasks>;
   reload: () => void;
@@ -461,6 +475,9 @@ function ProjectPage(props: {
         <button className={props.tab === "git" ? "active" : ""} onClick={() => props.setTab("git")}>
           Git
         </button>
+        <button className={props.tab === "prs" ? "active" : ""} onClick={() => props.setTab("prs")}>
+          Pull Requests
+        </button>
         <button className={props.tab === "tasks" ? "active" : ""} onClick={() => props.setTab("tasks")}>
           Tarefas ({props.store.tasks.filter((t) => t.project_id === p.id && t.status < 3).length})
         </button>
@@ -469,6 +486,8 @@ function ProjectPage(props: {
       {props.tab === "terminals" && <TerminalsTab project={p} />}
 
       {props.tab === "tasks" && <Board projects={props.projects} project={p} store={props.store} onGit={props.reload} />}
+
+      {props.tab === "prs" && <PullRequests project={p} openSettings={props.openSettings} tasksChanged={props.store.reload} />}
 
       {props.tab === "git" && (
         <GitTab
