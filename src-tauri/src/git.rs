@@ -58,8 +58,27 @@ pub struct Status {
     pub head: Head,
     pub branches: Vec<Branch>,
     pub log: Vec<Commit>,
+    pub has_more_log: bool,
+    pub locked_branches: Vec<String>,
     /// Qual git está sendo usado: "Windows", "Linux" ou o nome da distro.
     pub engine: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct BranchTarget {
+    pub name: String,
+    pub remote: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LogPage {
+    pub commits: Vec<Commit>,
+    pub has_more: bool,
+}
+
+/// Nome curto da branch (sem o prefixo do remoto, ex.: `origin/develop` -> `develop`).
+pub fn short_name(name: &str, remote: bool) -> &str {
+    if remote { name.split_once('/').map(|x| x.1).unwrap_or(name) } else { name }
 }
 
 fn has_native_git() -> bool {
@@ -158,7 +177,7 @@ impl Repo {
                 self.git(&["for-each-ref", "--format=%(HEAD)%09%(refname)%09%(upstream:short)", "refs/heads", "refs/remotes"])
             });
             let log = scope.spawn(|| {
-                self.git(&["log", "-n", "20", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"])
+                self.git(&["log", "-n", "21", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"])
             });
             let raw = self.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]);
             (raw, refs.join().unwrap(), log.join().unwrap())
@@ -172,11 +191,36 @@ impl Repo {
         let refs = refs?;
         // Um repositório sem commits ainda não tem histórico.
         let log = log.unwrap_or_default();
+        let mut commits = parse_log(&log);
+        let has_more_log = commits.len() > 20;
+        commits.truncate(20);
         let engine = match &self.runner {
             Runner::Native => if cfg!(windows) { "Windows" } else { "Linux" }.to_string(),
             Runner::Wsl(d) => d.clone(),
         };
-        Ok(Status { head: parse_status(&raw), branches: parse_branches(&refs), log: parse_log(&log), engine })
+        Ok(Status {
+            head: parse_status(&raw),
+            branches: parse_branches(&refs),
+            log: commits,
+            has_more_log,
+            locked_branches: Vec::new(),
+            engine,
+        })
+    }
+
+    pub fn log_page(&self, skip: u32, limit: u32) -> Result<LogPage, String> {
+        let limit = limit.clamp(1, 100);
+        let skip_arg = format!("--skip={skip}");
+        let count_arg = (limit + 1).to_string();
+        let raw = match self.git(&["log", &skip_arg, "-n", &count_arg, "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"]) {
+            Ok(out) => out,
+            Err(e) if e.contains("does not have any commits yet") => return Ok(LogPage { commits: Vec::new(), has_more: false }),
+            Err(e) => return Err(e),
+        };
+        let mut commits = parse_log(&raw);
+        let has_more = commits.len() > limit as usize;
+        commits.truncate(limit as usize);
+        Ok(LogPage { commits, has_more })
     }
 
     /// Os caminhos vão pela entrada padrão: aguentam espaços, acentos e listas enormes.
@@ -296,6 +340,31 @@ impl Repo {
         self.check_name(base)?;
         self.git(&["switch", "--no-track", "-c", name, base]).map(|_| ())
     }
+
+    pub fn delete_branch(&self, name: &str, remote: bool, force: bool) -> Result<(), String> {
+        if !remote {
+            self.check_name(name)?;
+            return self.git(&["branch", if force { "-D" } else { "-d" }, name]).map(|_| ());
+        }
+        let Some((remote_name, branch)) = name.split_once('/') else {
+            return Err(format!("Branch remota inválida: {name}"));
+        };
+        if remote_name.is_empty() || remote_name.starts_with('-') {
+            return Err(format!("Remoto inválido: {remote_name}"));
+        }
+        self.check_name(branch)?;
+        self.talk(&["push", remote_name, "--delete", branch]).map(|_| ())
+    }
+
+    pub fn merged_branches(&self, include_remote: bool) -> Result<Vec<Branch>, String> {
+        let local_raw = self.git(&["branch", "--merged", "HEAD", "--format=%(HEAD)%09%(refname:short)"])?;
+        let mut out = parse_merged_local(&local_raw);
+        if include_remote {
+            let remote_raw = self.git(&["branch", "-r", "--merged", "HEAD", "--format=%(refname:short)"])?;
+            out.extend(parse_merged_remote(&remote_raw));
+        }
+        Ok(out)
+    }
 }
 
 pub fn parse_status(raw: &str) -> Head {
@@ -388,6 +457,31 @@ fn parse_log(text: &str) -> Vec<Commit> {
         .collect()
 }
 
+fn parse_merged_local(text: &str) -> Vec<Branch> {
+    text.lines()
+        .filter_map(|line| {
+            let (mark, name) = line.split_once('\t')?;
+            let name = name.trim();
+            if mark == "*" || name.is_empty() || name.starts_with('(') {
+                return None;
+            }
+            Some(Branch { name: name.into(), upstream: None, current: false, remote: false })
+        })
+        .collect()
+}
+
+fn parse_merged_remote(text: &str) -> Vec<Branch> {
+    text.lines()
+        .filter_map(|line| {
+            let name = line.trim();
+            if !name.contains('/') || name.ends_with("/HEAD") {
+                return None;
+            }
+            Some(Branch { name: name.into(), upstream: None, current: false, remote: true })
+        })
+        .collect()
+}
+
 fn git_dir(host_dir: &str) -> Option<std::path::PathBuf> {
     let dot_git = Path::new(host_dir).ancestors().map(|d| d.join(".git")).find(|p| p.exists())?;
     if !dot_git.is_file() {
@@ -448,6 +542,20 @@ mod tests {
         assert!(head.files[0].staged && !head.files[0].unstaged);
         assert_eq!(head.files[1].orig.as_deref(), Some("velho.txt"));
         assert!(head.files[2].untracked);
+    }
+
+    #[test]
+    fn interpreta_branches_mergeadas_e_nome_curto() {
+        assert_eq!(short_name("origin/develop", true), "develop");
+        assert_eq!(short_name("feature/x", false), "feature/x");
+        let locals = parse_merged_local("*\tmain\n \tfeat/a\n \t(HEAD detached at abc)\n");
+        assert_eq!(locals.len(), 1);
+        assert_eq!(locals[0].name, "feat/a");
+        assert!(!locals[0].remote);
+        let remotes = parse_merged_remote("origin/HEAD\norigin/feat/a\norigin\n");
+        assert_eq!(remotes.len(), 1);
+        assert_eq!(remotes[0].name, "origin/feat/a");
+        assert!(remotes[0].remote);
     }
 
     /// Fluxo completo com o git real e um remoto local: `cargo test -- --ignored`.

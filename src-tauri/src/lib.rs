@@ -26,7 +26,7 @@ use runner::{Location, Runner};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::menu::{Menu, MenuItem};
@@ -79,6 +79,9 @@ struct PortRow {
     port: u16,
     project: String,
     service: String,
+    container_id: String,
+    container_name: String,
+    engine: String,
 }
 
 #[derive(Serialize)]
@@ -201,14 +204,26 @@ impl App {
         self.awake.retain(&distros);
 
         let mut ports = Vec::new();
-        for list in engines.values().filter_map(|r| r.as_ref().ok()) {
+        for (runner, list) in &engines {
+            let Ok(list) = list else { continue };
+            let engine = match runner {
+                Runner::Native => String::new(),
+                Runner::Wsl(distro) => distro.clone(),
+            };
             for c in list.iter().filter(|c| c.state == "running") {
                 let (project, service) = owners
                     .get(&c.name)
                     .cloned()
                     .unwrap_or_else(|| (if c.project.is_empty() { "—".into() } else { c.project.clone() }, c.name.clone()));
                 for port in &c.ports {
-                    ports.push(PortRow { port: *port, project: project.clone(), service: service.clone() });
+                    ports.push(PortRow {
+                        port: *port,
+                        project: project.clone(),
+                        service: service.clone(),
+                        container_id: c.id.clone(),
+                        container_name: c.name.clone(),
+                        engine: engine.clone(),
+                    });
                 }
             }
         }
@@ -367,6 +382,19 @@ async fn stop_container(app: State<'_, App>, id: i64, container_id: String) -> R
 }
 
 #[tauri::command]
+async fn stop_port_container(app: State<'_, App>, container_id: String, engine: String) -> Result<(), String> {
+    blocking(app, move |_| {
+        let id = container_id.trim();
+        if id.is_empty() || id.starts_with('-') {
+            return Err("Container inválido".into());
+        }
+        let runner = if engine.is_empty() { Runner::Native } else { Runner::Wsl(engine) };
+        runner.run(None, "docker", &["stop", id]).map(|_| ())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn change_port(app: State<'_, App>, id: i64, service: String, from: u16, to: u16) -> Result<(), String> {
     blocking(app, move |a| {
         let project = a.project(id)?;
@@ -390,7 +418,78 @@ async fn reset_ports(app: State<'_, App>, id: i64) -> Result<(), String> {
 async fn git_status(app: State<'_, App>, id: i64) -> Result<Option<git::Status>, String> {
     blocking(app, move |a| {
         let location = a.load(&a.project(id)?, false)?.location;
-        git::locate(&location)?.at_root()?.map(|repo| repo.status()).transpose()
+        let Some(repo) = git::locate(&location)?.at_root()? else { return Ok(None) };
+        let mut status = repo.status()?;
+        status.locked_branches = db::locked_branches(&a.db.lock().unwrap(), id)?;
+        Ok(Some(status))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_log(app: State<'_, App>, id: i64, skip: u32, limit: u32) -> Result<git::LogPage, String> {
+    blocking(app, move |a| a.repo(id)?.log_page(skip, limit)).await
+}
+
+#[tauri::command]
+async fn git_toggle_branch_lock(app: State<'_, App>, id: i64, name: String, locked: bool) -> Result<Vec<String>, String> {
+    with_db(app, move |db| db::set_branch_lock(db, id, &name, locked)).await
+}
+
+#[tauri::command]
+async fn git_delete_branches(
+    app: State<'_, App>,
+    id: i64,
+    branches: Vec<git::BranchTarget>,
+    force: bool,
+) -> Result<String, String> {
+    blocking(app, move |a| {
+        if branches.is_empty() {
+            return Ok(String::new());
+        }
+        let locked: HashSet<String> = db::locked_branches(&a.db.lock().unwrap(), id)?.into_iter().collect();
+        let repo = a.repo(id)?;
+        let current = repo.status()?.head.branch;
+        for b in &branches {
+            let short = git::short_name(&b.name, b.remote);
+            if locked.contains(short) {
+                return Err(format!("A branch `{}` está protegida por lock e não pode ser removida.", b.name));
+            }
+            if !b.remote && b.name == current {
+                return Err(format!("Não é possível remover a branch atual (`{}`).", b.name));
+            }
+        }
+        let mut removed = 0usize;
+        let mut failures = Vec::new();
+        for b in branches {
+            match repo.delete_branch(&b.name, b.remote, force) {
+                Ok(()) => removed += 1,
+                Err(e) => failures.push(format!("{}: {e}", b.name)),
+            }
+        }
+        if failures.is_empty() {
+            Ok(format!("{removed} branch(es) removida(s)."))
+        } else {
+            Err(format!("Removidas: {removed}. Falhas:\n{}", failures.join("\n")))
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_merged_branches(app: State<'_, App>, id: i64, include_remote: bool) -> Result<Vec<git::Branch>, String> {
+    blocking(app, move |a| {
+        let locked: HashSet<String> = db::locked_branches(&a.db.lock().unwrap(), id)?.into_iter().collect();
+        let repo = a.repo(id)?;
+        let current = repo.status()?.head.branch;
+        let merged = repo.merged_branches(include_remote)?;
+        Ok(merged
+            .into_iter()
+            .filter(|b| {
+                let short = git::short_name(&b.name, b.remote);
+                !locked.contains(short) && short != current
+            })
+            .collect())
     })
     .await
 }
@@ -551,13 +650,26 @@ async fn list_tasks(app: State<'_, App>) -> Result<Vec<tasks::Task>, String> {
 }
 
 #[tauri::command]
-async fn add_task(app: State<'_, App>, project_id: i64, title: String) -> Result<i64, String> {
-    with_db(app, move |db| tasks::add(db, project_id, &title)).await
+async fn add_task(
+    app: State<'_, App>,
+    project_id: i64,
+    title: String,
+    notes: Option<String>,
+    due_date: Option<String>,
+) -> Result<i64, String> {
+    with_db(app, move |db| tasks::add(db, project_id, &title, notes.as_deref().unwrap_or(""), due_date.as_deref())).await
 }
 
 #[tauri::command]
-async fn update_task(app: State<'_, App>, id: i64, project_id: i64, title: String, notes: String) -> Result<(), String> {
-    with_db(app, move |db| tasks::update(db, id, project_id, &title, &notes)).await
+async fn update_task(
+    app: State<'_, App>,
+    id: i64,
+    project_id: i64,
+    title: String,
+    notes: String,
+    due_date: Option<String>,
+) -> Result<(), String> {
+    with_db(app, move |db| tasks::update(db, id, project_id, &title, &notes, due_date.as_deref())).await
 }
 
 #[tauri::command]
@@ -734,6 +846,7 @@ pub fn run() {
             down,
             stop_service,
             stop_container,
+            stop_port_container,
             change_port,
             reset_ports,
             database::db_services,
@@ -756,6 +869,7 @@ pub fn run() {
             term_close,
             term_close_all,
             git_status,
+            git_log,
             git_stage,
             git_diff,
             git_line_counts,
@@ -763,6 +877,9 @@ pub fn run() {
             git_sync,
             git_switch,
             git_create_branch,
+            git_delete_branches,
+            git_merged_branches,
+            git_toggle_branch_lock,
             list_tasks,
             add_task,
             update_task,
@@ -787,6 +904,7 @@ pub fn run() {
             envfile::env_read,
             envfile::env_create,
             envfile::env_save,
+            envfile::env_dismiss,
             assistant::ai_settings,
             assistant::ai_save_settings,
             assistant::ai_set_key,

@@ -1,7 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, FileChange, GitBranch, GitStatus, Project } from "./api";
+import { api, BranchTarget, Commit, FileChange, GitBranch, GitStatus, Project } from "./api";
 import DiffViewer from "./DiffViewer";
-import { IconAlert, IconCheck, IconGitBranch, IconPlus, IconRefresh, IconTerminal, IconX } from "./Icons";
+import {
+  IconAlert,
+  IconCheck,
+  IconGitBranch,
+  IconLock,
+  IconPlus,
+  IconRefresh,
+  IconTerminal,
+  IconTrash,
+  IconUnlock,
+  IconX,
+} from "./Icons";
+
+const branchKey = (b: BranchTarget) => `${b.remote ? "R" : "L"}:${b.name}`;
+const shortName = (b: BranchTarget) => (b.remote && b.name.includes("/") ? b.name.slice(b.name.indexOf("/") + 1) : b.name);
 
 export default function GitTab({ project, openTerminal }: { project: Project; openTerminal: () => void }) {
   const id = project.id;
@@ -13,6 +27,13 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const [viewing, setViewing] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [base, setBase] = useState("");
+  const [selectedBranches, setSelectedBranches] = useState<Map<string, BranchTarget>>(new Map());
+  const [deleting, setDeleting] = useState<BranchTarget[] | null>(null);
+  const [cleaningMerged, setCleaningMerged] = useState(false);
+  const [extraCommits, setExtraCommits] = useState<Commit[]>([]);
+  const [hasMoreLog, setHasMoreLog] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const lastHead = useRef("");
   const working = useRef(false);
   // Marcações são aplicadas na tela na hora e enviadas ao Git em fila.
   const [staging, setStaging] = useState(0);
@@ -25,7 +46,26 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
     try {
       const next = await api.gitStatus(id);
       // Uma leitura anterior a uma marcação desfaria o que já está na tela.
-      if (started === version.current) setStatus(next);
+      if (started === version.current) {
+        setStatus(next);
+        if (next) {
+          const headKey = `${next.branch}|${next.log[0]?.hash ?? ""}`;
+          if (headKey !== lastHead.current) {
+            lastHead.current = headKey;
+            setExtraCommits([]);
+            setHasMoreLog(next.has_more_log);
+          }
+          const valid = new Set(next.branches.map(branchKey));
+          const locked = new Set(next.locked_branches);
+          setSelectedBranches((prev) => {
+            const cleaned = new Map<string, BranchTarget>();
+            for (const [k, v] of prev) {
+              if (valid.has(k) && !locked.has(shortName(v))) cleaned.set(k, v);
+            }
+            return cleaned.size === prev.size ? prev : cleaned;
+          });
+        }
+      }
     } catch (e) {
       setStatus(null);
       setError(String(e));
@@ -33,6 +73,10 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   }, [id]);
 
   useEffect(() => {
+    lastHead.current = "";
+    setSelectedBranches(new Map());
+    setExtraCommits([]);
+    setHasMoreLog(false);
     reload();
     // Acompanha o que muda no editor ou no terminal.
     const timer = setInterval(() => {
@@ -82,6 +126,41 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
     setBusy("");
   }
 
+  async function toggleLock(b: GitBranch) {
+    const short = shortName(b);
+    const nextLocked = !lockedSet.has(short);
+    setError("");
+    try {
+      const updated = await api.gitToggleBranchLock(id, short, nextLocked);
+      setStatus((s) => (s ? { ...s, locked_branches: updated } : s));
+      if (nextLocked) {
+        setSelectedBranches((prev) => {
+          const next = new Map(prev);
+          for (const [k, v] of next) {
+            if (shortName(v) === short) next.delete(k);
+          }
+          return next;
+        });
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function loadMoreCommits() {
+    if (!status || loadingMore) return;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const page = await api.gitLog(id, status.log.length + extraCommits.length, 20);
+      setExtraCommits((prev) => [...prev, ...page.commits]);
+      setHasMoreLog(page.has_more);
+    } catch (e) {
+      setError(String(e));
+    }
+    setLoadingMore(false);
+  }
+
   if (status === undefined) return <div className="muted">Lendo o repositório...</div>;
   if (status === null)
     return error ? (
@@ -98,20 +177,76 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const staged = files.filter((f) => f.staged);
   const locals = branches.filter((b) => !b.remote);
   const remotes = branches.filter((b) => b.remote);
+  const lockedSet = new Set(status.locked_branches);
   const from = base && branches.some((b) => b.name === base) ? base : status.branch;
+  const commits = [...status.log, ...extraCommits];
 
-  const branchButton = (b: GitBranch) => (
-    <button
-      key={b.name}
-      className={"branch mono" + (b.current ? " active" : "")}
-      disabled={!!busy || b.current}
-      title={b.current ? "Branch atual" : `Mudar para ${b.name}`}
-      onClick={() => act("Trocando de branch", () => api.gitSwitch(id, b.name, b.remote))}
-    >
-      {b.remote ? "" : b.current ? "● " : "○ "}
-      {b.name}
-    </button>
-  );
+  const toggleSelect = (b: GitBranch) => {
+    const k = branchKey(b);
+    setSelectedBranches((prev) => {
+      const next = new Map(prev);
+      if (next.has(k)) next.delete(k);
+      else next.set(k, { name: b.name, remote: b.remote });
+      return next;
+    });
+  };
+
+  const renderBranch = (b: GitBranch) => {
+    const short = shortName(b);
+    const locked = lockedSet.has(short);
+    const protectedCurrent = !b.remote && b.current;
+    const cantDelete = locked || protectedCurrent;
+    const k = branchKey(b);
+    return (
+      <div key={k} className={"branch-row" + (locked ? " locked" : "")}>
+        <input
+          type="checkbox"
+          aria-label={`Selecionar branch ${b.name}`}
+          disabled={!!busy || cantDelete}
+          checked={selectedBranches.has(k)}
+          title={cantDelete ? (locked ? "Branch protegida por lock" : "Branch atual") : "Selecionar para exclusão"}
+          onChange={() => toggleSelect(b)}
+        />
+        <button
+          className={"branch mono" + (b.current ? " active" : "")}
+          disabled={!!busy || b.current}
+          title={b.current ? "Branch atual" : `Mudar para ${b.name}`}
+          onClick={() => act("Trocando de branch", () => api.gitSwitch(id, b.name, b.remote))}
+        >
+          {b.remote ? "" : b.current ? "● " : "○ "}
+          {b.name}
+        </button>
+        <div className="branch-actions">
+          <button
+            type="button"
+            className={"ghost" + (locked ? " lock-on" : "")}
+            disabled={!!busy}
+            aria-label={locked ? `Remover lock de ${short}` : `Proteger ${short} com lock`}
+            title={locked ? `Desbloquear ${short} (protegida contra exclusão)` : `Colocar lock em ${short} para impedir exclusão`}
+            onClick={() => toggleLock(b)}
+          >
+            {locked ? <IconLock size={12} /> : <IconUnlock size={12} />}
+          </button>
+          <button
+            type="button"
+            className="ghost del-btn"
+            disabled={!!busy || cantDelete}
+            aria-label={`Excluir branch ${b.name}`}
+            title={
+              locked
+                ? `Branch ${short} está com lock`
+                : protectedCurrent
+                  ? "Não é possível excluir a branch atual"
+                  : `Excluir ${b.remote ? "branch remota" : "branch local"} ${b.name}`
+            }
+            onClick={() => setDeleting([{ name: b.name, remote: b.remote }])}
+          >
+            <IconTrash size={12} />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -162,11 +297,48 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
               Branches
             </strong>
             <span className="section-count">{branches.length}</span>
+            <button
+              type="button"
+              className="pick"
+              disabled={!!busy || !branches.length}
+              title="Encontrar e remover branches já mergeadas"
+              onClick={() => setCleaningMerged(true)}
+            >
+              <IconTrash size={12} />
+              Limpar mergeadas
+            </button>
           </div>
-          <div className="muted small">Locais</div>
-          {locals.map(branchButton)}
-          {remotes.length > 0 && <div className="muted small">Remotas</div>}
-          {remotes.map(branchButton)}
+
+          {selectedBranches.size > 0 && (
+            <div className="branch-bulk small">
+              <span className="grow">
+                <b>{selectedBranches.size}</b> selecionada(s)
+              </span>
+              <button
+                type="button"
+                className="stop"
+                disabled={!!busy}
+                onClick={() => setDeleting([...selectedBranches.values()])}
+              >
+                <IconTrash size={12} />
+                Excluir
+              </button>
+              <button type="button" className="ghost" onClick={() => setSelectedBranches(new Map())}>
+                Limpar
+              </button>
+            </div>
+          )}
+
+          <div className="muted small">Locais ({locals.length})</div>
+          <div className="branch-list">{locals.map(renderBranch)}</div>
+
+          {remotes.length > 0 && (
+            <>
+              <div className="muted small">Remotas ({remotes.length})</div>
+              <div className="branch-list">{remotes.map(renderBranch)}</div>
+            </>
+          )}
+
           <form
             className="stack"
             onSubmit={(e) => {
@@ -180,7 +352,9 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
             <div className="muted small">Nova branch a partir de</div>
             <select aria-label="Branch de origem" value={from} onChange={(e) => setBase(e.target.value)}>
               {branches.map((b) => (
-                <option key={b.name}>{b.name}</option>
+                <option key={branchKey(b)} value={b.name}>
+                  {b.name}
+                </option>
               ))}
             </select>
             <input aria-label="Nome da nova branch" className="mono" placeholder="feature/nome" value={name} onChange={(e) => setName(e.target.value)} />
@@ -249,17 +423,27 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
         <section className="panel">
           <div className="panel-head">
             <strong>Histórico</strong>
-            <span className="section-count">{status.log.length}</span>
+            <span className="section-count">
+              {commits.length}
+              {hasMoreLog ? "+" : ""}
+            </span>
           </div>
-          {status.log.map((c) => (
-            <div key={c.hash} className="commit-item">
-              <div className="wrap">{c.subject}</div>
-              <div className="mono muted small">
-                <span className="ok">{c.hash}</span> · {c.author} · {c.date}
+          <div className="commits-list">
+            {commits.map((c, idx) => (
+              <div key={`${c.hash}-${idx}`} className="commit-item">
+                <div className="wrap">{c.subject}</div>
+                <div className="mono muted small">
+                  <span className="ok">{c.hash}</span> · {c.author} · {c.date}
+                </div>
               </div>
-            </div>
-          ))}
-          {!status.log.length && <div className="muted small">Sem commits.</div>}
+            ))}
+            {!commits.length && <div className="muted small">Sem commits.</div>}
+          </div>
+          {hasMoreLog && (
+            <button type="button" className="dashed" disabled={loadingMore} onClick={loadMoreCommits}>
+              {loadingMore ? "Carregando..." : "Ver mais commits"}
+            </button>
+          )}
         </section>
       </div>
 
@@ -274,6 +458,181 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
           close={() => setViewing(null)}
         />
       )}
+
+      {deleting && (
+        <DeleteBranchesModal
+          targets={deleting}
+          close={() => setDeleting(null)}
+          confirm={(force) => {
+            const list = deleting;
+            setDeleting(null);
+            act("Excluindo branch(es)", async () => {
+              const res = await api.gitDeleteBranches(id, list, force);
+              setSelectedBranches(new Map());
+              return res;
+            });
+          }}
+        />
+      )}
+
+      {cleaningMerged && (
+        <CleanMergedModal
+          projectId={id}
+          currentBranch={status.branch}
+          close={() => setCleaningMerged(false)}
+          confirm={(targets) => {
+            setCleaningMerged(false);
+            act("Limpando branches mergeadas", async () => {
+              const res = await api.gitDeleteBranches(id, targets, false);
+              setSelectedBranches(new Map());
+              return res;
+            });
+          }}
+        />
+      )}
     </>
+  );
+}
+
+function DeleteBranchesModal({
+  targets,
+  close,
+  confirm,
+}: {
+  targets: BranchTarget[];
+  close: () => void;
+  confirm: (force: boolean) => void;
+}) {
+  const [force, setForce] = useState(false);
+  const hasLocal = targets.some((t) => !t.remote);
+  const hasRemote = targets.some((t) => t.remote);
+
+  return (
+    <div className="overlay">
+      <div className="modal" role="alertdialog" aria-label="Excluir branches" onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h2>Excluir {targets.length === 1 ? "branch" : `${targets.length} branches`}?</h2>
+        {hasRemote && (
+          <div className="banner warning small">
+            <IconAlert size={16} />
+            <span>Branches remotas selecionadas serão apagadas no servidor remoto (`git push --delete`).</span>
+          </div>
+        )}
+        <div className="branch-pick-list">
+          {targets.map((t) => (
+            <div key={branchKey(t)} className="row small">
+              <span className="tag">{t.remote ? "remota" : "local"}</span>
+              <span className="mono wrap grow">{t.name}</span>
+            </div>
+          ))}
+        </div>
+        {hasLocal && (
+          <label className="check small">
+            <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
+            Forçar exclusão local (`-D`) mesmo se houver commits não mergeados
+          </label>
+        )}
+        <div className="row end">
+          <button type="button" onClick={close}>
+            Cancelar
+          </button>
+          <button type="button" className="stop" autoFocus onClick={() => confirm(force)}>
+            <IconTrash size={14} />
+            Excluir
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CleanMergedModal({
+  projectId,
+  currentBranch,
+  close,
+  confirm,
+}: {
+  projectId: number;
+  currentBranch: string;
+  close: () => void;
+  confirm: (targets: BranchTarget[]) => void;
+}) {
+  const [includeRemote, setIncludeRemote] = useState(false);
+  const [branches, setBranches] = useState<GitBranch[]>([]);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    api.gitMergedBranches(projectId, includeRemote).then(
+      (list) => {
+        if (!active) return;
+        setBranches(list);
+        setChosen(new Set(list.map(branchKey)));
+        setLoading(false);
+      },
+      (e) => {
+        if (!active) return;
+        setError(String(e));
+        setLoading(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [projectId, includeRemote]);
+
+  const toggle = (k: string) =>
+    setChosen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(k)) next.add(k);
+      return next;
+    });
+
+  const targets = branches.filter((b) => chosen.has(branchKey(b))).map((b) => ({ name: b.name, remote: b.remote }));
+
+  return (
+    <div className="overlay">
+      <div className="modal" role="dialog" aria-label="Limpar branches mergeadas" onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h2>Limpar branches já mergeadas</h2>
+        <div className="muted small">
+          Branches já integradas em <b className="mono">{currentBranch}</b>. A branch atual e branches com lock não aparecem aqui.
+        </div>
+        <label className="check small">
+          <input type="checkbox" checked={includeRemote} onChange={(e) => setIncludeRemote(e.target.checked)} />
+          Incluir branches remotas
+        </label>
+        {loading && <div className="muted small">Verificando branches mergeadas...</div>}
+        {error && <pre className="error small">{error}</pre>}
+        {!loading && !error && !branches.length && (
+          <div className="muted small">Nenhuma branch elegível já mergeada em {currentBranch}.</div>
+        )}
+        {!loading && branches.length > 0 && (
+          <div className="branch-pick-list">
+            {branches.map((b) => {
+              const k = branchKey(b);
+              return (
+                <label key={k} className="check small">
+                  <input type="checkbox" checked={chosen.has(k)} onChange={() => toggle(k)} />
+                  <span className="tag">{b.remote ? "remota" : "local"}</span>
+                  <span className="mono wrap">{b.name}</span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+        <div className="row end">
+          <button type="button" onClick={close}>
+            Cancelar
+          </button>
+          <button type="button" className="stop" disabled={!targets.length || loading} onClick={() => confirm(targets)}>
+            <IconTrash size={14} />
+            Excluir {targets.length || ""} mergeada(s)
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

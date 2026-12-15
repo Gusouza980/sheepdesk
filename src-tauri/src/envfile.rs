@@ -20,6 +20,7 @@ pub struct EnvFile {
     pub example: Option<String>,
     /// Variáveis do exemplo que o arquivo não define.
     pub missing: Vec<String>,
+    pub dismissed: bool,
 }
 
 fn is_env_name(name: &str) -> bool {
@@ -113,7 +114,7 @@ pub fn scan(root: &Path) -> Vec<EnvFile> {
                 }
                 _ => Vec::new(),
             };
-            all.push(EnvFile { path, exists, example, missing });
+            all.push(EnvFile { path, exists, example, missing, dismissed: false });
         }
     }
     all
@@ -161,7 +162,15 @@ impl App {
 
 #[tauri::command]
 pub async fn env_files(app: State<'_, App>, id: i64) -> Result<Vec<EnvFile>, String> {
-    blocking(app, move |a| Ok(scan(&a.env_root(id)?))).await
+    blocking(app, move |a| {
+        let mut files = scan(&a.env_root(id)?);
+        let dismissed = crate::db::dismissed_env(&a.db.lock().unwrap(), id)?;
+        for f in &mut files {
+            f.dismissed = !f.exists && dismissed.contains(&f.path);
+        }
+        Ok(files)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -173,9 +182,19 @@ pub async fn env_read(app: State<'_, App>, id: i64, file: String) -> Result<Stri
 pub async fn env_create(app: State<'_, App>, id: i64, file: String, from_example: bool) -> Result<(), String> {
     blocking(app, move |a| {
         create(&a.env_root(id)?, &file, from_example)?;
+        let _ = crate::db::set_env_dismissed(&a.db.lock().unwrap(), id, &file, false);
         // O compose lê o .env: o que estava em cache ficou velho.
         a.cache.lock().unwrap().remove(&id);
         Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn env_dismiss(app: State<'_, App>, id: i64, file: String, dismissed: bool) -> Result<(), String> {
+    blocking(app, move |a| {
+        resolve(&a.env_root(id)?, &file)?;
+        crate::db::set_env_dismissed(&a.db.lock().unwrap(), id, &file, dismissed)
     })
     .await
 }

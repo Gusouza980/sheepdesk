@@ -28,7 +28,7 @@ pub const SCHEMA: &str = "
 /// Cria as tabelas e acrescenta colunas que bancos de versões anteriores não têm.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
-    for column in ["branch", "base", "commits", "priority"] {
+    for column in ["branch", "base", "commits", "priority", "due_date"] {
         match db.execute(&format!("ALTER TABLE tasks ADD COLUMN {column} TEXT"), []) {
             Err(e) if !e.to_string().contains("duplicate column") => return Err(err(e)),
             _ => {}
@@ -54,6 +54,7 @@ pub struct Task {
     pub commits: Vec<Commit>,
     /// Nível do achado de code review que originou a tarefa.
     pub priority: Option<String>,
+    pub due_date: Option<String>,
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -66,7 +67,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
             "SELECT t.id, t.project_id, t.title, t.notes, t.status,
                     COALESCE(SUM(e.ended_at - e.started_at), 0),
                     MAX(CASE WHEN e.ended_at IS NULL THEN e.started_at END),
-                    t.completed_at, t.branch, t.commits, t.priority
+                    t.completed_at, t.branch, t.commits, t.priority, t.due_date
              FROM tasks t LEFT JOIN time_entries e ON e.task_id = t.id
              GROUP BY t.id ORDER BY t.status, t.position, t.id",
         )
@@ -85,6 +86,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
                 branch: r.get(8)?,
                 commits: r.get::<_, Option<String>>(9)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
                 priority: r.get(10)?,
+                due_date: r.get(11)?,
             })
         })
         .map_err(err)?;
@@ -96,11 +98,15 @@ fn title_of(title: &str) -> Result<&str, String> {
     if title.is_empty() { Err("Informe o título da tarefa".into()) } else { Ok(title) }
 }
 
-pub fn add(db: &Connection, project_id: i64, title: &str) -> Result<i64, String> {
+fn clean_due_date(due_date: Option<&str>) -> Option<&str> {
+    due_date.map(str::trim).filter(|s| !s.is_empty())
+}
+
+pub fn add(db: &Connection, project_id: i64, title: &str, notes: &str, due_date: Option<&str>) -> Result<i64, String> {
     db.execute(
-        "INSERT INTO tasks (project_id, title, position)
-         VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE status = 0))",
-        params![project_id, title_of(title)?],
+        "INSERT INTO tasks (project_id, title, notes, due_date, position)
+         VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE status = 0))",
+        params![project_id, title_of(title)?, notes.trim(), clean_due_date(due_date)],
     )
     .map_err(err)?;
     Ok(db.last_insert_rowid())
@@ -108,8 +114,8 @@ pub fn add(db: &Connection, project_id: i64, title: &str) -> Result<i64, String>
 
 /// Tarefa criada a partir de um achado de code review.
 pub fn add_finding(db: &Connection, project_id: i64, title: &str, notes: &str, priority: &str) -> Result<i64, String> {
-    let id = add(db, project_id, title)?;
-    db.execute("UPDATE tasks SET notes = ?2, priority = ?3 WHERE id = ?1", params![id, notes, priority]).map_err(err)?;
+    let id = add(db, project_id, title, notes, None)?;
+    db.execute("UPDATE tasks SET priority = ?2 WHERE id = ?1", params![id, priority]).map_err(err)?;
     Ok(id)
 }
 
@@ -117,15 +123,15 @@ pub fn exists(db: &Connection, id: i64) -> bool {
     db.query_row("SELECT 1 FROM tasks WHERE id = ?1", [id], |_| Ok(())).optional().is_ok_and(|r| r.is_some())
 }
 
-pub fn update(db: &Connection, id: i64, project_id: i64, title: &str, notes: &str) -> Result<(), String> {
+pub fn update(db: &Connection, id: i64, project_id: i64, title: &str, notes: &str, due_date: Option<&str>) -> Result<(), String> {
     db.execute(
-        "UPDATE tasks SET title = ?3, notes = ?4,
+        "UPDATE tasks SET title = ?3, notes = ?4, due_date = ?5,
                 branch = CASE WHEN project_id = ?2 THEN branch END,
                 base = CASE WHEN project_id = ?2 THEN base END,
                 commits = CASE WHEN project_id = ?2 THEN commits END,
                 project_id = ?2
          WHERE id = ?1",
-        params![id, project_id, title_of(title)?, notes],
+        params![id, project_id, title_of(title)?, notes, clean_due_date(due_date)],
     )
     .map(|_| ())
     .map_err(err)
@@ -258,10 +264,12 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         prepare(&db).unwrap();
         prepare(&db).unwrap();
-        assert!(add(&db, 1, "  ").is_err());
-        let a = add(&db, 1, "a").unwrap();
-        let b = add(&db, 1, "b").unwrap();
-        let c = add(&db, 2, "c").unwrap();
+        assert!(add(&db, 1, "  ", "", None).is_err());
+        let a = add(&db, 1, "a", "detalhes", Some("2026-12-31")).unwrap();
+        let b = add(&db, 1, "b", "", None).unwrap();
+        let c = add(&db, 2, "c", "", None).unwrap();
+        let created_a = list(&db).unwrap().into_iter().find(|t| t.id == a).unwrap();
+        assert_eq!((created_a.notes.as_str(), created_a.due_date.as_deref()), ("detalhes", Some("2026-12-31")));
 
         move_to(&db, c, 0, Some(a), 0).unwrap();
         assert_eq!(titles(&db, 0), ["c", "a", "b"]);
@@ -288,11 +296,13 @@ mod tests {
         set_branch(&db, a, "task/a", "abc").unwrap();
         assert_eq!(branch_of(&db, a).unwrap(), (1, Some(("task/a".into(), "abc".into()))));
         set_commits(&db, a, &[Commit { hash: "1".into(), author: "x".into(), date: "d".into(), subject: "s".into() }]).unwrap();
-        update(&db, a, 1, "a", "").unwrap();
-        assert_eq!(list(&db).unwrap().iter().find(|t| t.id == a).unwrap().commits.len(), 1);
-        update(&db, a, 2, "a", "").unwrap();
+        update(&db, a, 1, "a", "", Some("2026-12-25")).unwrap();
+        let updated_a = list(&db).unwrap().into_iter().find(|t| t.id == a).unwrap();
+        assert_eq!(updated_a.commits.len(), 1);
+        assert_eq!(updated_a.due_date.as_deref(), Some("2026-12-25"));
+        update(&db, a, 2, "a", "", None).unwrap();
         assert_eq!(branch_of(&db, a).unwrap(), (2, None));
-        update(&db, a, 1, "a", "").unwrap();
+        update(&db, a, 1, "a", "", None).unwrap();
 
         let found = add_finding(&db, 2, "achado", "notas", "urgente").unwrap();
         assert_eq!(list(&db).unwrap().iter().find(|t| t.id == found).unwrap().priority.as_deref(), Some("urgente"));

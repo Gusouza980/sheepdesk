@@ -3,6 +3,7 @@
 use crate::docker::Overrides;
 use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -43,6 +44,16 @@ pub fn open(file: &Path) -> Result<Connection, String> {
             command TEXT NOT NULL,
             shell TEXT NOT NULL,
             service TEXT
+        );
+        CREATE TABLE IF NOT EXISTS locked_branches (
+            project_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            PRIMARY KEY (project_id, name)
+        );
+        CREATE TABLE IF NOT EXISTS dismissed_env (
+            project_id INTEGER NOT NULL,
+            path TEXT NOT NULL,
+            PRIMARY KEY (project_id, path)
         );",
     )
     .map_err(err)?;
@@ -83,6 +94,8 @@ pub fn add(db: &Connection, name: &str, path: &str) -> Result<i64, String> {
 pub fn remove(db: &Connection, id: i64) -> Result<(), String> {
     // O SQLite reaproveita ids: os comandos precisam sair junto com o projeto.
     db.execute("DELETE FROM commands WHERE project_id = ?1", [id]).map_err(err)?;
+    db.execute("DELETE FROM locked_branches WHERE project_id = ?1", [id]).map_err(err)?;
+    db.execute("DELETE FROM dismissed_env WHERE project_id = ?1", [id]).map_err(err)?;
     crate::tasks::delete_of_project(db, id)?;
     crate::profiles::forget_project(db, id)?;
     crate::updates::forget(db, id)?;
@@ -122,6 +135,49 @@ pub fn set_overrides(db: &Connection, id: i64, overrides: &Overrides) -> Result<
         .map_err(err)
 }
 
+pub fn locked_branches(db: &Connection, project_id: i64) -> Result<Vec<String>, String> {
+    let mut stmt = db
+        .prepare("SELECT name FROM locked_branches WHERE project_id = ?1 ORDER BY name COLLATE NOCASE")
+        .map_err(err)?;
+    let rows = stmt.query_map([project_id], |r| r.get(0)).map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+pub fn set_branch_lock(db: &Connection, project_id: i64, name: &str, locked: bool) -> Result<Vec<String>, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Informe o nome da branch".into());
+    }
+    if locked {
+        db.execute("INSERT OR IGNORE INTO locked_branches (project_id, name) VALUES (?1, ?2)", params![project_id, name])
+            .map_err(err)?;
+    } else {
+        db.execute("DELETE FROM locked_branches WHERE project_id = ?1 AND name = ?2", params![project_id, name])
+            .map_err(err)?;
+    }
+    locked_branches(db, project_id)
+}
+
+pub fn dismissed_env(db: &Connection, project_id: i64) -> Result<HashSet<String>, String> {
+    let mut stmt = db
+        .prepare("SELECT path FROM dismissed_env WHERE project_id = ?1")
+        .map_err(err)?;
+    let rows = stmt.query_map([project_id], |r| r.get::<_, String>(0)).map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+pub fn set_env_dismissed(db: &Connection, project_id: i64, path: &str, dismissed: bool) -> Result<(), String> {
+    if dismissed {
+        db.execute("INSERT OR IGNORE INTO dismissed_env (project_id, path) VALUES (?1, ?2)", params![project_id, path])
+            .map(|_| ())
+            .map_err(err)
+    } else {
+        db.execute("DELETE FROM dismissed_env WHERE project_id = ?1 AND path = ?2", params![project_id, path])
+            .map(|_| ())
+            .map_err(err)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,8 +193,19 @@ mod tests {
         assert_eq!(get(&db, id).unwrap().overrides, o);
         add_command(&db, id, "dev", "npm run dev", "default", None).unwrap();
         assert_eq!(commands(&db, id).unwrap()[0].command, "npm run dev");
+        assert_eq!(set_branch_lock(&db, id, "develop", true).unwrap(), vec!["develop".to_string()]);
+        assert_eq!(set_branch_lock(&db, id, "homolog", true).unwrap(), vec!["develop".to_string(), "homolog".to_string()]);
+        assert_eq!(set_branch_lock(&db, id, "develop", false).unwrap(), vec!["homolog".to_string()]);
+        assert_eq!(locked_branches(&db, id).unwrap(), vec!["homolog".to_string()]);
+        set_env_dismissed(&db, id, ".env", true).unwrap();
+        assert!(dismissed_env(&db, id).unwrap().contains(".env"));
+        set_env_dismissed(&db, id, ".env", false).unwrap();
+        assert!(!dismissed_env(&db, id).unwrap().contains(".env"));
+        set_env_dismissed(&db, id, ".env", true).unwrap();
         remove(&db, id).unwrap();
         assert!(commands(&db, id).unwrap().is_empty());
+        assert!(locked_branches(&db, id).unwrap().is_empty());
+        assert!(dismissed_env(&db, id).unwrap().is_empty());
         assert!(list(&db).unwrap().is_empty());
     }
 }

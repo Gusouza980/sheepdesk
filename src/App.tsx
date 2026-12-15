@@ -71,6 +71,7 @@ export default function App() {
   const cloneJob = useCloneJob();
   const [explaining, setExplaining] = useState<ExplainRequest | null>(null);
   const [projectQuery, setProjectQuery] = useState("");
+  const [stoppingPorts, setStoppingPorts] = useState<Set<string>>(new Set());
   const store = useTasks(setError);
   const { updates, reload: reloadUpdates } = useUpdates();
   const [activating, setActivating] = useState(false);
@@ -129,6 +130,22 @@ export default function App() {
   const up = (id: number, service: string | null) => act(id, () => start(id, service));
   const down = (id: number) => act(id, () => api.down(id));
   const toggle = (p: Project) => (level(p) === "off" ? up(p.id, null) : down(p.id));
+
+  async function stopPort(row: PortRow) {
+    setStoppingPorts((prev) => new Set(prev).add(row.container_id));
+    setError("");
+    try {
+      await api.stopPortContainer(row.container_id, row.engine);
+    } catch (e) {
+      setError(String(e));
+    }
+    await reload(true);
+    setStoppingPorts((prev) => {
+      const next = new Set(prev);
+      next.delete(row.container_id);
+      return next;
+    });
+  }
 
   /** Derruba o que está fora do perfil e sobe o ambiente dos projetos dele. */
   async function activate(profile: Profile) {
@@ -495,7 +512,14 @@ export default function App() {
                     Novo projeto
                   </button>
                 </div>
-                <Overview data={data} busy={busy} toggle={toggle} openProject={openProject} />
+                <Overview
+                  data={data}
+                  busy={busy}
+                  toggle={toggle}
+                  openProject={openProject}
+                  stoppingPorts={stoppingPorts}
+                  stopPort={stopPort}
+                />
               </div>
             </>
           )}
@@ -635,6 +659,8 @@ function Overview(props: {
   busy: Set<number>;
   toggle: (p: Project) => void;
   openProject: (id: number) => void;
+  stoppingPorts: Set<string>;
+  stopPort: (row: PortRow) => void;
 }) {
   return (
     <>
@@ -701,12 +727,20 @@ function Overview(props: {
           );
         })}
       </div>
-      <Ports rows={props.data.ports} />
+      <Ports rows={props.data.ports} stopping={props.stoppingPorts} stop={props.stopPort} />
     </>
   );
 }
 
-function Ports({ rows }: { rows: PortRow[] }) {
+function Ports({
+  rows,
+  stopping,
+  stop,
+}: {
+  rows: PortRow[];
+  stopping: Set<string>;
+  stop: (row: PortRow) => void;
+}) {
   if (!rows.length) return null;
   return (
     <div className="section-block">
@@ -723,18 +757,38 @@ function Ports({ rows }: { rows: PortRow[] }) {
             <th scope="col">Porta</th>
             <th scope="col">Projeto</th>
             <th scope="col">Serviço</th>
+            <th scope="col">Ação</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((r, i) => (
-            <tr key={i}>
-              <th scope="row">
-                <span className="port-chip">localhost:{r.port}</span>
-              </th>
-              <td>{r.project}</td>
-              <td className="mono muted">{r.service}</td>
-            </tr>
-          ))}
+          {rows.map((r, i) => {
+            const busy = stopping.has(r.container_id);
+            return (
+              <tr key={i}>
+                <th scope="row">
+                  <span className="port-chip">localhost:{r.port}</span>
+                </th>
+                <td>{r.project}</td>
+                <td className="mono muted">
+                  {r.service}
+                  {r.container_name && r.container_name !== r.service && (
+                    <span className="muted small"> ({r.container_name})</span>
+                  )}
+                </td>
+                <td>
+                  <button
+                    className="stop"
+                    disabled={busy || !r.container_id}
+                    title={`Parar container ${r.container_name || r.service}`}
+                    onClick={() => stop(r)}
+                  >
+                    <IconStop size={13} />
+                    {busy ? "Parando..." : "Derrubar"}
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

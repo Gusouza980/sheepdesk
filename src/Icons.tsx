@@ -380,3 +380,32 @@ export function IconEdit(p: IconProps) {
     </Icon>
   );
 }
+
+export function IconLock(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </Icon>
+  );
+}
+
+export function IconUnlock(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+    </Icon>
+  );
+}
+
+export function IconCalendar(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <rect x="3" y="4" width="18" height="18" rx="2" />
+      <path d="M16 2v4" />
+      <path d="M8 2v4" />
+      <path d="M3 10h18" />
+    </Icon>
+  );
+}

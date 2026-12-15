@@ -2567,3 +2567,147 @@ textarea.explain-text:not(.xterm-helper-textarea) {
   gap: 12px;
   padding-top: 4px;
 }
+
+input[type="date"] {
+  color-scheme: dark;
+}
+
+/* Branches: lock, seleção múltipla e exclusão */
+.branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 290px;
+  overflow: auto;
+}
+
+.branch-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 7px;
+  padding: 2px 4px;
+  transition: background var(--ease);
+}
+
+.branch-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.branch-row.locked {
+  background: rgba(255, 184, 77, 0.05);
+}
+
+.branch-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  accent-color: var(--accent);
+  flex: none;
+}
+
+.branch-row .branch {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.branch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.branch-actions button {
+  min-height: 26px;
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+  opacity: 0.55;
+}
+
+.branch-row:hover .branch-actions button,
+.branch-actions button.lock-on {
+  opacity: 1;
+}
+
+.branch-actions button.lock-on {
+  color: var(--warn);
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+}
+
+.branch-actions button.del-btn:hover:not(:disabled) {
+  color: #ff8e99;
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.branch-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.branch-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+/* Histórico de commits com paginação */
+.commits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 520px;
+  overflow: auto;
+}
+
+/* Tarefas: descrição e prazo */
+.task-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.due-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--line2);
+  background: var(--deep);
+  color: var(--text-2);
+  align-self: flex-start;
+}
+
+.due-pill.due-overdue {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: #ff8e99;
+}
+
+.due-pill.due-today {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+

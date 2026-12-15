@@ -21,6 +21,8 @@ export type FileChange = {
   conflict: boolean;
 };
 export type GitBranch = { name: string; upstream: string | null; current: boolean; remote: boolean };
+export type BranchTarget = { name: string; remote: boolean };
+export type LogPage = { commits: Commit[]; has_more: boolean };
 export type GitStatus = {
   branch: string;
   upstream: string | null;
@@ -28,10 +30,19 @@ export type GitStatus = {
   behind: number;
   files: FileChange[];
   branches: GitBranch[];
-  log: { hash: string; author: string; date: string; subject: string }[];
+  log: Commit[];
+  has_more_log: boolean;
+  locked_branches: string[];
   engine: string;
 };
-export type PortRow = { port: number; project: string; service: string };
+export type PortRow = {
+  port: number;
+  project: string;
+  service: string;
+  container_id: string;
+  container_name: string;
+  engine: string;
+};
 export type Snapshot = { projects: Project[]; ports: PortRow[] };
 export type SavedCommand = { id: number; label: string; command: string; shell: string; service: string | null };
 export type Task = {
@@ -47,6 +58,7 @@ export type Task = {
   commits: Commit[];
   /** Nível do achado de code review que originou a tarefa. */
   priority: "urgente" | "alto" | "medio" | "baixo" | null;
+  due_date: string | null;
 };
 export type Editor = { id: string; name: string };
 export type Commit = { hash: string; author: string; date: string; subject: string };
@@ -68,10 +80,12 @@ export const api = {
   down: (id: number) => invoke<void>("down", { id }),
   stopService: (id: number, service: string) => invoke<void>("stop_service", { id, service }),
   stopContainer: (id: number, containerId: string) => invoke<void>("stop_container", { id, containerId }),
+  stopPortContainer: (containerId: string, engine: string) => invoke<void>("stop_port_container", { containerId, engine }),
   changePort: (id: number, service: string, from: number, to: number) =>
     invoke<void>("change_port", { id, service, from, to }),
   resetPorts: (id: number) => invoke<void>("reset_ports", { id }),
   gitStatus: (id: number) => invoke<GitStatus | null>("git_status", { id }),
+  gitLog: (id: number, skip: number, limit: number) => invoke<LogPage>("git_log", { id, skip, limit }),
   gitStage: (id: number, paths: string[], staged: boolean) => invoke<void>("git_stage", { id, paths, staged }),
   gitDiff: (id: number, path: string, orig: string | null, staged: boolean, untracked: boolean, full: boolean) =>
     invoke<string>("git_diff", { id, path, orig, staged, untracked, full }),
@@ -80,10 +94,17 @@ export const api = {
   gitSync: (id: number, action: "fetch" | "pull" | "push") => invoke<string>("git_sync", { id, action }),
   gitSwitch: (id: number, name: string, remote: boolean) => invoke<void>("git_switch", { id, name, remote }),
   gitCreateBranch: (id: number, name: string, base: string) => invoke<void>("git_create_branch", { id, name, base }),
+  gitDeleteBranches: (id: number, branches: BranchTarget[], force: boolean) =>
+    invoke<string>("git_delete_branches", { id, branches, force }),
+  gitMergedBranches: (id: number, includeRemote: boolean) =>
+    invoke<GitBranch[]>("git_merged_branches", { id, includeRemote }),
+  gitToggleBranchLock: (id: number, name: string, locked: boolean) =>
+    invoke<string[]>("git_toggle_branch_lock", { id, name, locked }),
   listTasks: () => invoke<Task[]>("list_tasks"),
-  addTask: (projectId: number, title: string) => invoke<number>("add_task", { projectId, title }),
-  updateTask: (id: number, projectId: number, title: string, notes: string) =>
-    invoke<void>("update_task", { id, projectId, title, notes }),
+  addTask: (projectId: number, title: string, notes = "", dueDate: string | null = null) =>
+    invoke<number>("add_task", { projectId, title, notes, dueDate: dueDate || null }),
+  updateTask: (id: number, projectId: number, title: string, notes: string, dueDate: string | null = null) =>
+    invoke<void>("update_task", { id, projectId, title, notes, dueDate: dueDate || null }),
   moveTask: (id: number, status: number, before: number | null) => invoke<void>("move_task", { id, status, before }),
   deleteTask: (id: number) => invoke<void>("delete_task", { id }),
   startTimer: (id: number) => invoke<void>("start_timer", { id }),

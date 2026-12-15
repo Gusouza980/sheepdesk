@@ -3,13 +3,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { IconAlert, IconCheck, IconEnv, IconRefresh, IconX } from "./Icons";
 
-export type EnvFile = { path: string; exists: boolean; example: string | null; missing: string[] };
+export type EnvFile = { path: string; exists: boolean; example: string | null; missing: string[]; dismissed: boolean };
 
 const env = {
   files: (id: number) => invoke<EnvFile[]>("env_files", { id }),
   read: (id: number, file: string) => invoke<string>("env_read", { id, file }),
   create: (id: number, file: string, fromExample: boolean) => invoke<void>("env_create", { id, file, fromExample }),
   save: (id: number, file: string, content: string, base: string | null) => invoke<void>("env_save", { id, file, content, base }),
+  dismiss: (id: number, file: string, dismissed: boolean) => invoke<void>("env_dismiss", { id, file, dismissed }),
 };
 
 const CHANGED = "O arquivo mudou fora do SheepDesk.";
@@ -35,7 +36,7 @@ export function EnvNotice(props: { projectId: number; store: Store; changed: () 
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [created, setCreated] = useState("");
-  const pending = props.store.files.filter((f) => !f.exists && f.example);
+  const pending = props.store.files.filter((f) => !f.exists && f.example && !f.dismissed);
 
   async function create(file: EnvFile) {
     setBusy(file.path);
@@ -51,6 +52,18 @@ export function EnvNotice(props: { projectId: number; store: Store; changed: () 
     setBusy("");
   }
 
+  async function dismiss(file: EnvFile) {
+    setBusy(file.path);
+    setError("");
+    try {
+      await env.dismiss(props.projectId, file.path, true);
+      await props.store.reload();
+    } catch (e) {
+      setError(String(e));
+    }
+    setBusy("");
+  }
+
   return (
     <>
       {pending.map((f) => (
@@ -61,6 +74,10 @@ export function EnvNotice(props: { projectId: number; store: Store; changed: () 
           </span>
           <button className="primary" disabled={!!busy} onClick={() => create(f)}>
             {busy === f.path ? "Criando..." : `Criar a partir do ${name(f.example!)}`}
+          </button>
+          <button className="ghost" disabled={!!busy} onClick={() => dismiss(f)}>
+            <IconX size={14} />
+            Dispensar
           </button>
         </div>
       ))}
@@ -165,6 +182,14 @@ function Missing(props: Props & { file: EnvFile | undefined; path: string }) {
           </button>
         )}
         <button onClick={() => create(false)}>Criar em branco</button>
+        {props.file?.dismissed && (
+          <button
+            className="ghost"
+            onClick={() => env.dismiss(props.projectId, props.path, false).then(() => props.store.reload(), (e) => setError(String(e)))}
+          >
+            Reativar aviso
+          </button>
+        )}
       </div>
       {error && <p className="error small">{error}</p>}
     </div>
