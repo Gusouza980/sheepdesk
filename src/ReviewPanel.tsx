@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Finding, Severity, SEVERITIES, SEVERITY_NAMES, Stored } from "./ai";
+import { IconSparkles } from "./Icons";
 import Markdown from "./Markdown";
 
 type Props = {
@@ -39,7 +40,8 @@ export default function ReviewPanel(props: Props) {
           <p className="muted small">Os achados vêm separados em Urgente, Alto, Médio e Baixo, e você escolhe quais viram tarefas.</p>
           {!props.running && (
             <button className="primary" onClick={props.run}>
-              ✦ Fazer code review
+              <IconSparkles size={14} />
+              Fazer code review
             </button>
           )}
           {props.using && <p className="muted small">Usando {props.using}</p>}

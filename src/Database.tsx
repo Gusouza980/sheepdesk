@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Service } from "./api";
+import { IconAlert, IconDatabase, IconDownload, IconFolder, IconPlay, IconRotateCcw, IconTerminal, IconTrash, IconX } from "./Icons";
 
 export type DbService = { service: string; engine: string };
 type Databases = { names: string[]; default: string; console: string };
@@ -130,7 +131,7 @@ export default function DatabaseTab(props: Props) {
 
   return (
     <>
-      <div className="row">
+      <div className="toolbar-card">
         {props.databases.length > 1 ? (
           <select aria-label="Serviço de banco" value={name} onChange={(e) => update(id, { service: e.target.value, database: "", message: null })}>
             {props.databases.map((d) => (
@@ -140,8 +141,10 @@ export default function DatabaseTab(props: Props) {
             ))}
           </select>
         ) : (
-          <span>
-            <b className="mono">{name}</b> <span className="muted">{service?.engine}</span>
+          <span className="row">
+            <IconDatabase size={15} className="ok" />
+            <b className="mono">{name}</b>
+            <span className="tag">{service?.engine}</span>
           </span>
         )}
         {info && (
@@ -156,22 +159,27 @@ export default function DatabaseTab(props: Props) {
         )}
         <span className="grow" />
         <button disabled={!running || !info} onClick={() => props.console(name!, info!.console)}>
+          <IconTerminal size={14} />
           Abrir console
         </button>
         <button disabled={!ready} onClick={pickFile}>
-          Restaurar de um arquivo...
+          <IconRotateCcw size={14} />
+          Restaurar de arquivo...
         </button>
         <button className="primary" disabled={!ready} onClick={backup}>
+          <IconDownload size={14} />
           Fazer backup agora
         </button>
       </div>
 
       {!running && (
         <div className="banner warning">
+          <IconAlert size={17} />
           <span className="grow">
             O serviço <b>{name}</b> está parado. Suba-o para fazer backup, restaurar ou abrir o console.
           </span>
           <button className="start" onClick={() => props.start(name!)}>
+            <IconPlay size={14} />
             Iniciar {name}
           </button>
         </div>
@@ -188,24 +196,43 @@ export default function DatabaseTab(props: Props) {
       {message && (
         <div className={"banner " + (message.error ? "danger" : "success")} role={message.error ? "alert" : "status"}>
           <pre className="grow">{message.text}</pre>
-          <button onClick={() => setMessage(null)}>Fechar</button>
+          <button className="ghost" onClick={() => setMessage(null)}>
+            <IconX size={14} />
+            Fechar
+          </button>
         </div>
       )}
 
-      <h2>Backups</h2>
-      {!backups.length && <div className="muted">Nenhum backup ainda. Faça um antes de rodar uma migration arriscada.</div>}
+      <div className="section-head">
+        <div className="section-title">
+          <IconDatabase size={16} />
+          <h2>Backups</h2>
+          <span className="section-count">{backups.length}</span>
+        </div>
+      </div>
+      {!backups.length && (
+        <div className="empty muted">Nenhum backup ainda. Faça um antes de rodar uma migration arriscada.</div>
+      )}
       {backups.length > 0 && (
         <div className="list">
           {backups.map((b) => (
             <div key={b.file} className="service">
               <div className="grow">
-                <strong>{when(b.created)}</strong> <span className="mono">{b.database}</span>{" "}
-                {b.automatic && <span className="tag" title="Feito antes de uma restauração">Automático</span>}
+                <div className="row">
+                  <strong>{when(b.created)}</strong>
+                  <span className="chip mono">{b.database}</span>
+                  {b.automatic && (
+                    <span className="tag" title="Feito antes de uma restauração">
+                      Automático
+                    </span>
+                  )}
+                </div>
                 <div className="muted small">
-                  {b.service} · {size(b.size)}
+                  {b.service} · <span className="mono">{size(b.size)}</span>
                 </div>
               </div>
               <button onClick={() => invoke<string>("db_backup_path", { id: props.projectId, file: b.file }).then(revealItemInDir)}>
+                <IconFolder size={14} />
                 Mostrar na pasta
               </button>
               {deleting === b.file ? (
@@ -216,15 +243,22 @@ export default function DatabaseTab(props: Props) {
                   <button onClick={() => setDeleting("")}>Cancelar</button>
                 </>
               ) : (
-                <button onClick={() => setDeleting(b.file)}>Excluir</button>
+                <button className="ghost" aria-label="Excluir backup" onClick={() => setDeleting(b.file)}>
+                  <IconTrash size={14} />
+                </button>
               )}
-              <button disabled={!ready} onClick={() =>
+              <button
+                className="start"
+                disabled={!ready}
+                onClick={() =>
                   setRestoring({
                     source: b.file,
                     label: `do backup de ${when(b.created)}`,
                     from: b.database !== database || b.service !== name ? `${b.database} (serviço ${b.service})` : "",
                   })
-                }>
+                }
+              >
+                <IconRotateCcw size={14} />
                 Restaurar
               </button>
             </div>
@@ -245,7 +279,7 @@ export default function DatabaseTab(props: Props) {
                 Atenção: este backup é de <b>{restoring.from}</b>, e não do banco que será apagado.
               </div>
             )}
-            <div className="muted">Antes disso, o SheepDesk salva o estado atual como um backup automático.</div>
+            <div className="muted small">Antes disso, o SheepDesk salva o estado atual como um backup automático.</div>
             <div className="row end">
               <button autoFocus onClick={() => setRestoring(null)}>
                 Cancelar

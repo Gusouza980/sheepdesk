@@ -1,6 +1,7 @@
 // Os arquivos .env do projeto: aviso quando falta e editor.
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import { IconAlert, IconCheck, IconEnv, IconRefresh, IconX } from "./Icons";
 
 export type EnvFile = { path: string; exists: boolean; example: string | null; missing: string[] };
 
@@ -54,6 +55,7 @@ export function EnvNotice(props: { projectId: number; store: Store; changed: () 
     <>
       {pending.map((f) => (
         <div key={f.path} className="banner warning">
+          <IconAlert size={17} />
           <span className="grow">
             Este projeto não tem o arquivo <b className="mono">{f.path}</b>, mas tem um exemplo.
           </span>
@@ -64,17 +66,25 @@ export function EnvNotice(props: { projectId: number; store: Store; changed: () 
       ))}
       {created && (
         <div className="banner success" role="status">
+          <IconCheck size={17} />
           <span className="grow">
-            ✓ <b className="mono">{created}</b> criado. Confira senhas e endereços antes de subir o projeto.
+            <b className="mono">{created}</b> criado. Confira senhas e endereços antes de subir o projeto.
           </span>
           <button onClick={() => props.edit(created)}>Editar agora</button>
-          <button onClick={() => setCreated("")}>Fechar</button>
+          <button className="ghost" onClick={() => setCreated("")}>
+            <IconX size={14} />
+            Fechar
+          </button>
         </div>
       )}
       {error && (
         <div role="alert" className="banner danger">
+          <IconAlert size={17} />
           <span className="grow wrap">{error}</span>
-          <button onClick={() => setError("")}>Fechar</button>
+          <button className="ghost" onClick={() => setError("")}>
+            <IconX size={14} />
+            Fechar
+          </button>
         </div>
       )}
     </>
@@ -144,6 +154,7 @@ function Missing(props: Props & { file: EnvFile | undefined; path: string }) {
 
   return (
     <div className="empty">
+      <IconEnv size={26} className="muted" />
       <p>
         O arquivo <b className="mono">{props.path}</b> ainda não existe.
       </p>
@@ -230,22 +241,26 @@ function Editor(props: Props & { file: EnvFile }) {
 
   return (
     <>
-      <div className="row">
+      <div className="toolbar-card">
+        <IconEnv size={15} className="ok" />
         <span className="mono grow wrap">
           {path}
-          {dirty && <span className="warn small"> • não salvo</span>}
+          {dirty && <span className="warn small"> · não salvo</span>}
         </span>
         <span className={"small " + (message?.error ? "error" : "ok")}>{message?.text}</span>
         <button title="Ler o arquivo de novo, descartando o que não foi salvo" onClick={reread}>
+          <IconRefresh size={14} />
           {dirty ? "Descartar alterações" : "Recarregar"}
         </button>
         <button className="primary" disabled={!dirty || busy} title="Ctrl+S" onClick={() => save()}>
+          <IconCheck size={14} />
           Salvar
         </button>
       </div>
 
       {conflict && (
         <div role="alertdialog" className="banner warning">
+          <IconAlert size={17} />
           <span className="grow">{CHANGED} O que fazer com o que você digitou?</span>
           <button onClick={() => save(true)}>Gravar por cima</button>
           <button onClick={reread}>Ler o arquivo novo</button>
@@ -253,12 +268,16 @@ function Editor(props: Props & { file: EnvFile }) {
       )}
       {saved && props.running && (
         <div className="banner success">
+          <IconCheck size={17} />
           <span className="grow">Os containers em execução ainda usam os valores antigos.</span>
-          <button onClick={() => (setSaved(false), props.apply())}>Aplicar nos containers</button>
+          <button className="primary" onClick={() => (setSaved(false), props.apply())}>
+            Aplicar nos containers
+          </button>
         </div>
       )}
       {missing.length > 0 && (
         <div className="banner warning">
+          <IconAlert size={17} />
           <span className="grow wrap">
             O {name(props.file.example!)} tem {missing.length} variável(is) que não estão aqui:{" "}
             <span className="mono small">{missing.join(", ")}</span>

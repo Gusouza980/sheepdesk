@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { api, Profile, Project } from "./api";
+import { IconAlert, IconCheck, IconDownload, IconExternalLink, IconFolder, IconGitHub, IconRefresh, IconX } from "./Icons";
 
 type Repo = {
   owner: string;
@@ -103,12 +104,17 @@ export default function Repos(props: Props) {
   if (error === "sem-login") {
     return (
       <div className="empty">
-        <p>Conecte sua conta do GitHub para ver e clonar os seus repositórios.</p>
+        <IconGitHub size={34} className="ok" />
+        <h2>Conecte sua conta do GitHub</h2>
+        <p className="muted">Conecte sua conta para ver e clonar os seus repositórios diretamente no SheepDesk.</p>
         <div className="row center">
           <button className="primary" onClick={props.openSettings}>
             Conectar em IA e integrações
           </button>
-          <button onClick={load}>Tentar de novo</button>
+          <button onClick={load}>
+            <IconRefresh size={14} />
+            Tentar de novo
+          </button>
         </div>
       </div>
     );
@@ -125,12 +131,12 @@ export default function Repos(props: Props) {
 
   return (
     <>
-      <div className="row">
+      <div className="toolbar-card">
         <input
           className="grow"
           type="search"
           aria-label="Pesquisar repositórios"
-          placeholder="Pesquisar por nome, descrição ou linguagem"
+          placeholder="Pesquisar por nome, descrição ou linguagem..."
           value={query}
           autoFocus
           onChange={(e) => (setQuery(e.target.value), setLimit(30))}
@@ -141,11 +147,12 @@ export default function Repos(props: Props) {
             <option key={o}>{o}</option>
           ))}
         </select>
-        <label className="check">
+        <label className="check small">
           <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
           Arquivados
         </label>
         <button onClick={load} disabled={loading}>
+          <IconRefresh size={14} />
           Atualizar lista
         </button>
       </div>
@@ -153,6 +160,7 @@ export default function Repos(props: Props) {
       {current && <Progress job={current} openProject={props.openProject} />}
       {error && (
         <div role="alert" className="banner danger">
+          <IconAlert size={17} />
           <span className="grow wrap">{error}</span>
           <button onClick={props.openSettings}>Ver o login</button>
         </div>
@@ -173,7 +181,7 @@ export default function Repos(props: Props) {
                       <div className="row">
                         <button className="link" title="Abrir no GitHub" onClick={() => openUrl(r.url)}>
                           <span className="muted">{r.owner}/</span>
-                          <strong>{r.name}</strong>
+                          <strong>{r.name}</strong> <IconExternalLink size={12} />
                         </button>
                         {r.private && <span className="tag">Privado</span>}
                         {r.fork && <span className="tag">Fork</span>}
@@ -181,12 +189,16 @@ export default function Repos(props: Props) {
                       </div>
                       {r.description && <div className="muted small wrap">{r.description}</div>}
                     </div>
-                    <span className="muted small">{r.language}</span>
-                    <span className="muted small">{r.pushed_at && new Date(r.pushed_at).toLocaleDateString("pt-BR")}</span>
+                    {r.language && <span className="chip">{r.language}</span>}
+                    <span className="muted small mono">{r.pushed_at && new Date(r.pushed_at).toLocaleDateString("pt-BR")}</span>
                     {project != null ? (
-                      <button onClick={() => props.openProject(project)}>✓ Abrir projeto</button>
+                      <button className="start" onClick={() => props.openProject(project)}>
+                        <IconCheck size={14} />
+                        Abrir projeto
+                      </button>
                     ) : (
                       <button className="primary" disabled={current?.running} onClick={() => setCloning(r)}>
+                        <IconDownload size={14} />
                         Clonar
                       </button>
                     )}
@@ -238,22 +250,29 @@ function Progress({ job, openProject }: { job: Job; openProject: (id: number) =>
         <div className="grow">
           Não foi possível clonar <b>{job.full}</b>.<pre>{job.error}</pre>
         </div>
-        <button onClick={() => set(null)}>Fechar</button>
+        <button className="ghost" onClick={() => set(null)}>
+          <IconX size={14} />
+          Fechar
+        </button>
       </div>
     );
   }
   const result = job.result!;
   return (
     <div className="banner success" role="status">
+      <IconCheck size={17} />
       <span className="grow wrap">
-        ✓ <b>{job.full}</b> clonado em <span className="mono">{result.path}</span>.{result.warning && ` ${result.warning}`}
+        <b>{job.full}</b> clonado em <span className="mono">{result.path}</span>.{result.warning && ` ${result.warning}`}
       </span>
       {result.project != null && (
         <button className="primary" onClick={() => (set(null), openProject(result.project!))}>
           Abrir projeto
         </button>
       )}
-      <button onClick={() => set(null)}>Fechar</button>
+      <button className="ghost" onClick={() => set(null)}>
+        <IconX size={14} />
+        Fechar
+      </button>
     </div>
   );
 }
@@ -298,11 +317,12 @@ function CloneDialog(props: { repo: Repo; projects: Project[]; close: () => void
           <div className="row">
             <input className="grow mono" value={parent} required onChange={(e) => setParent(e.target.value)} />
             <button type="button" onClick={pick}>
+              <IconFolder size={14} />
               Escolher
             </button>
           </div>
           {navigator.userAgent.includes("Windows") && (
-            <span className="small">Um caminho como ~/projetos clona dentro do WSL, onde o Docker é bem mais rápido.</span>
+            <span className="small muted">Um caminho como ~/projetos clona dentro do WSL, onde o Docker é bem mais rápido.</span>
           )}
         </label>
         <label>
@@ -336,6 +356,7 @@ function CloneDialog(props: { repo: Repo; projects: Project[]; close: () => void
             Cancelar
           </button>
           <button className="primary" autoFocus>
+            <IconDownload size={14} />
             Clonar
           </button>
         </div>

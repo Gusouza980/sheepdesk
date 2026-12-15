@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
+import { IconCheck, IconClock, IconGitBranch, IconPause, IconPlay, IconPlus, IconTrash } from "./Icons";
 
 export const COLUMNS = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
 
@@ -93,7 +94,7 @@ export default function Board({ projects, project, store, onGit }: Props) {
   return (
     <>
       <form
-        className="row"
+        className="toolbar-card"
         onSubmit={(e) => {
           e.preventDefault();
           if (!title.trim() || !destination) return;
@@ -106,7 +107,7 @@ export default function Board({ projects, project, store, onGit }: Props) {
         <input
           aria-label="Nova tarefa"
           className="grow"
-          placeholder={`Nova tarefa em ${nameOf(destination)}`}
+          placeholder={`Nova tarefa em ${nameOf(destination)}...`}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
@@ -132,20 +133,23 @@ export default function Board({ projects, project, store, onGit }: Props) {
           </>
         )}
         <button className="primary" disabled={!title.trim()}>
+          <IconPlus size={14} />
           Adicionar
         </button>
+        <span className="pill">
+          <IconClock size={12} className="ok" />
+          <span className="mono">{clock(shown.reduce((sum, t) => sum + elapsed(t), 0))}</span>
+        </span>
       </form>
-
-      <div className="muted small">Tempo registrado: {clock(shown.reduce((sum, t) => sum + elapsed(t), 0))}</div>
 
       <div className="board">
         {COLUMNS.map((column, status) => {
           const list = shown.filter((t) => t.status === status);
           return (
-            <section key={column} className="column" onDragOver={(e) => e.preventDefault()} onDrop={(e) => drop(e, status, null)}>
+            <section key={column} className="column" data-col={status} onDragOver={(e) => e.preventDefault()} onDrop={(e) => drop(e, status, null)}>
               <div className="row">
                 <strong className="grow">{column}</strong>
-                <span className="muted">{list.length}</span>
+                <span className="section-count">{list.length}</span>
               </div>
               {list.map((t) => (
                 <article
@@ -170,7 +174,7 @@ export default function Board({ projects, project, store, onGit }: Props) {
                         .filter(Boolean)
                         .join(" · ")}
                     </span>
-                    <span className="mono">{clock(elapsed(t))}</span>
+                    <span className={"mono" + (t.running_since ? " ok" : "")}>{clock(elapsed(t))}</span>
                   </div>
                   {t.branch ? (
                     <div className="row small">
@@ -183,7 +187,7 @@ export default function Board({ projects, project, store, onGit }: Props) {
                           onGit();
                         }}
                       >
-                        ⎇ {t.branch}
+                        <IconGitBranch size={12} /> {t.branch}
                       </button>
                       {t.commits.length > 0 && <span className="muted">{t.commits.length} commit(s)</span>}
                     </div>
@@ -191,17 +195,19 @@ export default function Board({ projects, project, store, onGit }: Props) {
                     status < 3 &&
                     hasGit(t.project_id) && (
                       <button className="branch" onClick={() => setBranching(t.id)}>
-                        ⎇ Iniciar com branch
+                        <IconGitBranch size={12} /> Iniciar com branch
                       </button>
                     )
                   )}
                   <div className="row actions">
                     {t.running_since ? (
                       <button className="pause grow" onClick={() => store.change(api.stopTimer)}>
+                        <IconPause size={13} />
                         Pausar
                       </button>
                     ) : (
                       <button className="grow" onClick={() => store.change(() => api.startTimer(t.id))}>
+                        <IconPlay size={13} />
                         Cronometrar
                       </button>
                     )}
@@ -214,7 +220,7 @@ export default function Board({ projects, project, store, onGit }: Props) {
                           →
                         </button>
                         <button className="start" aria-label="Concluir" title="Concluir" onClick={() => move(t.id, 3)}>
-                          ✓
+                          <IconCheck size={14} />
                         </button>
                       </>
                     )}
@@ -286,8 +292,9 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
             <div className="muted small mono">⎇ {task.branch}</div>
             {task.commits.length ? (
               task.commits.map((c) => (
-                <div key={c.hash} className="small wrap">
-                  <span className="mono muted">{c.hash}</span> {c.subject}
+                <div key={c.hash} className="commit-item small wrap">
+                  <span className="mono ok">{c.hash}</span>
+                  <span>{c.subject}</span>
                 </div>
               ))
             ) : (
@@ -309,6 +316,7 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
             </button>
           ) : (
             <button type="button" onClick={() => setConfirming(true)}>
+              <IconTrash size={14} />
               Excluir
             </button>
           )}
@@ -394,6 +402,7 @@ function StartBranch({ task, store, onGit, close }: { task: Task; store: Props["
             Cancelar
           </button>
           <button className="primary" disabled={saving || !base || !name.trim()}>
+            <IconGitBranch size={14} />
             Criar branch e cronometrar
           </button>
         </div>

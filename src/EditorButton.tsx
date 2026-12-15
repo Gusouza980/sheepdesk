@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, Editor } from "./api";
+import { IconCode } from "./Icons";
 
 const KEY = "editor";
 
@@ -14,25 +15,32 @@ export default function EditorButton({ projectId, onError }: { projectId: number
   const editor = editors.find((e) => e.id === chosen) ?? editors[0];
   if (!editor) return null;
 
+  const openBtn = (
+    <button onClick={() => api.openEditor(projectId, editor.id).catch((e) => onError(String(e)))}>
+      <IconCode size={15} />
+      Abrir no {editor.name}
+    </button>
+  );
+
+  if (editors.length <= 1) return openBtn;
+
   return (
-    <>
-      <button onClick={() => api.openEditor(projectId, editor.id).catch((e) => onError(String(e)))}>Abrir no {editor.name}</button>
-      {editors.length > 1 && (
-        <select
-          aria-label="Editor preferido"
-          value={editor.id}
-          onChange={(e) => {
-            localStorage.setItem(KEY, e.target.value);
-            setChosen(e.target.value);
-          }}
-        >
-          {editors.map((e) => (
-            <option key={e.id} value={e.id}>
-              {e.name}
-            </option>
-          ))}
-        </select>
-      )}
-    </>
+    <div className="split-control">
+      {openBtn}
+      <select
+        aria-label="Editor preferido"
+        value={editor.id}
+        onChange={(e) => {
+          localStorage.setItem(KEY, e.target.value);
+          setChosen(e.target.value);
+        }}
+      >
+        {editors.map((e) => (
+          <option key={e.id} value={e.id}>
+            {e.name}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }

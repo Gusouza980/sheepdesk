@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, Update } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
+import { IconDownload, IconRefresh } from "./Icons";
 
 const EVERY = 4 * 60 * 60 * 1000;
 
@@ -67,7 +68,10 @@ export default function AppVersion() {
     <div className="version">
       {update && (
         <div className="new-version">
-          <strong>Versão {update.version} disponível</strong>
+          <div className="row">
+            <IconDownload size={14} className="ok" />
+            <strong>Versão {update.version}</strong>
+          </div>
           <span className="muted small">O app reinicia e os terminais abertos são encerrados.</span>
           <button className="primary" disabled={!!progress} onClick={install}>
             {progress ?? "Atualizar e reiniciar"}
@@ -75,8 +79,10 @@ export default function AppVersion() {
         </div>
       )}
       {status && <div className="muted small wrap">{status}</div>}
-      <button className="link muted small" title="Procurar atualização" onClick={() => look(true)}>
-        SheepDesk {version && `v${version}`} · procurar atualização
+      <button className="link small row" title="Procurar atualização" onClick={() => look(true)}>
+        <IconRefresh size={12} />
+        <span className="mono">{version ? `v${version}` : "SheepDesk"}</span>
+        <span className="muted">· verificar</span>
       </button>
     </div>
   );

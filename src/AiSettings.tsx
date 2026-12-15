@@ -1,6 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Action, ai, AiKind, CliStatus, GitHubStatus, Provider, Settings, SettingsView } from "./ai";
+import { IconCheck, IconCode, IconExternalLink, IconGitHub, IconRefresh, IconSparkles, IconTerminal, IconX } from "./Icons";
 import { closeSession, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import { Screen } from "./TerminalsTab";
 
@@ -57,60 +58,103 @@ export default function AiSettings() {
       {error && (
         <div role="alert" className="banner danger">
           <span className="grow">{error}</span>
-          <button onClick={() => setError("")}>Fechar</button>
+          <button className="ghost" onClick={() => setError("")}>
+            <IconX size={14} />
+            Fechar
+          </button>
         </div>
       )}
-      {saved && <div className="toast">✓ {saved}</div>}
+      {saved && (
+        <div className="toast row">
+          <IconCheck size={15} />
+          {saved}
+        </div>
+      )}
 
-      <h2>O que usar em cada ação</h2>
-      <div className="cards">
-        {ACTIONS.map(({ kind, title, hint }) => (
-          <ActionCard
-            key={kind}
-            title={title}
-            hint={hint}
-            action={view.settings[kind]}
-            providers={view.providers}
-            change={(action) => save({ [kind]: action })}
-          />
-        ))}
-      </div>
-
-      <h2>Entrar com a sua conta</h2>
-      <p className="muted small flat">
-        Usa a ferramenta oficial de cada serviço, com a sua assinatura. A senha é digitada no navegador ou na própria ferramenta;
-        o SheepDesk nunca a vê.
-      </p>
-      <div className="cards">
-        {view.providers
-          .filter((p) => p.kind === "cli")
-          .map((p) => (
-            <CliCard key={p.id} provider={p} />
-          ))}
-      </div>
-
-      <h2>Usar uma chave de API</h2>
-      <p className="muted small flat">A chave fica no cofre de senhas do sistema e só é enviada ao próprio serviço.</p>
-      <div className="cards">
-        {view.providers
-          .filter((p) => p.kind === "api")
-          .map((p) => (
-            <ApiCard
-              key={p.id}
-              provider={p}
-              url={p.id === "compatible" ? view.settings.compatible_url : null}
-              saveUrl={(compatible_url) => save({ compatible_url }, "Endereço salvo")}
-              changed={reload}
+      <section className="settings-section">
+        <div className="section-head">
+          <div className="section-title">
+            <IconSparkles size={17} />
+            <h2>O que usar em cada ação</h2>
+          </div>
+        </div>
+        <div className="cards">
+          {ACTIONS.map(({ kind, title, hint }) => (
+            <ActionCard
+              key={kind}
+              title={title}
+              hint={hint}
+              action={view.settings[kind]}
+              providers={view.providers}
+              change={(action) => save({ [kind]: action })}
             />
           ))}
-      </div>
+        </div>
+      </section>
 
-      <h2>GitHub</h2>
-      <GitHubCard view={view} useGit={(use_git_login) => save({ use_git_login })} changed={reload} />
+      <section className="settings-section">
+        <div className="section-head">
+          <div className="section-title">
+            <IconTerminal size={17} />
+            <h2>Entrar com a sua conta</h2>
+          </div>
+        </div>
+        <p className="muted small flat">
+          Usa a ferramenta oficial de cada serviço, com a sua assinatura. A senha é digitada no navegador ou na própria ferramenta;
+          o SheepDesk nunca a vê.
+        </p>
+        <div className="cards">
+          {view.providers
+            .filter((p) => p.kind === "cli")
+            .map((p) => (
+              <CliCard key={p.id} provider={p} />
+            ))}
+        </div>
+      </section>
 
-      <h2>Skills</h2>
-      <p className="muted small flat">As instruções que o modelo segue. Edite à vontade; dá para voltar ao original quando quiser.</p>
-      <Skills view={view} save={save} />
+      <section className="settings-section">
+        <div className="section-head">
+          <div className="section-title">
+            <IconCode size={17} />
+            <h2>Usar uma chave de API</h2>
+          </div>
+        </div>
+        <p className="muted small flat">A chave fica no cofre de senhas do sistema e só é enviada ao próprio serviço.</p>
+        <div className="cards">
+          {view.providers
+            .filter((p) => p.kind === "api")
+            .map((p) => (
+              <ApiCard
+                key={p.id}
+                provider={p}
+                url={p.id === "compatible" ? view.settings.compatible_url : null}
+                saveUrl={(compatible_url) => save({ compatible_url }, "Endereço salvo")}
+                changed={reload}
+              />
+            ))}
+        </div>
+      </section>
+
+      <section className="settings-section">
+        <div className="section-head">
+          <div className="section-title">
+            <IconGitHub size={17} />
+            <h2>GitHub</h2>
+          </div>
+        </div>
+        <GitHubCard view={view} useGit={(use_git_login) => save({ use_git_login })} changed={reload} />
+      </section>
+
+      <section className="settings-section">
+        <div className="section-head">
+          <div className="section-title">
+            <IconSparkles size={17} />
+            <h2>Skills</h2>
+          </div>
+        </div>
+        <p className="muted small flat">As instruções que o modelo segue. Edite à vontade; dá para voltar ao original quando quiser.</p>
+        <Skills view={view} save={save} />
+      </section>
     </>
   );
 }
@@ -152,7 +196,7 @@ function ActionCard(props: {
   return (
     <section className="card">
       <div>
-        <strong>{props.title}</strong>
+        <strong className="card-title">{props.title}</strong>
         <div className="muted small">{props.hint}</div>
       </div>
       <label>
@@ -188,7 +232,7 @@ function ActionCard(props: {
             onBlur={() => model !== props.action.model && props.change({ ...props.action, model })}
           />
           <button type="button" disabled={busy} onClick={fetchModels}>
-            {busy ? "Buscando..." : "Buscar modelos"}
+            {busy ? "Buscando..." : "Buscar"}
           </button>
         </div>
         <datalist id={list}>
@@ -241,7 +285,7 @@ function CliCard({ provider }: { provider: Provider }) {
     <section className="card">
       <div className="row">
         <span className={"dot " + state} />
-        <strong className="grow">{provider.name}</strong>
+        <strong className="card-title grow">{provider.name}</strong>
         {status?.place && <span className="tag">{status.place}</span>}
       </div>
       <div className="muted small wrap">
@@ -256,7 +300,7 @@ function CliCard({ provider }: { provider: Provider }) {
           <code className="command">{windows ? install.windows : install.linux}</code>
         </div>
       )}
-      <div className="row">
+      <div className="card-foot">
         {status?.installed && (
           <button
             className={status.logged_in ? "" : "primary"}
@@ -265,14 +309,19 @@ function CliCard({ provider }: { provider: Provider }) {
             {status.logged_in ? "Trocar de conta" : "Fazer login"}
           </button>
         )}
-        <button onClick={check}>Verificar de novo</button>
+        <button onClick={check}>
+          <IconRefresh size={13} />
+          Verificar
+        </button>
       </div>
       {session && (
         <div className="overlay">
           <div className="modal wide">
             <div className="row">
               <strong className="grow">Login · {provider.name}</strong>
-              <button onClick={close}>Concluir</button>
+              <button className="primary" onClick={close}>
+                Concluir
+              </button>
             </div>
             <div className="muted small">Siga as instruções abaixo. Se aparecer um endereço, clique nele para abrir no navegador.</div>
             <div className="term-panel">
@@ -320,8 +369,8 @@ function ApiCard(props: { provider: Provider; url: string | null; saveUrl: (url:
     <section className="card">
       <div className="row">
         <span className={"dot " + (provider.has_key ? "on" : "off")} />
-        <strong className="grow">{provider.name}</strong>
-        {provider.has_key && <span className="tag">chave guardada</span>}
+        <strong className="card-title grow">{provider.name}</strong>
+        {provider.has_key && <span className="pill ok-pill">chave guardada</span>}
       </div>
       {props.url !== null && (
         <label>
@@ -353,11 +402,15 @@ function ApiCard(props: { provider: Provider; url: string | null; saveUrl: (url:
         />
         <button disabled={!key.trim()}>Guardar</button>
       </form>
-      <div className="row">
+      <div className="card-foot">
         <button disabled={busy} onClick={test}>
           {busy ? "Testando..." : "Testar"}
         </button>
-        {provider.has_key && <button onClick={() => store("")}>Remover chave</button>}
+        {provider.has_key && (
+          <button className="ghost" onClick={() => store("")}>
+            Remover chave
+          </button>
+        )}
       </div>
       {message && <div className={"small wrap " + (message.error ? "error" : "ok")}>{message.text}</div>}
     </section>
@@ -401,7 +454,7 @@ function GitHubCard({ view, useGit, changed }: { view: SettingsView; useGit: (us
         <strong className="grow">
           {!status ? "Verificando..." : status.login ? `Conectado como ${status.login}` : "Sem login: só repositórios públicos"}
         </strong>
-        {status && <span className="tag">{SOURCES[status.source]}</span>}
+        {status && <span className={status.login ? "pill ok-pill" : "tag"}>{SOURCES[status.source]}</span>}
       </div>
       {status?.error && <div className="error small wrap">{status.error}</div>}
       <label className="check small">
@@ -434,7 +487,7 @@ function GitHubCard({ view, useGit, changed }: { view: SettingsView; useGit: (us
       <div className="muted small">
         Para publicar resumos, o token precisa de “Pull requests: leitura e escrita” e “Contents: leitura”.{" "}
         <button className="link" onClick={() => openUrl("https://github.com/settings/personal-access-tokens/new")}>
-          Criar um token no GitHub
+          Criar um token no GitHub <IconExternalLink size={12} />
         </button>
       </div>
       {error && <div className="error small">{error}</div>}
@@ -468,7 +521,7 @@ function Skills({ view, save }: { view: SettingsView; save: (patch: Partial<Sett
           ))}
         </div>
         <span className="grow" />
-        <span className="tag">{custom ? "personalizada" : "original"}</span>
+        <span className={custom ? "pill ok-pill" : "tag"}>{custom ? "personalizada" : "original"}</span>
       </div>
       <textarea
         className="mono skill"
@@ -487,6 +540,7 @@ function Skills({ view, save }: { view: SettingsView; save: (patch: Partial<Sett
           Restaurar original
         </button>
         <button className="primary" disabled={!dirty} onClick={() => apply(text)}>
+          <IconCheck size={14} />
           Salvar skill
         </button>
       </div>

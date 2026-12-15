@@ -195,8 +195,8 @@ git tag v0.6.0
 git push origin main v0.6.0
 ```
 
-A release nasce como rascunho. Confira os arquivos em Releases e publique; só então os apps
-enxergam a versão nova. No Linux, atualizar um `.deb` ou `.rpm` pede a senha de administrador.
+A release é publicada automaticamente quando os builds terminam; os apps já instalados passam
+a enxergar a versão nova em seguida. No Linux, atualizar um `.deb` ou `.rpm` pede a senha de administrador.
 
 ## Etapas
 

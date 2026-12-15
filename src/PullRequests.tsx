@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ai, Pulls, SEVERITIES, SEVERITY_NAMES, useJobs } from "./ai";
 import { Project } from "./api";
+import { IconAlert, IconPullRequest, IconRefresh, IconSparkles } from "./Icons";
 import PrView from "./PrView";
 
 export function ago(iso: string) {
@@ -41,21 +42,27 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
 
   return (
     <>
-      <div className="row">
+      <div className="toolbar-card">
+        <IconPullRequest size={15} className="ok" />
         <span className="muted small grow">
           {data ? `${data.repository} · ${data.pulls.length} PR(s) aberto(s)${data.source === "anonimo" ? " · sem login no GitHub" : ""}` : ""}
         </span>
         {data && data.pulls.length > 4 && (
           <input aria-label="Filtrar PRs" placeholder="Filtrar..." value={search} onChange={(e) => setSearch(e.target.value)} />
         )}
-        <button onClick={openSettings}>IA e integrações</button>
+        <button onClick={openSettings}>
+          <IconSparkles size={14} />
+          IA e integrações
+        </button>
         <button disabled={loading} onClick={reload}>
+          <IconRefresh size={14} />
           {loading ? "Consultando o GitHub..." : "Atualizar"}
         </button>
       </div>
 
       {error && (
         <div role="alert" className="banner danger">
+          <IconAlert size={17} />
           <span className="grow wrap">{error}</span>
           <button onClick={openSettings}>Conectar o GitHub</button>
         </div>
@@ -70,14 +77,17 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
           const working = (["review", "summary"] as const).filter((k) => jobOf(project.id, pr.number, k)?.running);
           return (
             <button key={pr.number} className="pr-row" onClick={() => setOpen(pr.number)}>
-              <span className={"pr-icon" + (pr.draft ? " draft" : "")}>⇄</span>
+              <span className={"pr-icon" + (pr.draft ? " draft" : "")}>
+                <IconPullRequest size={15} />
+              </span>
               <span className="grow">
                 <span className="pr-title">
-                  <strong>{pr.title}</strong> <span className="muted">#{pr.number}</span>
+                  <strong>{pr.title}</strong> <span className="muted mono">#{pr.number}</span>
                   {pr.draft && <span className="tag">rascunho</span>}
                 </span>
                 <span className="muted small wrap">
-                  {pr.author} · <span className="mono">{pr.head}</span> → <span className="mono">{pr.base}</span> · atualizado {ago(pr.updated_at)}
+                  {pr.author} · <span className="chip mono">{pr.head}</span> → <span className="chip mono">{pr.base}</span> · atualizado{" "}
+                  {ago(pr.updated_at)}
                 </span>
               </span>
               <span className="row badges">

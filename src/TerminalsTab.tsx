@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Project, SavedCommand } from "./api";
+import { IconPlay, IconPlus, IconTerminal, IconTrash, IconX } from "./Icons";
 import { activeSession, closeSession, openTerminal, select, Session, sessionsOf, Shell } from "./terminals";
 
 export const shellName = (p: Project) => (p.env === "Windows" ? "PowerShell" : "Terminal");
@@ -44,24 +45,38 @@ export default function TerminalsTab({ project }: { project: Project }) {
           {sessions.map((s) => (
             <span key={s.key} className={"term-tab" + (s === current ? " active" : "")}>
               <button onClick={() => select(s)}>
+                <span className={"dot " + (s.exited ? "off" : "on")} />
                 {s.title}
                 {s.exited ? " (encerrado)" : ""}
               </button>
               <button aria-label={`Fechar ${s.title}`} onClick={() => closeSession(s)}>
-                ×
+                <IconX size={13} />
               </button>
             </span>
           ))}
           <button className="dashed" onClick={() => open("default", shellName(project))}>
-            + {shellName(project)}
+            <IconPlus size={14} />
+            {shellName(project)}
           </button>
           {project.env === "Windows" && (
             <button className="dashed" onClick={() => open("wsl", "WSL")}>
-              + WSL
+              <IconPlus size={14} />
+              WSL
             </button>
           )}
         </div>
-        {current ? <Screen session={current} /> : <div className="term-box muted">Nenhum terminal aberto.</div>}
+        {current ? (
+          <Screen session={current} />
+        ) : (
+          <div className="term-box empty" style={{ border: 0, borderRadius: 0 }}>
+            <IconTerminal size={28} className="muted" />
+            <div className="muted">Nenhum terminal aberto neste projeto.</div>
+            <button className="start" onClick={() => open("default", shellName(project))}>
+              <IconPlus size={14} />
+              Abrir {shellName(project)}
+            </button>
+          </div>
+        )}
       </section>
       <Commands project={project} />
     </>
@@ -99,20 +114,28 @@ function Commands({ project }: { project: Project }) {
 
   return (
     <section className="commands">
-      <h2>Comandos do ambiente</h2>
-      <div className="muted small">“Iniciar ambiente” sobe os containers e abre um terminal para cada comando.</div>
+      <div className="row">
+        <div className="grow">
+          <h2>Comandos do ambiente</h2>
+          <div className="muted small">“Iniciar ambiente” sobe os containers e abre um terminal para cada comando.</div>
+        </div>
+        {commands.length > 0 && <span className="section-count">{commands.length}</span>}
+      </div>
       {commands.map((c) => (
-        <div key={c.id} className="row">
+        <div key={c.id} className="command-row">
           <div className="grow">
             <strong>{c.label}</strong>
             <div className="mono muted small wrap">
-              {c.command} · {describe(c)}
+              {c.command} · <span className="ok">{describe(c)}</span>
             </div>
           </div>
           <button className="start" onClick={() => runCommand(project.id, c)}>
+            <IconPlay size={13} />
             Rodar
           </button>
-          <button onClick={() => api.removeCommand(c.id).then(reload)}>Remover</button>
+          <button className="ghost" aria-label={`Remover ${c.label}`} onClick={() => api.removeCommand(c.id).then(reload)}>
+            <IconTrash size={14} />
+          </button>
         </div>
       ))}
       <form className="row" onSubmit={add}>
@@ -133,7 +156,10 @@ function Commands({ project }: { project: Project }) {
             </option>
           ))}
         </select>
-        <button className="primary">Salvar</button>
+        <button className="primary">
+          <IconPlus size={14} />
+          Salvar
+        </button>
       </form>
       {error && <div className="error small">{error}</div>}
     </section>

@@ -19,6 +19,7 @@ import {
 import { Project } from "./api";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
+import { IconArrowLeft, IconExternalLink, IconSparkles } from "./Icons";
 import Markdown from "./Markdown";
 import { ago } from "./PullRequests";
 import ReviewPanel from "./ReviewPanel";
@@ -103,11 +104,12 @@ export default function PrView({ project, number, close, openSettings, tasksChan
     >
       <header>
         <button onClick={close} title="Voltar (Esc)">
-          ← PRs
+          <IconArrowLeft size={14} />
+          PRs
         </button>
         <div className="grow">
           <div className="pr-title">
-            <strong>{pull?.title ?? "Carregando..."}</strong> <span className="muted">#{number}</span>
+            <strong>{pull?.title ?? "Carregando..."}</strong> <span className="muted mono">#{number}</span>
           </div>
           {pull && (
             <div className="muted small wrap">
@@ -118,12 +120,17 @@ export default function PrView({ project, number, close, openSettings, tasksChan
         </div>
         {pull && (
           <>
-            <button onClick={() => openUrl(pull.url)}>Abrir no GitHub</button>
+            <button onClick={() => openUrl(pull.url)}>
+              <IconExternalLink size={14} />
+              GitHub
+            </button>
             <button disabled={!!summary?.running} title={using("summary")} onClick={() => run("summary")}>
-              ✦ {results.summary ? "Refazer resumo" : "Gerar resumo"}
+              <IconSparkles size={14} />
+              {results.summary ? "Refazer resumo" : "Gerar resumo"}
             </button>
             <button className="primary" disabled={!!review?.running} title={using("review")} onClick={() => run("review")}>
-              ✦ {results.review ? "Refazer code review" : "Code review"}
+              <IconSparkles size={14} />
+              {results.review ? "Refazer code review" : "Code review"}
             </button>
           </>
         )}

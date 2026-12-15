@@ -60,11 +60,29 @@ export function openTerminal(options: {
   login?: string;
 }) {
   const term = new Terminal({
-    fontFamily: '"Cascadia Mono", Consolas, monospace',
+    fontFamily: '"JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, monospace',
     fontSize: 13,
     cursorBlink: true,
     scrollback: 5000,
-    theme: { background: "#0a0c10", foreground: "#e6e9ef" },
+    theme: {
+      background: "#090a0c",
+      foreground: "#e8ecf2",
+      cursor: "#39ff76",
+      cursorAccent: "#090a0c",
+      selectionBackground: "rgba(57, 255, 118, 0.25)",
+      black: "#16181c",
+      brightBlack: "#5a6375",
+      green: "#39ff76",
+      brightGreen: "#6eff9a",
+      red: "#ff5c6c",
+      brightRed: "#ff8a96",
+      yellow: "#ffb84d",
+      brightYellow: "#ffd080",
+      cyan: "#38e8b0",
+      brightCyan: "#73f5ca",
+      blue: "#69b7ff",
+      brightBlue: "#97ceff",
+    },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);

@@ -2,6 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { ai } from "./ai";
+import { IconCopy, IconSparkles } from "./Icons";
 import Markdown from "./Markdown";
 
 export type ExplainRequest = {
@@ -80,7 +81,10 @@ export default function Explain({ request, openSettings, close }: Props) {
   return (
     <div className="overlay">
       <div className="modal wide" role="dialog" aria-label="Explicar com IA" onKeyDown={(e) => e.key === "Escape" && !running && leave()}>
-        <h2>{request.title}</h2>
+        <div className="row">
+          <IconSparkles size={18} className="ok" />
+          <h2 className="grow">{request.title}</h2>
+        </div>
         {answer ? (
           <div className="answer">
             <Markdown text={answer} />
@@ -124,11 +128,17 @@ export default function Explain({ request, openSettings, close }: Props) {
           </div>
         )}
         <div className="row end">
-          {answer && <button onClick={() => navigator.clipboard.writeText(answer)}>Copiar resposta</button>}
+          {answer && (
+            <button onClick={() => navigator.clipboard.writeText(answer)}>
+              <IconCopy size={14} />
+              Copiar resposta
+            </button>
+          )}
           {answer && <button onClick={() => setAnswer("")}>Voltar ao texto</button>}
           <button onClick={leave}>Fechar</button>
           {!answer && (
             <button className="primary" disabled={running || !text?.trim()} onClick={send}>
+              <IconSparkles size={14} />
               Enviar
             </button>
           )}

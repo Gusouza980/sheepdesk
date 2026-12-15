@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, FileChange, GitBranch, GitStatus, Project } from "./api";
 import DiffViewer from "./DiffViewer";
+import { IconAlert, IconCheck, IconGitBranch, IconPlus, IconRefresh, IconTerminal, IconX } from "./Icons";
 
 export default function GitTab({ project, openTerminal }: { project: Project; openTerminal: () => void }) {
   const id = project.id;
@@ -85,6 +86,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   if (status === null)
     return error ? (
       <div role="alert" className="banner danger">
+        <IconAlert size={17} />
         <pre className="grow">{error}</pre>
         <button onClick={() => act("Atualizando", async () => {})}>Tentar de novo</button>
       </div>
@@ -113,26 +115,37 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
 
   return (
     <>
-      <div className="row">
+      <div className="toolbar-card">
         <button disabled={!!busy} onClick={() => act("Fetch", () => api.gitSync(id, "fetch"))}>
+          <IconRefresh size={14} />
           Fetch
         </button>
         <button disabled={!!busy || !status.upstream} onClick={() => act("Pull", () => api.gitSync(id, "pull"))}>
           Pull ↓ {status.behind}
         </button>
-        <button disabled={!!busy} onClick={() => act("Push", () => api.gitSync(id, "push"))}>
+        <button className={status.ahead > 0 ? "start" : ""} disabled={!!busy} onClick={() => act("Push", () => api.gitSync(id, "push"))}>
           {status.upstream ? `Push ↑ ${status.ahead}` : "Publicar branch"}
         </button>
-        <span className="muted small grow">
-          {busy ? `${busy}...` : `${status.upstream ?? "sem branch remota"} · git do ${["Windows", "Linux"].includes(status.engine) ? status.engine : `WSL (${status.engine})`}`}
+        <span className="grow" />
+        <span className="pill">
+          {busy
+            ? `${busy}...`
+            : `${status.upstream ?? "sem branch remota"} · git ${["Windows", "Linux"].includes(status.engine) ? status.engine : `WSL (${status.engine})`}`}
         </span>
       </div>
 
       {error && (
         <div role="alert" className="banner danger">
+          <IconAlert size={17} />
           <pre className="grow">{error}</pre>
-          <button onClick={openTerminal}>Abrir terminal</button>
-          <button onClick={() => setError("")}>Fechar</button>
+          <button onClick={openTerminal}>
+            <IconTerminal size={14} />
+            Abrir terminal
+          </button>
+          <button className="ghost" onClick={() => setError("")}>
+            <IconX size={14} />
+            Fechar
+          </button>
         </div>
       )}
       {output && (
@@ -143,9 +156,16 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
 
       <div className="git">
         <section className="panel">
-          <div className="muted small">Branches locais</div>
+          <div className="panel-head">
+            <strong className="row">
+              <IconGitBranch size={15} className="ok" />
+              Branches
+            </strong>
+            <span className="section-count">{branches.length}</span>
+          </div>
+          <div className="muted small">Locais</div>
           {locals.map(branchButton)}
-          {remotes.length > 0 && <div className="muted small">Branches remotas</div>}
+          {remotes.length > 0 && <div className="muted small">Remotas</div>}
           {remotes.map(branchButton)}
           <form
             className="stack"
@@ -164,20 +184,20 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
               ))}
             </select>
             <input aria-label="Nome da nova branch" className="mono" placeholder="feature/nome" value={name} onChange={(e) => setName(e.target.value)} />
-            <button disabled={!!busy || !name.trim() || !branches.length}>Criar branch</button>
+            <button disabled={!!busy || !name.trim() || !branches.length}>
+              <IconPlus size={14} />
+              Criar branch
+            </button>
           </form>
         </section>
 
         <section className="panel changes">
-          <div className="row">
+          <div className="panel-head">
             <strong className="grow">Alterações ({files.length})</strong>
             <button disabled={!files.length} onClick={() => setViewing(files[0].path)}>
               Ver alterações
             </button>
-            <button
-              disabled={!!busy || !files.length}
-              onClick={() => setStage(files.filter((f) => f.unstaged), true)}
-            >
+            <button disabled={!!busy || !files.length} onClick={() => setStage(files.filter((f) => f.unstaged), true)}>
               Marcar todas
             </button>
             <button disabled={!!busy || !staged.length} onClick={() => setStage(staged, false)}>
@@ -197,7 +217,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
                   }}
                   onChange={() => setStage([f], f.unstaged)}
                 />
-                <span className={"code mono" + (f.conflict ? " error" : "")} title={f.conflict ? "Conflito" : ""}>
+                <span className={"badge " + f.code} title={f.conflict ? "Conflito" : ""}>
                   {f.code}
                 </span>
                 <button className="mono small wrap grow" title="Ver o que mudou" onClick={() => setViewing(f.path)}>
@@ -206,7 +226,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
                 </button>
               </div>
             ))}
-            {!files.length && <div className="muted">Nada para commitar.</div>}
+            {!files.length && <div className="muted small">Nada para commitar.</div>}
           </div>
           <form
             className="stack"
@@ -218,24 +238,28 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
               });
             }}
           >
-            <textarea aria-label="Mensagem do commit" rows={3} placeholder="Mensagem do commit" value={message} onChange={(e) => setMessage(e.target.value)} />
+            <textarea aria-label="Mensagem do commit" rows={3} placeholder="Mensagem do commit..." value={message} onChange={(e) => setMessage(e.target.value)} />
             <button className="primary" disabled={!!busy || staging > 0 || !staged.length || !message.trim()}>
+              <IconCheck size={14} />
               Commit ({staged.length} {staged.length === 1 ? "arquivo" : "arquivos"})
             </button>
           </form>
         </section>
 
         <section className="panel">
-          <strong>Histórico</strong>
+          <div className="panel-head">
+            <strong>Histórico</strong>
+            <span className="section-count">{status.log.length}</span>
+          </div>
           {status.log.map((c) => (
-            <div key={c.hash}>
+            <div key={c.hash} className="commit-item">
               <div className="wrap">{c.subject}</div>
               <div className="mono muted small">
-                {c.hash} · {c.author} · {c.date}
+                <span className="ok">{c.hash}</span> · {c.author} · {c.date}
               </div>
             </div>
           ))}
-          {!status.log.length && <div className="muted">Sem commits.</div>}
+          {!status.log.length && <div className="muted small">Sem commits.</div>}
         </section>
       </div>
 

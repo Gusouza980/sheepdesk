@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, FileChange } from "./api";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
+import { IconX } from "./Icons";
 
 const CODES: Record<string, string> = { M: "Modificado", A: "Adicionado", N: "Novo", D: "Removido", R: "Renomeado", U: "Conflito" };
 
@@ -194,7 +195,10 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
           <button aria-label="Próximo arquivo" title="Próximo arquivo (j)" onClick={() => go(1)}>
             ↓
           </button>
-          <button onClick={close}>Fechar</button>
+          <button onClick={close}>
+            <IconX size={14} />
+            Fechar
+          </button>
         </header>
 
         <div className={"code-view" + (split ? " split" : "") + (wrap ? " wrap-lines" : "")} ref={body}>

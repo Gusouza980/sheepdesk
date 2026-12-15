@@ -1,6 +1,7 @@
 // Logs ao vivo, com busca, filtro por serviço e erros em destaque.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import { IconPause, IconPlay, IconRefresh, IconSparkles, IconTrash } from "./Icons";
 
 /** Linhas guardadas e linhas desenhadas: desenhar tudo travaria a tela. */
 const KEEP = 5000;
@@ -21,7 +22,7 @@ export function parseLine(raw: string, n: number): Line {
 }
 
 const clock = (time: string) => (time ? new Date(time).toLocaleTimeString("pt-BR") : "");
-const color = (source: string) => `hsl(${[...source].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 60% 72%)`;
+const color = (source: string) => `hsl(${[...source].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 65% 72%)`;
 
 /** O fim do log, mais os erros que já tinham passado. */
 function forExplanation(lines: Line[]) {
@@ -101,7 +102,7 @@ export default function Logs({ projectId, services, service, select, running, ex
 
   return (
     <>
-      <div className="row">
+      <div className="toolbar-card">
         <select aria-label="Serviço" value={service} onChange={(e) => select(e.target.value)}>
           <option value="">Todos os serviços</option>
           {services.map((s) => (
@@ -112,22 +113,27 @@ export default function Logs({ projectId, services, service, select, running, ex
           className="grow"
           type="search"
           aria-label="Buscar nos logs"
-          placeholder="Buscar nos logs"
+          placeholder="Buscar nos logs..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <button className={"pick" + (onlyErrors ? " active" : "")} aria-pressed={onlyErrors} onClick={() => setOnlyErrors(!onlyErrors)}>
+        <button className={"pick" + (onlyErrors ? " danger-active" : "")} aria-pressed={onlyErrors} onClick={() => setOnlyErrors(!onlyErrors)}>
           Só erros ({errors})
         </button>
-        <label className="check">
+        <label className="check small">
           <input type="checkbox" checked={times} onChange={(e) => setTimes(e.target.checked)} />
           Horário
         </label>
         <button onClick={() => setFrozen(frozen ? null : lines)}>
+          {frozen ? <IconPlay size={13} /> : <IconPause size={13} />}
           {frozen ? `Continuar${fresh ? ` (+${fresh})` : ""}` : "Pausar"}
         </button>
-        <button onClick={() => (setLines([]), setFrozen(null))}>Limpar</button>
+        <button className="ghost" onClick={() => (setLines([]), setFrozen(null))}>
+          <IconTrash size={14} />
+          Limpar
+        </button>
         <button disabled={!source.length} onClick={() => explain(forExplanation(source))}>
+          <IconSparkles size={14} />
           Explicar com IA
         </button>
       </div>
@@ -152,11 +158,17 @@ export default function Logs({ projectId, services, service, select, running, ex
       </div>
 
       <div className="row muted small">
+        <span className={"dot " + (frozen ? "partial" : ended ? "off" : "on")} />
         <span className="grow">
           {found.length > shown.length && `Mostrando as últimas ${shown.length} de ${found.length} linhas. `}
           {frozen ? "Pausado." : ended ? "A leitura terminou (nenhum container no ar)." : "Atualizando ao vivo."}
         </span>
-        {ended && <button onClick={() => setAttempt((a) => a + 1)}>Ler de novo</button>}
+        {ended && (
+          <button onClick={() => setAttempt((a) => a + 1)}>
+            <IconRefresh size={13} />
+            Ler de novo
+          </button>
+        )}
       </div>
     </>
   );

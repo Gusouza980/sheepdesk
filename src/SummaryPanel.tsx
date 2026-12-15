@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ai, Stored } from "./ai";
+import { IconCopy, IconSparkles } from "./Icons";
 import Markdown from "./Markdown";
 import { meta } from "./ReviewPanel";
 
@@ -59,7 +60,8 @@ export default function SummaryPanel(props: Props) {
           <p className="muted small">Descrição detalhada do que foi feito e um guia de testes, prontos para publicar no PR.</p>
           {!props.running && (
             <button className="primary" onClick={props.run}>
-              ✦ Gerar resumo
+              <IconSparkles size={14} />
+              Gerar resumo
             </button>
           )}
           {props.using && <p className="muted small">Usando {props.using}</p>}
@@ -117,7 +119,10 @@ export default function SummaryPanel(props: Props) {
             Salvar
           </button>
         )}
-        <button onClick={() => navigator.clipboard.writeText(text).then(() => setMessage({ text: "Copiado.", error: false }))}>Copiar</button>
+        <button onClick={() => navigator.clipboard.writeText(text).then(() => setMessage({ text: "Copiado.", error: false }))}>
+          <IconCopy size={14} />
+          Copiar
+        </button>
         <span className={"grow small " + (message ? (message.error ? "error" : "ok") : "muted")}>
           {message?.text ??
             (props.stored.published_at

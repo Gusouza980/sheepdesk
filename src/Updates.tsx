@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, Project, Update } from "./api";
+import { IconAlert, IconPlay, IconX } from "./Icons";
 
 /** Sugestões de todos os projetos, consultadas de tempos em tempos. */
 export function useUpdates() {
@@ -32,7 +33,10 @@ export default function Updates({ project, items, run, dismiss }: Props) {
   if (!items.length) return null;
   return (
     <section className="updates" aria-label="Atualizações pendentes">
-      <strong>O código mudou de commit. Falta atualizar:</strong>
+      <div className="row">
+        <IconAlert size={16} className="warn" />
+        <strong>O código mudou de commit. Falta atualizar:</strong>
+      </div>
       {items.map((u) => {
         const stopped = !!u.service && project.services.find((s) => s.name === u.service)?.state !== "running";
         return (
@@ -45,9 +49,13 @@ export default function Updates({ project, items, run, dismiss }: Props) {
               </div>
             </div>
             <button className="start" disabled={stopped} onClick={() => run(u, commandFor(u))}>
+              <IconPlay size={13} />
               Rodar
             </button>
-            <button onClick={() => dismiss(u)}>Dispensar</button>
+            <button className="ghost" onClick={() => dismiss(u)}>
+              <IconX size={13} />
+              Dispensar
+            </button>
           </div>
         );
       })}

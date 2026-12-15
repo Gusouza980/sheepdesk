@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, Profile, Project } from "./api";
+import { IconEdit, IconLayers, IconPlus, IconTrash, IconZap } from "./Icons";
 import { sessionsOf } from "./terminals";
 
 /** O que ativar um perfil vai fazer: o que é desligado e o que sobe. */
@@ -32,30 +33,60 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
   const next = confirming && plan(confirming, projects);
 
   return (
-    <>
-      <div className="row">
-        <h2 className="grow">Perfis de trabalho</h2>
+    <div className="section-block">
+      <div className="section-head">
+        <div className="section-title">
+          <IconLayers size={17} />
+          <h2>Perfis de trabalho</h2>
+          {profiles.length > 0 && <span className="section-count">{profiles.length}</span>}
+        </div>
         <button className="dashed" onClick={() => setEditing("new")}>
-          + Novo perfil
+          <IconPlus size={14} />
+          Novo perfil
         </button>
       </div>
       {!profiles.length && (
-        <div className="muted small">Agrupe os projetos que você usa juntos para subir todos, e derrubar o resto, com um clique.</div>
+        <div className="toolbar-card muted small">
+          Agrupe os projetos que você usa juntos para subir todos, e derrubar o resto, com um clique.
+        </div>
       )}
-      <div className="cards">
-        {profiles.map((profile) => (
-          <section key={profile.id} className="card profile">
-            <strong>{profile.name}</strong>
-            <div className="muted small wrap">{profile.projects.map(nameOf).filter(Boolean).join(", ") || "Nenhum projeto"}</div>
-            <div className="row">
-              <button className="primary" disabled={busy || !profile.projects.length} onClick={() => setConfirming(profile)}>
-                {busy ? "Aguarde..." : "Ativar"}
-              </button>
-              <button onClick={() => setEditing(profile)}>Editar</button>
-            </div>
-          </section>
-        ))}
-      </div>
+      {profiles.length > 0 && (
+        <div className="cards">
+          {profiles.map((profile) => {
+            const linked = profile.projects.map(nameOf).filter((x): x is string => Boolean(x));
+            return (
+              <section key={profile.id} className="card profile">
+                <div className="row">
+                  <strong className="card-title grow ellipsis">{profile.name}</strong>
+                  <span className="tag">{linked.length} projeto(s)</span>
+                </div>
+                <div className="row chips">
+                  {linked.length > 0 ? (
+                    linked.map((n) => (
+                      <span key={n} className="chip">
+                        {n}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="muted small">Nenhum projeto vinculado</span>
+                  )}
+                </div>
+                <div className="card-foot">
+                  <button className="primary" disabled={busy || !profile.projects.length} onClick={() => setConfirming(profile)}>
+                    <IconZap size={14} />
+                    {busy ? "Aguarde..." : "Ativar"}
+                  </button>
+                  <span className="grow" />
+                  <button onClick={() => setEditing(profile)}>
+                    <IconEdit size={14} />
+                    Editar
+                  </button>
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
 
       {confirming && next && (
         <div className="overlay">
@@ -77,6 +108,7 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
                   activate(confirming);
                 }}
               >
+                <IconZap size={14} />
                 Ativar perfil
               </button>
             </div>
@@ -94,7 +126,7 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
           }}
         />
       )}
-    </>
+    </div>
   );
 }
 
@@ -144,7 +176,7 @@ function EditProfile({ profile, projects, close }: { profile: Profile | null; pr
             </label>
           ))}
         </fieldset>
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error small">{error}</div>}
         <div className="row">
           {profile &&
             (confirming ? (
@@ -153,6 +185,7 @@ function EditProfile({ profile, projects, close }: { profile: Profile | null; pr
               </button>
             ) : (
               <button type="button" onClick={() => setConfirming(true)}>
+                <IconTrash size={14} />
                 Excluir
               </button>
             ))}

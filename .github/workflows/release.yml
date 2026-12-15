@@ -56,6 +56,20 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: SheepDesk ${{ github.ref_name }}
-          # Fica como rascunho até você conferir os arquivos e publicar.
+          # Fica como rascunho durante os builds e é publicado automaticamente pelo job `publish`.
           releaseDraft: true
           args: --config src-tauri/tauri.release.conf.json
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publicar release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+          test -n "$id" || { echo "::error::Release $TAG não encontrada"; exit 1; }
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false
