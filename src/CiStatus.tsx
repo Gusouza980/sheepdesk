@@ -1,17 +1,25 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { InitialLaunch } from "./AiSessionsTab";
 import {
   IconAlert,
   IconCheck,
   IconChevronRight,
   IconClock,
+  IconCopy,
   IconExternalLink,
   IconGitBranch,
+  IconLogs,
   IconPlay,
   IconRefresh,
+  IconRotateCcw,
+  IconSearch,
+  IconSparkles,
   IconX,
 } from "./Icons";
+import Markdown from "./Markdown";
+import { notify } from "./notifications";
 
 export type CiRun = {
   id: number;
@@ -35,11 +43,24 @@ export type CiJob = {
   failed_steps: string[];
 };
 
+export type CiJobLog = {
+  job_id: number;
+  content: string;
+  total_lines: number;
+  truncated: boolean;
+};
+
+type LogModalState = {
+  run: CiRun;
+  job: CiJob;
+};
+
 type Props = {
   projectId: number;
   branch?: string | null;
   provider?: string;
   openSettings?: () => void;
+  onFixCiWithAi?: (launch: InitialLaunch) => void;
 };
 
 function formatDuration(secs: number | null): string | null {
@@ -171,7 +192,34 @@ function isForgeAuthOrNotFoundError(message: string): boolean {
   );
 }
 
-export default function CiStatus({ projectId, branch, provider = "github", openSettings }: Props) {
+function suggestCiFixBranch(runName: string, jobName: string, branch: string): string {
+  const base = (branch || runName || jobName)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return `fix/ci-${base || "pipeline"}`;
+}
+
+function buildCiFixPrompt(run: CiRun, job: CiJob, logText: string, aiDiagnosis: string): string {
+  const lines = logText.split("\n");
+  const tail = lines.slice(-120).join("\n").trim();
+  const steps = job.failed_steps.length ? job.failed_steps.map((s) => `- ${s}`).join("\n") : "- (não especificadas)";
+  return [
+    `Corrija a falha de CI no job "${job.name}" (workflow "${run.name}", branch "${run.branch || "atual"}").`,
+    "",
+    "Etapas com falha:",
+    steps,
+    aiDiagnosis.trim() ? `\nDiagnóstico prévio da IA:\n${aiDiagnosis.trim()}` : "",
+    tail ? `\nÚltimas linhas do log do job:\n\`\`\`\n${tail}\n\`\`\`` : "",
+    "",
+    "Após corrigir o problema, execute os testes/build relevantes para validar que tudo passa.",
+  ]
+    .filter((part) => part !== "")
+    .join("\n");
+}
+
+export default function CiStatus({ projectId, branch, provider = "github", openSettings, onFixCiWithAi }: Props) {
   const isGitLab = provider === "gitlab";
   const providerLabel = isGitLab ? "GitLab" : "GitHub";
   const sectionTitle = isGitLab ? "GitLab CI / Pipelines" : "GitHub Actions / CI";
@@ -184,6 +232,20 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
   const [jobsByRun, setJobsByRun] = useState<Record<number, CiJob[]>>({});
   const [jobsLoading, setJobsLoading] = useState<Record<number, boolean>>({});
   const [jobsError, setJobsError] = useState<Record<number, string>>({});
+  const [rerunningId, setRerunningId] = useState<number | null>(null);
+
+  // Modal de Log + IA
+  const [logModal, setLogModal] = useState<LogModalState | null>(null);
+  const [logData, setLogData] = useState<CiJobLog | null>(null);
+  const [logLoading, setLogLoading] = useState(false);
+  const [logError, setLogError] = useState("");
+  const [logFilter, setLogFilter] = useState("");
+  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [copiedLog, setCopiedLog] = useState(false);
+  const [explaining, setExplaining] = useState(false);
+  const [explainText, setExplainText] = useState("");
+  const [explainError, setExplainError] = useState("");
+
   const requestSeq = useRef(0);
 
   const effectiveScope = hasBranch ? scope : "all";
@@ -246,6 +308,101 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
       loadJobs(runId);
     }
   }
+
+  async function handleRerunFailed(run: CiRun) {
+    if (rerunningId !== null) return;
+    setRerunningId(run.id);
+    try {
+      await invoke("ci_rerun_failed", { id: projectId, runId: run.id });
+      notify("CI re-enfileirado", `Jobs com falha de "${run.name}" re-enviados para execução.`, "success");
+      await loadRuns(true);
+    } catch (e) {
+      notify("Não foi possível re-executar", String(e), "danger");
+    } finally {
+      setRerunningId(null);
+    }
+  }
+
+  const openJobLog = useCallback(
+    async (run: CiRun, job: CiJob) => {
+      setLogModal({ run, job });
+      setLogData(null);
+      setLogError("");
+      setLogLoading(true);
+      setLogFilter("");
+      setErrorsOnly(false);
+      setCopiedLog(false);
+      setExplainText("");
+      setExplainError("");
+      try {
+        const res = await invoke<CiJobLog>("ci_job_log", { id: projectId, jobId: job.id });
+        setLogData(res);
+      } catch (e) {
+        setLogError(String(e));
+      } finally {
+        setLogLoading(false);
+      }
+    },
+    [projectId],
+  );
+
+  async function handleExplainCiFailure() {
+    if (!logModal || explaining) return;
+    setExplaining(true);
+    setExplainError("");
+    try {
+      const answer = await invoke<string>("ai_explain_ci_failure", {
+        id: projectId,
+        runName: logModal.run.name,
+        branch: logModal.run.branch || branch || "",
+        jobName: logModal.job.name,
+        failedSteps: logModal.job.failed_steps,
+        logExcerpt: logData?.content ?? "",
+      });
+      setExplainText(answer);
+    } catch (e) {
+      setExplainError(String(e));
+    } finally {
+      setExplaining(false);
+    }
+  }
+
+  function handleLaunchAiFix(run: CiRun, job: CiJob, rawLog: string, diagnosis: string) {
+    if (!onFixCiWithAi) return;
+    setLogModal(null);
+    onFixCiWithAi({
+      projectId,
+      branch: suggestCiFixBranch(run.name, job.name, run.branch),
+      prompt: buildCiFixPrompt(run, job, rawLog, diagnosis),
+    });
+  }
+
+  async function handleCopyLog() {
+    if (!logData?.content) return;
+    try {
+      await navigator.clipboard.writeText(logData.content);
+      setCopiedLog(true);
+      window.setTimeout(() => setCopiedLog(false), 1800);
+    } catch {
+      notify("Erro ao copiar", "Não foi possível copiar o log para a área de transferência.", "warn");
+    }
+  }
+
+  const displayedLogText = useMemo(() => {
+    const raw = logData?.content ?? "";
+    if (!raw) return "";
+    const q = logFilter.trim().toLowerCase();
+    const lines = raw.split("\n").filter((line) => {
+      if (errorsOnly && !/(error|fail|failed|exception|panic|fatal|err!|errno|exit code [1-9])/i.test(line)) {
+        return false;
+      }
+      if (q && !line.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    return lines.join("\n");
+  }, [logData?.content, logFilter, errorsOnly]);
 
   const isAuthOr404 = Boolean(error && isForgeAuthOrNotFoundError(error));
 
@@ -395,6 +552,18 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                       </span>
                     )}
                     {ago && <span className="muted small">{ago}</span>}
+                    {(info.kind === "failure" || info.kind === "cancelled") && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={rerunningId === run.id}
+                        title="Re-executar jobs que falharam nesta execução"
+                        onClick={() => handleRerunFailed(run)}
+                      >
+                        {rerunningId === run.id ? <span className="spinner" aria-hidden="true" /> : <IconRotateCcw size={13} />}
+                        Re-executar falhos
+                      </button>
+                    )}
                     {run.url && (
                       <button
                         type="button"
@@ -467,6 +636,26 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                                 {job.name}
                               </span>
                               <span className={jobInfo.pillClass}>{jobInfo.label}</span>
+                              <button
+                                type="button"
+                                className="ghost"
+                                title="Visualizar log completo e diagnosticar falha com IA"
+                                onClick={() => openJobLog(run, job)}
+                              >
+                                <IconLogs size={13} />
+                                Ver log
+                              </button>
+                              {onFixCiWithAi && (jobInfo.kind === "failure" || job.failed_steps.length > 0) && (
+                                <button
+                                  type="button"
+                                  className="start"
+                                  title="Abrir worktree com agente de IA contextualizado com esta falha"
+                                  onClick={() => handleLaunchAiFix(run, job, logData?.job_id === job.id ? logData.content : "", "")}
+                                >
+                                  <IconSparkles size={13} />
+                                  Consertar com IA
+                                </button>
+                              )}
                               {job.url && (
                                 <button
                                   type="button"
@@ -522,6 +711,121 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
               </div>
             );
           })}
+        </div>
+      )}
+      {logModal && (
+        <div className="overlay" onClick={(e) => e.target === e.currentTarget && setLogModal(null)}>
+          <div
+            className="modal wide ci-log-modal"
+            role="dialog"
+            aria-label={`Log do job ${logModal.job.name}`}
+            onKeyDown={(e) => e.key === "Escape" && setLogModal(null)}
+          >
+            <div className="row" style={{ gap: 10 }}>
+              <StatusIcon status={logModal.job.status} conclusion={logModal.job.conclusion} />
+              <div className="grow">
+                <h2 style={{ margin: 0 }}>{logModal.job.name}</h2>
+                <div className="muted small">
+                  {logModal.run.name}
+                  {logModal.run.branch ? ` · ${logModal.run.branch}` : ""}
+                  {logData ? ` · ${logData.total_lines} linhas${logData.truncated ? " (exibindo últimas 2500)" : ""}` : ""}
+                </div>
+              </div>
+              {logData && (
+                <button type="button" className="ghost" onClick={handleCopyLog}>
+                  {copiedLog ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
+                  {copiedLog ? "Copiado" : "Copiar log"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="primary"
+                disabled={explaining || logLoading || (!logData?.content && logModal.job.failed_steps.length === 0)}
+                onClick={handleExplainCiFailure}
+              >
+                {explaining ? <span className="spinner" aria-hidden="true" /> : <IconSparkles size={14} />}
+                {explaining ? "Analisando..." : "Explicar falha com IA"}
+              </button>
+              {onFixCiWithAi && (
+                <button
+                  type="button"
+                  className="start"
+                  onClick={() => handleLaunchAiFix(logModal.run, logModal.job, logData?.content ?? "", explainText)}
+                >
+                  <IconSparkles size={14} />
+                  Consertar CI com IA
+                </button>
+              )}
+              <button type="button" className="ghost icon-btn" aria-label="Fechar" onClick={() => setLogModal(null)}>
+                <IconX size={16} />
+              </button>
+            </div>
+
+            {logModal.job.failed_steps.length > 0 && (
+              <div className="banner danger small">
+                <IconAlert size={14} />
+                <div className="grow">
+                  <b>Etapas com falha:</b>{" "}
+                  <span className="mono">{logModal.job.failed_steps.join(" · ")}</span>
+                </div>
+              </div>
+            )}
+
+            {(explainError || explainText) && (
+              <div className={explainError ? "banner danger small" : "ci-ai-diagnosis"}>
+                {explainError ? (
+                  <span>{explainError}</span>
+                ) : (
+                  <>
+                    <div className="row" style={{ marginBottom: 6 }}>
+                      <IconSparkles size={14} className="ok" />
+                      <strong>Diagnóstico da IA</strong>
+                    </div>
+                    <Markdown text={explainText} />
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="row" style={{ gap: 8 }}>
+              <div className="side-search grow">
+                <IconSearch size={13} />
+                <input
+                  value={logFilter}
+                  onChange={(e) => setLogFilter(e.target.value)}
+                  placeholder="Filtrar texto no log..."
+                  aria-label="Filtrar texto no log"
+                />
+              </div>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={errorsOnly}
+                  onChange={(e) => setErrorsOnly(e.target.checked)}
+                />
+                Somente linhas de erro
+              </label>
+            </div>
+
+            {logLoading ? (
+              <div className="row muted small" style={{ padding: 20 }}>
+                <span className="spinner" aria-hidden="true" />
+                <span>Baixando log do job no {providerLabel}...</span>
+              </div>
+            ) : logError ? (
+              <div className="banner danger small" role="alert">
+                <IconAlert size={14} />
+                <span className="grow">{logError}</span>
+                <button type="button" className="pick" onClick={() => openJobLog(logModal.run, logModal.job)}>
+                  Tentar novamente
+                </button>
+              </div>
+            ) : (
+              <pre className="ci-log-pre mono small">
+                {displayedLogText || "(Nenhuma linha corresponde ao filtro atual.)"}
+              </pre>
+            )}
+          </div>
         </div>
       )}
     </section>

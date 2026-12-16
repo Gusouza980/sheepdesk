@@ -792,6 +792,40 @@ impl GitLab {
         })
     }
 
+    fn call_text(&self, path: &str) -> Result<String, String> {
+        let url = format!("{}/api/v4{path}", self.base_url);
+        let mut request = ureq::http::Request::builder()
+            .method("GET")
+            .uri(&url)
+            .header("Accept", "text/plain, */*");
+        if let Some(token) = &self.token {
+            if self.use_bearer && !token.starts_with("glpat-") {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            } else {
+                request = request.header("PRIVATE-TOKEN", token.as_str());
+            }
+        }
+        let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com o GitLab: {e}");
+        let mut response = self.agent.run(request.body(()).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_to_string()
+            .map_err(|e| failed(&e))?;
+        if (200..300).contains(&status) {
+            return Ok(text);
+        }
+        let detail = http::error_message(&text);
+        Err(match status {
+            401 => "O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em IA e integrações.".into(),
+            403 => format!("Permissão negada no GitLab ({detail}). Confira se o token possui os escopos api e read_api."),
+            404 | 410 => "Log do job não encontrado ou expirado no GitLab.".into(),
+            _ => format!("O GitLab respondeu {status}: {detail}"),
+        })
+    }
+
     /// Usuário da conta conectada no GitLab.
     pub fn user(&self) -> Result<String, String> {
         let v = self.call("GET", "/user", None)?;
@@ -927,6 +961,20 @@ impl GitLab {
         let proj = project_id(owner, repo)?;
         let value = self.call("GET", &format!("/projects/{proj}/pipelines/{run_id}/jobs?per_page=50"), None)?;
         Ok(parse_jobs(&value))
+    }
+
+    /// Log bruto (trace) de um job do GitLab CI.
+    pub fn job_log(&self, owner: &str, repo: &str, job_id: u64) -> Result<String, String> {
+        let proj = project_id(owner, repo)?;
+        self.call_text(&format!("/projects/{proj}/jobs/{job_id}/trace"))
+    }
+
+    /// Re-executa jobs falhos/cancelados de um pipeline no GitLab CI.
+    pub fn rerun_failed_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<(), String> {
+        self.require_token()?;
+        let proj = project_id(owner, repo)?;
+        self.call("POST", &format!("/projects/{proj}/pipelines/{run_id}/retry"), None)?;
+        Ok(())
     }
 
     /// Issues abertas do projeto, opcionalmente filtradas por responsável.

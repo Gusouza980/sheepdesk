@@ -450,7 +450,11 @@ impl GitHub {
 
         let text = response.body_mut().with_config().limit(40 * 1024 * 1024).read_to_string().map_err(|e| failed(&e))?;
         if (200..300).contains(&status) {
-            let val: Value = serde_json::from_str(&text).map_err(|e| failed(&e))?;
+            let val: Value = if text.trim().is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_str(&text).map_err(|e| failed(&e))?
+            };
             if method == "GET" {
                 if let Some(etag) = etag {
                     let mut cache = ETAG_CACHE.lock().unwrap();
@@ -482,6 +486,37 @@ impl GitHub {
                 }
             }
             404 => "Não encontrado no GitHub. Se o repositório é privado ou de organização, confira as permissões do token ou do GitHub CLI (gh) em IA e integrações.".into(),
+            _ => format!("O GitHub respondeu {status}: {detail}"),
+        })
+    }
+
+    fn call_text(&self, path: &str) -> Result<String, String> {
+        let url = format!("{}{path}", self.base);
+        let mut request = ureq::http::Request::builder()
+            .method("GET")
+            .uri(&url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(token) = &self.token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com o GitHub: {e}");
+        let mut response = self.agent.run(request.body(()).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_to_string()
+            .map_err(|e| failed(&e))?;
+        if (200..300).contains(&status) {
+            return Ok(text);
+        }
+        let detail = http::error_message(&text);
+        Err(match status {
+            401 => "O GitHub recusou o token. Confira em IA e integrações.".into(),
+            403 => format!("Permissão negada no GitHub ({detail}). Confira se o token tem escopo para Actions."),
+            404 | 410 => "Os logs deste job expiraram ou não estão disponíveis no GitHub.".into(),
             _ => format!("O GitHub respondeu {status}: {detail}"),
         })
     }
@@ -581,6 +616,22 @@ impl GitHub {
         check_slug(repo, "Repositório")?;
         let value = self.call("GET", &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=50"), None)?;
         Ok(parse_workflow_jobs(&value))
+    }
+
+    /// Log bruto de um job do GitHub Actions.
+    pub fn job_log(&self, owner: &str, repo: &str, job_id: u64) -> Result<String, String> {
+        check_slug(owner, "Dono")?;
+        check_slug(repo, "Repositório")?;
+        self.call_text(&format!("/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"))
+    }
+
+    /// Re-executa apenas os jobs que falharam em uma execução do GitHub Actions.
+    pub fn rerun_failed_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<(), String> {
+        self.require_token()?;
+        check_slug(owner, "Dono")?;
+        check_slug(repo, "Repositório")?;
+        self.call("POST", &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs"), None)?;
+        Ok(())
     }
 
     /// Issues abertas do repositório, opcionalmente filtradas por responsável.

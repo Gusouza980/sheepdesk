@@ -31,6 +31,7 @@ import AiHub, { AiHubTab } from "./AiHub";
 import { InitialLaunch } from "./AiSessionsTab";
 import ContainerFilesModal from "./ContainerFilesModal";
 import DockerResources from "./DockerResources";
+import GlobalSearchModal from "./GlobalSearchModal";
 import ProjectChatDrawer from "./ProjectChatDrawer";
 import TestRunnerTab from "./TestRunnerTab";
 import TunnelModal, { ActiveTunnel } from "./TunnelModal";
@@ -113,6 +114,7 @@ export default function App() {
   const [healthChecks, setHealthChecks] = useState<HealthCheck[]>([]);
   const [healthResults, setHealthResults] = useState<Record<number, HealthResult>>({});
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [standupOpen, setStandupOpen] = useState(false);
   const [auditingProject, setAuditingProject] = useState<Project | null>(null);
@@ -274,9 +276,12 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setGlobalSearchOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -462,6 +467,14 @@ export default function App() {
         run: () => store.change(api.stopTimer),
       });
     }
+    list.unshift({
+      id: "global:search",
+      group: "Geral",
+      label: "Busca global nos projetos",
+      hint: "Ctrl+Shift+F",
+      icon: <IconSearch size={15} />,
+      run: () => setGlobalSearchOpen(true),
+    });
     if (project) {
       const tabs: { id: Tab; label: string }[] = [
         { id: "containers", label: "Containers" },
@@ -578,6 +591,11 @@ export default function App() {
             <IconCommand size={16} />
             <span className="grow">Comando rápido</span>
             <span className="kbd-hint">Ctrl+K</span>
+          </button>
+          <button className="nav" onClick={() => setGlobalSearchOpen(true)} title="Atalho: Ctrl+Shift+F">
+            <IconSearch size={16} />
+            <span className="grow">Busca global</span>
+            <span className="kbd-hint">Ctrl+Shift+F</span>
           </button>
           <button className={"nav" + (!project && !screen ? " active" : "")} onClick={() => openProject(null)}>
             <IconOverview size={16} />
@@ -955,6 +973,7 @@ export default function App() {
               tab={tab}
               setTab={setTab}
               openSettings={() => setScreen("settings")}
+              onFixCiWithAi={(launch) => openAiHub("sessions", launch)}
               onStartWithAi={(t) =>
                 openAiHub("sessions", {
                   projectId: t.project_id,
@@ -1007,6 +1026,15 @@ export default function App() {
       )}
 
       {paletteOpen && <CommandPalette actions={paletteActions} close={() => setPaletteOpen(false)} />}
+
+      {globalSearchOpen && (
+        <GlobalSearchModal
+          projects={data?.projects ?? []}
+          currentProjectId={project?.id ?? null}
+          onSelectProject={(pid) => openProject(pid)}
+          close={() => setGlobalSearchOpen(false)}
+        />
+      )}
 
       {cleanupOpen && <DockerCleanup close={() => setCleanupOpen(false)} changed={() => reload(true)} />}
 
@@ -1405,6 +1433,7 @@ function ProjectPage(props: {
   tab: Tab;
   setTab: (tab: Tab) => void;
   openSettings: () => void;
+  onFixCiWithAi: (launch: InitialLaunch) => void;
   onStartWithAi: (task: Task) => void;
   projects: Project[];
   store: ReturnType<typeof useTasks>;
@@ -1527,6 +1556,7 @@ function ProjectPage(props: {
       {props.tab === "db" && databases.length > 0 && (
         <DatabaseTab
           projectId={p.id}
+          branch={p.branch}
           databases={databases}
           services={p.services}
           start={props.up}
@@ -1584,7 +1614,14 @@ function ProjectPage(props: {
         />
       )}
 
-      {props.tab === "prs" && <PullRequests project={p} openSettings={props.openSettings} tasksChanged={props.store.reload} />}
+      {props.tab === "prs" && (
+        <PullRequests
+          project={p}
+          openSettings={props.openSettings}
+          tasksChanged={props.store.reload}
+          onFixCiWithAi={props.onFixCiWithAi}
+        />
+      )}
 
       {props.tab === "git" && (
         <GitTab

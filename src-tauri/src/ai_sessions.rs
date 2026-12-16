@@ -7,15 +7,16 @@
 use crate::ai;
 use crate::db;
 use crate::git::{self, Commit, FileChange, Repo};
+use crate::review::{self, Review};
 use crate::runner::{Location, Runner};
 use crate::{blocking, App};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
@@ -34,6 +35,14 @@ pub const SCHEMA: &str = "
         status TEXT NOT NULL DEFAULT 'running',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ai_session_reviews (
+        session_id TEXT PRIMARY KEY,
+        reviewer_provider TEXT NOT NULL,
+        reviewer_model TEXT NOT NULL DEFAULT '',
+        data TEXT NOT NULL,
+        fix_prompt TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
     );";
 
 const MAX_DIFF_BYTES: usize = 200 * 1024;
@@ -108,6 +117,16 @@ pub struct AiSessionView {
     pub ahead_commits: usize,
 }
 
+/// Resultado da revisão cruzada (Cross-AI Review) de um worktree por outro provedor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeCrossReview {
+    pub session_id: String,
+    pub reviewer_provider: String,
+    pub reviewer_model: String,
+    pub review: Review,
+    pub fix_prompt: String,
+    pub created_at: i64,
+}
 /// Revisão completa das alterações de um worktree para o modal de diff e merge.
 #[derive(Debug, Serialize)]
 pub struct WorktreeReview {
@@ -139,6 +158,11 @@ fn next_session_id() -> String {
 
 /// Remove sessões vinculadas quando um projeto é excluído do SheepDesk.
 pub fn forget_project(db: &Connection, project_id: i64) -> Result<(), String> {
+    db.execute(
+        "DELETE FROM ai_session_reviews WHERE session_id IN (SELECT id FROM ai_agent_sessions WHERE project_id = ?1)",
+        [project_id],
+    )
+    .map_err(err)?;
     db.execute("DELETE FROM ai_agent_sessions WHERE project_id = ?1", [project_id])
         .map(|_| ())
         .map_err(err)
@@ -567,9 +591,87 @@ fn delete_session_db(db: &Connection, id: &str) -> Result<(), String> {
     if id.is_empty() {
         return Err("Informe o identificador da sessão".into());
     }
+    db.execute("DELETE FROM ai_session_reviews WHERE session_id = ?1", [id])
+        .map_err(err)?;
     db.execute("DELETE FROM ai_agent_sessions WHERE id = ?1", [id])
         .map(|_| ())
         .map_err(err)
+}
+
+fn save_cross_review_db(db: &Connection, item: &WorktreeCrossReview) -> Result<(), String> {
+    let data = serde_json::to_string(&item.review).map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT OR REPLACE INTO ai_session_reviews (session_id, reviewer_provider, reviewer_model, data, fix_prompt, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            item.session_id,
+            item.reviewer_provider,
+            item.reviewer_model,
+            data,
+            item.fix_prompt,
+            item.created_at,
+        ],
+    )
+    .map(|_| ())
+    .map_err(err)
+}
+
+fn get_cross_review_db(db: &Connection, session_id: &str) -> Result<Option<WorktreeCrossReview>, String> {
+    let row: Option<(String, String, String, String, i64)> = db
+        .query_row(
+            "SELECT reviewer_provider, reviewer_model, data, fix_prompt, created_at FROM ai_session_reviews WHERE session_id = ?1",
+            [session_id.trim()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    Ok(row.and_then(|(reviewer_provider, reviewer_model, data, fix_prompt, created_at)| {
+        let review: Review = serde_json::from_str(&data).ok()?;
+        Some(WorktreeCrossReview {
+            session_id: session_id.trim().to_string(),
+            reviewer_provider,
+            reviewer_model,
+            review,
+            fix_prompt,
+            created_at,
+        })
+    }))
+}
+
+fn build_cross_review_fix_prompt(review: &Review, session: &AiSessionRecord) -> String {
+    let actionable: Vec<&review::Finding> = review
+        .findings
+        .iter()
+        .filter(|f| matches!(f.severity.as_str(), "urgente" | "alto" | "medio"))
+        .collect();
+    if actionable.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "Revise e corrija os seguintes pontos apontados no Cross-Review da branch `{}` (base `{}`):\n",
+        session.branch, session.base_branch
+    );
+    for (idx, f) in actionable.iter().enumerate() {
+        let loc = match f.line {
+            Some(line) if !f.file.is_empty() => format!("{}:{line}", f.file),
+            _ if !f.file.is_empty() => f.file.clone(),
+            _ => "geral".into(),
+        };
+        out.push_str(&format!(
+            "\n{}. [{}] {} ({})\n   Problema: {}",
+            idx + 1,
+            f.severity.to_uppercase(),
+            f.title,
+            loc,
+            f.description
+        ));
+        if let Some(sug) = f.suggestion.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(&format!("\n   Sugestão: {sug}"));
+        }
+        out.push('\n');
+    }
+    out.push_str("\nApós corrigir, execute os testes relevantes no worktree para confirmar que tudo passa.");
+    out
 }
 
 fn host_dir_for_runner(runner: &Runner, exec_path: &str) -> String {
@@ -889,65 +991,64 @@ pub async fn ai_session_update_status(
     .await
 }
 
+fn collect_worktree_diff(
+    wt_repo: &Repo,
+    session: &AiSessionRecord,
+) -> Result<(Vec<FileChange>, String, Vec<Commit>), String> {
+    let files = wt_repo.status()?.head.files;
+    let commits = wt_repo
+        .between(&session.base_branch, &session.branch)
+        .unwrap_or_default();
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut total_bytes = 0usize;
+
+    let branch_diff = wt_repo.diff_range(&session.base_branch).unwrap_or_default();
+    if !branch_diff.trim().is_empty() {
+        total_bytes += branch_diff.len();
+        chunks.push(branch_diff);
+    }
+
+    if total_bytes < MAX_DIFF_BYTES {
+        let working_diff = wt_repo
+            .runner()
+            .run(
+                Some(wt_repo.dir()),
+                "git",
+                &["diff", "--no-color", "--no-ext-diff", "-M", "HEAD", "--"],
+            )
+            .unwrap_or_default();
+        if !working_diff.trim().is_empty() {
+            total_bytes += working_diff.len();
+            chunks.push(working_diff);
+        }
+    }
+
+    if total_bytes < MAX_DIFF_BYTES {
+        for file in files.iter().filter(|f| f.untracked) {
+            if total_bytes >= MAX_DIFF_BYTES {
+                break;
+            }
+            if let Ok(untracked_diff) = wt_repo.diff(&file.path, None, false, true, false) {
+                if !untracked_diff.trim().is_empty() {
+                    total_bytes += untracked_diff.len();
+                    chunks.push(untracked_diff);
+                }
+            }
+        }
+    }
+
+    let diff = truncate_utf8(chunks.join("\n"), MAX_DIFF_BYTES);
+    Ok((files, diff, commits))
+}
+
 /// Coleta arquivos alterados, diff unificado (até 200 KB) e commits do worktree da sessão.
 #[tauri::command]
 pub async fn ai_session_diff(app: State<'_, App>, id: String) -> Result<WorktreeReview, String> {
     blocking(app, move |a| {
-        let session = {
-            let db = a.db.lock().unwrap();
-            get_session(&db, &id)?
-        };
-
-        let repo = a.repo(session.project_id)?;
-        if !worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
-            return Err("O worktree desta sessão não existe mais no disco".into());
-        }
-
-        let wt_repo = open_worktree_repo(repo.runner(), &session.worktree_path)?;
-        let files = wt_repo.status()?.head.files;
-        let commits = wt_repo
-            .between(&session.base_branch, &session.branch)
-            .unwrap_or_default();
-
-        let mut chunks: Vec<String> = Vec::new();
-        let mut total_bytes = 0usize;
-
-        let branch_diff = wt_repo.diff_range(&session.base_branch).unwrap_or_default();
-        if !branch_diff.trim().is_empty() {
-            total_bytes += branch_diff.len();
-            chunks.push(branch_diff);
-        }
-
-        if total_bytes < MAX_DIFF_BYTES {
-            let working_diff = wt_repo
-                .runner()
-                .run(
-                    Some(wt_repo.dir()),
-                    "git",
-                    &["diff", "--no-color", "--no-ext-diff", "-M", "HEAD", "--"],
-                )
-                .unwrap_or_default();
-            if !working_diff.trim().is_empty() {
-                total_bytes += working_diff.len();
-                chunks.push(working_diff);
-            }
-        }
-
-        if total_bytes < MAX_DIFF_BYTES {
-            for file in files.iter().filter(|f| f.untracked) {
-                if total_bytes >= MAX_DIFF_BYTES {
-                    break;
-                }
-                if let Ok(untracked_diff) = wt_repo.diff(&file.path, None, false, true, false) {
-                    if !untracked_diff.trim().is_empty() {
-                        total_bytes += untracked_diff.len();
-                        chunks.push(untracked_diff);
-                    }
-                }
-            }
-        }
-
-        let diff = truncate_utf8(chunks.join("\n"), MAX_DIFF_BYTES);
+        let (session, location) = resolve_session_worktree(&a, &id)?;
+        let wt_repo = git::locate(&location)?;
+        let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session)?;
 
         Ok(WorktreeReview {
             session_id: session.id,
@@ -1130,6 +1231,126 @@ pub async fn ai_session_create_pr(
             body.trim(),
             draft,
         )
+    })
+    .await
+}
+
+/// Retorna a última revisão cruzada (Cross-AI Review) salva para a sessão, se houver.
+#[tauri::command]
+pub async fn ai_session_cross_review_get(
+    app: State<'_, App>,
+    id: String,
+) -> Result<Option<WorktreeCrossReview>, String> {
+    blocking(app, move |a| get_cross_review_db(&a.db.lock().unwrap(), &id)).await
+}
+
+/// Executa revisão técnica das alterações do worktree usando outro provedor de IA (Cross-AI Review).
+#[tauri::command]
+pub async fn ai_session_cross_review(
+    app: State<'_, App>,
+    id: String,
+    reviewer_provider: String,
+    reviewer_model: String,
+    reviewer_effort: Option<String>,
+    skill_id: Option<String>,
+) -> Result<WorktreeCrossReview, String> {
+    blocking(app, move |a| {
+        let clean_provider = reviewer_provider.trim().to_string();
+        let _ = ai::provider(&clean_provider)?;
+        let clean_model = validate_model(&reviewer_model)?;
+        let clean_effort = reviewer_effort.unwrap_or_default().trim().to_string();
+
+        let (session, location) = resolve_session_worktree(&a, &id)?;
+        let project = a.project(session.project_id)?;
+        let wt_repo = git::locate(&location)?;
+        let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session)?;
+
+        if diff.trim().is_empty() && files.is_empty() {
+            return Err("Este worktree não possui alterações em relação à branch base para revisar.".into());
+        }
+
+        let settings = a.settings()?;
+        let skill_text = {
+            let db = a.db.lock().unwrap();
+            crate::skills::resolve_by_id_or_kind(
+                &db,
+                &settings,
+                Some(session.project_id),
+                skill_id.as_deref(),
+                "worktree_review",
+            )?
+        };
+
+        let files_summary: String = files
+            .iter()
+            .map(|f| format!("- {} ({})", f.path, f.code))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let commits_summary: String = commits
+            .iter()
+            .take(20)
+            .map(|c| format!("- {} {}", &c.hash[..c.hash.len().min(8)], c.subject))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let diff_slice: String = diff.chars().take(review::BATCH).collect();
+
+        let rendered_skill = crate::skills::render_template(
+            &skill_text,
+            &[
+                ("project", &project.name),
+                ("branch", &session.branch),
+                ("base_branch", &session.base_branch),
+                ("agent", &session.agent),
+                ("files", if files_summary.is_empty() { "(nenhum)" } else { &files_summary }),
+                ("diff", if diff_slice.is_empty() { "(vazio)" } else { &diff_slice }),
+            ],
+        );
+
+        let system = format!("{rendered_skill}\n\n{}\n\n{}", review::REVIEW_FORMAT, review::GUARD);
+        let user_prompt = format!(
+            "Projeto: {}\nAgente autor no worktree: {}\nBranch: {} -> {}\nTarefa inicial: {}\n\n## Commits no worktree\n{}\n\n## Arquivos alterados\n{}\n\n## Diff completo\n{}",
+            project.name,
+            session.agent,
+            session.base_branch,
+            session.branch,
+            if session.prompt.trim().is_empty() { "(não informada)" } else { session.prompt.trim() },
+            if commits_summary.is_empty() { "(ainda sem commits — mudanças locais)" } else { &commits_summary },
+            if files_summary.is_empty() { "(nenhum)" } else { &files_summary },
+            diff_slice
+        );
+
+        let context = a.ai_context(&settings);
+        let cancel = AtomicBool::new(false);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
+        let answer = crate::ai_usage::ask_tracked(
+            &a.db,
+            Some(session.project_id),
+            &clean_provider,
+            &clean_model,
+            &clean_effort,
+            "worktree_review",
+            &system,
+            &user_prompt,
+            &context,
+            &cancel,
+            &mut |_| {},
+            fb,
+        )?;
+
+        let review = review::combine(&[answer]);
+        let fix_prompt = build_cross_review_fix_prompt(&review, &session);
+        let result = WorktreeCrossReview {
+            session_id: session.id,
+            reviewer_provider: clean_provider,
+            reviewer_model: clean_model,
+            review,
+            fix_prompt,
+            created_at: now_unix(),
+        };
+        save_cross_review_db(&a.db.lock().unwrap(), &result)?;
+        Ok(result)
     })
     .await
 }
@@ -1343,5 +1564,57 @@ mod tests {
 
         assert!(!worktree_exists_on_disk(&Runner::Native, ""));
         assert!(!worktree_exists_on_disk(&Runner::Native, "   "));
+    }
+
+    #[test]
+    fn persiste_cross_review_e_monta_prompt_de_correcao() {
+        let db = test_db();
+        let session = sample_session("ai-cr-1", 10, 100);
+        insert_session(&db, &session).unwrap();
+
+        let rev = Review {
+            summary: "Encontrado risco de null".into(),
+            findings: vec![
+                review::Finding {
+                    severity: "alto".into(),
+                    file: "src/api.rs".into(),
+                    line: Some(42),
+                    title: "Unwrap inseguro".into(),
+                    description: "Pode entrar em pânico quando header faltar.".into(),
+                    suggestion: Some("Usar ok_or_else".into()),
+                    task_id: None,
+                },
+                review::Finding {
+                    severity: "baixo".into(),
+                    file: "src/ui.tsx".into(),
+                    line: None,
+                    title: "Texto opcional".into(),
+                    description: "Ajuste cosmético.".into(),
+                    suggestion: None,
+                    task_id: None,
+                },
+            ],
+            unparsed: Vec::new(),
+        };
+
+        let prompt = build_cross_review_fix_prompt(&rev, &session);
+        assert!(prompt.contains("[ALTO] Unwrap inseguro (src/api.rs:42)"));
+        assert!(!prompt.contains("[BAIXO]"));
+
+        let saved = WorktreeCrossReview {
+            session_id: "ai-cr-1".into(),
+            reviewer_provider: "codex-cli".into(),
+            reviewer_model: "o3".into(),
+            review: rev,
+            fix_prompt: prompt,
+            created_at: 2000,
+        };
+        save_cross_review_db(&db, &saved).unwrap();
+        let loaded = get_cross_review_db(&db, "ai-cr-1").unwrap().unwrap();
+        assert_eq!(loaded.reviewer_provider, "codex-cli");
+        assert_eq!(loaded.review.findings.len(), 2);
+
+        forget_project(&db, 10).unwrap();
+        assert!(get_cross_review_db(&db, "ai-cr-1").unwrap().is_none());
     }
 }

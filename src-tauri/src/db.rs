@@ -72,7 +72,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     )
     .map_err(err)?;
     crate::tasks::prepare(&db)?;
-    db.execute_batch(crate::database::SCHEMA).map_err(err)?;
+    crate::database::prepare(&db)?;
     db.execute_batch(crate::health::SCHEMA).map_err(err)?;
     db.execute_batch(crate::envfile::SCHEMA).map_err(err)?;
     db.execute_batch(crate::httpclient::SCHEMA).map_err(err)?;
@@ -81,6 +81,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     db.execute_batch(crate::assistant::SCHEMA).map_err(err)?;
     crate::ai_usage::prepare(&db)?;
     db.execute_batch(crate::ai_sessions::SCHEMA).map_err(err)?;
+    db.execute_batch(crate::skills::SCHEMA).map_err(err)?;
     Ok(db)
 }
 
@@ -127,6 +128,7 @@ pub fn remove(db: &Connection, id: i64) -> Result<(), String> {
     crate::assistant::forget_project(db, id)?;
     crate::ai_usage::forget_project(db, id)?;
     crate::ai_sessions::forget_project(db, id)?;
+    crate::skills::forget_project(db, id)?;
     db.execute("DELETE FROM projects WHERE id = ?1", [id]).map(|_| ()).map_err(err)
 }
 

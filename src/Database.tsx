@@ -8,10 +8,12 @@ import DbExplorer from "./DbExplorer";
 import {
   IconAlert,
   IconCheck,
+  IconCopy,
   IconDatabase,
   IconDownload,
   IconEdit,
   IconFolder,
+  IconGitBranch,
   IconLayers,
   IconPlay,
   IconRefresh,
@@ -21,6 +23,7 @@ import {
   IconTerminal,
   IconTrash,
   IconX,
+  IconZap,
 } from "./Icons";
 
 export type DbService = { service: string; engine: string };
@@ -33,6 +36,8 @@ type Backup = {
   size: number;
   automatic: boolean;
   label: string | null;
+  branch?: string | null;
+  engine?: string | null;
 };
 
 type MigrationItem = { name: string; applied: boolean };
@@ -86,6 +91,7 @@ function update(id: number, patch: Partial<State>) {
 
 type Props = {
   projectId: number;
+  branch?: string | null;
   databases: DbService[];
   services: Service[];
   start: (service: string) => void;
@@ -103,12 +109,16 @@ export default function DatabaseTab(props: Props) {
   const setDatabase = (database: string) => update(id, { database });
   const setSubtab = (subtab: SubTab) => update(id, { subtab });
   const service = props.databases.find((d) => d.service === chosen) ?? props.databases[0];
-  const running = props.services.find((s) => s.name === service?.service)?.state === "running";
+  const isSqlite = service?.engine === "SQLite";
+  const running = isSqlite || props.services.find((s) => s.name === service?.service)?.state === "running";
 
   const [info, setInfo] = useState<Databases | null>(null);
   const [backups, setBackups] = useState<Backup[]>([]);
   const [restoring, setRestoring] = useState<Restore | null>(null);
   const [deleting, setDeleting] = useState("");
+  const [cloning, setCloning] = useState<Backup | null>(null);
+  const [cloneName, setCloneName] = useState("");
+  const [pruning, setPruning] = useState(false);
 
   // Backups: tag ao criar, filtro e edição inline de rótulo
   const [snapshotLabel, setSnapshotLabel] = useState("");
@@ -124,6 +134,7 @@ export default function DatabaseTab(props: Props) {
   const [migrationsError, setMigrationsError] = useState<string | null>(null);
   const [expandedMigrations, setExpandedMigrations] = useState<Record<string, boolean>>({});
   const [confirmRollback, setConfirmRollback] = useState<MigrationFramework | null>(null);
+  const [snapshotBeforeMigrate, setSnapshotBeforeMigrate] = useState(true);
 
   const reload = useCallback(
     () => invoke<Backup[]>("db_backups", { id: props.projectId }).then(setBackups, () => setBackups([])),
@@ -213,14 +224,103 @@ export default function DatabaseTab(props: Props) {
       return `Backup de ${database} salvo (${size(done.size)}).`;
     });
 
+  const quickSnapshot = () => {
+    const timeTag = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    const label = `${props.branch?.trim() || "snapshot"} · ${timeTag}`;
+    return work(`Salvando snapshot de ${database}...`, async () => {
+      const done = await invoke<Backup>("db_backup", {
+        id: props.projectId,
+        service: name,
+        database,
+        label,
+      });
+      return `Snapshot "${label}" salvo (${size(done.size)}).`;
+    });
+  };
+
+  async function runWithOptionalSnapshot(
+    actionKind: "migrate" | "rollback",
+    fw: MigrationFramework,
+    command: string,
+    title: string,
+  ) {
+    const shell: "default" | "container" = fw.service ? "container" : "default";
+    if (snapshotBeforeMigrate && ready && name && database) {
+      update(id, { busy: `Salvando snapshot antes de ${actionKind}...`, message: null });
+      try {
+        const done = await invoke<Backup>("db_backup", {
+          id: props.projectId,
+          service: name,
+          database,
+          label: `antes-${actionKind}-${fw.framework.toLowerCase()}`,
+        });
+        update(id, {
+          busy: "",
+          message: { text: `Snapshot pré-${actionKind} salvo (${size(done.size)}).`, error: false },
+        });
+      } catch (e) {
+        update(id, {
+          busy: "",
+          message: { text: `Não foi possível salvar snapshot pré-${actionKind}: ${e}`, error: true },
+        });
+        return;
+      }
+    }
+    props.runCommand(title, shell, fw.service, command);
+  }
+
   const restore = (source: string) =>
     work(`Restaurando ${database}...`, async () => {
       await invoke("db_restore", { id: props.projectId, service: name, database, source });
       return `${database} restaurado. O estado anterior ficou salvo na lista como backup automático.`;
     });
 
+  async function handleCloneSnapshot(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cloning || !cloneName.trim() || !name) return;
+    const sourceFile = cloning.file;
+    const sourceService = cloning.service;
+    const targetDatabase = cloneName.trim();
+    setCloning(null);
+    setCloneName("");
+    await work(`Clonando ${sourceFile} para ${targetDatabase}...`, async () => {
+      const msg = await invoke<string>("db_clone_snapshot", {
+        id: props.projectId,
+        service: sourceService === "sqlite" ? name : sourceService,
+        source: sourceFile,
+        targetDatabase,
+      });
+      setAttempt((a) => a + 1);
+      return msg;
+    });
+  }
+
+  async function pruneAutoBackups() {
+    if (pruning) return;
+    setPruning(true);
+    try {
+      const removed = await invoke<number>("db_prune_auto_backups", { id: props.projectId, keep: 5 });
+      await reload();
+      setMessage({
+        text:
+          removed > 0
+            ? `${removed} backup(s) automático(s) antigo(s) removido(s) (os 5 mais recentes e os com tag foram mantidos).`
+            : "Nenhum backup automático excedente para limpar.",
+        error: false,
+      });
+    } catch (e) {
+      setMessage({ text: String(e), error: true });
+    } finally {
+      setPruning(false);
+    }
+  }
+
   async function pickFile() {
-    const file = await open({ filters: [{ name: "SQL", extensions: ["sql"] }] });
+    const file = await open({
+      filters: isSqlite
+        ? [{ name: "SQLite", extensions: ["sqlite", "sqlite3", "db"] }]
+        : [{ name: "SQL", extensions: ["sql"] }],
+    });
     if (file) setRestoring({ source: file, label: `do arquivo ${file}` });
   }
 
@@ -248,6 +348,11 @@ export default function DatabaseTab(props: Props) {
     }
   }
 
+  const autoWithoutLabelCount = useMemo(
+    () => backups.filter((b) => b.automatic && !b.label).length,
+    [backups],
+  );
+
   const filteredBackups = useMemo(() => {
     const q = backupFilter.trim().toLowerCase();
     if (!q) return backups;
@@ -256,7 +361,8 @@ export default function DatabaseTab(props: Props) {
         b.file.toLowerCase().includes(q) ||
         b.database.toLowerCase().includes(q) ||
         b.service.toLowerCase().includes(q) ||
-        (b.label ?? "").toLowerCase().includes(q),
+        (b.label ?? "").toLowerCase().includes(q) ||
+        (b.branch ?? "").toLowerCase().includes(q),
     );
   }, [backups, backupFilter]);
 
@@ -291,10 +397,22 @@ export default function DatabaseTab(props: Props) {
           </label>
         )}
         <span className="grow" />
-        <button disabled={!running || !info} onClick={() => props.console(name!, info!.console)}>
-          <IconTerminal size={14} />
-          Abrir console
+        <button
+          type="button"
+          className="start"
+          disabled={!ready}
+          title="Salvar snapshot instantâneo deste banco com a branch atual"
+          onClick={quickSnapshot}
+        >
+          <IconZap size={14} />
+          Snapshot rápido
         </button>
+        {!isSqlite && info?.console && (
+          <button disabled={!running || !info} onClick={() => props.console(name!, info!.console)}>
+            <IconTerminal size={14} />
+            Abrir console
+          </button>
+        )}
       </div>
 
       {/* Sub-abas do Banco de Dados */}
@@ -387,9 +505,21 @@ export default function DatabaseTab(props: Props) {
           <div className="section-head">
             <div className="section-title">
               <IconDatabase size={16} />
-              <h2>Backups</h2>
+              <h2>Backups &amp; Snapshots</h2>
               <span className="section-count">{backups.length}</span>
             </div>
+            {autoWithoutLabelCount > 5 && (
+              <button
+                type="button"
+                className="ghost"
+                disabled={pruning}
+                title="Remove backups automáticos sem tag além dos 5 mais recentes"
+                onClick={pruneAutoBackups}
+              >
+                <IconTrash size={13} />
+                {pruning ? "Limpando..." : `Limpar automáticos (${autoWithoutLabelCount - 5})`}
+              </button>
+            )}
             {backups.length > 0 && (
               <div className="side-search">
                 <IconSearch size={13} />
@@ -423,6 +553,12 @@ export default function DatabaseTab(props: Props) {
                         <span className="pill ok-pill">
                           <IconTag size={11} />
                           {b.label}
+                        </span>
+                      )}
+                      {b.branch && (
+                        <span className="tag mono" title="Branch em que este snapshot foi tirado">
+                          <IconGitBranch size={11} />
+                          {b.branch}
                         </span>
                       )}
                       {b.automatic && (
@@ -497,6 +633,20 @@ export default function DatabaseTab(props: Props) {
                     <IconFolder size={14} />
                     Mostrar na pasta
                   </button>
+                  {!isSqlite && b.engine !== "SQLite" && running && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      title="Clonar este snapshot para um novo schema/banco isolado"
+                      onClick={() => {
+                        setCloning(b);
+                        setCloneName(`${b.database}_snap`);
+                      }}
+                    >
+                      <IconCopy size={14} />
+                      Clonar p/ novo banco
+                    </button>
+                  )}
                   {deleting === b.file ? (
                     <>
                       <button className="stop" onClick={() => remove(b.file)}>
@@ -548,6 +698,15 @@ export default function DatabaseTab(props: Props) {
               <h2>Migrations &amp; Seeders</h2>
               {migrations.length > 0 && <span className="section-count">{migrations.length}</span>}
             </div>
+            <label className="check" title="Cria um snapshot automático do banco antes de rodar migrate ou rollback">
+              <input
+                type="checkbox"
+                checked={snapshotBeforeMigrate}
+                disabled={!ready}
+                onChange={(e) => setSnapshotBeforeMigrate(e.target.checked)}
+              />
+              Snapshot antes de Migrate/Rollback
+            </label>
             <button type="button" onClick={loadMigrations} disabled={migrationsLoading}>
               <IconRefresh size={14} />
               {migrationsLoading ? "Verificando..." : "Detectar / Atualizar status"}
@@ -637,7 +796,7 @@ export default function DatabaseTab(props: Props) {
                         className="start"
                         title={fw.migrate_cmd}
                         onClick={() =>
-                          props.runCommand(`Migrate (${fw.framework})`, shell, fw.service, fw.migrate_cmd)
+                          void runWithOptionalSnapshot("migrate", fw, fw.migrate_cmd, `Migrate (${fw.framework})`)
                         }
                       >
                         <IconPlay size={14} />
@@ -731,12 +890,7 @@ export default function DatabaseTab(props: Props) {
                   const fw = confirmRollback;
                   setConfirmRollback(null);
                   if (fw.rollback_cmd) {
-                    props.runCommand(
-                      `Rollback (${fw.framework})`,
-                      fw.service ? "container" : "default",
-                      fw.service,
-                      fw.rollback_cmd,
-                    );
+                    void runWithOptionalSnapshot("rollback", fw, fw.rollback_cmd, `Rollback (${fw.framework})`);
                   }
                 }}
               >
@@ -744,6 +898,43 @@ export default function DatabaseTab(props: Props) {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {cloning && (
+        <div className="overlay" onClick={(e) => e.target === e.currentTarget && setCloning(null)}>
+          <form
+            className="modal"
+            role="dialog"
+            aria-label="Clonar snapshot para novo banco"
+            onSubmit={handleCloneSnapshot}
+            onKeyDown={(e) => e.key === "Escape" && setCloning(null)}
+          >
+            <h2>Clonar snapshot para novo banco</h2>
+            <div className="muted small">
+              Cria um novo banco vazio no serviço <b className="mono">{cloning.service}</b> e restaura <b className="mono">{cloning.file}</b> nele sem afetar o banco atual.
+            </div>
+            <label>
+              Nome do novo banco
+              <input
+                autoFocus
+                required
+                className="mono"
+                value={cloneName}
+                onChange={(e) => setCloneName(e.target.value)}
+                placeholder="ex.: app_experimento"
+              />
+            </label>
+            <div className="row end">
+              <button type="button" onClick={() => setCloning(null)}>
+                Cancelar
+              </button>
+              <button type="submit" className="primary" disabled={!cloneName.trim()}>
+                <IconCopy size={14} />
+                Clonar agora
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </>

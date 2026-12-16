@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ai, Pulls, SEVERITIES, SEVERITY_NAMES, useJobs } from "./ai";
 import { api, GitBranch, Project } from "./api";
+import type { InitialLaunch } from "./AiSessionsTab";
 import CiStatus from "./CiStatus";
 import CreatePrModal from "./CreatePrModal";
 import { IconAlert, IconGitHub, IconGitLab, IconPullRequest, IconRefresh, IconSparkles } from "./Icons";
@@ -19,9 +20,14 @@ export function ago(iso: string) {
 const TTL = 90_000;
 const prCache = new Map<number, { data: Pulls; at: number }>();
 
-type Props = { project: Project; openSettings: () => void; tasksChanged: () => Promise<unknown> };
+type Props = {
+  project: Project;
+  openSettings: () => void;
+  tasksChanged: () => Promise<unknown>;
+  onFixCiWithAi?: (launch: InitialLaunch) => void;
+};
 
-export default function PullRequests({ project, openSettings, tasksChanged }: Props) {
+export default function PullRequests({ project, openSettings, tasksChanged, onFixCiWithAi }: Props) {
   const cached = prCache.get(project.id);
   const [data, setData] = useState<Pulls | null>(cached?.data ?? null);
   const [error, setError] = useState("");
@@ -182,7 +188,13 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
         })}
       </div>
 
-      <CiStatus projectId={project.id} provider={provider} branch={project.branch} openSettings={openSettings} />
+      <CiStatus
+        projectId={project.id}
+        provider={provider}
+        branch={project.branch}
+        openSettings={openSettings}
+        onFixCiWithAi={onFixCiWithAi}
+      />
 
       {creating && (
         <CreatePrModal

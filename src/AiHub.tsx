@@ -4,11 +4,12 @@ import AiHealthTab from "./AiHealthTab";
 import AiHistoryTab, { type InitialHandoff } from "./AiHistoryTab";
 import AiRulesTab from "./AiRulesTab";
 import AiSessionsTab, { type AiSessionView, type InitialLaunch } from "./AiSessionsTab";
+import AiSkillsTab from "./AiSkillsTab";
 import AiUsageTab from "./AiUsageTab";
 import { IconClock, IconCode, IconCpu, IconEnv, IconShield, IconSparkles, IconZap } from "./Icons";
 import { aiSessions, getVersion, subscribe } from "./terminals";
 
-export type AiHubTab = "sessions" | "usage" | "history" | "rules" | "health";
+export type AiHubTab = "sessions" | "usage" | "history" | "rules" | "skills" | "health";
 
 type Props = {
   projects: Project[];
@@ -137,6 +138,16 @@ export default function AiHub({
 
           <button
             type="button"
+            className={tab === "skills" ? "active" : ""}
+            aria-current={tab === "skills" ? "page" : undefined}
+            onClick={() => setTab("skills")}
+          >
+            <IconSparkles size={14} />
+            <span>Skills &amp; Prompts</span>
+          </button>
+
+          <button
+            type="button"
             className={tab === "health" ? "active" : ""}
             aria-current={tab === "health" ? "page" : undefined}
             onClick={() => setTab("health")}
@@ -175,6 +186,8 @@ export default function AiHub({
       )}
 
       {tab === "rules" && <AiRulesTab projects={projects} />}
+
+      {tab === "skills" && <AiSkillsTab projects={projects} />}
 
       {tab === "health" && <AiHealthTab onOpenSettings={onOpenSettings} />}
     </div>

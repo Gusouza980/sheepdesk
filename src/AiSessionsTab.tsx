@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { SEVERITY_NAMES, type SettingsView, type Severity } from "./ai";
+import type { SkillView } from "./AiSkillsTab";
 import { Project } from "./api";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
@@ -142,8 +144,30 @@ export type CreatedPull = {
   draft: boolean;
 };
 
+export type WorktreeCrossReviewFinding = {
+  severity: Severity | string;
+  file: string;
+  line: number | null;
+  title: string;
+  description: string;
+  suggestion: string | null;
+};
+
+export type WorktreeCrossReview = {
+  session_id: string;
+  reviewer_provider: string;
+  reviewer_model: string;
+  review: {
+    summary: string;
+    findings: WorktreeCrossReviewFinding[];
+    unparsed: string[];
+  };
+  fix_prompt: string;
+  created_at: number;
+};
+
 type SessionStatusFilter = "all" | "active" | "ready" | "done";
-type ReviewModalTab = "diff" | "tests" | "pr";
+type ReviewModalTab = "diff" | "tests" | "cross-review" | "pr";
 type TestCaseStatusFilter = "all" | "passed" | "failed" | "skipped";
 
 type Props = {
@@ -420,6 +444,34 @@ export default function AiSessionsTab({
         .catch(() => {});
     }
     onFocusTerminal(s.project_id, pty.key);
+  }
+
+  async function handleSendFixToSession(s: AiSessionView, fixPrompt: string) {
+    if (!fixPrompt.trim()) return;
+    const livePty = aiSessionById(s.id);
+    if (livePty && !livePty.exited && livePty.backend != null) {
+      try {
+        await invoke("term_write", { term: livePty.backend, data: `${fixPrompt}\n` });
+        setReviewState(null);
+        handleFocusLiveTerminal(s);
+        notify("Correções enviadas", `Feedback do Cross-Review enviado ao terminal de ${agentLabel(s.agent)}.`, "success");
+        return;
+      } catch {
+        // fallback abaixo
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(fixPrompt);
+    } catch {
+      // ignora erro de clipboard
+    }
+    if (s.worktree_exists) {
+      setReviewState(null);
+      handleReopenTerminal(s);
+      notify("Prompt copiado e terminal reaberto", "Cole o prompt (Ctrl+Shift+V) no terminal do worktree para aplicar as correções.", "info");
+    } else {
+      notify("Prompt de correção copiado", "O feedback do Cross-Review foi copiado para a área de transferência.", "info");
+    }
   }
 
   return (
@@ -721,6 +773,18 @@ export default function AiSessionsTab({
                     </button>
                   )}
 
+                  {s.worktree_exists && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      title="Revisar alterações deste worktree usando outra IA"
+                      onClick={() => setReviewState({ session: s, initialTab: "cross-review" })}
+                    >
+                      <IconSparkles size={14} />
+                      Cross-Review
+                    </button>
+                  )}
+
                   {canOpenPr && (
                     <button
                       type="button"
@@ -774,6 +838,7 @@ export default function AiSessionsTab({
           session={reviewState.session}
           initialTab={reviewState.initialTab}
           close={() => setReviewState(null)}
+          onSendFix={(fixPrompt) => void handleSendFixToSession(reviewState.session, fixPrompt)}
           onMerged={() => {
             const openPty = aiSessionById(reviewState.session.id);
             if (openPty) closeSession(openPty);
@@ -1028,15 +1093,33 @@ function LaunchSessionModal({
   );
 }
 
+function pickDifferentProvider(agent: string, providers: SettingsView["providers"]): string {
+  const origin = agent.toLowerCase();
+  const preferred =
+    origin === "claude"
+      ? ["codex-cli", "openai", "gemini", "cursor-cli"]
+      : origin === "codex"
+        ? ["claude-cli", "anthropic", "gemini", "cursor-cli"]
+        : origin === "gemini"
+          ? ["claude-cli", "codex-cli", "anthropic", "openai"]
+          : ["claude-cli", "codex-cli", "gemini", "openai"];
+  for (const id of preferred) {
+    if (providers.some((p) => p.id === id)) return id;
+  }
+  return providers[0]?.id ?? "codex-cli";
+}
+
 function ReviewWorktreeModal({
   session,
   initialTab,
   close,
+  onSendFix,
   onMerged,
 }: {
   session: AiSessionView;
   initialTab: ReviewModalTab;
   close: () => void;
+  onSendFix: (fixPrompt: string) => void;
   onMerged: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<ReviewModalTab>(initialTab);
@@ -1065,7 +1148,17 @@ function ReviewWorktreeModal({
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [copiedOutput, setCopiedOutput] = useState(false);
 
-  // Aba 3: Abrir PR / MR
+  // Aba 3: Cross-AI Review
+  const [crSettings, setCrSettings] = useState<SettingsView | null>(null);
+  const [crSkills, setCrSkills] = useState<SkillView[]>([]);
+  const [crProvider, setCrProvider] = useState("");
+  const [crModel, setCrModel] = useState("");
+  const [crSkillId, setCrSkillId] = useState("");
+  const [crRunning, setCrRunning] = useState(false);
+  const [crError, setCrError] = useState("");
+  const [crResult, setCrResult] = useState<WorktreeCrossReview | null>(null);
+
+  // Aba 4: Abrir PR / MR
   const [prTitle, setPrTitle] = useState(() => derivePrTitle(session));
   const [prBody, setPrBody] = useState(() => buildPrBody(session, []));
   const [prBodyEdited, setPrBodyEdited] = useState(false);
@@ -1075,7 +1168,7 @@ function ReviewWorktreeModal({
   const [prError, setPrError] = useState("");
   const [createdPr, setCreatedPr] = useState<CreatedPull | null>(null);
 
-  const modalBusy = merging || runningTests || creatingPr;
+  const modalBusy = merging || runningTests || creatingPr || crRunning;
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -1134,6 +1227,53 @@ function ReviewWorktreeModal({
       void loadFrameworks();
     }
   }, [activeTab, frameworksLoaded, loadingFrameworks, loadFrameworks]);
+
+  useEffect(() => {
+    let active = true;
+    invoke<WorktreeCrossReview | null>("ai_session_cross_review_get", { id: session.id })
+      .then((res) => {
+        if (active && res) setCrResult(res);
+      })
+      .catch(() => {});
+    invoke<SettingsView>("ai_settings")
+      .then((view) => {
+        if (!active) return;
+        setCrSettings(view);
+        setCrProvider((prev) => prev || pickDifferentProvider(session.agent, view.providers));
+      })
+      .catch(() => {});
+    invoke<SkillView[]>("ai_skills_list", { projectId: session.project_id })
+      .then((list) => {
+        if (!active) return;
+        setCrSkills(list);
+        const defaultWt = list.find((s) => s.kind === "worktree_review");
+        if (defaultWt) setCrSkillId((prev) => prev || defaultWt.id);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [session.id, session.agent, session.project_id]);
+
+  async function handleRunCrossReview() {
+    if (!crProvider || crRunning) return;
+    setCrRunning(true);
+    setCrError("");
+    try {
+      const res = await invoke<WorktreeCrossReview>("ai_session_cross_review", {
+        id: session.id,
+        reviewerProvider: crProvider,
+        reviewerModel: crModel.trim(),
+        reviewerEffort: null,
+        skillId: crSkillId || null,
+      });
+      setCrResult(res);
+    } catch (err) {
+      setCrError(String(err));
+    } finally {
+      setCrRunning(false);
+    }
+  }
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -1334,6 +1474,21 @@ function ReviewWorktreeModal({
             {testResult && (
               <span className={testResult.ok ? "pill ok-pill" : "pill err-pill"}>
                 {testResult.passed}/{testResult.passed + testResult.failed}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "cross-review"}
+            className={activeTab === "cross-review" ? "active" : ""}
+            onClick={() => setActiveTab("cross-review")}
+          >
+            <IconSparkles size={14} />
+            Revisão Cross-AI
+            {crResult && (
+              <span className={crResult.review.findings.length === 0 ? "pill ok-pill" : "pill badge-warn"}>
+                {crResult.review.findings.length}
               </span>
             )}
           </button>
@@ -1812,6 +1967,171 @@ function ReviewWorktreeModal({
             </div>
 
             <div className="row end">
+              <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
+                Fechar
+              </button>
+            </div>
+          </>
+        )}
+
+        {activeTab === "cross-review" && (
+          <>
+            <div className="ai-review-body">
+              <div className="toolbar-card wrap">
+                <span className="small muted">
+                  Autor: <b className="mono">{agentLabel(session.agent)}</b> → Revisor:
+                </span>
+                <select
+                  aria-label="Provedor revisor Cross-AI"
+                  value={crProvider}
+                  disabled={crRunning}
+                  onChange={(e) => {
+                    setCrProvider(e.target.value);
+                    setCrModel("");
+                  }}
+                >
+                  {(crSettings?.providers ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  list="cr-models-list"
+                  className="mono small"
+                  style={{ width: 170 }}
+                  value={crModel}
+                  disabled={crRunning}
+                  onChange={(e) => setCrModel(e.target.value)}
+                  placeholder="Modelo padrão"
+                />
+                <datalist id="cr-models-list">
+                  {(crSettings?.providers.find((p) => p.id === crProvider)?.models ?? []).map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+
+                <select
+                  aria-label="Skill de revisão Cross-AI"
+                  value={crSkillId}
+                  disabled={crRunning}
+                  onChange={(e) => setCrSkillId(e.target.value)}
+                >
+                  {crSkills
+                    .filter((s) => s.kind === "worktree_review" || s.kind === "review" || !s.is_builtin)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                </select>
+
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={crRunning || !session.worktree_exists || !crProvider}
+                  onClick={() => void handleRunCrossReview()}
+                >
+                  {crRunning ? <span className="spinner" /> : <IconSparkles size={14} />}
+                  {crRunning ? "Revisando worktree..." : crResult ? "Revisar novamente" : "Executar Cross-Review"}
+                </button>
+              </div>
+
+              {crError && (
+                <div className="banner danger" role="alert">
+                  <IconAlert size={15} />
+                  <pre className="grow">{crError}</pre>
+                </div>
+              )}
+
+              {!crResult && !crRunning && !crError && (
+                <div className="empty">
+                  <IconSparkles size={24} className="ok" />
+                  <strong>Revisão cruzada independente</strong>
+                  <p className="muted small">
+                    Escolha outro provedor de IA para auditar bugs, segurança e edge cases nas alterações feitas neste worktree antes do merge ou PR.
+                  </p>
+                </div>
+              )}
+
+              {crResult && (
+                <div className="stack">
+                  <div className="panel stack">
+                    <div className="row">
+                      <strong>Parecer geral</strong>
+                      <span className="tag mono">
+                        {crResult.reviewer_provider}
+                        {crResult.reviewer_model ? ` · ${crResult.reviewer_model}` : ""}
+                      </span>
+                      <span className="grow" />
+                      <span className="muted small">{formatTimestamp(crResult.created_at)}</span>
+                    </div>
+                    {crResult.review.summary ? (
+                      <p className="wrap" style={{ margin: 0 }}>{crResult.review.summary}</p>
+                    ) : (
+                      <p className="muted small" style={{ margin: 0 }}>Sem parecer resumido retornado.</p>
+                    )}
+                  </div>
+
+                  {crResult.review.findings.length === 0 && crResult.review.unparsed.length === 0 ? (
+                    <div className="banner success">
+                      <IconCheck size={16} />
+                      <span>Nenhum problema relevante apontado nesta revisão!</span>
+                    </div>
+                  ) : (
+                    <div className="list">
+                      {crResult.review.findings.map((f, idx) => {
+                        const sev = f.severity as Severity;
+                        const label = SEVERITY_NAMES[sev] ?? f.severity;
+                        const pill =
+                          f.severity === "urgente" || f.severity === "alto"
+                            ? "pill err-pill"
+                            : f.severity === "medio"
+                              ? "pill badge-warn"
+                              : "pill";
+                        return (
+                          <div key={idx} className="panel stack" style={{ padding: 12 }}>
+                            <div className="row wrap">
+                              <span className={pill}>{label}</span>
+                              <strong className="grow">{f.title}</strong>
+                              {f.file && (
+                                <span className="chip mono small">
+                                  {f.file}
+                                  {f.line != null ? `:${f.line}` : ""}
+                                </span>
+                              )}
+                            </div>
+                            <div className="small wrap">{f.description}</div>
+                            {f.suggestion && (
+                              <pre className="mono small ci-log-pre" style={{ maxHeight: 160 }}>
+                                {f.suggestion}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {crResult.review.unparsed.length > 0 && (
+                    <pre className="mono small ci-log-pre">{crResult.review.unparsed.join("\n\n")}</pre>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="row end">
+              {crResult?.fix_prompt && (
+                <button
+                  type="button"
+                  className="start"
+                  disabled={modalBusy}
+                  onClick={() => onSendFix(crResult.fix_prompt)}
+                >
+                  <IconTerminal size={14} />
+                  Enviar correções ao terminal do agente
+                </button>
+              )}
               <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
                 Fechar
               </button>

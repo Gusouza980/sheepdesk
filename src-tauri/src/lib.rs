@@ -29,7 +29,9 @@ mod review;
 mod runner;
 mod sail;
 mod scripts;
+mod search;
 mod secrets;
+mod skills;
 mod tasks;
 mod terminal;
 mod tests_runner;
@@ -775,6 +777,21 @@ async fn open_editor(app: State<'_, App>, id: i64, editor: String) -> Result<(),
 }
 
 #[tauri::command]
+async fn open_editor_at(
+    app: State<'_, App>,
+    id: i64,
+    rel_path: String,
+    line: u32,
+    editor_id: Option<String>,
+) -> Result<(), String> {
+    blocking(app, move |a| {
+        let loc = a.load(&a.project(id)?, false)?.location;
+        editor::open_file_at(&loc, editor_id.as_deref(), &rel_path, line)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn list_commands(app: State<'_, App>, id: i64) -> Result<Vec<db::SavedCommand>, String> {
     blocking(app, move |a| db::commands(&a.db.lock().unwrap(), id)).await
 }
@@ -1200,6 +1217,8 @@ pub fn run() {
             database::db_saved_queries,
             database::db_save_query,
             database::db_delete_query,
+            database::db_clone_snapshot,
+            database::db_prune_auto_backups,
             migrations::db_migrations_status,
             logs::logs_tail,
             logs::logs_follow,
@@ -1278,6 +1297,8 @@ pub fn run() {
             delete_profile,
             list_editors,
             open_editor,
+            open_editor_at,
+            search::global_search,
             clone::github_repos,
             clone::gitlab_repos,
             clone::github_clone,
@@ -1317,6 +1338,9 @@ pub fn run() {
             assistant::github_create_pr,
             assistant::ci_runs,
             assistant::ci_run_jobs,
+            assistant::ci_job_log,
+            assistant::ci_rerun_failed,
+            assistant::ai_explain_ci_failure,
             assistant::daily_context,
             assistant::ai_daily_standup,
             assistant::github_issues,
@@ -1345,6 +1369,12 @@ pub fn run() {
             ai_sessions::ai_session_test_frameworks,
             ai_sessions::ai_session_run_tests,
             ai_sessions::ai_session_create_pr,
+            ai_sessions::ai_session_cross_review,
+            ai_sessions::ai_session_cross_review_get,
+            skills::ai_skills_list,
+            skills::ai_skill_save,
+            skills::ai_skill_delete,
+            skills::ai_skill_run_custom,
             ai_history::ai_cli_sessions,
             ai_history::ai_build_handoff,
             ai_history::ai_project_rules_list,

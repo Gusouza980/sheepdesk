@@ -1552,6 +1552,9 @@ fn action_source_label(action: &str) -> String {
         "changelog" => "SheepDesk · Changelog".into(),
         "chat" => "SheepDesk · Chat do Projeto".into(),
         "tests" | "test_fix" | "test_explain" => "SheepDesk · Testes".into(),
+        "ci_explain" => "SheepDesk · CI/CD".into(),
+        "worktree_review" => "SheepDesk · Cross-Review".into(),
+        "custom_skill" => "SheepDesk · Skill".into(),
         "" | "fallback" => "SheepDesk".into(),
         other => format!("SheepDesk · {other}"),
     }
