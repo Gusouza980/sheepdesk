@@ -317,6 +317,19 @@ export default function AiRulesTab({ projects }: Props) {
         ? "CLAUDE.md → AGENTS.md"
         : "CLAUDE.md ↔ AGENTS.md";
 
+  const claudeRule = mergedRules.find((r) => r.filename === "CLAUDE.md");
+  const agentsRule = mergedRules.find((r) => r.filename === "AGENTS.md");
+  const claudeTrimmed = (drafts["CLAUDE.md"] ?? claudeRule?.content ?? "").trim();
+  const agentsTrimmed = (drafts["AGENTS.md"] ?? agentsRule?.content ?? "").trim();
+  const claudeExists = Boolean(claudeRule?.exists || claudeTrimmed.length > 0);
+  const agentsExists = Boolean(agentsRule?.exists || agentsTrimmed.length > 0);
+  const claudeAgentsSyncStatus: "synced" | "divergent" | "none" =
+    !claudeExists && !agentsExists
+      ? "none"
+      : claudeExists && agentsExists && claudeTrimmed === agentsTrimmed
+        ? "synced"
+        : "divergent";
+
   return (
     <section className="section-block ai-rules-tab">
       <div className="toolbar-card">
@@ -405,17 +418,6 @@ export default function AiRulesTab({ projects }: Props) {
 
               <button
                 type="button"
-                className="ghost"
-                disabled={loading || saving || syncing}
-                title={`Sincronizar conteúdo entre CLAUDE.md e AGENTS.md (${syncDirectionLabel})`}
-                onClick={() => void handleSyncClaudeAgents()}
-              >
-                <IconCopy size={14} />
-                {syncing ? "Sincronizando..." : "Sincronizar CLAUDE.md ↔ AGENTS.md"}
-              </button>
-
-              <button
-                type="button"
                 className="primary"
                 disabled={loading || saving || (!isDirty && Boolean(activeRule?.exists))}
                 onClick={() => void handleSave()}
@@ -426,9 +428,49 @@ export default function AiRulesTab({ projects }: Props) {
             </div>
           </div>
 
-          <div className="small muted">
-            {FILE_HINTS[activeFilename] ?? "Arquivo de configuração de agente de IA"}
-            {currentProject?.path ? ` · ${currentProject.path}/${activeFilename}` : ""}
+          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+            <div className="small muted grow">
+              {FILE_HINTS[activeFilename] ?? "Arquivo de configuração de agente de IA"}
+              {currentProject?.path ? ` · ${currentProject.path}/${activeFilename}` : ""}
+            </div>
+
+            {claudeAgentsSyncStatus === "synced" && (
+              <span
+                className="pill ok-pill"
+                title="CLAUDE.md e AGENTS.md existem e possuem o mesmo conteúdo"
+              >
+                <IconCheck size={12} />
+                CLAUDE.md ↔ AGENTS.md sincronizados
+              </span>
+            )}
+
+            {claudeAgentsSyncStatus === "divergent" && (
+              <div className="row" style={{ gap: 6 }}>
+                <span
+                  className="pill badge-warn"
+                  title="CLAUDE.md e AGENTS.md têm conteúdos diferentes ou um deles ainda não existe"
+                >
+                  <IconAlert size={12} />
+                  CLAUDE.md e AGENTS.md divergentes
+                </span>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={loading || saving || syncing}
+                  title={`Sincronizar conteúdo entre CLAUDE.md e AGENTS.md (${syncDirectionLabel})`}
+                  onClick={() => void handleSyncClaudeAgents()}
+                >
+                  <IconCopy size={13} />
+                  {syncing ? "Sincronizando..." : `Sincronizar (${syncDirectionLabel})`}
+                </button>
+              </div>
+            )}
+
+            {claudeAgentsSyncStatus === "none" && (
+              <span className="pill" title="Nenhum dos dois arquivos foi criado neste projeto ainda">
+                CLAUDE.md e AGENTS.md não criados
+              </span>
+            )}
           </div>
 
           <textarea

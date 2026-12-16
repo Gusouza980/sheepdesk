@@ -579,18 +579,83 @@ fn host_dir_for_runner(runner: &Runner, exec_path: &str) -> String {
     }
 }
 
+fn worktree_location(runner: &Runner, wt_path: &str) -> Location {
+    Location {
+        runner: runner.clone(),
+        exec_dir: wt_path.to_string(),
+        host_dir: host_dir_for_runner(runner, wt_path),
+    }
+}
+
 fn worktree_exists_on_disk(runner: &Runner, wt_path: &str) -> bool {
+    if wt_path.trim().is_empty() {
+        return false;
+    }
     let host_dir = host_dir_for_runner(runner, wt_path);
     Path::new(&host_dir).is_dir()
 }
 
 fn open_worktree_repo(runner: &Runner, wt_path: &str) -> Result<Repo, String> {
-    let location = Location {
-        runner: runner.clone(),
-        exec_dir: wt_path.to_string(),
-        host_dir: host_dir_for_runner(runner, wt_path),
+    git::locate(&worktree_location(runner, wt_path))
+}
+
+fn resolve_session_worktree(a: &App, id: &str) -> Result<(AiSessionRecord, Location), String> {
+    let session = {
+        let db = a.db.lock().unwrap();
+        get_session(&db, id)?
     };
-    git::locate(&location)
+    if session.worktree_path.trim().is_empty() {
+        return Err("Esta sessão não possui um worktree configurado".into());
+    }
+    let repo = a.repo(session.project_id)?;
+    if !worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
+        return Err("O worktree desta sessão não existe mais no disco".into());
+    }
+    let location = worktree_location(repo.runner(), &session.worktree_path);
+    Ok((session, location))
+}
+
+fn validate_pr_request(
+    title: &str,
+    branch: &str,
+    base_branch: &str,
+) -> Result<(String, String, String), String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Informe o título do Pull Request.".into());
+    }
+    let branch = validate_branch_name(branch, "Branch")?;
+    let base_branch = validate_branch_name(base_branch, "Branch base")?;
+    if branch == base_branch {
+        return Err("A branch da sessão precisa ser diferente da branch base para abrir o PR.".into());
+    }
+    Ok((title.to_string(), branch, base_branch))
+}
+
+fn push_branch_ref(repo: &Repo, branch: &str) -> Result<(), String> {
+    let remotes = repo.runner().run(Some(repo.dir()), "git", &["remote"])?;
+    let remote = remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .find(|r| *r == "origin")
+        .or_else(|| remotes.lines().map(str::trim).find(|r| !r.is_empty()))
+        .ok_or("O repositório não tem remoto configurado")?;
+    repo.runner()
+        .run(Some(repo.dir()), "git", &["push", "-u", remote, branch])?;
+    Ok(())
+}
+
+fn push_session_branch(repo: &Repo, worktree_path: &str, branch: &str) -> Result<(), String> {
+    if worktree_exists_on_disk(repo.runner(), worktree_path) {
+        let wt_repo = open_worktree_repo(repo.runner(), worktree_path)?;
+        if wt_repo.status()?.head.branch == branch {
+            wt_repo.push()?;
+            return Ok(());
+        }
+        return push_branch_ref(&wt_repo, branch);
+    }
+    push_branch_ref(repo, branch)
 }
 
 fn ensure_worktree_parent(runner: &Runner, wt_path: &str) {
@@ -978,6 +1043,97 @@ pub async fn ai_session_cleanup(
     .await
 }
 
+/// Detecta frameworks de teste disponíveis no worktree da sessão de IA.
+#[tauri::command]
+pub async fn ai_session_test_frameworks(
+    app: State<'_, App>,
+    id: String,
+) -> Result<Vec<crate::tests_runner::TestFramework>, String> {
+    blocking(app, move |a| {
+        let (_, location) = resolve_session_worktree(a, &id)?;
+        Ok(crate::tests_runner::detect_frameworks_in_location(&location))
+    })
+    .await
+}
+
+/// Executa uma suíte de testes dentro do worktree da sessão de IA.
+#[tauri::command]
+pub async fn ai_session_run_tests(
+    app: State<'_, App>,
+    id: String,
+    framework: String,
+    changed_only: bool,
+    filter: Option<String>,
+) -> Result<crate::tests_runner::TestRunOutput, String> {
+    blocking(app, move |a| {
+        if let Some(f) = filter.as_deref() {
+            crate::tests_runner::validate_filter(f)?;
+        }
+        let (_, location) = resolve_session_worktree(a, &id)?;
+        let wt_repo = git::locate(&location)?;
+        let changed_paths: Vec<String> = if changed_only {
+            let status = wt_repo.status()?;
+            status
+                .head
+                .files
+                .into_iter()
+                .filter(|f| f.code != 'D')
+                .map(|f| f.path)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        crate::tests_runner::run_tests_in_location(
+            &location,
+            &framework,
+            changed_only,
+            &changed_paths,
+            filter.as_deref(),
+        )
+    })
+    .await
+}
+
+/// Faz push opcional da branch do worktree e cria um Pull Request / Merge Request.
+#[tauri::command]
+pub async fn ai_session_create_pr(
+    app: State<'_, App>,
+    id: String,
+    title: String,
+    body: String,
+    draft: bool,
+    push_first: bool,
+) -> Result<crate::github::Pull, String> {
+    if title.trim().is_empty() {
+        return Err("Informe o título do Pull Request.".into());
+    }
+
+    blocking(app, move |a| {
+        let session = {
+            let db = a.db.lock().unwrap();
+            get_session(&db, &id)?
+        };
+        let (clean_title, branch, base_branch) =
+            validate_pr_request(&title, &session.branch, &session.base_branch)?;
+
+        if push_first {
+            let repo = a.repo(session.project_id)?;
+            push_session_branch(&repo, &session.worktree_path, &branch)?;
+        }
+
+        a.create_pull_for_branch(
+            session.project_id,
+            &branch,
+            &base_branch,
+            &clean_title,
+            body.trim(),
+            draft,
+        )
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1146,5 +1302,46 @@ mod tests {
 
         delete_session_db(&db, "ai-3").unwrap();
         assert!(list_sessions_db(&db, MAX_SESSIONS_LIST).unwrap().is_empty());
+    }
+
+    #[test]
+    fn valida_parametros_de_criacao_de_pr_e_status() {
+        assert!(validate_pr_request("", "feat/x", "main").is_err());
+        assert!(validate_pr_request("   \n\t  ", "feat/x", "main").is_err());
+        assert!(validate_pr_request("Título", "main", "main").is_err());
+        assert!(validate_pr_request("Título", "-rf", "main").is_err());
+        assert!(validate_pr_request("Título", "feat/x", "feat/../main").is_err());
+
+        let (title, branch, base) =
+            validate_pr_request("  feat: adicionar testes  ", " feat/x ", " main ").unwrap();
+        assert_eq!(title, "feat: adicionar testes");
+        assert_eq!(branch, "feat/x");
+        assert_eq!(base, "main");
+
+        for st in ["running", "waiting", "done", "merged", "archived"] {
+            assert_eq!(validate_session_status(st).unwrap(), st);
+        }
+        assert!(validate_session_status("unknown").is_err());
+        assert!(get_session(&test_db(), "   ").is_err());
+    }
+
+    #[test]
+    fn resolve_worktree_location_nativo_e_wsl() {
+        let native = worktree_location(&Runner::Native, "/home/u/.sheepdesk-worktrees/app/feat-x");
+        assert_eq!(native.exec_dir, "/home/u/.sheepdesk-worktrees/app/feat-x");
+        assert_eq!(native.host_dir, "/home/u/.sheepdesk-worktrees/app/feat-x");
+
+        let wsl = worktree_location(
+            &Runner::Wsl("Ubuntu".into()),
+            "/home/u/.sheepdesk-worktrees/app/feat-x",
+        );
+        assert_eq!(wsl.exec_dir, "/home/u/.sheepdesk-worktrees/app/feat-x");
+        assert_eq!(
+            wsl.host_dir,
+            r"\\wsl.localhost\Ubuntu\home\u\.sheepdesk-worktrees\app\feat-x"
+        );
+
+        assert!(!worktree_exists_on_disk(&Runner::Native, ""));
+        assert!(!worktree_exists_on_disk(&Runner::Native, "   "));
     }
 }

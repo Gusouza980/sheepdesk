@@ -79,7 +79,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     crate::profiles::prepare(&db)?;
     db.execute_batch(crate::updates::SCHEMA).map_err(err)?;
     db.execute_batch(crate::assistant::SCHEMA).map_err(err)?;
-    db.execute_batch(crate::ai_usage::SCHEMA).map_err(err)?;
+    crate::ai_usage::prepare(&db)?;
     db.execute_batch(crate::ai_sessions::SCHEMA).map_err(err)?;
     Ok(db)
 }

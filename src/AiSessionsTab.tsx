@@ -1,24 +1,32 @@
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Project } from "./api";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
 import {
   IconAlert,
+  IconBox,
   IconCheck,
+  IconChevronRight,
   IconClock,
   IconCode,
   IconCopy,
   IconCpu,
+  IconExternalLink,
   IconFolder,
   IconGitBranch,
+  IconPlay,
   IconPlus,
+  IconPullRequest,
   IconRefresh,
+  IconSearch,
   IconShield,
   IconSparkles,
   IconTerminal,
   IconTrash,
   IconX,
+  IconZap,
 } from "./Icons";
 import { notify } from "./notifications";
 import { aiSessionById, closeSession, focusAiSession, getVersion, openTerminal, subscribe } from "./terminals";
@@ -97,6 +105,46 @@ export type WorktreeReview = {
   diff: string;
   commits: { hash: string; author: string; date: string; subject: string }[];
 };
+
+export type TestFramework = {
+  id: string;
+  label: string;
+  runner: string;
+  command: string;
+  via_container: boolean;
+};
+
+export type TestCaseResult = {
+  name: string;
+  status: string;
+  duration_ms: number | null;
+  message: string | null;
+};
+
+export type TestRunOutput = {
+  framework: string;
+  command: string;
+  passed: number;
+  failed: number;
+  skipped: number;
+  duration_ms: number;
+  exit_code: number;
+  ok: boolean;
+  output: string;
+  cases: TestCaseResult[];
+  changed_only: boolean;
+};
+
+export type CreatedPull = {
+  number: number;
+  title: string;
+  url: string;
+  draft: boolean;
+};
+
+type SessionStatusFilter = "all" | "active" | "ready" | "done";
+type ReviewModalTab = "diff" | "tests" | "pr";
+type TestCaseStatusFilter = "all" | "passed" | "failed" | "skipped";
 
 type Props = {
   projects: Project[];
@@ -194,6 +242,68 @@ function splitGitDiffByFile(rawDiff: string): { path: string; text: string }[] {
   return sections.map((s) => ({ path: s.path, text: s.lines.join("\n") }));
 }
 
+function isSessionActive(s: AiSessionView): boolean {
+  const pty = aiSessionById(s.id);
+  return Boolean(pty && !pty.exited);
+}
+
+function isSessionReadyForReview(s: AiSessionView): boolean {
+  return s.worktree_exists && s.status !== "merged" && (s.changed_files > 0 || s.ahead_commits > 0);
+}
+
+function isSessionDone(s: AiSessionView): boolean {
+  return s.status === "done" || s.status === "merged";
+}
+
+function formatDurationMs(ms: number | null): string {
+  if (ms === null || Number.isNaN(ms)) return "—";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(2).replace(".", ",")} s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = (seconds % 60).toFixed(1).replace(".", ",");
+  return `${mins}min ${rem}s`;
+}
+
+function normalizeTestStatus(status: string): "passed" | "failed" | "skipped" {
+  const s = status.toLowerCase();
+  if (s === "passed" || s === "ok" || s === "success") return "passed";
+  if (s === "failed" || s === "fail" || s === "error") return "failed";
+  return "skipped";
+}
+
+function testStatusLabel(status: string): string {
+  const norm = normalizeTestStatus(status);
+  if (norm === "passed") return "Passou";
+  if (norm === "failed") return "Falhou";
+  return "Ignorado";
+}
+
+function derivePrTitle(session: AiSessionView): string {
+  const firstLine = session.prompt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (firstLine) {
+    return firstLine.length > 100 ? `${firstLine.slice(0, 97)}...` : firstLine;
+  }
+  return session.branch;
+}
+
+function buildPrBody(session: AiSessionView, commits: WorktreeReview["commits"]): string {
+  const parts: string[] = [];
+  if (session.prompt.trim()) {
+    parts.push("## Resumo", session.prompt.trim());
+  }
+  if (commits.length > 0) {
+    parts.push(
+      "## Commits",
+      commits.map((c) => `- \`${c.hash.slice(0, 7)}\` ${c.subject}`).join("\n"),
+    );
+  }
+  return parts.join("\n\n");
+}
+
 export default function AiSessionsTab({
   projects,
   initialLaunch,
@@ -201,17 +311,18 @@ export default function AiSessionsTab({
   onFocusTerminal,
   onOpenHandoff,
 }: Props) {
-  useSyncExternalStore(subscribe, getVersion);
+  const termVersion = useSyncExternalStore(subscribe, getVersion);
 
   const [cliTools, setCliTools] = useState<AiCliInfo[]>([]);
   const [sessions, setSessions] = useState<AiSessionView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [projectFilter, setProjectFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [launchDraft, setLaunchDraft] = useState<InitialLaunch | null>(null);
-  const [reviewSession, setReviewSession] = useState<AiSessionView | null>(null);
+  const [reviewState, setReviewState] = useState<{ session: AiSessionView; initialTab: ReviewModalTab } | null>(null);
   const [cleanupSession, setCleanupSession] = useState<AiSessionView | null>(null);
 
   const copyTimer = useRef<number | null>(null);
@@ -249,11 +360,37 @@ export default function AiSessionsTab({
     };
   }, []);
 
-  const visibleSessions = useMemo(() => {
+  const projectSessions = useMemo(() => {
     if (projectFilter === "all") return sessions;
     const pid = Number(projectFilter);
     return sessions.filter((s) => s.project_id === pid);
   }, [sessions, projectFilter]);
+
+  const filterCounts = useMemo(() => {
+    void termVersion;
+    let active = 0;
+    let ready = 0;
+    let done = 0;
+    for (const s of projectSessions) {
+      if (isSessionActive(s)) active++;
+      if (isSessionReadyForReview(s)) ready++;
+      if (isSessionDone(s)) done++;
+    }
+    return {
+      all: projectSessions.length,
+      active,
+      ready,
+      done,
+    };
+  }, [projectSessions, termVersion]);
+
+  const visibleSessions = useMemo(() => {
+    void termVersion;
+    if (statusFilter === "all") return projectSessions;
+    if (statusFilter === "active") return projectSessions.filter(isSessionActive);
+    if (statusFilter === "ready") return projectSessions.filter(isSessionReadyForReview);
+    return projectSessions.filter(isSessionDone);
+  }, [projectSessions, statusFilter, termVersion]);
 
   function copyPath(id: string, path: string) {
     navigator.clipboard.writeText(path).then(() => {
@@ -345,6 +482,57 @@ export default function AiSessionsTab({
         </button>
       </div>
 
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <div className="tabs ai-inbox-tabs" role="tablist" aria-label="Filtrar sessões por estado">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === "all"}
+            className={statusFilter === "all" ? "active" : ""}
+            onClick={() => setStatusFilter("all")}
+          >
+            Todas
+            <span className="tab-count">{filterCounts.all}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === "active"}
+            className={statusFilter === "active" ? "active" : ""}
+            onClick={() => setStatusFilter("active")}
+          >
+            Ativas
+            <span className="tab-count">{filterCounts.active}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === "ready"}
+            className={
+              (statusFilter === "ready" ? "active " : "") +
+              (filterCounts.ready > 0 ? "ai-inbox-ready" : "")
+            }
+            onClick={() => setStatusFilter("ready")}
+          >
+            {filterCounts.ready > 0 && <span className="dot on" />}
+            Prontas para revisão
+            <span className={filterCounts.ready > 0 ? "pill ok-pill" : "tab-count"}>
+              {filterCounts.ready}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === "done"}
+            className={statusFilter === "done" ? "active" : ""}
+            onClick={() => setStatusFilter("done")}
+          >
+            Concluídas
+            <span className="tab-count">{filterCounts.done}</span>
+          </button>
+        </div>
+      </div>
+
       {error && (
         <div className="banner danger">
           <IconAlert size={16} />
@@ -363,23 +551,33 @@ export default function AiSessionsTab({
       ) : visibleSessions.length === 0 ? (
         <div className="empty">
           <IconSparkles size={28} className="muted" />
-          <strong>Nenhuma sessão em worktree</strong>
+          <strong>
+            {projectSessions.length > 0 ? "Nenhuma sessão neste filtro" : "Nenhuma sessão em worktree"}
+          </strong>
           <p className="muted small">
-            Inicie um agente de IA em uma branch e worktree isolados para trabalhar em paralelo sem sujar o workspace principal.
+            {projectSessions.length > 0
+              ? "Altere o filtro de estado ou selecione outro projeto para visualizar as sessões."
+              : "Inicie um agente de IA em uma branch e worktree isolados para trabalhar em paralelo sem sujar o workspace principal."}
           </p>
-          {projects.length > 0 && (
-            <button
-              type="button"
-              className="primary"
-              onClick={() =>
-                setLaunchDraft({
-                  projectId: projectFilter !== "all" ? Number(projectFilter) : projects[0].id,
-                })
-              }
-            >
-              <IconPlus size={14} />
-              Nova sessão em worktree
+          {projectSessions.length > 0 && statusFilter !== "all" ? (
+            <button type="button" className="ghost" onClick={() => setStatusFilter("all")}>
+              Mostrar todas ({filterCounts.all})
             </button>
+          ) : (
+            projects.length > 0 && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() =>
+                  setLaunchDraft({
+                    projectId: projectFilter !== "all" ? Number(projectFilter) : projects[0].id,
+                  })
+                }
+              >
+                <IconPlus size={14} />
+                Nova sessão em worktree
+              </button>
+            )
           )}
         </div>
       ) : (
@@ -388,6 +586,8 @@ export default function AiSessionsTab({
             const pty = aiSessionById(s.id);
             const ptyAlive = Boolean(pty && !pty.exited);
             const perm = permissionInfo(s.permission_mode);
+            const readyForReview = isSessionReadyForReview(s);
+            const canOpenPr = s.worktree_exists && (s.ahead_commits > 0 || s.changed_files > 0);
 
             let stateLabel = "Ociosa";
             let stateClass = "pill";
@@ -410,7 +610,8 @@ export default function AiSessionsTab({
                 key={s.id}
                 className={
                   "card ai-session-card" +
-                  (ptyAlive && pty?.waitingInput ? " partial" : ptyAlive ? " running" : "")
+                  (ptyAlive && pty?.waitingInput ? " partial" : ptyAlive ? " running" : "") +
+                  (readyForReview ? " ai-session-ready" : "")
                 }
               >
                 <div className="row">
@@ -434,6 +635,12 @@ export default function AiSessionsTab({
                     <IconShield size={12} />
                     {perm.badge}
                   </span>
+                  {readyForReview && (
+                    <span className="pill ok-pill ai-ready-pill" title="Há alterações ou commits prontos para revisão">
+                      <span className="dot on" />
+                      Pronta para revisão
+                    </span>
+                  )}
                   <span className="muted small row" style={{ marginLeft: "auto" }}>
                     <IconClock size={12} />
                     {formatTimestamp(s.updated_at || s.created_at)}
@@ -494,10 +701,36 @@ export default function AiSessionsTab({
                     </button>
                   )}
 
-                  <button type="button" className="ghost" onClick={() => setReviewSession(s)}>
+                  <button
+                    type="button"
+                    className={readyForReview ? "start" : "ghost"}
+                    onClick={() => setReviewState({ session: s, initialTab: "diff" })}
+                  >
                     <IconCode size={14} />
                     Revisar Diff / Merge
                   </button>
+
+                  {s.worktree_exists && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => setReviewState({ session: s, initialTab: "tests" })}
+                    >
+                      <IconPlay size={14} />
+                      Testes
+                    </button>
+                  )}
+
+                  {canOpenPr && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => setReviewState({ session: s, initialTab: "pr" })}
+                    >
+                      <IconPullRequest size={14} />
+                      Abrir PR
+                    </button>
+                  )}
 
                   {onOpenHandoff && (
                     <button type="button" className="ghost" onClick={() => onOpenHandoff(s)}>
@@ -536,14 +769,15 @@ export default function AiSessionsTab({
         />
       )}
 
-      {reviewSession && (
+      {reviewState && (
         <ReviewWorktreeModal
-          session={reviewSession}
-          close={() => setReviewSession(null)}
+          session={reviewState.session}
+          initialTab={reviewState.initialTab}
+          close={() => setReviewState(null)}
           onMerged={() => {
-            const openPty = aiSessionById(reviewSession.id);
+            const openPty = aiSessionById(reviewState.session.id);
             if (openPty) closeSession(openPty);
-            setReviewSession(null);
+            setReviewState(null);
             loadAll();
           }}
         />
@@ -796,19 +1030,56 @@ function LaunchSessionModal({
 
 function ReviewWorktreeModal({
   session,
+  initialTab,
   close,
   onMerged,
 }: {
   session: AiSessionView;
+  initialTab: ReviewModalTab;
   close: () => void;
   onMerged: () => void;
 }) {
+  const [activeTab, setActiveTab] = useState<ReviewModalTab>(initialTab);
+
+  // Aba 1: Diff & Commits
   const [review, setReview] = useState<WorktreeReview | null>(null);
   const [loading, setLoading] = useState(true);
   const [merging, setMerging] = useState(false);
   const [error, setError] = useState("");
   const [removeWorktree, setRemoveWorktree] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+
+  // Aba 2: Testes no Worktree
+  const [frameworks, setFrameworks] = useState<TestFramework[]>([]);
+  const [frameworksLoaded, setFrameworksLoaded] = useState(false);
+  const [loadingFrameworks, setLoadingFrameworks] = useState(false);
+  const [frameworkError, setFrameworkError] = useState("");
+  const [selectedFrameworkId, setSelectedFrameworkId] = useState("");
+  const [testFilter, setTestFilter] = useState("");
+  const [runningTests, setRunningTests] = useState(false);
+  const [runningMode, setRunningMode] = useState<"full" | "changed" | null>(null);
+  const [testRunError, setTestRunError] = useState("");
+  const [testResult, setTestResult] = useState<TestRunOutput | null>(null);
+  const [caseStatusFilter, setCaseStatusFilter] = useState<TestCaseStatusFilter>("all");
+  const [expandedCases, setExpandedCases] = useState<Record<number, boolean>>({});
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [copiedOutput, setCopiedOutput] = useState(false);
+
+  // Aba 3: Abrir PR / MR
+  const [prTitle, setPrTitle] = useState(() => derivePrTitle(session));
+  const [prBody, setPrBody] = useState(() => buildPrBody(session, []));
+  const [prBodyEdited, setPrBodyEdited] = useState(false);
+  const [pushFirst, setPushFirst] = useState(true);
+  const [prDraft, setPrDraft] = useState(false);
+  const [creatingPr, setCreatingPr] = useState(false);
+  const [prError, setPrError] = useState("");
+  const [createdPr, setCreatedPr] = useState<CreatedPull | null>(null);
+
+  const modalBusy = merging || runningTests || creatingPr;
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, session.id]);
 
   const loadDiff = useCallback(async () => {
     setLoading(true);
@@ -824,19 +1095,56 @@ function ReviewWorktreeModal({
   }, [session.id]);
 
   useEffect(() => {
-    loadDiff();
+    void loadDiff();
   }, [loadDiff]);
 
   useEffect(() => {
+    if (review && !prBodyEdited) {
+      setPrBody(buildPrBody(session, review.commits));
+    }
+  }, [review, session, prBodyEdited]);
+
+  const loadFrameworks = useCallback(async () => {
+    if (!session.worktree_exists) {
+      setFrameworks([]);
+      setFrameworksLoaded(true);
+      setFrameworkError("O diretório do worktree não existe mais no disco.");
+      return;
+    }
+    setLoadingFrameworks(true);
+    setFrameworkError("");
+    try {
+      const detected = await invoke<TestFramework[]>("ai_session_test_frameworks", { id: session.id });
+      setFrameworks(detected);
+      setSelectedFrameworkId((prev) =>
+        detected.some((fw) => fw.id === prev) ? prev : (detected[0]?.id ?? ""),
+      );
+    } catch (e) {
+      setFrameworks([]);
+      setSelectedFrameworkId("");
+      setFrameworkError(String(e));
+    } finally {
+      setFrameworksLoaded(true);
+      setLoadingFrameworks(false);
+    }
+  }, [session.id, session.worktree_exists]);
+
+  useEffect(() => {
+    if (activeTab === "tests" && !frameworksLoaded && !loadingFrameworks) {
+      void loadFrameworks();
+    }
+  }, [activeTab, frameworksLoaded, loadingFrameworks, loadFrameworks]);
+
+  useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !merging) {
+      if (e.key === "Escape" && !modalBusy) {
         e.preventDefault();
         close();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [merging, close]);
+  }, [modalBusy, close]);
 
   const diffSections = useMemo(() => {
     if (!review?.diff) return [];
@@ -851,6 +1159,35 @@ function ReviewWorktreeModal({
     return diffSections.filter((s) => s.path === selectedFile);
   }, [diffSections, selectedFile]);
 
+  const selectedFramework = useMemo(
+    () => frameworks.find((fw) => fw.id === selectedFrameworkId) ?? frameworks[0] ?? null,
+    [frameworks, selectedFrameworkId],
+  );
+
+  const testCaseCounts = useMemo(() => {
+    if (!testResult) return { total: 0, passed: 0, failed: 0, skipped: 0 };
+    let passed = 0;
+    let failed = 0;
+    let skipped = 0;
+    for (const c of testResult.cases) {
+      const norm = normalizeTestStatus(c.status);
+      if (norm === "passed") passed++;
+      else if (norm === "failed") failed++;
+      else skipped++;
+    }
+    return { total: testResult.cases.length, passed, failed, skipped };
+  }, [testResult]);
+
+  const filteredTestCases = useMemo(() => {
+    if (!testResult) return [];
+    return testResult.cases
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => {
+        if (caseStatusFilter === "all") return true;
+        return normalizeTestStatus(item.status) === caseStatusFilter;
+      });
+  }, [testResult, caseStatusFilter]);
+
   async function handleMerge() {
     setMerging(true);
     setError("");
@@ -864,140 +1201,743 @@ function ReviewWorktreeModal({
     }
   }
 
+  async function handleRunTests(changedOnly: boolean) {
+    if (!selectedFramework || runningTests) return;
+    setRunningTests(true);
+    setRunningMode(changedOnly ? "changed" : "full");
+    setTestRunError("");
+    setExpandedCases({});
+    try {
+      const output = await invoke<TestRunOutput>("ai_session_run_tests", {
+        id: session.id,
+        framework: selectedFramework.id,
+        changedOnly,
+        filter: testFilter.trim() ? testFilter.trim() : null,
+      });
+      setTestResult(output);
+      const hasFailedCases = output.cases.some((c) => normalizeTestStatus(c.status) === "failed");
+      setCaseStatusFilter(hasFailedCases ? "failed" : "all");
+      setConsoleOpen(output.cases.length === 0);
+    } catch (e) {
+      setTestRunError(String(e));
+    } finally {
+      setRunningTests(false);
+      setRunningMode(null);
+    }
+  }
+
+  async function handleCopyOutput(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedOutput(true);
+      window.setTimeout(() => setCopiedOutput(false), 1800);
+    } catch {
+      // Clipboard indisponível no ambiente
+    }
+  }
+
+  function toggleTestCaseMessage(index: number, isFailed: boolean) {
+    setExpandedCases((prev) => {
+      const current = prev[index] ?? isFailed;
+      return { ...prev, [index]: !current };
+    });
+  }
+
+  async function handleCreatePr(e: React.FormEvent) {
+    e.preventDefault();
+    if (!prTitle.trim() || creatingPr) return;
+    setCreatingPr(true);
+    setPrError("");
+    try {
+      const pr = await invoke<CreatedPull>("ai_session_create_pr", {
+        id: session.id,
+        title: prTitle.trim(),
+        body: prBody,
+        draft: prDraft,
+        pushFirst,
+      });
+      setCreatedPr(pr);
+      notify(`PR/MR #${pr.number} criado`, pr.title, "success");
+    } catch (err) {
+      setPrError(String(err));
+    } finally {
+      setCreatingPr(false);
+    }
+  }
+
   const baseBranch = review?.base_branch ?? session.base_branch;
 
   return (
-    <div className="overlay" onClick={() => !merging && close()}>
+    <div className="overlay" onClick={() => !modalBusy && close()}>
       <div
         className="modal wide ai-review-modal"
         role="dialog"
-        aria-label={`Revisão do worktree ${session.branch}`}
+        aria-label={`Revisar worktree ${session.branch}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="row">
           <IconGitBranch size={18} />
           <div className="grow" style={{ minWidth: 0 }}>
-            <h2>Revisar alterações da sessão</h2>
+            <h2>Revisar Worktree</h2>
             <div className="muted small mono ellipsis">
               {session.project_name} · {baseBranch} ← {session.branch}
             </div>
           </div>
-          <button type="button" className="ghost" disabled={loading || merging} onClick={loadDiff}>
-            <IconRefresh size={14} />
-          </button>
-          <button type="button" className="ghost" disabled={merging} aria-label="Fechar" onClick={close}>
+          {activeTab === "diff" && (
+            <button
+              type="button"
+              className="ghost"
+              title="Atualizar diff e commits"
+              disabled={loading || modalBusy}
+              onClick={loadDiff}
+            >
+              <IconRefresh size={14} />
+            </button>
+          )}
+          {activeTab === "tests" && (
+            <button
+              type="button"
+              className="ghost"
+              title="Redetectar frameworks de teste"
+              disabled={loadingFrameworks || modalBusy}
+              onClick={loadFrameworks}
+            >
+              <IconRefresh size={14} />
+            </button>
+          )}
+          <button type="button" className="ghost" disabled={modalBusy} aria-label="Fechar" onClick={close}>
             <IconX size={16} />
           </button>
         </div>
 
-        {error && (
-          <div className="banner danger">
-            <IconAlert size={15} />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {loading ? (
-          <div className="empty">
-            <span className="spinner" />
-            <div className="muted">Calculando commits e diff do worktree...</div>
-          </div>
-        ) : review ? (
-          <div className="ai-review-body">
-            <div className="section-block">
-              <div className="row">
-                <strong>Commits ({review.commits.length})</strong>
-              </div>
-              {review.commits.length === 0 ? (
-                <div className="muted small">Nenhum commit à frente de {baseBranch} ainda (verificando alterações locais).</div>
-              ) : (
-                <div className="list">
-                  {review.commits.map((c) => (
-                    <div key={c.hash} className="service small">
-                      <span className="chip mono">{c.hash.slice(0, 7)}</span>
-                      <span className="grow">{c.subject}</span>
-                      <span className="muted">{c.author}</span>
-                      <span className="muted mono">{c.date}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="section-block">
-              <div className="row">
-                <strong>Arquivos alterados ({review.files.length})</strong>
-                {selectedFile && (
-                  <button type="button" className="pick" onClick={() => setSelectedFile(null)}>
-                    Mostrar todos
-                  </button>
-                )}
-              </div>
-              {review.files.length === 0 ? (
-                <div className="muted small">Nenhum arquivo alterado encontrado.</div>
-              ) : (
-                <div className="row chips">
-                  {review.files.map((f) => (
-                    <button
-                      key={f.path}
-                      type="button"
-                      className={"pick mono" + (selectedFile === f.path ? " active" : "")}
-                      onClick={() => setSelectedFile((cur) => (cur === f.path ? null : f.path))}
-                    >
-                      <span className="muted">{f.code}</span> {f.path}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="section-block">
-              <strong>Diff completo</strong>
-              {!review.diff.trim() ? (
-                <div className="muted small">Nenhuma diferença textual encontrada.</div>
-              ) : filteredSections.length > 0 ? (
-                <div className="code-view wrap-lines ai-review-diff">
-                  {filteredSections.map((sec) => (
-                    <div key={sec.path} className="ai-review-file-diff">
-                      <div className="tag mono">{sec.path}</div>
-                      {sec.parsed.hunks.length > 0 || sec.parsed.note ? (
-                        <DiffView parsed={sec.parsed} split={false} />
-                      ) : (
-                        <pre className="diff-raw mono">{sec.text}</pre>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <pre className="diff-raw mono">{review.diff}</pre>
-              )}
-            </div>
-          </div>
-        ) : null}
-
-        <div className="row" style={{ flexWrap: "wrap" }}>
-          <label className="check grow">
-            <input
-              type="checkbox"
-              checked={removeWorktree}
-              disabled={merging}
-              onChange={(e) => setRemoveWorktree(e.target.checked)}
-            />
-            Remover worktree após o merge
-          </label>
-          <button type="button" className="ghost" disabled={merging} onClick={close}>
-            Fechar
+        <div className="tabs ai-review-tabs" role="tablist" aria-label="Abas de revisão do worktree">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "diff"}
+            className={activeTab === "diff" ? "active" : ""}
+            onClick={() => setActiveTab("diff")}
+          >
+            <IconCode size={14} />
+            Diff & Commits
+            {review && <span className="tab-count">{review.files.length}</span>}
           </button>
           <button
             type="button"
-            className="primary"
-            disabled={loading || merging || session.status === "merged"}
-            onClick={handleMerge}
+            role="tab"
+            aria-selected={activeTab === "tests"}
+            className={activeTab === "tests" ? "active" : ""}
+            onClick={() => setActiveTab("tests")}
           >
-            {merging ? <span className="spinner" /> : <IconCheck size={14} />}
-            {merging ? "Mesclando..." : `Mesclar em ${baseBranch}`}
+            <IconPlay size={14} />
+            Testes no Worktree
+            {testResult && (
+              <span className={testResult.ok ? "pill ok-pill" : "pill err-pill"}>
+                {testResult.passed}/{testResult.passed + testResult.failed}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "pr"}
+            className={activeTab === "pr" ? "active" : ""}
+            onClick={() => setActiveTab("pr")}
+          >
+            <IconPullRequest size={14} />
+            Abrir PR / MR
           </button>
         </div>
+
+        {activeTab === "diff" && (
+          <>
+            {error && (
+              <div className="banner danger">
+                <IconAlert size={15} />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {loading ? (
+              <div className="empty">
+                <span className="spinner" />
+                <div className="muted">Calculando commits e diff do worktree...</div>
+              </div>
+            ) : review ? (
+              <div className="ai-review-body">
+                <div className="section-block">
+                  <div className="row">
+                    <strong>Commits ({review.commits.length})</strong>
+                  </div>
+                  {review.commits.length === 0 ? (
+                    <div className="muted small">
+                      Nenhum commit à frente de {baseBranch} ainda (verificando alterações locais).
+                    </div>
+                  ) : (
+                    <div className="list">
+                      {review.commits.map((c) => (
+                        <div key={c.hash} className="service small">
+                          <span className="chip mono">{c.hash.slice(0, 7)}</span>
+                          <span className="grow">{c.subject}</span>
+                          <span className="muted">{c.author}</span>
+                          <span className="muted mono">{c.date}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="section-block">
+                  <div className="row">
+                    <strong>Arquivos alterados ({review.files.length})</strong>
+                    {selectedFile && (
+                      <button type="button" className="pick" onClick={() => setSelectedFile(null)}>
+                        Mostrar todos
+                      </button>
+                    )}
+                  </div>
+                  {review.files.length === 0 ? (
+                    <div className="muted small">Nenhum arquivo alterado encontrado.</div>
+                  ) : (
+                    <div className="row chips">
+                      {review.files.map((f) => (
+                        <button
+                          key={f.path}
+                          type="button"
+                          className={"pick mono" + (selectedFile === f.path ? " active" : "")}
+                          onClick={() => setSelectedFile((cur) => (cur === f.path ? null : f.path))}
+                        >
+                          <span className="muted">{f.code}</span> {f.path}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="section-block">
+                  <strong>Diff completo</strong>
+                  {!review.diff.trim() ? (
+                    <div className="muted small">Nenhuma diferença textual encontrada.</div>
+                  ) : filteredSections.length > 0 ? (
+                    <div className="code-view wrap-lines ai-review-diff">
+                      {filteredSections.map((sec) => (
+                        <div key={sec.path} className="ai-review-file-diff">
+                          <div className="tag mono">{sec.path}</div>
+                          {sec.parsed.hunks.length > 0 || sec.parsed.note ? (
+                            <DiffView parsed={sec.parsed} split={false} />
+                          ) : (
+                            <pre className="diff-raw mono">{sec.text}</pre>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <pre className="diff-raw mono">{review.diff}</pre>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="row" style={{ flexWrap: "wrap" }}>
+              <label className="check grow">
+                <input
+                  type="checkbox"
+                  checked={removeWorktree}
+                  disabled={merging}
+                  onChange={(e) => setRemoveWorktree(e.target.checked)}
+                />
+                Remover worktree após o merge
+              </label>
+              <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
+                Fechar
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={loading || merging || session.status === "merged"}
+                onClick={handleMerge}
+              >
+                {merging ? <span className="spinner" /> : <IconCheck size={14} />}
+                {merging ? "Mesclando..." : `Mesclar em ${baseBranch}`}
+              </button>
+            </div>
+          </>
+        )}
+
+        {activeTab === "tests" && (
+          <>
+            <div className="ai-review-body">
+              {frameworkError && (
+                <div className="banner danger" role="alert">
+                  <IconAlert size={15} />
+                  <pre className="grow">{frameworkError}</pre>
+                </div>
+              )}
+
+              {loadingFrameworks ? (
+                <div className="empty">
+                  <span className="spinner" />
+                  <div className="muted">Detectando frameworks de teste no worktree...</div>
+                </div>
+              ) : frameworks.length === 0 ? (
+                <div className="empty">
+                  <IconTerminal size={24} className="muted" />
+                  <strong>Nenhum framework de testes detectado</strong>
+                  <p className="muted small">
+                    Verifique se o worktree possui PHPUnit, Pest, Vitest, Jest, Playwright, Pytest, Cargo ou Go test configurado.
+                  </p>
+                  {session.worktree_exists && (
+                    <button type="button" className="ghost" onClick={loadFrameworks}>
+                      <IconRefresh size={14} />
+                      Detectar novamente
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="toolbar-card test-controls-bar">
+                    <div className="row wrap grow" style={{ width: "100%" }}>
+                      <label className="row" style={{ gap: 6 }}>
+                        <span className="small muted">Framework:</span>
+                        <select
+                          aria-label="Selecionar framework de testes"
+                          value={selectedFramework?.id ?? ""}
+                          disabled={runningTests}
+                          onChange={(e) => setSelectedFrameworkId(e.target.value)}
+                        >
+                          {frameworks.map((fw) => (
+                            <option key={fw.id} value={fw.id}>
+                              {fw.label}
+                              {fw.via_container ? " (Container)" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <div className="row grow test-filter-input">
+                        <IconSearch size={14} className="muted" />
+                        <input
+                          type="text"
+                          className="grow"
+                          value={testFilter}
+                          disabled={runningTests}
+                          onChange={(e) => setTestFilter(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !runningTests) {
+                              e.preventDefault();
+                              void handleRunTests(false);
+                            }
+                          }}
+                          aria-label="Filtro de testes opcional"
+                          placeholder="Filtrar por arquivo ou nome do teste (opcional)..."
+                        />
+                        {testFilter && (
+                          <button
+                            type="button"
+                            className="ghost icon-btn"
+                            disabled={runningTests}
+                            aria-label="Limpar filtro"
+                            onClick={() => setTestFilter("")}
+                          >
+                            <IconX size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="row wrap" style={{ width: "100%", justifyContent: "space-between" }}>
+                      {selectedFramework && (
+                        <div className="row wrap small muted test-command-preview">
+                          <code className="mono">{selectedFramework.command}</code>
+                          {selectedFramework.via_container && (
+                            <span className="tag" title="Executa dentro do container Docker / Sail">
+                              <IconBox size={11} />
+                              Container
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="row wrap">
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={runningTests || !selectedFramework}
+                          onClick={() => void handleRunTests(false)}
+                        >
+                          {runningTests && runningMode === "full" ? (
+                            <span className="spinner" />
+                          ) : (
+                            <IconPlay size={14} />
+                          )}
+                          {runningTests && runningMode === "full"
+                            ? "Executando suíte..."
+                            : "Rodar suíte no worktree"}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="start"
+                          disabled={runningTests || !selectedFramework}
+                          onClick={() => void handleRunTests(true)}
+                          title="Executa apenas os testes relacionados aos arquivos modificados no worktree"
+                        >
+                          {runningTests && runningMode === "changed" ? (
+                            <span className="spinner" />
+                          ) : (
+                            <IconZap size={14} />
+                          )}
+                          {runningTests && runningMode === "changed"
+                            ? "Executando modificados..."
+                            : "Rodar só modificados"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {runningTests && (
+                    <div className="banner info" role="status">
+                      <div className="grow">
+                        Executando testes ({selectedFramework?.label})
+                        {runningMode === "changed" ? " — apenas arquivos modificados" : ""} no worktree...
+                        <progress />
+                      </div>
+                    </div>
+                  )}
+
+                  {testRunError && (
+                    <div className="banner danger" role="alert">
+                      <IconAlert size={15} />
+                      <pre className="grow">{testRunError}</pre>
+                    </div>
+                  )}
+
+                  {testResult && (
+                    <div className="test-results-stack">
+                      <div className="test-summary-grid">
+                        <div className={`stat-card test-summary-card ${testResult.ok ? "is-ok" : "is-fail"}`}>
+                          <div className="stat-top">
+                            <span>Status</span>
+                            {testResult.ok ? (
+                              <IconCheck size={14} className="ok" />
+                            ) : (
+                              <IconX size={14} className="error" />
+                            )}
+                          </div>
+                          <div className={`stat-val ${testResult.ok ? "ok" : "error"}`}>
+                            {testResult.ok ? "Passou" : "Falhou"}
+                          </div>
+                          <div className="stat-sub">
+                            {testResult.changed_only ? "Só modificados" : "Suíte completa"}
+                          </div>
+                        </div>
+
+                        <div className="stat-card test-summary-card">
+                          <div className="stat-top">
+                            <span>Passaram</span>
+                            <IconCheck size={14} className="ok" />
+                          </div>
+                          <div className="stat-val ok">{testResult.passed}</div>
+                          <div className="stat-sub">aprovados</div>
+                        </div>
+
+                        <div className="stat-card test-summary-card">
+                          <div className="stat-top">
+                            <span>Falharam</span>
+                            <IconAlert size={14} className={testResult.failed > 0 ? "error" : "muted"} />
+                          </div>
+                          <div className={`stat-val ${testResult.failed > 0 ? "error" : ""}`}>
+                            {testResult.failed}
+                          </div>
+                          <div className="stat-sub">com erro</div>
+                        </div>
+
+                        <div className="stat-card test-summary-card">
+                          <div className="stat-top">
+                            <span>Ignorados</span>
+                          </div>
+                          <div className="stat-val muted">{testResult.skipped}</div>
+                          <div className="stat-sub">pulados</div>
+                        </div>
+
+                        <div className="stat-card test-summary-card">
+                          <div className="stat-top">
+                            <span>Duração</span>
+                            <IconClock size={14} className="muted" />
+                          </div>
+                          <div className="stat-val">{formatDurationMs(testResult.duration_ms)}</div>
+                          <div className="stat-sub mono ellipsis" title={testResult.command}>
+                            {testResult.command}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="card test-cases-card">
+                        <div className="row wrap">
+                          <strong className="grow">Casos de teste ({testResult.cases.length})</strong>
+                          <div className="row wrap chips">
+                            <button
+                              type="button"
+                              className={"pick" + (caseStatusFilter === "failed" ? " active" : "")}
+                              onClick={() => setCaseStatusFilter("failed")}
+                            >
+                              Falharam ({testCaseCounts.failed})
+                            </button>
+                            <button
+                              type="button"
+                              className={"pick" + (caseStatusFilter === "all" ? " active" : "")}
+                              onClick={() => setCaseStatusFilter("all")}
+                            >
+                              Todos ({testCaseCounts.total})
+                            </button>
+                            <button
+                              type="button"
+                              className={"pick" + (caseStatusFilter === "passed" ? " active" : "")}
+                              onClick={() => setCaseStatusFilter("passed")}
+                            >
+                              Passaram ({testCaseCounts.passed})
+                            </button>
+                            <button
+                              type="button"
+                              className={"pick" + (caseStatusFilter === "skipped" ? " active" : "")}
+                              onClick={() => setCaseStatusFilter("skipped")}
+                            >
+                              Ignorados ({testCaseCounts.skipped})
+                            </button>
+                          </div>
+                        </div>
+
+                        {testResult.cases.length === 0 ? (
+                          <div className="small muted">
+                            Nenhum caso individual foi extraído da saída. Confira a saída bruta abaixo.
+                          </div>
+                        ) : filteredTestCases.length === 0 ? (
+                          <div className="small muted">
+                            Nenhum caso corresponde ao filtro selecionado.
+                          </div>
+                        ) : (
+                          <div className="test-cases-list">
+                            {filteredTestCases.map(({ item, idx }) => {
+                              const norm = normalizeTestStatus(item.status);
+                              const isFailed = norm === "failed";
+                              const hasMessage = Boolean(item.message && item.message.trim());
+                              const isExpanded = expandedCases[idx] ?? isFailed;
+
+                              return (
+                                <div key={`${idx}-${item.name}`} className={`test-case-row test-case-${norm}`}>
+                                  <div className="row wrap test-case-header">
+                                    <span
+                                      className={`pill ${
+                                        norm === "passed"
+                                          ? "ok-pill"
+                                          : norm === "failed"
+                                            ? "err-pill"
+                                            : "stale"
+                                      }`}
+                                    >
+                                      {norm === "passed" && <IconCheck size={12} />}
+                                      {norm === "failed" && <IconX size={12} />}
+                                      {testStatusLabel(item.status)}
+                                    </span>
+
+                                    <span className="mono grow test-case-name">{item.name}</span>
+
+                                    <span className="small muted mono">
+                                      {formatDurationMs(item.duration_ms)}
+                                    </span>
+
+                                    {hasMessage && (
+                                      <button
+                                        type="button"
+                                        className="ghost small"
+                                        onClick={() => toggleTestCaseMessage(idx, isFailed)}
+                                      >
+                                        <IconChevronRight
+                                          size={13}
+                                          className={isExpanded ? "rotated-90" : ""}
+                                        />
+                                        {isExpanded ? "Ocultar detalhe" : "Ver detalhe"}
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {hasMessage && isExpanded && (
+                                    <pre className="mono test-case-message">{item.message}</pre>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="card test-console-card">
+                        <div className="row wrap">
+                          <button
+                            type="button"
+                            className="ghost grow test-console-toggle"
+                            onClick={() => setConsoleOpen((v) => !v)}
+                            aria-expanded={consoleOpen}
+                          >
+                            <IconChevronRight size={14} className={consoleOpen ? "rotated-90" : ""} />
+                            <IconTerminal size={14} />
+                            <span>Saída bruta</span>
+                            <span className="small muted mono">
+                              ({testResult.output ? `${testResult.output.split("\n").length} linhas` : "vazio"})
+                            </span>
+                          </button>
+
+                          {testResult.output && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => void handleCopyOutput(testResult.output)}
+                            >
+                              {copiedOutput ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
+                              {copiedOutput ? "Copiado!" : "Copiar saída"}
+                            </button>
+                          )}
+                        </div>
+
+                        {consoleOpen && (
+                          <pre className="mono test-console-output">
+                            {testResult.output || "(Nenhuma saída produzida pelo comando.)"}
+                          </pre>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="row end">
+              <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
+                Fechar
+              </button>
+            </div>
+          </>
+        )}
+
+        {activeTab === "pr" && (
+          <form className="ai-review-body ai-pr-form" onSubmit={handleCreatePr}>
+            <div className="toolbar-card">
+              <IconGitBranch size={15} className="ok" />
+              <span className="small muted">Origem e destino:</span>
+              <span className="chip mono">{session.branch}</span>
+              <span className="muted">→</span>
+              <span className="chip mono">{baseBranch}</span>
+              <span className="grow" />
+              {review && (
+                <span className="small muted mono">
+                  {review.commits.length} {review.commits.length === 1 ? "commit" : "commits"} ·{" "}
+                  {review.files.length} {review.files.length === 1 ? "arquivo" : "arquivos"}
+                </span>
+              )}
+            </div>
+
+            {!session.worktree_exists && pushFirst && (
+              <div className="banner warning">
+                <IconAlert size={15} />
+                <span className="small">
+                  O worktree não existe no disco. Desmarque o push automático se a branch já estiver no remoto.
+                </span>
+              </div>
+            )}
+
+            {prError && (
+              <div className="banner danger" role="alert">
+                <IconAlert size={15} />
+                <pre className="grow">{prError}</pre>
+              </div>
+            )}
+
+            {createdPr && (
+              <div className="banner success" role="status">
+                <IconCheck size={16} />
+                <div className="grow">
+                  <div>
+                    <strong>
+                      #{createdPr.number} · {createdPr.title}
+                    </strong>{" "}
+                    {createdPr.draft && <span className="pill">Rascunho</span>}
+                  </div>
+                  <div className="small mono muted">{createdPr.url}</div>
+                </div>
+                <button
+                  type="button"
+                  className="start"
+                  onClick={() => void openUrl(createdPr.url)}
+                >
+                  <IconExternalLink size={14} />
+                  Abrir no navegador
+                </button>
+              </div>
+            )}
+
+            <label>
+              Título do Pull Request / MR
+              <input
+                type="text"
+                value={prTitle}
+                disabled={creatingPr}
+                required
+                onChange={(e) => setPrTitle(e.target.value)}
+                placeholder="Resumo objetivo das alterações"
+              />
+            </label>
+
+            <label>
+              Descrição (Markdown)
+              <textarea
+                rows={8}
+                value={prBody}
+                disabled={creatingPr}
+                onChange={(e) => {
+                  setPrBodyEdited(true);
+                  setPrBody(e.target.value);
+                }}
+                placeholder="Descreva as alterações, contexto e como validar..."
+              />
+            </label>
+
+            <div className="row wrap" style={{ gap: 16 }}>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={pushFirst}
+                  disabled={creatingPr}
+                  onChange={(e) => setPushFirst(e.target.checked)}
+                />
+                Fazer push da branch antes de criar
+              </label>
+
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={prDraft}
+                  disabled={creatingPr}
+                  onChange={(e) => setPrDraft(e.target.checked)}
+                />
+                Criar como rascunho (draft)
+              </label>
+            </div>
+
+            <div className="row end" style={{ marginTop: "auto" }}>
+              <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
+                Fechar
+              </button>
+              <button
+                type="submit"
+                className="primary"
+                disabled={creatingPr || !prTitle.trim() || session.branch === baseBranch}
+              >
+                {creatingPr ? <span className="spinner" /> : <IconPullRequest size={14} />}
+                {creatingPr ? "Criando PR / MR..." : "Criar Pull Request / MR"}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );

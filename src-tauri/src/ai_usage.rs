@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
@@ -33,10 +33,40 @@ pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS ai_budgets (
         key TEXT PRIMARY KEY,
         daily_usd REAL,
-        monthly_usd REAL
+        monthly_usd REAL,
+        daily_tokens INTEGER,
+        monthly_tokens INTEGER,
+        window_5h_tokens_limit INTEGER,
+        window_7d_tokens_limit INTEGER
     );";
 
-/// Sessão local lida dos arquivos `.jsonl` do Claude Code ou Codex CLI.
+/// Cria as tabelas de telemetria/orçamento e garante migração idempotente das colunas de tokens.
+pub fn prepare(db: &Connection) -> Result<(), String> {
+    db.execute_batch(SCHEMA).map_err(err)?;
+    let existing: HashSet<String> = {
+        let mut stmt = db.prepare("PRAGMA table_info(ai_budgets)").map_err(err)?;
+        let cols = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        cols
+    };
+    for col in [
+        "daily_tokens",
+        "monthly_tokens",
+        "window_5h_tokens_limit",
+        "window_7d_tokens_limit",
+    ] {
+        if !existing.contains(col) {
+            db.execute(&format!("ALTER TABLE ai_budgets ADD COLUMN {col} INTEGER"), [])
+                .map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Sessão local lida dos arquivos `.jsonl`/`.json` do Claude Code, Codex CLI ou Gemini CLI.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct LocalCliSession {
     #[allow(dead_code)]
@@ -53,6 +83,8 @@ pub(crate) struct LocalCliSession {
     pub cost_usd: f64,
     #[allow(dead_code)]
     pub messages_count: usize,
+    pub started_at: i64,
+    pub duration_secs: u64,
     pub updated_at: i64,
     /// Eventos individuais: `(timestamp, model, input, output, cache_read, cache_write, cost_usd)`.
     pub daily: Vec<(i64, String, u64, u64, u64, u64, f64)>,
@@ -62,6 +94,10 @@ pub(crate) struct LocalCliSession {
 pub struct AiBudget {
     pub daily_usd: Option<f64>,
     pub monthly_usd: Option<f64>,
+    pub daily_tokens: Option<u64>,
+    pub monthly_tokens: Option<u64>,
+    pub window_5h_tokens_limit: Option<u64>,
+    pub window_7d_tokens_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -89,9 +125,14 @@ pub struct UsageSummary {
     pub days: u32,
     pub total_cost_usd: f64,
     pub today_cost_usd: f64,
+    pub today_tokens: u64,
     pub month_cost_usd: f64,
+    pub month_tokens: u64,
+    pub projected_month_cost_usd: f64,
     pub window_5h_tokens: u64,
     pub window_5h_cost_usd: f64,
+    pub window_7d_tokens: u64,
+    pub window_7d_cost_usd: f64,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
     pub total_cache_read_tokens: u64,
@@ -189,7 +230,8 @@ pub fn record_usage(
     record_usage_at(db, project_id, provider, model, action, usage, latency_ms, now_unix());
 }
 
-/// Executa `ai::ask_with_usage`, mede latência e registra consumo/custo no SQLite.
+/// Executa `ai::ask_with_usage` (com fallback automático em caso de cota/rate limit),
+/// mede latência e registra consumo/custo no SQLite.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ask_tracked(
     db: &Mutex<Connection>,
@@ -202,26 +244,94 @@ pub(crate) fn ask_tracked(
     context: &crate::ai::Context,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(usize),
+    fallback: Option<(&str, &str)>,
 ) -> Result<String, String> {
     let started = Instant::now();
-    let (answer, raw_usage) =
-        crate::ai::ask_with_usage(provider_id, model, system, user, context, cancel, progress)?;
-    let latency_ms = started.elapsed().as_millis() as u64;
+    let (answer, raw_usage, used_provider, used_model, used_action, elapsed_ms) =
+        match crate::ai::ask_with_usage(provider_id, model, system, user, context, cancel, progress) {
+            Ok((answer, raw_usage)) => {
+                let effective_model = if model.trim().is_empty() {
+                    provider_id.trim().to_string()
+                } else {
+                    model.trim().to_string()
+                };
+                (
+                    answer,
+                    raw_usage,
+                    provider_id.trim().to_string(),
+                    effective_model,
+                    action_label.to_string(),
+                    started.elapsed().as_millis() as u64,
+                )
+            }
+            Err(primary_err) => {
+                let can_fallback = !cancel.load(Ordering::Relaxed)
+                    && crate::assistant::is_quota_or_rate_limit_error(&primary_err);
+                if can_fallback {
+                    if let Some((fb_provider, fb_model)) = fallback {
+                        let fb_provider = fb_provider.trim();
+                        let fb_model = fb_model.trim();
+                        if !fb_provider.is_empty()
+                            && (fb_provider != provider_id.trim() || fb_model != model.trim())
+                        {
+                            let fb_started = Instant::now();
+                            match crate::ai::ask_with_usage(
+                                fb_provider,
+                                fb_model,
+                                system,
+                                user,
+                                context,
+                                cancel,
+                                progress,
+                            ) {
+                                Ok((answer, raw_usage)) => {
+                                    let effective_fb_model = if fb_model.is_empty() {
+                                        fb_provider.to_string()
+                                    } else {
+                                        fb_model.to_string()
+                                    };
+                                    let fb_action = if action_label.trim().is_empty() {
+                                        "fallback".to_string()
+                                    } else {
+                                        format!("{action_label}_fallback")
+                                    };
+                                    (
+                                        answer,
+                                        raw_usage,
+                                        fb_provider.to_string(),
+                                        effective_fb_model,
+                                        fb_action,
+                                        fb_started.elapsed().as_millis() as u64,
+                                    )
+                                }
+                                Err(fb_err) => {
+                                    return Err(format!(
+                                        "Provedor principal ({provider_id}) atingiu cota/rate limit ({primary_err}); fallback ({fb_provider}) também falhou: {fb_err}"
+                                    ));
+                                }
+                            }
+                        } else {
+                            return Err(primary_err);
+                        }
+                    } else {
+                        return Err(primary_err);
+                    }
+                } else {
+                    return Err(primary_err);
+                }
+            }
+        };
+
     let resolved_usage = usage_or_estimate(raw_usage, system.len() + user.len(), answer.len());
-    let effective_model = if model.trim().is_empty() {
-        provider_id
-    } else {
-        model.trim()
-    };
     if let Ok(conn) = db.lock() {
         record_usage(
             &conn,
             project_id,
-            provider_id,
-            effective_model,
-            action_label,
+            &used_provider,
+            &used_model,
+            &used_action,
             resolved_usage,
-            latency_ms,
+            elapsed_ms,
         );
     }
     Ok(answer)
@@ -321,8 +431,8 @@ fn parse_iso_epoch_secs(iso: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3_600 + min * 60 + sec - tz_offset_secs)
 }
 
-/// Converte epoch Unix UTC em data `YYYY-MM-DD`.
-fn date_from_unix(secs: i64) -> String {
+/// Converte epoch Unix UTC em `(ano, mês, dia)`.
+fn ymd_from_unix(secs: i64) -> (i64, i64, i64) {
     let z = secs.div_euclid(86_400) + 719468;
     let era = z.div_euclid(146097);
     let doe = z.rem_euclid(146097);
@@ -333,7 +443,29 @@ fn date_from_unix(secs: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
     let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m, d)
+}
+
+/// Converte epoch Unix UTC em data `YYYY-MM-DD`.
+fn date_from_unix(secs: i64) -> String {
+    let (year, m, d) = ymd_from_unix(secs);
     format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn days_in_month(year: i64, month: i64) -> u32 {
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
 }
 
 // ---------------------------------------------------------------- leitura de logs locais das CLIs
@@ -342,6 +474,7 @@ fn date_from_unix(secs: i64) -> String {
 enum CliKind {
     Claude,
     Codex,
+    Gemini,
 }
 
 fn home_dirs() -> Vec<PathBuf> {
@@ -416,9 +549,11 @@ fn wsl_homes() -> Vec<PathBuf> {
     homes
 }
 
-fn collect_jsonl_files(
+fn collect_cli_files(
     dir: &Path,
     kind: CliKind,
+    ext: &str,
+    required_parent: Option<&str>,
     depth: usize,
     max_depth: usize,
     out: &mut Vec<(i64, CliKind, PathBuf)>,
@@ -432,9 +567,15 @@ fn collect_jsonl_files(
         let path = entry.path();
         if ft.is_dir() {
             if depth < max_depth {
-                collect_jsonl_files(&path, kind, depth + 1, max_depth, out);
+                collect_cli_files(&path, kind, ext, required_parent, depth + 1, max_depth, out);
             }
-        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
+            if let Some(req) = required_parent {
+                let parent_name = path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str());
+                if parent_name != Some(req) {
+                    continue;
+                }
+            }
             let mtime = entry
                 .metadata()
                 .ok()
@@ -444,6 +585,42 @@ fn collect_jsonl_files(
             out.push((mtime, kind, path));
         }
     }
+}
+
+fn track_ts(min_ts: &mut i64, max_ts: &mut i64, ts: Option<i64>) {
+    if let Some(t) = ts.filter(|t| *t > 0) {
+        *min_ts = if *min_ts == 0 { t } else { (*min_ts).min(t) };
+        *max_ts = (*max_ts).max(t);
+    }
+}
+
+fn session_duration(min_ts: i64, max_ts: i64) -> (i64, u64) {
+    let duration_secs = if min_ts > 0 && max_ts > min_ts {
+        max_ts.saturating_sub(min_ts) as u64
+    } else {
+        0
+    };
+    (min_ts, duration_secs)
+}
+
+fn parse_json_timestamp(v: &Value) -> Option<i64> {
+    if let Some(s) = v.as_str() {
+        return parse_iso_epoch_secs(s);
+    }
+    if let Some(n) = v.as_i64() {
+        if n <= 0 {
+            return None;
+        }
+        return Some(if n > 10_000_000_000 { n / 1000 } else { n });
+    }
+    if let Some(f) = v.as_f64() {
+        if !f.is_finite() || f <= 0.0 {
+            return None;
+        }
+        let n = f as i64;
+        return Some(if n > 10_000_000_000 { n / 1000 } else { n });
+    }
+    None
 }
 
 fn is_ignored_prompt(text: &str) -> bool {
@@ -474,6 +651,9 @@ fn extract_text_content(content: Option<&Value>) -> Option<String> {
     if let Some(s) = content.as_str() {
         return Some(s.to_string());
     }
+    if let Some(parts_val) = content.get("parts") {
+        return extract_text_content(Some(parts_val));
+    }
     let arr = content.as_array()?;
     let mut parts = Vec::new();
     for item in arr {
@@ -481,7 +661,7 @@ fn extract_text_content(content: Option<&Value>) -> Option<String> {
         if item_type == "tool_result" {
             continue;
         }
-        if let Some(text) = item.get("text").and_then(Value::as_str) {
+        if let Some(text) = item.get("text").and_then(Value::as_str).or_else(|| item.as_str()) {
             if !is_ignored_prompt(text) {
                 parts.push(text);
             }
@@ -511,6 +691,7 @@ fn parse_claude_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSess
         .to_string();
     let mut cwd = String::new();
     let mut title = String::new();
+    let mut min_ts = 0_i64;
     let mut max_ts = 0_i64;
     let mut user_messages = 0_usize;
     let mut dedup: HashMap<String, ClaudeMsg> = HashMap::new();
@@ -527,9 +708,7 @@ fn parse_claude_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSess
             .get("timestamp")
             .and_then(Value::as_str)
             .and_then(parse_iso_epoch_secs);
-        if let Some(t) = ts {
-            max_ts = max_ts.max(t);
-        }
+        track_ts(&mut min_ts, &mut max_ts, ts);
         if cwd.is_empty() {
             if let Some(c) = val.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 cwd = c.to_string();
@@ -629,6 +808,7 @@ fn parse_claude_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSess
     }
 
     let messages_count = user_messages + daily.len();
+    let (started_at, duration_secs) = session_duration(min_ts, max_ts);
     Some(LocalCliSession {
         id: session_id,
         cli: "claude".into(),
@@ -641,6 +821,8 @@ fn parse_claude_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSess
         cache_write_tokens: total_cache_write,
         cost_usd: total_cost,
         messages_count,
+        started_at,
+        duration_secs,
         updated_at,
         daily,
     })
@@ -665,6 +847,7 @@ fn parse_codex_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSessi
     let mut cwd = String::new();
     let mut title = String::new();
     let mut current_model = String::new();
+    let mut min_ts = 0_i64;
     let mut max_ts = 0_i64;
     let mut user_messages = 0_usize;
     let mut prev_total: Option<(u64, u64, u64)> = None;
@@ -687,9 +870,7 @@ fn parse_codex_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSessi
             .and_then(Value::as_str)
             .or_else(|| val.pointer("/payload/timestamp").and_then(Value::as_str))
             .and_then(parse_iso_epoch_secs);
-        if let Some(t) = ts {
-            max_ts = max_ts.max(t);
-        }
+        track_ts(&mut min_ts, &mut max_ts, ts);
 
         if cwd.is_empty() {
             if let Some(c) = val
@@ -815,6 +996,7 @@ fn parse_codex_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSessi
 
     let updated_at = if max_ts > 0 { max_ts } else { fallback_mtime };
     let messages_count = user_messages + daily.len();
+    let (started_at, duration_secs) = session_duration(min_ts, max_ts);
     Some(LocalCliSession {
         id: session_id,
         cli: "codex".into(),
@@ -827,6 +1009,223 @@ fn parse_codex_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSessi
         cache_write_tokens: 0,
         cost_usd: total_cost,
         messages_count,
+        started_at,
+        duration_secs,
+        updated_at,
+        daily,
+    })
+}
+
+/// Tenta descobrir o diretório do projeto a partir de `.gemini/tmp/<hash>/`.
+fn resolve_gemini_cwd_from_path(path: &Path) -> Option<String> {
+    let chats_dir = path.parent()?;
+    let hash_dir = if chats_dir.file_name().and_then(|n| n.to_str()) == Some("chats") {
+        chats_dir.parent()?
+    } else {
+        chats_dir
+    };
+
+    if let Ok(root_txt) = fs::read_to_string(hash_dir.join(".project_root")) {
+        let trimmed = root_txt.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    let hash_name = hash_dir.file_name().and_then(|n| n.to_str())?;
+    let tmp_dir = hash_dir.parent()?;
+    let gemini_dir = tmp_dir.parent()?;
+    let projects_raw = fs::read_to_string(gemini_dir.join("projects.json")).ok()?;
+    let projects_json: Value = serde_json::from_str(&projects_raw).ok()?;
+    if let Some(map) = projects_json.get("projects").and_then(Value::as_object) {
+        for (proj_path, slug) in map {
+            if slug.as_str() == Some(hash_name) && !proj_path.trim().is_empty() {
+                return Some(proj_path.clone());
+            }
+        }
+    }
+    if let Some(proj_path) = projects_json.get(hash_name).and_then(Value::as_str) {
+        if !proj_path.trim().is_empty() {
+            return Some(proj_path.to_string());
+        }
+    }
+    None
+}
+
+fn read_gemini_msg_tokens(msg: &Value) -> (u64, u64, u64) {
+    if let Some(t) = msg.get("tokens").filter(|v| v.is_object()) {
+        let input = t.get("input").and_then(Value::as_u64).unwrap_or(0);
+        let output = t.get("output").and_then(Value::as_u64).unwrap_or(0);
+        let thoughts = t.get("thoughts").and_then(Value::as_u64).unwrap_or(0);
+        let cached = t.get("cached").and_then(Value::as_u64).unwrap_or(0);
+        return (input, output + thoughts, cached);
+    }
+    if let Some(u) = msg.get("usageMetadata").filter(|v| v.is_object()) {
+        let input = u.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(0);
+        let candidates = u.get("candidatesTokenCount").and_then(Value::as_u64).unwrap_or(0);
+        let thoughts = u.get("thoughtsTokenCount").and_then(Value::as_u64).unwrap_or(0);
+        let cached = u.get("cachedContentTokenCount").and_then(Value::as_u64).unwrap_or(0);
+        return (input, candidates + thoughts, cached);
+    }
+    (0, 0, 0)
+}
+
+fn parse_gemini_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSession> {
+    let raw = fs::read_to_string(path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+
+    let mut session_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_string();
+    if let Some(sid) = val
+        .get("sessionId")
+        .or_else(|| val.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        session_id = sid.to_string();
+    }
+
+    let mut cwd = val
+        .get("cwd")
+        .or_else(|| val.get("projectRoot"))
+        .or_else(|| val.get("workspace"))
+        .or_else(|| val.get("workspaceRoot"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    if cwd.is_empty() {
+        cwd = resolve_gemini_cwd_from_path(path).unwrap_or_default();
+    }
+
+    let mut min_ts = 0_i64;
+    let mut max_ts = 0_i64;
+    for key in ["startTime", "lastUpdated", "timestamp", "createdAt", "updatedAt"] {
+        track_ts(&mut min_ts, &mut max_ts, val.get(key).and_then(parse_json_timestamp));
+    }
+
+    let default_model = val
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+
+    let messages = val
+        .get("messages")
+        .or_else(|| val.get("history"))
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array())?;
+
+    let mut title = String::new();
+    let mut latest_model = default_model.clone();
+    let mut user_messages = 0_usize;
+    let mut model_messages = 0_usize;
+    let mut daily = Vec::new();
+    let mut total_input = 0_u64;
+    let mut total_output = 0_u64;
+    let mut total_cache_read = 0_u64;
+    let mut total_cost = 0.0_f64;
+
+    for msg in messages {
+        let msg_ts = msg
+            .get("timestamp")
+            .or_else(|| msg.get("lastUpdated"))
+            .or_else(|| msg.get("startTime"))
+            .or_else(|| msg.get("createdAt"))
+            .and_then(parse_json_timestamp);
+        track_ts(&mut min_ts, &mut max_ts, msg_ts);
+
+        let role = msg
+            .get("type")
+            .or_else(|| msg.get("role"))
+            .or_else(|| msg.get("sender"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if role == "user" {
+            if let Some(text) = extract_text_content(
+                msg.get("content")
+                    .or_else(|| msg.get("parts"))
+                    .or_else(|| msg.get("text")),
+            ) {
+                if !is_ignored_prompt(&text) {
+                    user_messages += 1;
+                    if title.is_empty() {
+                        title = truncate_title(&text, 120);
+                    }
+                }
+            }
+            continue;
+        }
+
+        let is_model_msg = matches!(role.as_str(), "gemini" | "model" | "assistant");
+        if is_model_msg {
+            model_messages += 1;
+        }
+
+        let msg_model = msg
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        if !msg_model.is_empty() {
+            latest_model = msg_model.to_string();
+        }
+
+        let (input, output, cached) = read_gemini_msg_tokens(msg);
+        if input + output + cached > 0 {
+            if !is_model_msg {
+                model_messages += 1;
+            }
+            let ev_ts = msg_ts.unwrap_or_else(|| if max_ts > 0 { max_ts } else { fallback_mtime });
+            let ev_model = if !msg_model.is_empty() {
+                msg_model.to_string()
+            } else if !latest_model.is_empty() {
+                latest_model.clone()
+            } else {
+                "gemini".to_string()
+            };
+            if latest_model.is_empty() {
+                latest_model = ev_model.clone();
+            }
+            let cost = estimate_cost_usd(&ev_model, input, output, cached, 0);
+            total_input += input;
+            total_output += output;
+            total_cache_read += cached;
+            total_cost += cost;
+            daily.push((ev_ts, ev_model, input, output, cached, 0, cost));
+        }
+    }
+
+    let messages_count = user_messages + model_messages;
+    if daily.is_empty() && title.is_empty() && messages_count == 0 {
+        return None;
+    }
+
+    let updated_at = if max_ts > 0 { max_ts } else { fallback_mtime };
+    let (started_at, duration_secs) = session_duration(min_ts, max_ts);
+    Some(LocalCliSession {
+        id: session_id,
+        cli: "gemini".into(),
+        cwd,
+        title,
+        model: latest_model,
+        input_tokens: total_input,
+        output_tokens: total_output,
+        cache_read_tokens: total_cache_read,
+        cache_write_tokens: 0,
+        cost_usd: total_cost,
+        messages_count,
+        started_at,
+        duration_secs,
         updated_at,
         daily,
     })
@@ -835,6 +1234,7 @@ fn parse_codex_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSessi
 fn scan_local_cli_sessions_in(
     claude_roots: &[PathBuf],
     codex_roots: &[PathBuf],
+    gemini_roots: &[PathBuf],
     max_files: usize,
 ) -> Vec<LocalCliSession> {
     if max_files == 0 {
@@ -842,10 +1242,18 @@ fn scan_local_cli_sessions_in(
     }
     let mut files = Vec::new();
     for root in claude_roots {
-        collect_jsonl_files(root, CliKind::Claude, 0, 4, &mut files);
+        collect_cli_files(root, CliKind::Claude, "jsonl", None, 0, 4, &mut files);
     }
     for root in codex_roots {
-        collect_jsonl_files(root, CliKind::Codex, 0, 5, &mut files);
+        collect_cli_files(root, CliKind::Codex, "jsonl", None, 0, 5, &mut files);
+    }
+    for root in gemini_roots {
+        let required_parent = if root.file_name().and_then(|n| n.to_str()) == Some("tmp") {
+            Some("chats")
+        } else {
+            None
+        };
+        collect_cli_files(root, CliKind::Gemini, "json", required_parent, 0, 5, &mut files);
     }
     files.sort_by(|a, b| b.0.cmp(&a.0));
     files.truncate(max_files);
@@ -855,6 +1263,7 @@ fn scan_local_cli_sessions_in(
         let parsed = match kind {
             CliKind::Claude => parse_claude_session(&path, mtime),
             CliKind::Codex => parse_codex_session(&path, mtime),
+            CliKind::Gemini => parse_gemini_session(&path, mtime),
         };
         if let Some(session) = parsed {
             sessions.push(session);
@@ -864,12 +1273,17 @@ fn scan_local_cli_sessions_in(
     sessions
 }
 
-/// Lê as sessões mais recentes das CLIs locais (Claude Code e Codex CLI).
+/// Lê as sessões mais recentes das CLIs locais (Claude Code, Codex CLI e Gemini CLI).
 pub(crate) fn scan_local_cli_sessions(max_files: usize) -> Vec<LocalCliSession> {
     let homes = home_dirs();
     let claude_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".claude").join("projects")).collect();
     let codex_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".codex").join("sessions")).collect();
-    scan_local_cli_sessions_in(&claude_roots, &codex_roots, max_files)
+    let mut gemini_roots = Vec::with_capacity(homes.len() * 2);
+    for h in &homes {
+        gemini_roots.push(h.join(".gemini").join("tmp"));
+        gemini_roots.push(h.join(".gemini").join("sessions"));
+    }
+    scan_local_cli_sessions_in(&claude_roots, &codex_roots, &gemini_roots, max_files)
 }
 
 // ---------------------------------------------------------------- agregação e comandos Tauri
@@ -903,29 +1317,65 @@ struct UsageEvent {
 fn load_budget(db: &Connection) -> Result<AiBudget, String> {
     let budget = db
         .query_row(
-            "SELECT daily_usd, monthly_usd FROM ai_budgets WHERE key = 'default'",
+            "SELECT daily_usd, monthly_usd, daily_tokens, monthly_tokens,
+                    window_5h_tokens_limit, window_7d_tokens_limit
+             FROM ai_budgets WHERE key = 'default'",
             [],
-            |r| Ok(AiBudget { daily_usd: r.get(0)?, monthly_usd: r.get(1)? }),
+            |r| {
+                Ok(AiBudget {
+                    daily_usd: r.get(0)?,
+                    monthly_usd: r.get(1)?,
+                    daily_tokens: r.get::<_, Option<i64>>(2)?.map(|v| v.max(0) as u64),
+                    monthly_tokens: r.get::<_, Option<i64>>(3)?.map(|v| v.max(0) as u64),
+                    window_5h_tokens_limit: r.get::<_, Option<i64>>(4)?.map(|v| v.max(0) as u64),
+                    window_7d_tokens_limit: r.get::<_, Option<i64>>(5)?.map(|v| v.max(0) as u64),
+                })
+            },
         )
         .optional()
         .map_err(err)?
-        .unwrap_or(AiBudget { daily_usd: None, monthly_usd: None });
+        .unwrap_or(AiBudget {
+            daily_usd: None,
+            monthly_usd: None,
+            daily_tokens: None,
+            monthly_tokens: None,
+            window_5h_tokens_limit: None,
+            window_7d_tokens_limit: None,
+        });
     Ok(budget)
 }
 
-fn save_budget(db: &Connection, daily_usd: Option<f64>, monthly_usd: Option<f64>) -> Result<AiBudget, String> {
+fn save_budget(db: &Connection, budget: &AiBudget) -> Result<AiBudget, String> {
     db.execute(
-        "INSERT OR REPLACE INTO ai_budgets (key, daily_usd, monthly_usd) VALUES ('default', ?1, ?2)",
-        params![daily_usd, monthly_usd],
+        "INSERT OR REPLACE INTO ai_budgets (
+            key, daily_usd, monthly_usd,
+            daily_tokens, monthly_tokens, window_5h_tokens_limit, window_7d_tokens_limit
+        ) VALUES ('default', ?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            budget.daily_usd,
+            budget.monthly_usd,
+            budget.daily_tokens.map(|v| v as i64),
+            budget.monthly_tokens.map(|v| v as i64),
+            budget.window_5h_tokens_limit.map(|v| v as i64),
+            budget.window_7d_tokens_limit.map(|v| v as i64),
+        ],
     )
     .map_err(err)?;
-    Ok(AiBudget { daily_usd, monthly_usd })
+    Ok(budget.clone())
 }
 
 fn validate_budget(value: Option<f64>, label: &str) -> Result<Option<f64>, String> {
     match value {
         None => Ok(None),
         Some(v) if !v.is_finite() || v < 0.0 => Err(format!("Orçamento {label} inválido")),
+        Some(v) => Ok(Some(v)),
+    }
+}
+
+fn validate_token_budget(value: Option<u64>, label: &str) -> Result<Option<u64>, String> {
+    match value {
+        None => Ok(None),
+        Some(v) if v > i64::MAX as u64 => Err(format!("Meta de tokens ({label}) inválida")),
         Some(v) => Ok(Some(v)),
     }
 }
@@ -1031,7 +1481,9 @@ fn provider_label(provider: &str) -> String {
 }
 
 fn action_source_label(action: &str) -> String {
-    match action.trim() {
+    let trimmed = action.trim();
+    let base = trimmed.strip_suffix("_fallback").unwrap_or(trimmed);
+    match base {
         "review" => "SheepDesk · Code Review".into(),
         "summary" => "SheepDesk · Resumo de PR".into(),
         "explain" => "SheepDesk · Explicar Erro".into(),
@@ -1041,8 +1493,8 @@ fn action_source_label(action: &str) -> String {
         "conflict" | "merge" => "SheepDesk · Conflito Git".into(),
         "changelog" => "SheepDesk · Changelog".into(),
         "chat" => "SheepDesk · Chat do Projeto".into(),
-        "tests" | "test_fix" => "SheepDesk · Testes".into(),
-        "" => "SheepDesk".into(),
+        "tests" | "test_fix" | "test_explain" => "SheepDesk · Testes".into(),
+        "" | "fallback" => "SheepDesk".into(),
         other => format!("SheepDesk · {other}"),
     }
 }
@@ -1088,7 +1540,11 @@ fn build_usage_summary(
     let period_start = start_day * 86_400;
     let month_cutoff = now - 30 * 86_400;
     let window_5h_cutoff = now - 5 * 3_600;
+    let window_7d_cutoff = now - 7 * 86_400;
     let today_date = date_from_unix(now);
+    let (now_year, now_month, now_day) = ymd_from_unix(now);
+    let days_elapsed_in_month = now_day.max(1);
+    let days_in_current_month = days_in_month(now_year, now_month);
 
     let project_names: HashMap<i64, &str> = projects.iter().map(|p| (p.id, p.name.as_str())).collect();
     let mut events = Vec::with_capacity(db_rows.len() + cli_sessions.len() * 4);
@@ -1116,11 +1572,14 @@ fn build_usage_summary(
 
     for session in cli_sessions {
         let project = match_project_name(&session.cwd, projects);
-        let provider = provider_label(&session.cli);
-        let source = if session.cli == "claude" {
-            "Claude Code (CLI)".to_string()
-        } else {
-            "Codex (CLI)".to_string()
+        let (provider, source) = match session.cli.as_str() {
+            "claude" => ("Claude Code (CLI)".to_string(), "Claude Code (CLI)".to_string()),
+            "codex" => ("Codex (CLI)".to_string(), "Codex (CLI)".to_string()),
+            "gemini" => ("Gemini (CLI)".to_string(), "Gemini (CLI)".to_string()),
+            other => {
+                let lbl = provider_label(other);
+                (lbl.clone(), lbl)
+            }
         };
         for (ts, model, input, output, cache_read, cache_write, cost) in session.daily {
             events.push(UsageEvent {
@@ -1156,9 +1615,13 @@ fn build_usage_summary(
 
     let mut total_cost_usd = 0.0_f64;
     let mut today_cost_usd = 0.0_f64;
+    let mut today_tokens = 0_u64;
     let mut month_cost_usd = 0.0_f64;
+    let mut month_tokens = 0_u64;
     let mut window_5h_tokens = 0_u64;
     let mut window_5h_cost_usd = 0.0_f64;
+    let mut window_7d_tokens = 0_u64;
+    let mut window_7d_cost_usd = 0.0_f64;
     let mut total_input_tokens = 0_u64;
     let mut total_output_tokens = 0_u64;
     let mut total_cache_read_tokens = 0_u64;
@@ -1172,15 +1635,22 @@ fn build_usage_summary(
 
     for ev in &events {
         let ev_date = date_from_unix(ev.created_at);
+        let ev_tokens = ev.input_tokens + ev.output_tokens + ev.cache_read_tokens + ev.cache_write_tokens;
         if ev_date == today_date {
             today_cost_usd += ev.cost_usd;
+            today_tokens += ev_tokens;
         }
         if ev.created_at >= month_cutoff {
             month_cost_usd += ev.cost_usd;
+            month_tokens += ev_tokens;
         }
         if ev.created_at >= window_5h_cutoff {
-            window_5h_tokens += ev.input_tokens + ev.output_tokens + ev.cache_read_tokens + ev.cache_write_tokens;
+            window_5h_tokens += ev_tokens;
             window_5h_cost_usd += ev.cost_usd;
+        }
+        if ev.created_at >= window_7d_cutoff {
+            window_7d_tokens += ev_tokens;
+            window_7d_cost_usd += ev.cost_usd;
         }
         if ev.created_at < period_start {
             continue;
@@ -1213,14 +1683,21 @@ fn build_usage_summary(
     } else {
         0.0
     };
+    let projected_month_cost_usd =
+        (month_cost_usd / days_elapsed_in_month as f64) * days_in_current_month as f64;
 
     UsageSummary {
         days,
         total_cost_usd,
         today_cost_usd,
+        today_tokens,
         month_cost_usd,
+        month_tokens,
+        projected_month_cost_usd,
         window_5h_tokens,
         window_5h_cost_usd,
+        window_7d_tokens,
+        window_7d_cost_usd,
         total_input_tokens,
         total_output_tokens,
         total_cache_read_tokens,
@@ -1243,7 +1720,7 @@ pub async fn ai_usage_summary(app: State<'_, App>, days: u32) -> Result<UsageSum
     blocking(app, move |a| {
         let now = now_unix();
         let min_cutoff = (now.div_euclid(86_400) - (days.max(30) as i64 - 1)) * 86_400;
-        let min_cutoff = min_cutoff.min(now - 5 * 3_600);
+        let min_cutoff = min_cutoff.min(now - 30 * 86_400).min(now - 5 * 3_600);
 
         // Solta o lock do SQLite antes de escanear os logs das CLIs em disco.
         let (budget, projects, db_rows) = {
@@ -1257,18 +1734,28 @@ pub async fn ai_usage_summary(app: State<'_, App>, days: u32) -> Result<UsageSum
     .await
 }
 
-/// Salva os limites opcionais de gasto diário e mensal em USD.
+/// Salva os limites opcionais de gasto em USD e metas de tokens.
 #[tauri::command]
 pub async fn ai_save_budget(
     app: State<'_, App>,
     daily_usd: Option<f64>,
     monthly_usd: Option<f64>,
+    daily_tokens: Option<u64>,
+    monthly_tokens: Option<u64>,
+    five_hour_tokens_limit: Option<u64>,
+    seven_day_tokens_limit: Option<u64>,
 ) -> Result<AiBudget, String> {
-    let daily_usd = validate_budget(daily_usd, "diário")?;
-    let monthly_usd = validate_budget(monthly_usd, "mensal")?;
+    let budget = AiBudget {
+        daily_usd: validate_budget(daily_usd, "diário")?,
+        monthly_usd: validate_budget(monthly_usd, "mensal")?,
+        daily_tokens: validate_token_budget(daily_tokens, "diário")?,
+        monthly_tokens: validate_token_budget(monthly_tokens, "mensal")?,
+        window_5h_tokens_limit: validate_token_budget(five_hour_tokens_limit, "janela 5h")?,
+        window_7d_tokens_limit: validate_token_budget(seven_day_tokens_limit, "janela 7d")?,
+    };
     blocking(app, move |a| {
         let db = a.db.lock().unwrap();
-        save_budget(&db, daily_usd, monthly_usd)
+        save_budget(&db, &budget)
     })
     .await
 }
@@ -1291,7 +1778,7 @@ mod tests {
 
     fn setup_db() -> Connection {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(SCHEMA).unwrap();
+        prepare(&db).unwrap();
         db
     }
 
@@ -1361,7 +1848,7 @@ mod tests {
         .join("\n");
         fs::write(&file, content).unwrap();
 
-        let sessions = scan_local_cli_sessions_in(&[dir.clone()], &[], 10);
+        let sessions = scan_local_cli_sessions_in(&[dir.clone()], &[], &[], 10);
         assert_eq!(sessions.len(), 1);
         let s = &sessions[0];
         assert_eq!(s.id, "sess-1");
@@ -1375,6 +1862,8 @@ mod tests {
         assert_eq!(s.cache_write_tokens, 50);
         assert_eq!(s.daily.len(), 2);
         assert_eq!(s.messages_count, 3);
+        assert_eq!(s.started_at, parse_iso_epoch_secs("2026-04-01T10:00:00Z").unwrap());
+        assert_eq!(s.duration_secs, 60);
 
         let _ = fs::remove_dir_all(dir);
     }
@@ -1396,7 +1885,7 @@ mod tests {
         .join("\n");
         fs::write(&file, content).unwrap();
 
-        let sessions = scan_local_cli_sessions_in(&[], &[dir.clone()], 10);
+        let sessions = scan_local_cli_sessions_in(&[], &[dir.clone()], &[], 10);
         assert_eq!(sessions.len(), 1);
         let s = &sessions[0];
         assert_eq!(s.id, "codex-1");
@@ -1408,8 +1897,194 @@ mod tests {
         assert_eq!(s.cache_read_tokens, 180);
         assert_eq!(s.output_tokens, 90);
         assert_eq!(s.daily.len(), 2);
+        assert_eq!(s.started_at, parse_iso_epoch_secs("2026-04-01T12:00:00Z").unwrap());
+        assert_eq!(s.duration_secs, 60);
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn le_sessao_json_do_gemini_cli_com_tokens_modelo_e_duracao() {
+        let dir = temp_dir("gemini");
+        let tmp_root = dir.join("tmp");
+        let hash_dir = tmp_root.join("abc123hash");
+        let chats_dir = hash_dir.join("chats");
+        fs::create_dir_all(&chats_dir).unwrap();
+        fs::write(hash_dir.join(".project_root"), "/home/u/gemini-app\n").unwrap();
+        // Arquivo fora de chats/ não deve ser considerado pelo scanner de tmp/
+        fs::write(hash_dir.join("logs.json"), r#"{"messages":[{"type":"user","content":"ignorar"}]}"#).unwrap();
+
+        let chat_file = chats_dir.join("session-1.json");
+        let json_body = r#"{
+            "sessionId": "gem-sess-42",
+            "startTime": "2026-04-02T14:00:00Z",
+            "lastUpdated": "2026-04-02T14:03:30Z",
+            "messages": [
+                {
+                    "type": "user",
+                    "timestamp": "2026-04-02T14:00:00Z",
+                    "content": "Refatorar serviço de filas"
+                },
+                {
+                    "type": "gemini",
+                    "timestamp": "2026-04-02T14:01:00Z",
+                    "model": "gemini-2.5-pro",
+                    "tokens": { "input": 1000, "output": 200, "cached": 300, "thoughts": 50 }
+                },
+                {
+                    "type": "gemini",
+                    "timestamp": "2026-04-02T14:03:30Z",
+                    "model": "gemini-2.5-flash",
+                    "usageMetadata": { "promptTokenCount": 400, "candidatesTokenCount": 100, "cachedContentTokenCount": 50 }
+                }
+            ]
+        }"#;
+        fs::write(&chat_file, json_body).unwrap();
+
+        let sessions_root = dir.join("sessions");
+        fs::create_dir_all(&sessions_root).unwrap();
+        let no_tokens_file = sessions_root.join("gem-no-tokens.json");
+        fs::write(
+            &no_tokens_file,
+            r#"{
+                "id": "gem-plain-1",
+                "workspace": "/home/u/plain",
+                "timestamp": "2026-04-03T10:00:00Z",
+                "history": [
+                    { "role": "user", "parts": [{ "text": "Explicar erro de build" }] },
+                    { "role": "model", "parts": [{ "text": "Faltou importar serde" }] }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let sessions = scan_local_cli_sessions_in(&[], &[], &[tmp_root, sessions_root], 10);
+        assert_eq!(sessions.len(), 2);
+
+        let plain = sessions.iter().find(|s| s.id == "gem-plain-1").unwrap();
+        assert_eq!(plain.cli, "gemini");
+        assert_eq!(plain.cwd, "/home/u/plain");
+        assert_eq!(plain.title, "Explicar erro de build");
+        assert_eq!(plain.messages_count, 2);
+        assert_eq!(plain.duration_secs, 0);
+
+        let rich = sessions.iter().find(|s| s.id == "gem-sess-42").unwrap();
+        assert_eq!(rich.cli, "gemini");
+        assert_eq!(rich.cwd, "/home/u/gemini-app");
+        assert_eq!(rich.title, "Refatorar serviço de filas");
+        assert_eq!(rich.model, "gemini-2.5-flash");
+        assert_eq!(rich.input_tokens, 1_400);
+        assert_eq!(rich.output_tokens, 350);
+        assert_eq!(rich.cache_read_tokens, 350);
+        assert_eq!(rich.messages_count, 3);
+        assert_eq!(rich.daily.len(), 2);
+        assert_eq!(rich.started_at, parse_iso_epoch_secs("2026-04-02T14:00:00Z").unwrap());
+        assert_eq!(rich.duration_secs, 210);
+        assert!(rich.cost_usd > 0.0);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migra_ai_budgets_legado_de_forma_idempotente() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE ai_budgets (
+                key TEXT PRIMARY KEY,
+                daily_usd REAL,
+                monthly_usd REAL
+            );
+            INSERT INTO ai_budgets (key, daily_usd, monthly_usd) VALUES ('default', 5.5, 90.0);",
+        )
+        .unwrap();
+
+        prepare(&db).unwrap();
+        prepare(&db).unwrap();
+
+        let mut stmt = db.prepare("PRAGMA table_info(ai_budgets)").unwrap();
+        let cols: HashSet<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for expected in [
+            "daily_tokens",
+            "monthly_tokens",
+            "window_5h_tokens_limit",
+            "window_7d_tokens_limit",
+        ] {
+            assert!(cols.contains(expected), "coluna ausente: {expected}");
+        }
+
+        let loaded = load_budget(&db).unwrap();
+        assert_eq!(
+            loaded,
+            AiBudget {
+                daily_usd: Some(5.5),
+                monthly_usd: Some(90.0),
+                daily_tokens: None,
+                monthly_tokens: None,
+                window_5h_tokens_limit: None,
+                window_7d_tokens_limit: None,
+            }
+        );
+    }
+
+    #[test]
+    fn calcula_janela_7d_projecao_mensal_e_metas_de_tokens() {
+        let db = setup_db();
+        let budget = AiBudget {
+            daily_usd: Some(10.0),
+            monthly_usd: Some(200.0),
+            daily_tokens: Some(100_000),
+            monthly_tokens: Some(2_000_000),
+            window_5h_tokens_limit: Some(50_000),
+            window_7d_tokens_limit: Some(500_000),
+        };
+        save_budget(&db, &budget).unwrap();
+        assert_eq!(load_budget(&db).unwrap(), budget);
+
+        assert_eq!(action_source_label("test_explain"), "SheepDesk · Testes");
+        assert_eq!(action_source_label("review_fallback"), "SheepDesk · Code Review");
+
+        // 2024-02-15T12:00:00Z (ano bissexto: fevereiro tem 29 dias; dia 15 decorrido)
+        let now = parse_iso_epoch_secs("2024-02-15T12:00:00Z").unwrap();
+        let usage_today = Usage {
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        };
+        let usage_3d = Usage {
+            input_tokens: 2_000,
+            output_tokens: 1_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        };
+        let usage_10d = Usage {
+            input_tokens: 4_000,
+            output_tokens: 2_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        };
+
+        record_usage_at(&db, None, "anthropic", "claude-sonnet-4-5", "test_explain", usage_today, 100, now - 60);
+        record_usage_at(&db, None, "anthropic", "claude-sonnet-4-5", "review", usage_3d, 100, now - 3 * 86_400);
+        record_usage_at(&db, None, "anthropic", "claude-sonnet-4-5", "chat", usage_10d, 100, now - 10 * 86_400);
+
+        let rows = load_usage_rows(&db, now - 30 * 86_400).unwrap();
+        let summary = build_usage_summary(14, now, load_budget(&db).unwrap(), &[], rows, vec![]);
+
+        assert_eq!(summary.today_tokens, 1_500);
+        assert_eq!(summary.window_5h_tokens, 1_500);
+        assert_eq!(summary.window_7d_tokens, 1_500 + 3_000);
+        assert_eq!(summary.month_tokens, 1_500 + 3_000 + 6_000);
+        assert!(summary.window_7d_cost_usd > 0.0);
+        assert!(approx(
+            summary.projected_month_cost_usd,
+            (summary.month_cost_usd / 15.0) * 29.0
+        ));
+        assert!(summary.by_source.iter().any(|s| s.label == "SheepDesk · Testes"));
     }
 
     #[test]
@@ -1437,14 +2112,17 @@ mod tests {
 
         assert!(validate_budget(Some(-1.0), "diário").is_err());
         assert!(validate_budget(Some(f64::NAN), "mensal").is_err());
-        save_budget(&db, Some(5.0), Some(100.0)).unwrap();
-        assert_eq!(
-            load_budget(&db).unwrap(),
-            AiBudget {
-                daily_usd: Some(5.0),
-                monthly_usd: Some(100.0),
-            }
-        );
+        assert!(validate_token_budget(Some(u64::MAX), "diário").is_err());
+        let expected_budget = AiBudget {
+            daily_usd: Some(5.0),
+            monthly_usd: Some(100.0),
+            daily_tokens: Some(20_000),
+            monthly_tokens: None,
+            window_5h_tokens_limit: None,
+            window_7d_tokens_limit: Some(150_000),
+        };
+        save_budget(&db, &expected_budget).unwrap();
+        assert_eq!(load_budget(&db).unwrap(), expected_budget);
 
         let projects = vec![Project {
             id: 1,
@@ -1465,6 +2143,8 @@ mod tests {
             cache_write_tokens: 0,
             cost_usd: 0.00285,
             messages_count: 2,
+            started_at: ts - 600,
+            duration_secs: 0,
             updated_at: ts - 600,
             daily: vec![(ts - 600, "claude-sonnet-4-5".into(), 400, 100, 500, 0, 0.00285)],
         }];

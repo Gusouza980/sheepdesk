@@ -970,14 +970,90 @@ pub fn parse_test_output(framework: &str, raw: &str) -> (u32, u32, u32, Vec<Test
     }
 }
 
+/// Detecta frameworks de teste disponíveis na localização informada (projeto ou worktree).
+pub(crate) fn detect_frameworks_in_location(location: &Location) -> Vec<TestFramework> {
+    let running_services = running_services_for(location);
+    let sail_service = sail::app_service(&location.host_dir, &running_services);
+    detect_frameworks(Path::new(&location.host_dir), sail_service.as_deref())
+}
+
+/// Executa a suíte de testes de um framework conhecido dentro da localização informada.
+pub(crate) fn run_tests_in_location(
+    location: &Location,
+    framework: &str,
+    changed_only: bool,
+    changed_paths: &[String],
+    filter: Option<&str>,
+) -> Result<TestRunOutput, String> {
+    let framework = framework.trim().to_string();
+    let clean_filter = match filter {
+        Some(f) => {
+            let valid = validate_filter(f)?;
+            if valid.is_empty() { None } else { Some(valid) }
+        }
+        None => None,
+    };
+
+    let running_services = running_services_for(location);
+    let sail_service = sail::app_service(&location.host_dir, &running_services);
+
+    let host_dir = Path::new(&location.host_dir);
+    let built = build_run_command(
+        host_dir,
+        &framework,
+        sail_service.as_deref(),
+        changed_only,
+        changed_paths,
+        clean_filter.as_deref(),
+    )?;
+
+    let arg_refs: Vec<&str> = built.args.iter().map(String::as_str).collect();
+    let started = Instant::now();
+    let out = location
+        .runner
+        .build(Some(&location.exec_dir), &built.program, &arg_refs)
+        .output()
+        .map_err(|e| format!("Não foi possível executar {}: {e}", built.program))?;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let ok = out.status.success();
+    let exit_code = out.status.code().unwrap_or(if ok { 0 } else { 1 });
+
+    let stdout = decode_bytes(&out.stdout);
+    let stderr = decode_bytes(&out.stderr);
+    let mut combined = String::new();
+    if let Some(notice) = built.notice {
+        combined.push_str(&notice);
+    }
+    combined.push_str(&stdout);
+    if !stdout.is_empty() && !stdout.ends_with('\n') && !stderr.is_empty() {
+        combined.push('\n');
+    }
+    combined.push_str(&stderr);
+
+    let (passed, failed, skipped, cases) = parse_test_output(&framework, &combined);
+    let output = truncate_output(&combined, MAX_OUTPUT_BYTES);
+
+    Ok(TestRunOutput {
+        framework,
+        command: built.display,
+        passed,
+        failed,
+        skipped,
+        duration_ms,
+        exit_code,
+        ok,
+        output,
+        cases,
+        changed_only,
+    })
+}
+
 #[tauri::command]
 pub async fn test_frameworks(app: State<'_, App>, id: i64) -> Result<Vec<TestFramework>, String> {
     blocking(app, move |a| {
         let project = a.project(id)?;
         let loaded = a.load(&project, false)?;
-        let running_services = running_services_for(&loaded.location);
-        let sail_service = sail::app_service(&loaded.location.host_dir, &running_services);
-        Ok(detect_frameworks(Path::new(&loaded.location.host_dir), sail_service.as_deref()))
+        Ok(detect_frameworks_in_location(&loaded.location))
     })
     .await
 }
@@ -991,21 +1067,13 @@ pub async fn run_project_tests(
     filter: Option<String>,
 ) -> Result<TestRunOutput, String> {
     blocking(app, move |a| {
-        let framework = framework.trim().to_string();
-        let clean_filter = match filter.as_deref() {
-            Some(f) => {
-                let valid = validate_filter(f)?;
-                if valid.is_empty() { None } else { Some(valid) }
-            }
-            None => None,
-        };
-
+        if let Some(f) = filter.as_deref() {
+            validate_filter(f)?;
+        }
         let project = a.project(id)?;
         let loaded = a.load(&project, false)?;
-        let running_services = running_services_for(&loaded.location);
-        let sail_service = sail::app_service(&loaded.location.host_dir, &running_services);
 
-        let changed_paths = if changed_only {
+        let changed_paths: Vec<String> = if changed_only {
             let repo = a.repo(id)?;
             let status = repo.status()?;
             status
@@ -1019,56 +1087,13 @@ pub async fn run_project_tests(
             Vec::new()
         };
 
-        let host_dir = Path::new(&loaded.location.host_dir);
-        let built = build_run_command(
-            host_dir,
+        run_tests_in_location(
+            &loaded.location,
             &framework,
-            sail_service.as_deref(),
             changed_only,
             &changed_paths,
-            clean_filter.as_deref(),
-        )?;
-
-        let arg_refs: Vec<&str> = built.args.iter().map(String::as_str).collect();
-        let started = Instant::now();
-        let out = loaded
-            .location
-            .runner
-            .build(Some(&loaded.location.exec_dir), &built.program, &arg_refs)
-            .output()
-            .map_err(|e| format!("Não foi possível executar {}: {e}", built.program))?;
-        let duration_ms = started.elapsed().as_millis() as u64;
-        let ok = out.status.success();
-        let exit_code = out.status.code().unwrap_or(if ok { 0 } else { 1 });
-
-        let stdout = decode_bytes(&out.stdout);
-        let stderr = decode_bytes(&out.stderr);
-        let mut combined = String::new();
-        if let Some(notice) = built.notice {
-            combined.push_str(&notice);
-        }
-        combined.push_str(&stdout);
-        if !stdout.is_empty() && !stdout.ends_with('\n') && !stderr.is_empty() {
-            combined.push('\n');
-        }
-        combined.push_str(&stderr);
-
-        let (passed, failed, skipped, cases) = parse_test_output(&framework, &combined);
-        let output = truncate_output(&combined, MAX_OUTPUT_BYTES);
-
-        Ok(TestRunOutput {
-            framework,
-            command: built.display,
-            passed,
-            failed,
-            skipped,
-            duration_ms,
-            exit_code,
-            ok,
-            output,
-            cases,
-            changed_only,
-        })
+            filter.as_deref(),
+        )
     })
     .await
 }
@@ -1098,6 +1123,9 @@ pub async fn ai_explain_test_failure(
             trimmed_output
         );
         let cancel = AtomicBool::new(false);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
         crate::ai_usage::ask_tracked(
             &a.db,
             Some(id),
@@ -1109,6 +1137,7 @@ pub async fn ai_explain_test_failure(
             &context,
             &cancel,
             &mut |_| {},
+            fb,
         )
     })
     .await
@@ -1321,6 +1350,28 @@ FAILED tests/test_api.py::test_login - AssertionError: 401 != 200
 
         let php_tests = build_run_command(&dir, "phpunit", None, true, &["tests/Unit/UserTest.php".into()], None).unwrap();
         assert_eq!(php_tests.args, vec!["artisan", "test", "tests/Unit/UserTest.php"]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn detecta_e_valida_execucao_via_location() {
+        let dir = temp_project("location");
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname=\"demo\"\n").unwrap();
+
+        let location = Location {
+            runner: crate::runner::Runner::Native,
+            exec_dir: dir.to_string_lossy().into_owned(),
+            host_dir: dir.to_string_lossy().into_owned(),
+        };
+        let list = detect_frameworks_in_location(&location);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "cargo");
+
+        let err_filter = run_tests_in_location(&location, "cargo", false, &[], Some("-rf")).unwrap_err();
+        assert!(err_filter.contains('-'));
+        let err_fw = run_tests_in_location(&location, "desconhecido", false, &[], None).unwrap_err();
+        assert!(err_fw.contains("desconhecido"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

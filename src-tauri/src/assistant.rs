@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, State};
 
@@ -29,7 +30,7 @@ pub const SCHEMA: &str = "
 const GITHUB: &str = "github";
 const GITLAB: &str = "gitlab";
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Action {
     pub provider: String,
     /// Vazio usa o padrão da ferramenta.
@@ -42,7 +43,7 @@ impl Default for Action {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub review: Action,
@@ -69,6 +70,12 @@ pub struct Settings {
     /// Skills editadas pelo usuário; `None` usa a que vem no app.
     pub review_skill: Option<String>,
     pub summary_skill: Option<String>,
+    /// Perfil de custo/qualidade ativo ("custom", "economico", "balanceado" ou "qualidade").
+    pub active_profile: String,
+    /// Ativa troca automática para o provedor de fallback em caso de cota/rate limit.
+    pub fallback_enabled: bool,
+    /// Provedor e modelo usados como fallback.
+    pub fallback: Action,
 }
 
 impl Default for Settings {
@@ -88,6 +95,9 @@ impl Default for Settings {
             use_gitlab_git_login: false,
             review_skill: None,
             summary_skill: None,
+            active_profile: "custom".into(),
+            fallback_enabled: false,
+            fallback: Action { provider: "codex-cli".into(), model: String::new() },
         }
     }
 }
@@ -277,6 +287,31 @@ impl App {
         }
         Err("O remoto `origin` não é do GitHub nem do GitLab. Configure o endereço do GitLab em IA e integrações se for self-hosted.".into())
     }
+
+    /// Abre um Pull Request / Merge Request para uma branch específica do projeto.
+    pub(crate) fn create_pull_for_branch(
+        &self,
+        id: i64,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+        draft: bool,
+    ) -> Result<Pull, String> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Informe o título do Pull Request.".into());
+        }
+        let head = head.trim();
+        let base = base.trim();
+        if head.is_empty() || head == base {
+            return Err("Troque para uma branch diferente da branch base para abrir o PR.".into());
+        }
+        let (client, source, owner, name) = self.forge_of(id)?;
+        client
+            .create_pull(&owner, &name, title, body.trim(), head, base, draft)
+            .map_err(|e| with_context(e, &owner, &name, &source))
+    }
 }
 
 enum Forge {
@@ -448,6 +483,9 @@ pub async fn ai_save_settings(app: State<'_, App>, mut settings: Settings) -> Re
         ai::provider(&settings.summary.provider)?;
         ai::provider(&settings.explain.provider)?;
         ai::provider(&settings.commit.provider)?;
+        if settings.fallback_enabled || !settings.fallback.provider.trim().is_empty() {
+            ai::provider(&settings.fallback.provider)?;
+        }
         if !matches!(settings.github_auth.as_str(), "auto" | "gh" | "token" | "git") {
             settings.github_auth = "auto".into();
         }
@@ -566,6 +604,313 @@ pub async fn ai_cli_status(app: State<'_, App>, provider: String) -> Result<ai::
 #[tauri::command]
 pub async fn ai_models(app: State<'_, App>, provider: String) -> Result<Vec<String>, String> {
     blocking(app, move |a| ai::list_models(&provider, &a.ai_context(&a.settings()?))).await
+}
+
+/// Detecta mensagens de erro relacionadas a cota esgotada ou rate limit.
+pub fn is_quota_or_rate_limit_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    const PATTERNS: [&str; 11] = [
+        "429",
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "limite de uso",
+        "limite de consultas",
+        "quota",
+        "overloaded",
+        "capacity",
+        "exhausted",
+        "credit",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ProviderHealth {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub available: bool,
+    pub logged_in: Option<bool>,
+    pub account: String,
+    pub version: String,
+    pub latency_ms: Option<u64>,
+    pub status: String, // "ok" | "unauthenticated" | "missing" | "no_key" | "error"
+    pub detail: String,
+}
+
+fn first_line(text: &str, max_chars: usize) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn check_cli_health(
+    provider: Option<&ai::Provider>,
+    id: &str,
+    name: &str,
+    cmd: &str,
+    sandbox: &std::path::Path,
+) -> ProviderHealth {
+    let Some(tool) = ai::find_tool(cmd) else {
+        return ProviderHealth {
+            id: id.into(),
+            name: name.into(),
+            kind: "cli".into(),
+            available: false,
+            logged_in: None,
+            account: String::new(),
+            version: String::new(),
+            latency_ms: None,
+            status: "missing".into(),
+            detail: format!("Comando `{cmd}` não encontrado."),
+        };
+    };
+
+    let started = Instant::now();
+    let ver_res = tool.runner.run(None, &tool.path, &["--version"]);
+    let latency_ms = Some(started.elapsed().as_millis() as u64);
+    let version = ver_res.as_deref().map(|s| first_line(s, 80)).unwrap_or_default();
+
+    if let Some(p) = provider {
+        let cli = ai::cli_status(p, sandbox);
+        let (status, account, detail) = match cli.logged_in {
+            Some(false) => (
+                "unauthenticated".to_string(),
+                String::new(),
+                if cli.detail.is_empty() { "Conta não conectada.".into() } else { first_line(&cli.detail, 160) },
+            ),
+            Some(true) => (
+                "ok".to_string(),
+                cli.detail.clone(),
+                if !cli.detail.is_empty() {
+                    cli.detail
+                } else if !version.is_empty() {
+                    format!("{} · {version}", tool.place())
+                } else {
+                    tool.place()
+                },
+            ),
+            None => {
+                if let Err(err_msg) = &ver_res {
+                    let msg = if cli.detail.is_empty() { err_msg.as_str() } else { cli.detail.as_str() };
+                    ("error".to_string(), String::new(), first_line(msg, 160))
+                } else {
+                    (
+                        "ok".to_string(),
+                        cli.detail.clone(),
+                        if !version.is_empty() { format!("{} · {version}", tool.place()) } else { tool.place() },
+                    )
+                }
+            }
+        };
+        return ProviderHealth {
+            id: id.into(),
+            name: name.into(),
+            kind: "cli".into(),
+            available: cli.installed,
+            logged_in: cli.logged_in,
+            account,
+            version,
+            latency_ms,
+            status,
+            detail,
+        };
+    }
+
+    let (status, detail) = match &ver_res {
+        Ok(_) => (
+            "ok".to_string(),
+            if !version.is_empty() { format!("{} · {version}", tool.place()) } else { tool.place() },
+        ),
+        Err(e) => ("error".to_string(), first_line(e, 160)),
+    };
+    ProviderHealth {
+        id: id.into(),
+        name: name.into(),
+        kind: "cli".into(),
+        available: true,
+        logged_in: None,
+        account: String::new(),
+        version,
+        latency_ms,
+        status,
+        detail,
+    }
+}
+
+fn check_api_health(p: &ai::Provider, ai_ctx: &ai::Context) -> ProviderHealth {
+    let configured = if p.id == "compatible" {
+        !ai_ctx.compatible_url.trim().is_empty()
+    } else {
+        ai_ctx.secrets.get(p.id).is_some()
+    };
+    if !configured {
+        let detail = if p.id == "compatible" {
+            "Endereço da API não configurado.".into()
+        } else {
+            "Chave de API não configurada.".into()
+        };
+        return ProviderHealth {
+            id: p.id.into(),
+            name: p.name.into(),
+            kind: "api".into(),
+            available: false,
+            logged_in: None,
+            account: String::new(),
+            version: String::new(),
+            latency_ms: None,
+            status: "no_key".into(),
+            detail,
+        };
+    }
+
+    let started = Instant::now();
+    let res = ai::list_models(p.id, ai_ctx);
+    let latency_ms = Some(started.elapsed().as_millis() as u64);
+    match res {
+        Ok(models) => ProviderHealth {
+            id: p.id.into(),
+            name: p.name.into(),
+            kind: "api".into(),
+            available: true,
+            logged_in: Some(true),
+            account: String::new(),
+            version: String::new(),
+            latency_ms,
+            status: "ok".into(),
+            detail: format!("{} modelo(s) · {} ms", models.len(), latency_ms.unwrap_or(0)),
+        },
+        Err(e) => ProviderHealth {
+            id: p.id.into(),
+            name: p.name.into(),
+            kind: "api".into(),
+            available: false,
+            logged_in: None,
+            account: String::new(),
+            version: String::new(),
+            latency_ms,
+            status: "error".into(),
+            detail: first_line(&e, 160),
+        },
+    }
+}
+
+/// Mede disponibilidade, conta conectada e latência de todos os provedores de IA.
+#[tauri::command]
+pub async fn ai_providers_health(app: State<'_, App>) -> Result<Vec<ProviderHealth>, String> {
+    blocking(app, |a| {
+        let settings = a.settings()?;
+        let ai_ctx = a.ai_context(&settings);
+        let sandbox = a.data_dir.join("ai-sandbox");
+        let cli_providers: Vec<&ai::Provider> = ai::PROVIDERS.iter().filter(|p| p.kind == Kind::Cli).collect();
+        let api_providers: Vec<&ai::Provider> = ai::PROVIDERS.iter().filter(|p| p.kind != Kind::Cli).collect();
+        let out = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(cli_providers.len() + 1 + api_providers.len());
+            for p in cli_providers {
+                let sb = &sandbox;
+                handles.push(s.spawn(move || check_cli_health(Some(p), p.id, p.name, p.target, sb)));
+            }
+            handles.push(s.spawn(|| check_cli_health(None, "gemini-cli", "Gemini CLI (login)", "gemini", &sandbox)));
+            for p in api_providers {
+                let ctx = &ai_ctx;
+                handles.push(s.spawn(move || check_api_health(p, ctx)));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        });
+        Ok(out)
+    })
+    .await
+}
+
+/// Aplica um perfil pré-configurado de custo/qualidade (`economico`, `balanceado` ou `qualidade`)
+/// para o modo escolhido (`cli` ou `api`).
+pub fn apply_profile_to_settings(
+    settings: &mut Settings,
+    profile: &str,
+    mode: &str,
+    has_anthropic_key: bool,
+    has_openai_key: bool,
+    has_gemini_key: bool,
+) -> Result<(), String> {
+    if !matches!(profile, "economico" | "balanceado" | "qualidade") {
+        return Err("Perfil inválido. Use: economico, balanceado ou qualidade.".into());
+    }
+    if !matches!(mode, "cli" | "api") {
+        return Err("Modo inválido. Use: cli ou api.".into());
+    }
+
+    let (provider, (review, summary, explain, commit)) = if mode == "cli" {
+        let models = match profile {
+            "economico" => ("haiku", "haiku", "haiku", "haiku"),
+            "balanceado" => ("sonnet", "sonnet", "haiku", "haiku"),
+            _ => ("opus", "sonnet", "sonnet", "haiku"),
+        };
+        ("claude-cli", models)
+    } else if has_anthropic_key || (!has_openai_key && !has_gemini_key) {
+        let models = match profile {
+            "economico" => ("claude-haiku-5-5", "claude-haiku-5-5", "claude-haiku-5-5", "claude-haiku-5-5"),
+            "balanceado" => ("claude-sonnet-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-5-5"),
+            _ => ("claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+        };
+        ("anthropic", models)
+    } else if has_openai_key {
+        let models = match profile {
+            "economico" => ("gpt-4o-mini", "gpt-4o-mini", "gpt-4o-mini", "gpt-4o-mini"),
+            "balanceado" => ("gpt-4o", "gpt-4o", "gpt-4o-mini", "gpt-4o-mini"),
+            _ => ("o3", "gpt-4o", "gpt-4o", "gpt-4o-mini"),
+        };
+        ("openai", models)
+    } else {
+        let models = match profile {
+            "economico" => ("gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.5-flash"),
+            "balanceado" => ("gemini-2.5-pro", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash"),
+            _ => ("gemini-2.5-pro", "gemini-2.5-pro", "gemini-2.5-pro", "gemini-2.5-flash"),
+        };
+        ("gemini", models)
+    };
+
+    settings.review = Action { provider: provider.into(), model: review.into() };
+    settings.summary = Action { provider: provider.into(), model: summary.into() };
+    settings.explain = Action { provider: provider.into(), model: explain.into() };
+    settings.commit = Action { provider: provider.into(), model: commit.into() };
+    settings.active_profile = profile.to_string();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_apply_profile(app: State<'_, App>, profile: String, mode: String) -> Result<Settings, String> {
+    blocking(app, move |a| {
+        let mut settings = a.settings()?;
+        let has_anthropic = a.secrets.get("anthropic").is_some();
+        let has_openai = a.secrets.get("openai").is_some();
+        let has_gemini = a.secrets.get("gemini").is_some();
+        apply_profile_to_settings(&mut settings, profile.trim(), mode.trim(), has_anthropic, has_openai, has_gemini)?;
+        store_settings(&a.db.lock().unwrap(), &settings)?;
+        Ok(settings)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_save_fallback(app: State<'_, App>, enabled: bool, provider: String, model: String) -> Result<Settings, String> {
+    blocking(app, move |a| {
+        let provider = provider.trim().to_string();
+        let model = model.trim().to_string();
+        if enabled || !provider.is_empty() {
+            ai::provider(&provider)?;
+        }
+        let mut settings = a.settings()?;
+        settings.fallback_enabled = enabled;
+        settings.fallback = Action { provider, model };
+        store_settings(&a.db.lock().unwrap(), &settings)?;
+        Ok(settings)
+    })
+    .await
 }
 
 /// Abre um terminal com o login oficial da ferramenta; a senha é digitada nela, não no app.
@@ -782,6 +1127,7 @@ struct Run<'a> {
     cancel: &'a AtomicBool,
     context: ai::Context,
     action: Action,
+    fallback: Option<(String, String)>,
 }
 
 impl Run<'_> {
@@ -795,6 +1141,10 @@ impl Run<'_> {
         }
         self.emit(stage, 0);
         let mut shown = 0;
+        let fb = self
+            .fallback
+            .as_ref()
+            .map(|(p, m)| (p.as_str(), m.as_str()));
         crate::ai_usage::ask_tracked(
             self.db,
             Some(self.project_id),
@@ -811,6 +1161,7 @@ impl Run<'_> {
                     self.emit(stage, chars);
                 }
             },
+            fb,
         )
     }
 }
@@ -852,8 +1203,11 @@ fn execute(a: &App, handle: &AppHandle, id: i64, number: u64, kind: &str, key: &
     let settings = a.settings()?;
     let action = if kind == "review" { settings.review.clone() } else { settings.summary.clone() };
     let action_label = if kind == "review" { "review" } else { "summary" };
+    let fallback = settings
+        .fallback_enabled
+        .then(|| (settings.fallback.provider.clone(), settings.fallback.model.clone()));
     let context = a.ai_context(&settings);
-    let run = Run { app: handle, db: &a.db, project_id: id, action_label, key, cancel, context, action };
+    let run = Run { app: handle, db: &a.db, project_id: id, action_label, key, cancel, context, action, fallback };
 
     run.emit("Baixando dados do PR/MR", 0);
     let (client, _, owner, name) = a.forge_of(id)?;
@@ -947,6 +1301,9 @@ pub async fn ai_explain(app: State<'_, App>, id: i64, text: String, on_progress:
         let settings = a.settings()?;
         let action = &settings.explain;
         let context = a.ai_context(&settings);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
         crate::ai_usage::ask_tracked(
             &a.db,
             Some(id),
@@ -960,6 +1317,7 @@ pub async fn ai_explain(app: State<'_, App>, id: i64, text: String, on_progress:
             &mut |chars| {
                 let _ = on_progress.send(chars);
             },
+            fb,
         )
     })
     .await;
@@ -1079,6 +1437,9 @@ pub async fn ai_commit_message(app: State<'_, App>, id: i64) -> Result<String, S
         let action = &settings.commit;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
         let prompt = format!("## Diff marcado (staged)\n{}", trim_diff(diff, 36_000));
         let answer = crate::ai_usage::ask_tracked(
             &a.db,
@@ -1091,6 +1452,7 @@ pub async fn ai_commit_message(app: State<'_, App>, id: i64) -> Result<String, S
             &context,
             &cancel,
             &mut |_| {},
+            fb,
         )?;
         let cleaned = answer
             .trim()
@@ -1126,6 +1488,9 @@ pub async fn ai_draft_pr(app: State<'_, App>, id: i64, base: String) -> Result<P
         let action = &settings.summary;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
         let answer = crate::ai_usage::ask_tracked(
             &a.db,
             Some(id),
@@ -1137,6 +1502,7 @@ pub async fn ai_draft_pr(app: State<'_, App>, id: i64, base: String) -> Result<P
             &context,
             &cancel,
             &mut |_| {},
+            fb,
         )?;
         let trimmed = answer.trim();
         let (title, body) = match trimmed.split_once('\n') {
@@ -1158,18 +1524,8 @@ pub async fn github_create_pr(
     draft: bool,
 ) -> Result<Pull, String> {
     blocking(app, move |a| {
-        let title = title.trim();
-        if title.is_empty() {
-            return Err("Informe o título do Pull Request.".into());
-        }
         let head = a.repo(id)?.status()?.head.branch;
-        if head.is_empty() || head == base {
-            return Err("Troque para uma branch diferente da branch base para abrir o PR.".into());
-        }
-        let (client, source, owner, name) = a.forge_of(id)?;
-        client
-            .create_pull(&owner, &name, title, body.trim(), &head, base.trim(), draft)
-            .map_err(|e| with_context(e, &owner, &name, &source))
+        a.create_pull_for_branch(id, &head, &base, &title, &body, draft)
     })
     .await
 }
@@ -1495,6 +1851,9 @@ pub async fn ai_daily_standup(app: State<'_, App>, hours: u32, extra_notes: Stri
         let action = &settings.summary;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
         let answer = crate::ai_usage::ask_tracked(
             &a.db,
             None,
@@ -1506,6 +1865,7 @@ pub async fn ai_daily_standup(app: State<'_, App>, hours: u32, extra_notes: Stri
             &context,
             &cancel,
             &mut |_| {},
+            fb,
         )?;
         Ok(answer.trim().to_string())
     })
@@ -1574,6 +1934,9 @@ pub async fn ai_resolve_conflict(
         let action = &settings.explain;
         let ai_ctx = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
         let answer = crate::ai_usage::ask_tracked(
             &a.db,
             Some(id),
@@ -1585,6 +1948,7 @@ pub async fn ai_resolve_conflict(
             &ai_ctx,
             &cancel,
             &mut |_| {},
+            fb,
         )?;
         Ok(strip_code_fences(&answer))
     })
@@ -1638,6 +2002,9 @@ pub async fn ai_generate_changelog(
         let action = &settings.summary;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
         let answer = crate::ai_usage::ask_tracked(
             &a.db,
             Some(id),
@@ -1649,6 +2016,7 @@ pub async fn ai_generate_changelog(
             &context,
             &cancel,
             &mut |_| {},
+            fb,
         )?;
         Ok(answer.trim().to_string())
     })
@@ -1797,6 +2165,9 @@ pub async fn ai_project_chat(
         let action = &settings.explain;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
+        let fb = settings
+            .fallback_enabled
+            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
         let answer = crate::ai_usage::ask_tracked(
             &a.db,
             Some(id),
@@ -1808,6 +2179,7 @@ pub async fn ai_project_chat(
             &context,
             &cancel,
             &mut |_| {},
+            fb,
         )?;
         Ok(answer.trim().to_string())
     })
@@ -1911,5 +2283,84 @@ mod tests {
         assert!(!prompt.contains("Antiga"));
         assert!(prompt.contains("abc1234 feat: login"));
         assert!(prompt.contains("## Notas adicionais\nReunião com cliente às 15h"));
+    }
+
+    #[test]
+    fn detecta_erros_de_cota_e_rate_limit() {
+        assert!(is_quota_or_rate_limit_error("HTTP 429 Too Many Requests"));
+        assert!(is_quota_or_rate_limit_error("OpenAI: limite de uso atingido."));
+        assert!(is_quota_or_rate_limit_error("API Rate_Limit exceeded"));
+        assert!(is_quota_or_rate_limit_error("Rate limit reached for requests"));
+        assert!(is_quota_or_rate_limit_error("Limite de consultas excedido"));
+        assert!(is_quota_or_rate_limit_error("Insufficient quota on billing account"));
+        assert!(is_quota_or_rate_limit_error("Anthropic overloaded_error"));
+        assert!(is_quota_or_rate_limit_error("Server at capacity, try again"));
+        assert!(is_quota_or_rate_limit_error("Token credits exhausted"));
+        assert!(is_quota_or_rate_limit_error("Your credit balance is too low"));
+        assert!(!is_quota_or_rate_limit_error("Connection refused"));
+        assert!(!is_quota_or_rate_limit_error("Invalid API key (401)"));
+    }
+
+    #[test]
+    fn aplica_perfis_cli_e_api() {
+        let mut s = Settings::default();
+        assert_eq!(s.active_profile, "custom");
+        assert!(!s.fallback_enabled);
+        assert_eq!(s.fallback.provider, "codex-cli");
+
+        apply_profile_to_settings(&mut s, "economico", "cli", false, false, false).unwrap();
+        assert_eq!(s.active_profile, "economico");
+        assert_eq!(s.review, Action { provider: "claude-cli".into(), model: "haiku".into() });
+        assert_eq!(s.summary.model, "haiku");
+        assert_eq!(s.explain.model, "haiku");
+        assert_eq!(s.commit.model, "haiku");
+
+        apply_profile_to_settings(&mut s, "balanceado", "cli", false, false, false).unwrap();
+        assert_eq!(s.active_profile, "balanceado");
+        assert_eq!(s.review.model, "sonnet");
+        assert_eq!(s.summary.model, "sonnet");
+        assert_eq!(s.explain.model, "haiku");
+        assert_eq!(s.commit.model, "haiku");
+
+        apply_profile_to_settings(&mut s, "qualidade", "cli", false, false, false).unwrap();
+        assert_eq!(s.active_profile, "qualidade");
+        assert_eq!(s.review.model, "opus");
+        assert_eq!(s.summary.model, "sonnet");
+        assert_eq!(s.explain.model, "sonnet");
+        assert_eq!(s.commit.model, "haiku");
+
+        // API sem chaves específicas cai em anthropic
+        apply_profile_to_settings(&mut s, "qualidade", "api", false, false, false).unwrap();
+        assert_eq!(s.review, Action { provider: "anthropic".into(), model: "claude-opus-5-5".into() });
+
+        // API com apenas OpenAI
+        apply_profile_to_settings(&mut s, "balanceado", "api", false, true, true).unwrap();
+        assert_eq!(s.review, Action { provider: "openai".into(), model: "gpt-4o".into() });
+        assert_eq!(s.explain, Action { provider: "openai".into(), model: "gpt-4o-mini".into() });
+
+        // API com apenas Gemini
+        apply_profile_to_settings(&mut s, "economico", "api", false, false, true).unwrap();
+        assert_eq!(s.review, Action { provider: "gemini".into(), model: "gemini-2.5-flash".into() });
+        apply_profile_to_settings(&mut s, "qualidade", "api", false, false, true).unwrap();
+        assert_eq!(s.review, Action { provider: "gemini".into(), model: "gemini-2.5-pro".into() });
+        assert_eq!(s.commit, Action { provider: "gemini".into(), model: "gemini-2.5-flash".into() });
+
+        assert!(apply_profile_to_settings(&mut s, "invalido", "cli", false, false, false).is_err());
+        assert!(apply_profile_to_settings(&mut s, "economico", "ssh", false, false, false).is_err());
+    }
+
+    #[test]
+    fn carrega_settings_legado_sem_novos_campos() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let legacy_json = r##"{"review":{"provider":"openai","model":"gpt-4o"},"summary":{"provider":"claude-cli","model":"sonnet"},"compatible_url":"http://localhost:11434/v1"}"##;
+        db.execute("INSERT INTO settings (key, value) VALUES ('ai', ?1)", [legacy_json]).unwrap();
+
+        let loaded = load_settings(&db).unwrap();
+        assert_eq!(loaded.review, Action { provider: "openai".into(), model: "gpt-4o".into() });
+        assert_eq!(loaded.compatible_url, "http://localhost:11434/v1");
+        assert_eq!(loaded.active_profile, "custom");
+        assert!(!loaded.fallback_enabled);
+        assert_eq!(loaded.fallback, Action { provider: "codex-cli".into(), model: String::new() });
     }
 }

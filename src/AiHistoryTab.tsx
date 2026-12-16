@@ -32,7 +32,9 @@ export type CliSessionSummary = {
   cache_read_tokens: number;
   cost_usd: number;
   messages_count: number;
+  started_at: number;
   updated_at: number;
+  duration_secs: number;
   resume_command: string;
 };
 
@@ -62,10 +64,10 @@ const TARGET_AGENTS: { id: string; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
   { id: "cursor", label: "Cursor" },
-  { id: "gemini", label: "Gemini" },
+  { id: "gemini", label: "Gemini CLI" },
 ];
 
-type CliFilter = "all" | "claude" | "codex";
+type CliFilter = "all" | "claude" | "codex" | "gemini";
 
 function normalizeCliId(cli: string): string {
   const lower = cli.trim().toLowerCase();
@@ -112,6 +114,19 @@ function formatDateTime(ts: number): { relative: string; full: string } {
   if (diffSec < 86400) return { relative: `há ${Math.floor(diffSec / 3600)} h`, full };
   if (diffSec < 7 * 86400) return { relative: `há ${Math.floor(diffSec / 86400)} d`, full };
   return { relative: date.toLocaleDateString("pt-BR"), full };
+}
+
+function formatDuration(secs: number): string {
+  if (!Number.isFinite(secs) || secs <= 0) return "< 1m";
+  const total = Math.floor(secs);
+  if (total < 60) return "< 1m";
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const remSecs = total % 60;
+  if (hours > 0) {
+    return `${hours}h ${String(mins).padStart(2, "0")}m`;
+  }
+  return `${mins}m ${String(remSecs).padStart(2, "0")}s`;
 }
 
 function defaultTargetAgent(originCli?: string): string {
@@ -257,6 +272,14 @@ export default function AiHistoryTab({
           >
             Codex
           </button>
+          <button
+            type="button"
+            className={cliFilter === "gemini" ? "active" : ""}
+            aria-pressed={cliFilter === "gemini"}
+            onClick={() => setCliFilter("gemini")}
+          >
+            Gemini CLI
+          </button>
         </div>
 
         <select
@@ -308,7 +331,7 @@ export default function AiHistoryTab({
       {loading && sessions.length === 0 ? (
         <div className="empty">
           <span className="spinner" />
-          <div className="muted">Lendo histórico local de sessões (Claude Code &amp; Codex)...</div>
+          <div className="muted">Lendo histórico local de sessões (Claude Code, Codex &amp; Gemini CLI)...</div>
         </div>
       ) : filteredSessions.length === 0 ? (
         <div className="empty">
@@ -316,7 +339,7 @@ export default function AiHistoryTab({
           <strong>Nenhuma sessão encontrada</strong>
           <p className="muted small">
             {sessions.length === 0
-              ? "Nenhuma conversa anterior do Claude Code ou Codex foi detectada localmente."
+              ? "Nenhuma conversa anterior do Claude Code, Codex ou Gemini CLI foi detectada localmente."
               : "Nenhuma sessão corresponde aos filtros aplicados."}
           </p>
           {(query || cliFilter !== "all" || projectFilter !== "all") && (
@@ -361,6 +384,16 @@ export default function AiHistoryTab({
 
                 <div className="row small" title={s.cwd}>
                   <span className="mono muted ellipsis grow">{s.cwd || "Diretório não informado"}</span>
+                  <span
+                    className="chip mono small"
+                    title={
+                      s.started_at
+                        ? `Iniciada em ${formatDateTime(s.started_at).full}`
+                        : "Duração da sessão"
+                    }
+                  >
+                    Duração: {formatDuration(s.duration_secs)}
+                  </span>
                   <span className="chip mono small">
                     {s.messages_count} {s.messages_count === 1 ? "mensagem" : "mensagens"}
                   </span>

@@ -52,7 +52,9 @@ pub struct CliSessionSummary {
     pub cache_read_tokens: u64,
     pub cost_usd: f64,
     pub messages_count: usize,
+    pub started_at: i64,
     pub updated_at: i64,
+    pub duration_secs: u64,
     pub resume_command: String,
 }
 
@@ -101,6 +103,7 @@ pub fn build_resume_command(cli: &str, id: &str) -> Result<String, String> {
     match cli.trim() {
         "claude" => Ok(format!("claude --resume {safe_id}")),
         "codex" => Ok(format!("codex resume {safe_id}")),
+        "gemini" => Ok(format!("gemini --resume {safe_id}")),
         other => Err(format!("CLI não suporta resume: {other}")),
     }
 }
@@ -361,14 +364,16 @@ fn build_session_summaries(
                 cache_read_tokens: s.cache_read_tokens,
                 cost_usd: s.cost_usd,
                 messages_count: s.messages_count,
+                started_at: s.started_at,
                 updated_at: s.updated_at,
+                duration_secs: s.duration_secs,
                 resume_command,
             }
         })
         .collect()
 }
 
-/// Lista sessões locais do Claude Code e Codex CLI com comando `--resume` validado.
+/// Lista sessões locais do Claude Code, Codex CLI e Gemini CLI com comando `--resume` validado.
 #[tauri::command]
 pub async fn ai_cli_sessions(
     app: State<'_, App>,
@@ -424,7 +429,11 @@ fn extract_jsonl_text(content: Option<&Value>) -> Option<String> {
     let mut parts = Vec::new();
     for item in arr {
         let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
-        if kind == "tool_result" || kind == "thinking" || kind == "tool_use" {
+        if kind == "tool_result"
+            || kind == "thinking"
+            || kind == "tool_use"
+            || item.get("thought").and_then(Value::as_bool) == Some(true)
+        {
             continue;
         }
         if let Some(text) = item.get("text").and_then(Value::as_str) {
@@ -444,15 +453,20 @@ fn extract_jsonl_text(content: Option<&Value>) -> Option<String> {
 enum SessionCli {
     Claude,
     Codex,
+    Gemini,
 }
 
-fn collect_jsonl_candidates(
+fn collect_session_candidates(
     dir: &Path,
     kind: SessionCli,
     depth: usize,
     max_depth: usize,
     out: &mut Vec<(i64, SessionCli, PathBuf)>,
 ) {
+    let expected_ext = match kind {
+        SessionCli::Claude | SessionCli::Codex => "jsonl",
+        SessionCli::Gemini => "json",
+    };
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else { continue };
@@ -462,9 +476,9 @@ fn collect_jsonl_candidates(
         let path = entry.path();
         if ft.is_dir() {
             if depth < max_depth {
-                collect_jsonl_candidates(&path, kind, depth + 1, max_depth, out);
+                collect_session_candidates(&path, kind, depth + 1, max_depth, out);
             }
-        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some(expected_ext) {
             let mtime = entry
                 .metadata()
                 .ok()
@@ -478,6 +492,18 @@ fn collect_jsonl_candidates(
 
 fn file_matches_session_id(path: &Path, kind: SessionCli, target_id: &str) -> bool {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    if kind == SessionCli::Gemini {
+        if stem == target_id || stem.ends_with(&format!("-{target_id}")) {
+            return true;
+        }
+        let Ok(raw) = fs::read_to_string(path) else { return false };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else { return false };
+        return val
+            .get("sessionId")
+            .or_else(|| val.get("session_id"))
+            .and_then(Value::as_str)
+            == Some(target_id);
+    }
     if stem == target_id || stem.ends_with(&format!("-{target_id}")) {
         return true;
     }
@@ -489,6 +515,7 @@ fn file_matches_session_id(path: &Path, kind: SessionCli, target_id: &str) -> bo
         let found = match kind {
             SessionCli::Claude => val.get("sessionId").and_then(Value::as_str),
             SessionCli::Codex => val.pointer("/payload/id").and_then(Value::as_str),
+            SessionCli::Gemini => None,
         };
         if found == Some(target_id) {
             return true;
@@ -497,7 +524,41 @@ fn file_matches_session_id(path: &Path, kind: SessionCli, target_id: &str) -> bo
     false
 }
 
+fn extract_recent_excerpts_from_gemini_json(path: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(path) else { return Vec::new() };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else { return Vec::new() };
+    let Some(msgs) = val.get("messages").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let mut messages = Vec::new();
+    for msg in msgs {
+        let role = msg
+            .get("type")
+            .or_else(|| msg.get("role"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let label = match role {
+            "user" => "Usuário",
+            "gemini" | "model" | "assistant" => "Assistente",
+            _ => continue,
+        };
+        if let Some(text) = extract_jsonl_text(msg.get("content").or_else(|| msg.get("parts"))) {
+            messages.push(format!("- **{label}**: {}", truncate_inline(&text, MAX_MESSAGE_CHARS)));
+        }
+    }
+
+    if messages.len() > MAX_EXCERPT_MESSAGES {
+        messages.split_off(messages.len() - MAX_EXCERPT_MESSAGES)
+    } else {
+        messages
+    }
+}
+
 fn extract_recent_excerpts_from_jsonl(path: &Path, kind: SessionCli) -> Vec<String> {
+    if kind == SessionCli::Gemini {
+        return extract_recent_excerpts_from_gemini_json(path);
+    }
     let Ok(file) = fs::File::open(path) else { return Vec::new() };
     let reader = BufReader::new(file);
     let mut messages: Vec<String> = Vec::new();
@@ -550,6 +611,7 @@ fn extract_recent_excerpts_from_jsonl(path: &Path, kind: SessionCli) -> Vec<Stri
                     }
                 }
             }
+            SessionCli::Gemini => {}
         }
     }
 
@@ -563,21 +625,28 @@ fn extract_recent_excerpts_from_jsonl(path: &Path, kind: SessionCli) -> Vec<Stri
 fn find_session_excerpts_in(
     claude_roots: &[PathBuf],
     codex_roots: &[PathBuf],
+    gemini_roots: &[PathBuf],
     session_id: &str,
     cli_hint: Option<&str>,
 ) -> Vec<String> {
     let mut files = Vec::new();
     let check_claude = cli_hint.is_none_or(|c| c == "claude");
     let check_codex = cli_hint.is_none_or(|c| c == "codex");
+    let check_gemini = cli_hint.is_none_or(|c| c == "gemini");
 
     if check_claude {
         for root in claude_roots {
-            collect_jsonl_candidates(root, SessionCli::Claude, 0, 4, &mut files);
+            collect_session_candidates(root, SessionCli::Claude, 0, 4, &mut files);
         }
     }
     if check_codex {
         for root in codex_roots {
-            collect_jsonl_candidates(root, SessionCli::Codex, 0, 5, &mut files);
+            collect_session_candidates(root, SessionCli::Codex, 0, 5, &mut files);
+        }
+    }
+    if check_gemini {
+        for root in gemini_roots {
+            collect_session_candidates(root, SessionCli::Gemini, 0, 4, &mut files);
         }
     }
     files.sort_by(|a, b| b.0.cmp(&a.0));
@@ -595,7 +664,8 @@ fn find_session_excerpts(session_id: &str, cli_hint: Option<&str>) -> Vec<String
     let homes = home_dirs();
     let claude_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".claude").join("projects")).collect();
     let codex_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".codex").join("sessions")).collect();
-    find_session_excerpts_in(&claude_roots, &codex_roots, session_id, cli_hint)
+    let gemini_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".gemini").join("tmp")).collect();
+    find_session_excerpts_in(&claude_roots, &codex_roots, &gemini_roots, session_id, cli_hint)
 }
 
 fn format_file_change(f: &git::FileChange) -> String {
@@ -782,6 +852,9 @@ pub async fn ai_build_handoff(
             let settings = a.settings()?;
             let action = &settings.summary;
             let ai_ctx = a.ai_context(&settings);
+            let fb = settings
+                .fallback_enabled
+                .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
             let cancel = AtomicBool::new(false);
             let raw_ctx = if ctx.diff_excerpt.is_empty() {
                 fallback_markdown.clone()
@@ -802,6 +875,7 @@ pub async fn ai_build_handoff(
                 &ai_ctx,
                 &cancel,
                 &mut |_| {},
+                fb,
             )?
         } else {
             fallback_markdown
@@ -1522,11 +1596,16 @@ approval_policy = "on-request"
             build_resume_command("codex", "rollout_2026-01").unwrap(),
             "codex resume rollout_2026-01"
         );
+        assert_eq!(
+            build_resume_command("gemini", "abc123").unwrap(),
+            "gemini --resume abc123"
+        );
         assert!(build_resume_command("claude", "").is_err());
         assert!(build_resume_command("claude", "-rf").is_err());
         assert!(build_resume_command("claude", "abc;rm -rf /").is_err());
         assert!(build_resume_command("codex", "../etc/passwd").is_err());
-        assert!(build_resume_command("gemini", "abc123").is_err());
+        assert!(build_resume_command("gemini", "-rf").is_err());
+        assert!(build_resume_command("cursor", "abc123").is_err());
     }
 
     #[test]
@@ -1548,6 +1627,7 @@ approval_policy = "on-request"
 
         let excerpts = find_session_excerpts_in(
             &[dir.join(".claude").join("projects")],
+            &[],
             &[],
             "sess-123",
             Some("claude"),
@@ -1599,7 +1679,9 @@ approval_policy = "on-request"
                 cache_write_tokens: 0,
                 cost_usd: 0.01,
                 messages_count: 2,
+                started_at: 1_699_999_700,
                 updated_at: 1_700_000_000,
+                duration_secs: 300,
                 daily: Vec::new(),
             }],
             &projects,
@@ -1607,7 +1689,67 @@ approval_policy = "on-request"
         );
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].project_name.as_deref(), Some("MeuRepo"));
+        assert_eq!(summaries[0].started_at, 1_699_999_700);
+        assert_eq!(summaries[0].updated_at, 1_700_000_000);
+        assert_eq!(summaries[0].duration_secs, 300);
         assert_eq!(summaries[0].resume_command, "claude --resume sess-123");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gemini_excerpts_e_propagacao_duracao_sessao() {
+        let dir = temp_dir("gemini-excerpts");
+        let chats_dir = dir.join("projhash").join("chats");
+        fs::create_dir_all(&chats_dir).unwrap();
+        let json_path = chats_dir.join("session-2026-01-01T10-00-gem01.json");
+        fs::write(
+            &json_path,
+            r##"{
+                "sessionId": "gem-sess-01",
+                "messages": [
+                    { "type": "user", "content": "Analise o módulo de cache" },
+                    { "type": "info", "content": "Mensagem informativa ignorada" },
+                    { "type": "gemini", "content": [{ "text": "O cache usa HashMap em memória." }] }
+                ]
+            }"##,
+        )
+        .unwrap();
+
+        let excerpts = find_session_excerpts_in(&[], &[], &[dir.clone()], "gem-sess-01", Some("gemini"));
+        assert_eq!(excerpts.len(), 2);
+        assert!(excerpts[0].contains("Analise o módulo de cache"));
+        assert!(excerpts[1].contains("HashMap em memória"));
+
+        // Sessão inexistente retorna vazio graciosamente sem erro.
+        let missing = find_session_excerpts_in(&[], &[], &[dir.clone()], "nao-existe", Some("gemini"));
+        assert!(missing.is_empty());
+
+        let summaries = build_session_summaries(
+            vec![LocalCliSession {
+                id: "gem-sess-01".into(),
+                cli: "gemini".into(),
+                cwd: "/srv/outro".into(),
+                title: "Analise o módulo de cache".into(),
+                model: "gemini-2.5-pro".into(),
+                input_tokens: 200,
+                output_tokens: 80,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: 0.02,
+                messages_count: 2,
+                started_at: 1_700_000_000,
+                updated_at: 1_700_000_420,
+                duration_secs: 420,
+                daily: Vec::new(),
+            }],
+            &[],
+            Some(10),
+        );
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].started_at, 1_700_000_000);
+        assert_eq!(summaries[0].duration_secs, 420);
+        assert_eq!(summaries[0].resume_command, "gemini --resume gem-sess-01");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -24,6 +24,9 @@ export type Settings = {
   use_gitlab_git_login: boolean;
   review_skill: string | null;
   summary_skill: string | null;
+  active_profile?: string;
+  fallback_enabled?: boolean;
+  fallback?: Action;
 };
 export type Provider = { id: string; name: string; kind: "cli" | "api"; has_key: boolean; models: string[] };
 export type SettingsView = {

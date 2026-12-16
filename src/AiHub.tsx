@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { Project } from "./api";
+import AiHealthTab from "./AiHealthTab";
 import AiHistoryTab, { type InitialHandoff } from "./AiHistoryTab";
 import AiRulesTab from "./AiRulesTab";
 import AiSessionsTab, { type AiSessionView, type InitialLaunch } from "./AiSessionsTab";
 import AiUsageTab from "./AiUsageTab";
-import { IconClock, IconCode, IconCpu, IconEnv, IconSparkles, IconZap } from "./Icons";
+import { IconClock, IconCode, IconCpu, IconEnv, IconShield, IconSparkles, IconZap } from "./Icons";
 import { aiSessions, getVersion, subscribe } from "./terminals";
 
-export type AiHubTab = "sessions" | "usage" | "history" | "rules";
+export type AiHubTab = "sessions" | "usage" | "history" | "rules" | "health";
 
 type Props = {
   projects: Project[];
@@ -133,6 +134,16 @@ export default function AiHub({
             <IconCode size={14} />
             <span>Instruções &amp; MCP</span>
           </button>
+
+          <button
+            type="button"
+            className={tab === "health" ? "active" : ""}
+            aria-current={tab === "health" ? "page" : undefined}
+            onClick={() => setTab("health")}
+          >
+            <IconShield size={14} />
+            <span>Saúde &amp; Perfis</span>
+          </button>
         </nav>
 
         <button type="button" className="ghost" onClick={onOpenSettings} title="Configurar provedores e chaves de IA">
@@ -164,6 +175,8 @@ export default function AiHub({
       )}
 
       {tab === "rules" && <AiRulesTab projects={projects} />}
+
+      {tab === "health" && <AiHealthTab onOpenSettings={onOpenSettings} />}
     </div>
   );
 }

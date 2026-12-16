@@ -16,7 +16,16 @@ import {
   IconZap,
 } from "./Icons";
 
-export type AiBudget = { daily_usd: number | null; monthly_usd: number | null };
+import { notify } from "./notifications";
+
+export type AiBudget = {
+  daily_usd: number | null;
+  monthly_usd: number | null;
+  daily_tokens: number | null;
+  monthly_tokens: number | null;
+  window_5h_tokens_limit: number | null;
+  window_7d_tokens_limit: number | null;
+};
 
 export type DailyUsage = {
   date: string;
@@ -41,8 +50,13 @@ export type UsageSummary = {
   total_cost_usd: number;
   today_cost_usd: number;
   month_cost_usd: number;
+  today_tokens: number;
+  month_tokens: number;
+  projected_month_cost_usd: number;
   window_5h_tokens: number;
   window_5h_cost_usd: number;
+  window_7d_tokens: number;
+  window_7d_cost_usd: number;
   total_input_tokens: number;
   total_output_tokens: number;
   total_cache_read_tokens: number;
@@ -168,6 +182,23 @@ function parseBudgetInput(raw: string): { valid: boolean; value: number | null }
   return { valid: true, value: Math.round(num * 100) / 100 };
 }
 
+function parseTokenBudgetInput(raw: string): { valid: boolean; value: number | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true, value: null };
+  const normalized = trimmed.replace(/\s+/g, "");
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num <= 0 || !Number.isInteger(num)) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: num };
+}
+
+function pillClassForPct(pct: number): string {
+  if (pct >= 100) return "err-pill";
+  if (pct >= 80) return "stale";
+  return "ok-pill";
+}
+
 function basename(path: string): string {
   const clean = path.replace(/[\\/]+$/, "");
   const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
@@ -187,10 +218,15 @@ export default function AiUsageTab({ projects }: Props) {
   const [budgetOpen, setBudgetOpen] = useState(false);
   const [dailyInput, setDailyInput] = useState("");
   const [monthlyInput, setMonthlyInput] = useState("");
+  const [dailyTokensInput, setDailyTokensInput] = useState("");
+  const [monthlyTokensInput, setMonthlyTokensInput] = useState("");
+  const [fiveHourTokensInput, setFiveHourTokensInput] = useState("");
+  const [sevenDayTokensInput, setSevenDayTokensInput] = useState("");
   const [budgetSaving, setBudgetSaving] = useState(false);
   const [budgetError, setBudgetError] = useState("");
 
   const reqSeq = useRef(0);
+  const notifiedAlertsRef = useRef<Set<string>>(new Set());
 
   const loadSummary = useCallback(async (targetDays: PeriodDays) => {
     const seq = ++reqSeq.current;
@@ -232,15 +268,37 @@ export default function AiUsageTab({ projects }: Props) {
     const current = summary?.budget;
     setDailyInput(current?.daily_usd != null ? String(current.daily_usd) : "");
     setMonthlyInput(current?.monthly_usd != null ? String(current.monthly_usd) : "");
+    setDailyTokensInput(current?.daily_tokens != null ? String(current.daily_tokens) : "");
+    setMonthlyTokensInput(current?.monthly_tokens != null ? String(current.monthly_tokens) : "");
+    setFiveHourTokensInput(
+      current?.window_5h_tokens_limit != null ? String(current.window_5h_tokens_limit) : "",
+    );
+    setSevenDayTokensInput(
+      current?.window_7d_tokens_limit != null ? String(current.window_7d_tokens_limit) : "",
+    );
     setBudgetError("");
     setBudgetOpen(true);
   }
 
-  async function saveBudgetValues(dailyUsd: number | null, monthlyUsd: number | null) {
+  async function saveBudgetValues(payload: {
+    dailyUsd: number | null;
+    monthlyUsd: number | null;
+    dailyTokens: number | null;
+    monthlyTokens: number | null;
+    fiveHourTokensLimit: number | null;
+    sevenDayTokensLimit: number | null;
+  }) {
     setBudgetSaving(true);
     setBudgetError("");
     try {
-      const saved = await invoke<AiBudget>("ai_save_budget", { dailyUsd, monthlyUsd });
+      const saved = await invoke<AiBudget>("ai_save_budget", {
+        dailyUsd: payload.dailyUsd,
+        monthlyUsd: payload.monthlyUsd,
+        dailyTokens: payload.dailyTokens,
+        monthlyTokens: payload.monthlyTokens,
+        fiveHourTokensLimit: payload.fiveHourTokensLimit,
+        sevenDayTokensLimit: payload.sevenDayTokensLimit,
+      });
       setSummary((prev) => (prev ? { ...prev, budget: saved } : prev));
       setBudgetOpen(false);
     } catch (e) {
@@ -254,34 +312,149 @@ export default function AiUsageTab({ projects }: Props) {
     e.preventDefault();
     const parsedDaily = parseBudgetInput(dailyInput);
     const parsedMonthly = parseBudgetInput(monthlyInput);
+    const parsedDailyTokens = parseTokenBudgetInput(dailyTokensInput);
+    const parsedMonthlyTokens = parseTokenBudgetInput(monthlyTokensInput);
+    const parsedFiveHour = parseTokenBudgetInput(fiveHourTokensInput);
+    const parsedSevenDay = parseTokenBudgetInput(sevenDayTokensInput);
     if (!parsedDaily.valid || !parsedMonthly.valid) {
       setBudgetError("Informe valores positivos em US$ ou deixe em branco para remover o limite.");
       return;
     }
-    await saveBudgetValues(parsedDaily.value, parsedMonthly.value);
+    if (
+      !parsedDailyTokens.valid ||
+      !parsedMonthlyTokens.valid ||
+      !parsedFiveHour.valid ||
+      !parsedSevenDay.valid
+    ) {
+      setBudgetError(
+        "Informe números inteiros positivos para os limites de tokens, ou deixe em branco para remover.",
+      );
+      return;
+    }
+    await saveBudgetValues({
+      dailyUsd: parsedDaily.value,
+      monthlyUsd: parsedMonthly.value,
+      dailyTokens: parsedDailyTokens.value,
+      monthlyTokens: parsedMonthlyTokens.value,
+      fiveHourTokensLimit: parsedFiveHour.value,
+      sevenDayTokensLimit: parsedSevenDay.value,
+    });
   }
 
   async function handleClearBudget() {
     setDailyInput("");
     setMonthlyInput("");
-    await saveBudgetValues(null, null);
+    setDailyTokensInput("");
+    setMonthlyTokensInput("");
+    setFiveHourTokensInput("");
+    setSevenDayTokensInput("");
+    await saveBudgetValues({
+      dailyUsd: null,
+      monthlyUsd: null,
+      dailyTokens: null,
+      monthlyTokens: null,
+      fiveHourTokensLimit: null,
+      sevenDayTokensLimit: null,
+    });
   }
 
   const dailyBudget = summary ? budgetMetrics(summary.today_cost_usd, summary.budget.daily_usd) : null;
-  const monthlyBudget = summary ? budgetMetrics(summary.month_cost_usd, summary.budget.monthly_usd) : null;
+  const window5hQuota = summary
+    ? budgetMetrics(summary.window_5h_tokens, summary.budget.window_5h_tokens_limit)
+    : null;
+  const window7dQuota = summary
+    ? budgetMetrics(summary.window_7d_tokens, summary.budget.window_7d_tokens_limit)
+    : null;
 
-  const hasBudgetAlert = Boolean(
-    (dailyBudget && dailyBudget.pct >= 80) || (monthlyBudget && monthlyBudget.pct >= 80),
-  );
-  const hasBudgetDanger = Boolean(
-    (dailyBudget && dailyBudget.pct >= 100) || (monthlyBudget && monthlyBudget.pct >= 100),
-  );
+  const budgetItems = useMemo(() => {
+    if (!summary) return [];
+    return [
+      {
+        id: "daily_usd",
+        label: "Custo diário",
+        spentText: formatUsd(summary.today_cost_usd),
+        limitText: summary.budget.daily_usd != null ? formatUsd(summary.budget.daily_usd) : null,
+        metrics: budgetMetrics(summary.today_cost_usd, summary.budget.daily_usd),
+      },
+      {
+        id: "monthly_usd",
+        label: "Custo mensal",
+        spentText: formatUsd(summary.month_cost_usd),
+        limitText: summary.budget.monthly_usd != null ? formatUsd(summary.budget.monthly_usd) : null,
+        metrics: budgetMetrics(summary.month_cost_usd, summary.budget.monthly_usd),
+      },
+      {
+        id: "daily_tokens",
+        label: "Tokens diários",
+        spentText: `${formatTokens(summary.today_tokens)} tokens`,
+        limitText:
+          summary.budget.daily_tokens != null
+            ? `${formatTokens(summary.budget.daily_tokens)} tokens`
+            : null,
+        metrics: budgetMetrics(summary.today_tokens, summary.budget.daily_tokens),
+      },
+      {
+        id: "monthly_tokens",
+        label: "Tokens mensais",
+        spentText: `${formatTokens(summary.month_tokens)} tokens`,
+        limitText:
+          summary.budget.monthly_tokens != null
+            ? `${formatTokens(summary.budget.monthly_tokens)} tokens`
+            : null,
+        metrics: budgetMetrics(summary.month_tokens, summary.budget.monthly_tokens),
+      },
+      {
+        id: "window_5h_tokens",
+        label: "Quota janela 5h",
+        spentText: `${formatTokens(summary.window_5h_tokens)} tokens`,
+        limitText:
+          summary.budget.window_5h_tokens_limit != null
+            ? `${formatTokens(summary.budget.window_5h_tokens_limit)} tokens`
+            : null,
+        metrics: budgetMetrics(summary.window_5h_tokens, summary.budget.window_5h_tokens_limit),
+      },
+      {
+        id: "window_7d_tokens",
+        label: "Quota janela 7 dias",
+        spentText: `${formatTokens(summary.window_7d_tokens)} tokens`,
+        limitText:
+          summary.budget.window_7d_tokens_limit != null
+            ? `${formatTokens(summary.budget.window_7d_tokens_limit)} tokens`
+            : null,
+        metrics: budgetMetrics(summary.window_7d_tokens, summary.budget.window_7d_tokens_limit),
+      },
+    ];
+  }, [summary]);
+
+  useEffect(() => {
+    for (const item of budgetItems) {
+      if (!item.metrics || item.metrics.pct < 80) continue;
+      const level = item.metrics.pct >= 100 ? "danger" : "warn";
+      const alertKey = `${item.id}:${level}`;
+      if (!notifiedAlertsRef.current.has(alertKey)) {
+        notifiedAlertsRef.current.add(alertKey);
+        notify(
+          level === "danger"
+            ? `Limite excedido: ${item.label}`
+            : `Alerta de cota (${item.metrics.pct.toFixed(0)}%): ${item.label}`,
+          `${item.spentText} / ${item.limitText ?? "—"}`,
+          level,
+        );
+      }
+    }
+  }, [budgetItems]);
+
+  const hasBudgetAlert = budgetItems.some((item) => item.metrics && item.metrics.pct >= 80);
+  const hasBudgetDanger = budgetItems.some((item) => item.metrics && item.metrics.pct >= 100);
 
   const hasAnyUsage = Boolean(
     summary &&
       (summary.total_requests > 0 ||
         summary.total_cost_usd > 0 ||
+        summary.today_tokens > 0 ||
+        summary.month_tokens > 0 ||
         summary.window_5h_tokens > 0 ||
+        summary.window_7d_tokens > 0 ||
         summary.by_day.some((d) => d.requests > 0 || d.cost_usd > 0 || rowTotalTokens(d) > 0)),
   );
 
@@ -343,6 +516,111 @@ export default function AiUsageTab({ projects }: Props) {
   const slotW = chartDays.length > 0 ? plotW / chartDays.length : plotW;
   const barW = Math.min(44, Math.max(6, slotW * 0.62));
   const xLabelStep = chartDays.length > 14 ? 5 : chartDays.length > 8 ? 2 : 1;
+
+  function renderBudgetForm() {
+    const fields: {
+      label: string;
+      inputMode: "decimal" | "numeric";
+      placeholder: string;
+      value: string;
+      onChange: (val: string) => void;
+    }[] = [
+      {
+        label: "Limite diário (US$)",
+        inputMode: "decimal",
+        placeholder: "Ex: 5,00",
+        value: dailyInput,
+        onChange: setDailyInput,
+      },
+      {
+        label: "Limite mensal (US$)",
+        inputMode: "decimal",
+        placeholder: "Ex: 50,00",
+        value: monthlyInput,
+        onChange: setMonthlyInput,
+      },
+      {
+        label: "Tokens diários",
+        inputMode: "numeric",
+        placeholder: "Ex: 500000",
+        value: dailyTokensInput,
+        onChange: setDailyTokensInput,
+      },
+      {
+        label: "Tokens mensais",
+        inputMode: "numeric",
+        placeholder: "Ex: 10000000",
+        value: monthlyTokensInput,
+        onChange: setMonthlyTokensInput,
+      },
+      {
+        label: "Quota janela 5h (tokens)",
+        inputMode: "numeric",
+        placeholder: "Ex: 200000",
+        value: fiveHourTokensInput,
+        onChange: setFiveHourTokensInput,
+      },
+      {
+        label: "Quota janela 7d (tokens)",
+        inputMode: "numeric",
+        placeholder: "Ex: 2000000",
+        value: sevenDayTokensInput,
+        onChange: setSevenDayTokensInput,
+      },
+    ];
+
+    return (
+      <form
+        className="usage-budget-form"
+        onSubmit={(e) => void handleBudgetSubmit(e)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setBudgetOpen(false);
+        }}
+      >
+        <div className="row" style={{ flexWrap: "wrap", width: "100%" }}>
+          {fields.map((f) => (
+            <label key={f.label} className="usage-budget-field">
+              <span className="small muted">{f.label}</span>
+              <input
+                type="text"
+                inputMode={f.inputMode}
+                placeholder={f.placeholder}
+                value={f.value}
+                onChange={(e) => f.onChange(e.target.value)}
+              />
+            </label>
+          ))}
+        </div>
+        {budgetError && (
+          <p className="small error" role="alert">
+            {budgetError}
+          </p>
+        )}
+        <div className="row end" style={{ width: "100%" }}>
+          <button
+            type="button"
+            className="ghost"
+            disabled={budgetSaving}
+            onClick={() => void handleClearBudget()}
+          >
+            Limpar limites
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            disabled={budgetSaving}
+            onClick={() => setBudgetOpen(false)}
+          >
+            Cancelar
+          </button>
+          <button type="submit" className="primary" disabled={budgetSaving}>
+            <IconCheck size={14} />
+            {budgetSaving ? "Salvando..." : "Salvar limites"}
+          </button>
+        </div>
+      </form>
+    );
+  }
 
   return (
     <div className="ai-usage-tab">
@@ -437,61 +715,7 @@ export default function AiUsageTab({ projects }: Props) {
               </button>
             )}
           </div>
-          {budgetOpen && (
-            <form
-              className="usage-budget-form"
-              onSubmit={(e) => void handleBudgetSubmit(e)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setBudgetOpen(false);
-              }}
-            >
-              <div className="row">
-                <label className="usage-budget-field">
-                  <span className="small muted">Limite diário (US$)</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="Ex: 5,00"
-                    value={dailyInput}
-                    onChange={(e) => setDailyInput(e.target.value)}
-                  />
-                </label>
-                <label className="usage-budget-field">
-                  <span className="small muted">Limite mensal (US$)</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="Ex: 50,00"
-                    value={monthlyInput}
-                    onChange={(e) => setMonthlyInput(e.target.value)}
-                  />
-                </label>
-              </div>
-              {budgetError && <p className="small error">{budgetError}</p>}
-              <div className="row end">
-                <button
-                  type="button"
-                  className="ghost"
-                  disabled={budgetSaving}
-                  onClick={() => void handleClearBudget()}
-                >
-                  Limpar limites
-                </button>
-                <button
-                  type="button"
-                  className="ghost"
-                  disabled={budgetSaving}
-                  onClick={() => setBudgetOpen(false)}
-                >
-                  Cancelar
-                </button>
-                <button type="submit" className="primary" disabled={budgetSaving}>
-                  <IconCheck size={14} />
-                  {budgetSaving ? "Salvando..." : "Salvar"}
-                </button>
-              </div>
-            </form>
-          )}
+          {budgetOpen && renderBudgetForm()}
         </div>
       ) : (
         <>
@@ -501,15 +725,7 @@ export default function AiUsageTab({ projects }: Props) {
                 <IconZap size={15} className="ok" />
                 <span className="small muted grow">Custo hoje</span>
                 {dailyBudget && (
-                  <span
-                    className={`pill ${
-                      dailyBudget.pct >= 100
-                        ? "err-pill"
-                        : dailyBudget.pct >= 80
-                          ? "stale"
-                          : "ok-pill"
-                    }`}
-                  >
+                  <span className={`pill ${pillClassForPct(dailyBudget.pct)}`}>
                     {dailyBudget.pct.toFixed(0)}% do limite
                   </span>
                 )}
@@ -521,6 +737,7 @@ export default function AiUsageTab({ projects }: Props) {
                 {summary?.budget.daily_usd != null
                   ? `Limite diário: ${formatUsd(summary.budget.daily_usd)}`
                   : "Sem limite diário definido"}
+                {summary ? ` · ${formatTokens(summary.today_tokens)} tokens hoje` : ""}
               </div>
             </article>
 
@@ -528,7 +745,13 @@ export default function AiUsageTab({ projects }: Props) {
               <div className="row">
                 <IconClock size={15} className="ok" />
                 <span className="small muted grow">Janela últimas 5h</span>
-                <span className="chip mono small">Quota 5h</span>
+                {window5hQuota ? (
+                  <span className={`pill ${pillClassForPct(window5hQuota.pct)}`}>
+                    {window5hQuota.pct.toFixed(0)}% da cota
+                  </span>
+                ) : (
+                  <span className="chip mono small">Quota 5h</span>
+                )}
               </div>
               <div className="usage-kpi-value mono">
                 {summary ? `${formatTokens(summary.window_5h_tokens)} tokens` : "—"}
@@ -537,6 +760,28 @@ export default function AiUsageTab({ projects }: Props) {
                 {summary
                   ? `Equivalente a ${formatUsd(summary.window_5h_cost_usd)} nas últimas 5h`
                   : "Calculando janela móvel..."}
+              </div>
+            </article>
+
+            <article className="card usage-kpi-card">
+              <div className="row">
+                <IconClock size={15} className="ok" />
+                <span className="small muted grow">Janela últimos 7d</span>
+                {window7dQuota ? (
+                  <span className={`pill ${pillClassForPct(window7dQuota.pct)}`}>
+                    {window7dQuota.pct.toFixed(0)}% da cota
+                  </span>
+                ) : (
+                  <span className="chip mono small">Quota 7d</span>
+                )}
+              </div>
+              <div className="usage-kpi-value mono">
+                {summary ? `${formatTokens(summary.window_7d_tokens)} tokens` : "—"}
+              </div>
+              <div className="small muted">
+                {summary
+                  ? `Equivalente a ${formatUsd(summary.window_7d_cost_usd)} nos últimos 7 dias`
+                  : "Calculando janela semanal..."}
               </div>
             </article>
 
@@ -552,8 +797,10 @@ export default function AiUsageTab({ projects }: Props) {
               </div>
               <div className="small muted">
                 {summary
-                  ? `Acumulado no mês: ${formatUsd(summary.month_cost_usd)}`
-                  : "Carregando acumulado mensal..."}
+                  ? `Mês: ${formatUsd(summary.month_cost_usd)} · Projeção mensal: ${formatUsd(
+                      summary.projected_month_cost_usd,
+                    )}`
+                  : "Carregando acumulado e projeção mensal..."}
               </div>
             </article>
 
@@ -578,10 +825,10 @@ export default function AiUsageTab({ projects }: Props) {
             </article>
           </div>
 
-          <section className="card usage-budget-card" aria-label="Orçamento e alertas">
+          <section className="card usage-budget-card" aria-label="Orçamentos e Quotas">
             <div className="row">
               <IconTag size={15} className="ok" />
-              <h2 className="grow">Orçamento &amp; Alertas</h2>
+              <h2 className="grow">Orçamentos &amp; Quotas</h2>
               {!budgetOpen && (
                 <button type="button" className="ghost" onClick={openBudgetEditor}>
                   <IconEdit size={14} />
@@ -592,103 +839,29 @@ export default function AiUsageTab({ projects }: Props) {
 
             {summary && (
               <div className="usage-budget-bars">
-                <div className="usage-budget-item">
-                  <div className="row small">
-                    <span className="grow">Limite diário</span>
-                    <span className="mono">
-                      {formatUsd(summary.today_cost_usd)}
-                      {summary.budget.daily_usd != null
-                        ? ` / ${formatUsd(summary.budget.daily_usd)} (${dailyBudget?.pct.toFixed(0)}%)`
-                        : " · não configurado"}
-                    </span>
+                {budgetItems.map((item) => (
+                  <div key={item.id} className="usage-budget-item">
+                    <div className="row small">
+                      <span className="grow">{item.label}</span>
+                      <span className="mono">
+                        {item.spentText}
+                        {item.limitText && item.metrics
+                          ? ` / ${item.limitText} (${item.metrics.pct.toFixed(0)}%)`
+                          : " · não configurado"}
+                      </span>
+                    </div>
+                    <div className="usage-progress-track" aria-hidden="true">
+                      <div
+                        className={`usage-progress-fill ${item.metrics?.stateClass ?? ""}`.trim()}
+                        style={{ width: `${item.metrics ? item.metrics.widthPct : 0}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="usage-progress-track" aria-hidden="true">
-                    <div
-                      className={`usage-progress-fill ${dailyBudget?.stateClass ?? ""}`.trim()}
-                      style={{ width: `${dailyBudget ? dailyBudget.widthPct : 0}%` }}
-                    />
-                  </div>
-                </div>
-
-                <div className="usage-budget-item">
-                  <div className="row small">
-                    <span className="grow">Limite mensal</span>
-                    <span className="mono">
-                      {formatUsd(summary.month_cost_usd)}
-                      {summary.budget.monthly_usd != null
-                        ? ` / ${formatUsd(summary.budget.monthly_usd)} (${monthlyBudget?.pct.toFixed(0)}%)`
-                        : " · não configurado"}
-                    </span>
-                  </div>
-                  <div className="usage-progress-track" aria-hidden="true">
-                    <div
-                      className={`usage-progress-fill ${monthlyBudget?.stateClass ?? ""}`.trim()}
-                      style={{ width: `${monthlyBudget ? monthlyBudget.widthPct : 0}%` }}
-                    />
-                  </div>
-                </div>
+                ))}
               </div>
             )}
 
-            {budgetOpen && (
-              <form
-                className="usage-budget-form"
-                onSubmit={(e) => void handleBudgetSubmit(e)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") setBudgetOpen(false);
-                }}
-              >
-                <div className="row">
-                  <label className="usage-budget-field">
-                    <span className="small muted">Limite diário (US$)</span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="Ex: 5,00 (vazio = sem limite)"
-                      value={dailyInput}
-                      onChange={(e) => setDailyInput(e.target.value)}
-                    />
-                  </label>
-                  <label className="usage-budget-field">
-                    <span className="small muted">Limite mensal (US$)</span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="Ex: 50,00 (vazio = sem limite)"
-                      value={monthlyInput}
-                      onChange={(e) => setMonthlyInput(e.target.value)}
-                    />
-                  </label>
-                </div>
-                {budgetError && (
-                  <p className="small error" role="alert">
-                    {budgetError}
-                  </p>
-                )}
-                <div className="row end">
-                  <button
-                    type="button"
-                    className="ghost"
-                    disabled={budgetSaving}
-                    onClick={() => void handleClearBudget()}
-                  >
-                    Limpar limites
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost"
-                    disabled={budgetSaving}
-                    onClick={() => setBudgetOpen(false)}
-                  >
-                    Cancelar
-                  </button>
-                  <button type="submit" className="primary" disabled={budgetSaving}>
-                    <IconCheck size={14} />
-                    {budgetSaving ? "Salvando..." : "Salvar limites"}
-                  </button>
-                </div>
-              </form>
-            )}
+            {budgetOpen && renderBudgetForm()}
           </section>
 
           <section className="card usage-chart-card" aria-label="Consumo diário">

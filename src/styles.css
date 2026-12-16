@@ -4996,3 +4996,181 @@ textarea.http-body:not(.xterm-helper-textarea) {
   flex-direction: column;
   gap: 4px;
 }
+
+/* ─── Fase 2 Central de IAs: Worktree Review Inbox, Saúde, Perfis & Fallback ───────────── */
+.ai-inbox-tabs {
+  margin-bottom: 2px;
+}
+
+.ai-inbox-ready {
+  border-color: var(--neon-border);
+}
+
+.ai-session-ready {
+  border-color: var(--neon-border);
+}
+
+.ai-ready-pill {
+  font-size: 11px;
+}
+
+.ai-review-tabs {
+  margin-bottom: 4px;
+}
+
+.ai-pr-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-health-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ai-profiles-section,
+.ai-fallback-card,
+.ai-health-section {
+  gap: 12px;
+}
+
+.ai-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.ai-profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  text-align: left;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--deep);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ai-profile-card:hover:not(:disabled) {
+  border-color: var(--neon-border);
+}
+
+.ai-profile-card.active {
+  background: var(--neon-soft);
+  border-color: var(--neon-border);
+}
+
+.ai-profile-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-profile-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.ai-profile-card-foot {
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.ai-actions-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--deep);
+  border: 1px solid var(--line);
+}
+
+.ai-actions-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-actions-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.ai-action-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.ai-fallback-controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ai-fallback-submit {
+  align-self: flex-end;
+}
+
+.ai-health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.ai-health-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: var(--deep);
+  border: 1px solid var(--line);
+}
+
+.ai-health-card.is-ok {
+  border-color: var(--neon-border);
+}
+
+.ai-health-card.is-warn {
+  border-color: rgba(255, 184, 77, 0.45);
+}
+
+.ai-health-card.is-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.ai-health-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-health-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ai-health-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
