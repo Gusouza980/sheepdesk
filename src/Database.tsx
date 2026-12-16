@@ -574,7 +574,7 @@ export default function DatabaseTab(props: Props) {
           )}
 
           {migrations.length > 0 && (
-            <div className="cards">
+            <div className="cards db-migration-cards">
               {migrations.map((fw, idx) => {
                 const key = `${fw.framework}-${idx}`;
                 const expanded = expandedMigrations[key] ?? fw.pending_count > 0;

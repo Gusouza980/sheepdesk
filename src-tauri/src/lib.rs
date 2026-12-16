@@ -1,4 +1,5 @@
 mod ai;
+mod appimage;
 mod assistant;
 mod audit;
 mod awake;
