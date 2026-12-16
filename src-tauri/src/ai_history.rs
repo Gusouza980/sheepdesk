@@ -15,6 +15,7 @@ use std::time::UNIX_EPOCH;
 use tauri::State;
 
 mod cursor;
+pub mod worktrees;
 
 /// Lista fixa de arquivos de regras/MCP permitidos para leitura e escrita no projeto.
 pub const ALLOWED_RULE_FILES: [&str; 5] = [
@@ -1740,7 +1741,7 @@ approval_policy = "on-request"
         // Valida também o match de projeto em SQLite :memory:
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, port_overrides TEXT NOT NULL DEFAULT '{}');",
+            "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, port_overrides TEXT NOT NULL DEFAULT '{}', workspace TEXT NOT NULL DEFAULT 'Pessoal');",
         )
         .unwrap();
         db::add(&conn, "MeuRepo", "/srv/meu-repo").unwrap();

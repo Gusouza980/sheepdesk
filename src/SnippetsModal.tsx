@@ -408,7 +408,7 @@ export default function SnippetsScreen({
               </p>
             </div>
           ) : (
-            <div className="list">
+            <div className="card-stack">
               {filtered.map((s) => {
                 const projName = s.project_id ? projects.find((p) => p.id === s.project_id)?.name : null;
                 return (

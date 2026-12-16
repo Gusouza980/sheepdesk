@@ -44,6 +44,8 @@ export type GlobalPullsReport = {
 type InboxFilter = "all" | "review" | "mine" | "ci-fail" | "draft";
 
 type Props = {
+  /** Projetos com serviço rodando, na ordem da barra lateral. */
+  activeProjectIds: number[];
   onOpenProjectPrs: (projectId: number) => void;
   onStartWithAi: (launch: InitialLaunch) => void;
   onOpenSettings: () => void;
@@ -69,12 +71,13 @@ function ciBadge(status: string | null, conclusion: string | null) {
   return null;
 }
 
-export default function PrInbox({ onOpenProjectPrs, onStartWithAi, onOpenSettings }: Props) {
+export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWithAi, onOpenSettings }: Props) {
   const [report, setReport] = useState<GlobalPullsReport | null>(() => cachedReport?.data ?? null);
   const [loading, setLoading] = useState(!cachedReport);
   const [error, setError] = useState("");
-  const [filter, setFilter] = useState<InboxFilter>("all");
-  const [projectFilter, setProjectFilter] = useState<string>("all");
+  const [filter, setFilter] = useState<InboxFilter>("mine");
+  // null = o usuário ainda não escolheu; vale o primeiro projeto ativo com PRs.
+  const [pickedProject, setProjectFilter] = useState<string | null>(null);
   const [query, setQuery] = useState("");
 
   const load = useCallback(async (force = false) => {
@@ -102,20 +105,6 @@ export default function PrInbox({ onOpenProjectPrs, onStartWithAi, onOpenSetting
 
   const items = report?.items ?? [];
 
-  const counts = useMemo(() => {
-    let review = 0;
-    let mine = 0;
-    let ciFail = 0;
-    let draft = 0;
-    for (const item of items) {
-      if (item.review_requested) review++;
-      if (item.is_mine) mine++;
-      if (isCiFailed(item.ci_conclusion)) ciFail++;
-      if (item.pull.draft) draft++;
-    }
-    return { all: items.length, review, mine, ciFail, draft };
-  }, [items]);
-
   const projectOptions = useMemo(() => {
     const map = new Map<number, string>();
     for (const item of items) {
@@ -123,6 +112,26 @@ export default function PrInbox({ onOpenProjectPrs, onStartWithAi, onOpenSetting
     }
     return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]));
   }, [items]);
+
+  const defaultProject = activeProjectIds.find((id) => projectOptions.some(([pid]) => pid === id));
+  const projectFilter = pickedProject ?? (defaultProject === undefined ? "all" : String(defaultProject));
+
+  const counts = useMemo(() => {
+    let all = 0;
+    let review = 0;
+    let mine = 0;
+    let ciFail = 0;
+    let draft = 0;
+    for (const item of items) {
+      if (projectFilter !== "all" && String(item.project_id) !== projectFilter) continue;
+      all++;
+      if (item.review_requested) review++;
+      if (item.is_mine) mine++;
+      if (isCiFailed(item.ci_conclusion)) ciFail++;
+      if (item.pull.draft) draft++;
+    }
+    return { all, review, mine, ciFail, draft };
+  }, [items, projectFilter]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -241,7 +250,7 @@ export default function PrInbox({ onOpenProjectPrs, onStartWithAi, onOpenSetting
           </p>
         </div>
       ) : (
-        <div className="list">
+        <div className="card-stack">
           {filtered.map((item) => {
             const p = item.pull;
             const isGitLab = item.provider === "gitlab";

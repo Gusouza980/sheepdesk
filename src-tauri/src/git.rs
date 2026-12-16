@@ -156,6 +156,11 @@ pub fn locate(location: &Location) -> Result<Repo, String> {
 }
 
 impl Repo {
+    /// Repositório ou worktree cuja pasta já é conhecida.
+    pub fn at(runner: Runner, dir: String) -> Repo {
+        Repo { runner, dir }
+    }
+
     /// Pasta como o git a enxerga.
     pub fn dir(&self) -> &str {
         &self.dir

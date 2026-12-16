@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import ComposeProgress from "./ComposeProgress";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, Workspace } from "./api";
@@ -352,7 +353,8 @@ export default function App() {
     try {
       await work();
     } catch (e) {
-      setFailure({ text: String(e), project: id });
+      // Cancelar foi escolha do usuário: não é uma falha.
+      if (String(e) !== "Operação cancelada") setFailure({ text: String(e), project: id });
     }
     await reload(true);
     setBusy((b) => {
@@ -1056,6 +1058,7 @@ export default function App() {
 
             {data && prInbox && (
               <PrInbox
+                activeProjectIds={visibleProjects.filter((p) => running(p) > 0).map((p) => p.id)}
                 onOpenProjectPrs={(pid) => {
                   openProject(pid);
                   setTab("prs");
@@ -1277,6 +1280,8 @@ export default function App() {
         {cleanupOpen && <DockerCleanup close={() => setCleanupOpen(false)} changed={() => reload(true)} />}
 
         {standupOpen && <StandupModal close={() => setStandupOpen(false)} openSettings={() => setScreen("settings")} />}
+
+        <ComposeProgress projects={data?.projects ?? []} />
 
         {compareOpen && (
           <CompareModal

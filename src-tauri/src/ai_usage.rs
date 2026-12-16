@@ -2211,6 +2211,7 @@ mod tests {
             name: "SheepAPI".into(),
             path: "/home/u/api".into(),
             overrides: Overrides::default(),
+            workspace: String::new(),
         }];
         let rows = load_usage_rows(&db, ts - 86_400).unwrap();
         let cli = vec![LocalCliSession {

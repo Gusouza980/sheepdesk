@@ -7,6 +7,7 @@ mod assistant;
 mod audit;
 mod awake;
 mod clone;
+mod compose_run;
 mod config_io;
 mod database;
 mod db;
@@ -73,6 +74,9 @@ struct App {
     data_dir: PathBuf,
     /// Reviews e resumos em andamento, com o sinal de cancelamento de cada um.
     jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    /// `compose up` em andamento, por projeto.
+    composing: compose_run::Running,
+    handle: AppHandle,
 }
 
 #[derive(Serialize)]
@@ -297,6 +301,20 @@ impl App {
         loaded.location.runner.run_with_input(Some(&loaded.location.exec_dir), program, &args, input.as_deref())
     }
 
+    /// Como `compose`, mas emite a saída em `compose-progress` e pode ser cancelado.
+    fn compose_live(&self, project: &db::Project, loaded: &Loaded, rest: &[&str]) -> Result<(), String> {
+        let config = loaded.config.clone()?;
+        let (mut args, input) = docker::compose_args(&loaded.location, &config, &project.overrides)?;
+        args.extend(rest.iter().map(|s| s.to_string()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (program, args) = sail::docker(&sail::env(&loaded.location), &args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let cmd = loaded.location.runner.build(Some(&loaded.location.exec_dir), program, &args);
+        compose_run::run(&self.composing, project.id, cmd, input.as_deref(), |progress| {
+            let _ = self.handle.emit("compose-progress", progress);
+        })
+    }
+
     fn repo(&self, id: i64) -> Result<git::Repo, String> {
         let location = self.load(&self.project(id)?, false)?.location;
         git::locate(&location)?.at_root()?.ok_or_else(|| "A pasta não é um repositório Git".into())
@@ -358,7 +376,7 @@ impl App {
         if conflicts.is_empty() {
             let mut args = vec!["up", "-d"];
             args.extend(service.as_deref());
-            self.compose(&project, &loaded, &args)?;
+            self.compose_live(&project, &loaded, &args)?;
         }
         Ok(conflicts)
     }
@@ -408,6 +426,11 @@ async fn remove_project(app: State<'_, App>, id: i64) -> Result<(), String> {
 #[tauri::command]
 async fn up(app: State<'_, App>, id: i64, service: Option<String>) -> Result<Vec<Conflict>, String> {
     blocking(app, move |a| a.up(id, service)).await
+}
+
+#[tauri::command]
+fn compose_cancel(app: State<'_, App>, id: i64) {
+    app.composing.cancel(id);
 }
 
 #[tauri::command]
@@ -467,7 +490,7 @@ async fn rebuild_service(app: State<'_, App>, id: i64, service: String) -> Resul
     blocking(app, move |a| {
         let project = a.project(id)?;
         let loaded = a.load(&project, true)?;
-        a.compose(&project, &loaded, &["up", "-d", "--build", "--no-deps", &service]).map(|_| ())
+        a.compose_live(&project, &loaded, &["up", "-d", "--build", "--no-deps", &service])
     })
     .await
 }
@@ -1234,6 +1257,8 @@ pub fn run() {
                 secrets: secrets::Secrets::new(app.config().identifier.clone(), data_dir.clone()),
                 data_dir,
                 jobs: Default::default(),
+                composing: Default::default(),
+                handle: app.handle().clone(),
             });
             create_tray(app)?;
             Ok(())
@@ -1255,6 +1280,7 @@ pub fn run() {
             add_project,
             remove_project,
             up,
+            compose_cancel,
             down,
             stop_service,
             stop_container,
@@ -1458,6 +1484,8 @@ pub fn run() {
             skills::ai_skill_delete,
             skills::ai_skill_run_custom,
             ai_history::ai_cli_sessions,
+            ai_history::worktrees::ai_external_worktrees,
+            ai_history::worktrees::ai_external_worktree_size,
             ai_history::ai_build_handoff,
             ai_history::ai_project_rules_list,
             ai_history::ai_project_rule_save,

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import OtherWorktrees from "./OtherWorktrees";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { SEVERITY_NAMES, type SettingsView, type Severity } from "./ai";
@@ -364,6 +365,7 @@ export default function AiSessionsTab({
   const [cliTools, setCliTools] = useState<AiCliInfo[]>([]);
   const [sessions, setSessions] = useState<AiSessionView[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState("");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>("all");
@@ -590,7 +592,15 @@ export default function AiSessionsTab({
           ))}
         </select>
 
-        <button type="button" className="ghost" disabled={loading} onClick={loadAll}>
+        <button
+          type="button"
+          className="ghost"
+          disabled={loading}
+          onClick={() => {
+            setRefreshKey((k) => k + 1);
+            void loadAll();
+          }}
+        >
           <IconRefresh size={14} />
           Atualizar
         </button>
@@ -947,6 +957,8 @@ export default function AiSessionsTab({
           })}
         </div>
       )}
+
+      <OtherWorktrees projectFilter={projectFilter} refreshKey={refreshKey} onFocusTerminal={onFocusTerminal} />
 
       {launchDraft && (
         <LaunchSessionModal

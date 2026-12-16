@@ -758,7 +758,10 @@ pub struct GistContent {
 fn valid_gist_id(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     // Aceita também URL completa do gist (ex.: https://gist.github.com/user/<id>).
-    let id = trimmed.rsplit('/').next().unwrap_or(trimmed).trim();
+    let id = match trimmed.strip_prefix("https://gist.github.com/") {
+        Some(path) => path.trim_end_matches('/').rsplit('/').next().unwrap_or(path),
+        None => trimmed,
+    };
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("ID de Gist inválido. Informe apenas o ID ou URL do Gist.".into());
     }
