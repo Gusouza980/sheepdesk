@@ -17,7 +17,7 @@ import {
 } from "./Icons";
 import Markdown from "./Markdown";
 import { notify } from "./notifications";
-import { openTerminal } from "./terminals";
+import { GENERAL, openTerminal } from "./terminals";
 
 export type CliSessionSummary = {
   id: string;
@@ -67,7 +67,7 @@ const TARGET_AGENTS: { id: string; label: string }[] = [
   { id: "gemini", label: "Gemini CLI" },
 ];
 
-type CliFilter = "all" | "claude" | "codex" | "gemini";
+type CliFilter = "all" | "claude" | "codex" | "cursor" | "gemini";
 
 function normalizeCliId(cli: string): string {
   const lower = cli.trim().toLowerCase();
@@ -90,17 +90,6 @@ function formatTokens(count: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
   return String(Math.round(n));
-}
-
-function formatUsd(value: number): string {
-  const safe = Number.isFinite(value) ? Math.max(0, value) : 0;
-  if (safe > 0 && safe < 0.01) {
-    return `US$ ${safe.toFixed(4).replace(".", ",")}`;
-  }
-  return `US$ ${safe.toLocaleString("pt-BR", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
 }
 
 function formatDateTime(ts: number): { relative: string; full: string } {
@@ -219,7 +208,7 @@ export default function AiHistoryTab({
   }
 
   function handleResume(s: CliSessionSummary) {
-    const targetProjectId = s.project_id ?? projects[0]?.id ?? 0;
+    const targetProjectId = s.project_id ?? GENERAL;
     const pty = openTerminal({
       projectId: targetProjectId,
       title: `${cliLabel(s.cli)} · Retomar`,
@@ -271,6 +260,14 @@ export default function AiHistoryTab({
             onClick={() => setCliFilter("codex")}
           >
             Codex
+          </button>
+          <button
+            type="button"
+            className={cliFilter === "cursor" ? "active" : ""}
+            aria-pressed={cliFilter === "cursor"}
+            onClick={() => setCliFilter("cursor")}
+          >
+            Cursor
           </button>
           <button
             type="button"
@@ -331,7 +328,7 @@ export default function AiHistoryTab({
       {loading && sessions.length === 0 ? (
         <div className="empty">
           <span className="spinner" />
-          <div className="muted">Lendo histórico local de sessões (Claude Code, Codex &amp; Gemini CLI)...</div>
+          <div className="muted">Lendo histórico local de sessões (Claude Code, Codex, Cursor e Gemini CLI)...</div>
         </div>
       ) : filteredSessions.length === 0 ? (
         <div className="empty">
@@ -339,7 +336,7 @@ export default function AiHistoryTab({
           <strong>Nenhuma sessão encontrada</strong>
           <p className="muted small">
             {sessions.length === 0
-              ? "Nenhuma conversa anterior do Claude Code, Codex ou Gemini CLI foi detectada localmente."
+              ? "Nenhuma conversa anterior do Claude Code, Codex, Cursor ou Gemini CLI foi detectada localmente."
               : "Nenhuma sessão corresponde aos filtros aplicados."}
           </p>
           {(query || cliFilter !== "all" || projectFilter !== "all") && (
@@ -384,7 +381,7 @@ export default function AiHistoryTab({
 
                 <div className="row small" title={s.cwd}>
                   <span className="mono muted ellipsis grow">{s.cwd || "Diretório não informado"}</span>
-                  <span
+                  {s.started_at > 0 && <span
                     className="chip mono small"
                     title={
                       s.started_at
@@ -393,13 +390,13 @@ export default function AiHistoryTab({
                     }
                   >
                     Duração: {formatDuration(s.duration_secs)}
-                  </span>
+                  </span>}
                   <span className="chip mono small">
                     {s.messages_count} {s.messages_count === 1 ? "mensagem" : "mensagens"}
                   </span>
                 </div>
 
-                <div className="row chips mono small">
+                {totalTokens > 0 && <div className="row chips mono small">
                   <span className="chip" title={`Entrada ${formatTokens(s.input_tokens)} · Saída ${formatTokens(s.output_tokens)} · Cache ${formatTokens(s.cache_read_tokens)}`}>
                     <IconCpu size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
                     {formatTokens(totalTokens)} tokens
@@ -409,11 +406,10 @@ export default function AiHistoryTab({
                   {s.cache_read_tokens > 0 && (
                     <span className="chip muted">Cache {formatTokens(s.cache_read_tokens)}</span>
                   )}
-                  <span className="pill ok-pill">{formatUsd(s.cost_usd)}</span>
-                </div>
+                </div>}
 
                 <div className="card-foot">
-                  <button
+                  {(s.resume_command || normalizeCliId(s.cli) !== "cursor") && <button
                     type="button"
                     className="start"
                     disabled={!s.resume_command}
@@ -422,7 +418,7 @@ export default function AiHistoryTab({
                   >
                     <IconPlay size={14} />
                     Retomar (--resume)
-                  </button>
+                  </button>}
 
                   <button
                     type="button"
@@ -554,7 +550,7 @@ function HandoffModal({
 
   function openTargetInTerminal() {
     if (!payload) return;
-    const targetProjectId = draft.projectId ?? projects[0]?.id ?? 0;
+    const targetProjectId = draft.projectId ?? GENERAL;
     const cwd = payload.cwd || draft.cwd || undefined;
     const pty = openTerminal({
       projectId: targetProjectId,

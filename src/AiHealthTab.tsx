@@ -68,25 +68,25 @@ const PROFILES: ProfileDefinition[] = [
     id: "economico",
     title: "Econômico",
     badge: "Menor custo",
-    description: "Velocidade e menor custo em todas as ações (haiku / mini / flash).",
-    cliHint: "CLI: haiku / mini / flash",
-    apiHint: "API: claude-haiku / gpt-4o-mini / gemini-flash",
+    description: "O modelo mais rápido e barato em tudo: review, resumo, explicação e commit.",
+    cliHint: "Claude Code: Haiku em tudo",
+    apiHint: "Haiku, GPT-4o mini ou Gemini Flash",
   },
   {
     id: "balanceado",
     title: "Balanceado",
     badge: "Recomendado",
-    description: "Modelos intermediários para review e resumo, e rápidos para commit e explicação (sonnet + haiku / gpt-4o).",
-    cliHint: "CLI: sonnet + haiku / gpt-4o",
-    apiHint: "API: claude-sonnet + haiku / gpt-4o + mini",
+    description: "Modelo intermediário no review e no resumo; o rápido na explicação e no commit.",
+    cliHint: "Claude Code: Sonnet + Haiku",
+    apiHint: "Sonnet + Haiku, GPT-4o + mini ou Gemini Pro + Flash",
   },
   {
     id: "qualidade",
     title: "Máxima Qualidade",
     badge: "Alta precisão",
-    description: "Máximo poder de raciocínio para code review e arquitetura (opus / o3 / pro).",
-    cliHint: "CLI: opus / o3 / gemini-pro",
-    apiHint: "API: claude-opus / o3 / gemini-pro",
+    description: "O modelo mais forte no review, um bom no resumo e na explicação, e o mais leve no commit.",
+    cliHint: "Claude Code: Opus, Sonnet e Haiku",
+    apiHint: "Opus, o3 ou Gemini Pro no review",
   },
 ];
 
@@ -344,7 +344,14 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
             <div>
               <h2>Perfis de Custo &amp; Qualidade</h2>
               <p className="muted small">
-                Configure rapidamente os modelos das 4 ações do SheepDesk de acordo com o objetivo.
+                Trocam a IA e o modelo de 4 ações do SheepDesk: Code Review, Resumo, Explicar &amp; Chat e Commit.
+                Não mudam as sessões que você abre no terminal ou em worktrees.
+              </p>
+              <p className="muted small">
+                {mode === "cli"
+                  ? "No modo CLI as quatro ações usam o Claude Code (Cursor, Codex e Gemini CLI não entram)."
+                  : "No modo API é usado um provedor só: Anthropic se houver chave, senão OpenAI, senão Gemini."}{" "}
+                Aplicar um perfil substitui o que estiver escolhido em IA e integrações.
               </p>
             </div>
           </div>

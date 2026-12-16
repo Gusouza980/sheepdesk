@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub const REVIEW_SKILL: &str = include_str!("../skills/code-review.md");
 pub const SUMMARY_SKILL: &str = include_str!("../skills/pr-summary.md");
+pub const COMMIT_SKILL: &str = include_str!("../skills/commit-message.md");
 
 /// Anexado pelo app ao fim da skill de review: é o que permite entender a resposta.
 pub const REVIEW_FORMAT: &str = r#"## Formato obrigatório da resposta

@@ -3365,6 +3365,8 @@ textarea.db-sql:not(.xterm-helper-textarea) {
 }
 
 .cockpit-task-title {
+  display: block;
+  width: 100%;
   flex: 1;
   min-width: 0;
   justify-content: flex-start;
@@ -4675,8 +4677,15 @@ textarea.http-body:not(.xterm-helper-textarea) {
   gap: 10px;
 }
 
+/* É um <nav>: desfaz o layout de barra lateral aplicado ao elemento. */
 .ai-hub-tabs {
-  margin-bottom: 2px;
+  flex-direction: row;
+  align-items: center;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow: visible;
+  min-width: 0;
 }
 
 .ai-usage-tab {
@@ -4737,7 +4746,7 @@ textarea.http-body:not(.xterm-helper-textarea) {
 .usage-progress-fill,
 .usage-bar-fill {
   height: 100%;
-  background: var(--neon);
+  background: var(--neon, var(--accent));
   border-radius: 999px;
   transition: width 0.2s ease;
 }
@@ -4748,6 +4757,25 @@ textarea.http-body:not(.xterm-helper-textarea) {
 
 .usage-progress-fill.is-danger {
   background: var(--danger);
+}
+
+.usage-limits-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.usage-limits-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.usage-limits-provider p {
+  margin: 0;
 }
 
 .usage-budget-form {
@@ -5045,6 +5073,11 @@ textarea.http-body:not(.xterm-helper-textarea) {
 .ai-profile-card {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   gap: 6px;
   padding: 12px 14px;
   text-align: left;
@@ -5080,6 +5113,18 @@ textarea.http-body:not(.xterm-helper-textarea) {
 .ai-profile-card-foot {
   margin-top: auto;
   padding-top: 4px;
+  flex-wrap: wrap;
+}
+
+.ai-profile-card-foot .chip {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
+.ai-profile-card-head {
+  flex-wrap: wrap;
 }
 
 .ai-actions-preview {

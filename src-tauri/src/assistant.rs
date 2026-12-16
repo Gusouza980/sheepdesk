@@ -35,11 +35,14 @@ pub struct Action {
     pub provider: String,
     /// Vazio usa o padrão da ferramenta.
     pub model: String,
+    /// Esforço de raciocínio (low, medium, high, xhigh, max). Vazio usa o padrão.
+    #[serde(default)]
+    pub effort: String,
 }
 
 impl Default for Action {
     fn default() -> Self {
-        Action { provider: "claude-cli".into(), model: String::new() }
+        Action { provider: "claude-cli".into(), model: String::new(), effort: String::new() }
     }
 }
 
@@ -70,6 +73,7 @@ pub struct Settings {
     /// Skills editadas pelo usuário; `None` usa a que vem no app.
     pub review_skill: Option<String>,
     pub summary_skill: Option<String>,
+    pub commit_skill: Option<String>,
     /// Perfil de custo/qualidade ativo ("custom", "economico", "balanceado" ou "qualidade").
     pub active_profile: String,
     /// Ativa troca automática para o provedor de fallback em caso de cota/rate limit.
@@ -95,9 +99,10 @@ impl Default for Settings {
             use_gitlab_git_login: false,
             review_skill: None,
             summary_skill: None,
+            commit_skill: None,
             active_profile: "custom".into(),
             fallback_enabled: false,
-            fallback: Action { provider: "codex-cli".into(), model: String::new() },
+            fallback: Action { provider: "codex-cli".into(), model: String::new(), effort: String::new() },
         }
     }
 }
@@ -446,6 +451,7 @@ pub struct SettingsView {
     providers: Vec<ProviderView>,
     default_review_skill: &'static str,
     default_summary_skill: &'static str,
+    default_commit_skill: &'static str,
     review_format: &'static str,
     has_github_token: bool,
     has_gitlab_token: bool,
@@ -468,6 +474,7 @@ pub async fn ai_settings(app: State<'_, App>) -> Result<SettingsView, String> {
                 .collect(),
             default_review_skill: review::REVIEW_SKILL,
             default_summary_skill: review::SUMMARY_SKILL,
+            default_commit_skill: review::COMMIT_SKILL,
             review_format: review::REVIEW_FORMAT,
             has_github_token: a.secrets.get(GITHUB).is_some(),
             has_gitlab_token: a.secrets.get(GITLAB).is_some(),
@@ -496,6 +503,7 @@ pub async fn ai_save_settings(app: State<'_, App>, mut settings: Settings) -> Re
         // Uma skill igual à original (ou vazia) continua recebendo as melhorias do app.
         settings.review_skill = settings.review_skill.filter(|s| !s.trim().is_empty() && s.trim() != review::REVIEW_SKILL.trim());
         settings.summary_skill = settings.summary_skill.filter(|s| !s.trim().is_empty() && s.trim() != review::SUMMARY_SKILL.trim());
+        settings.commit_skill = settings.commit_skill.filter(|s| !s.trim().is_empty() && s.trim() != review::COMMIT_SKILL.trim());
         settings.compatible_url = settings.compatible_url.trim().to_string();
         let current = a.settings()?;
         settings.github_orgs = current.github_orgs;
@@ -874,10 +882,10 @@ pub fn apply_profile_to_settings(
         ("gemini", models)
     };
 
-    settings.review = Action { provider: provider.into(), model: review.into() };
-    settings.summary = Action { provider: provider.into(), model: summary.into() };
-    settings.explain = Action { provider: provider.into(), model: explain.into() };
-    settings.commit = Action { provider: provider.into(), model: commit.into() };
+    settings.review = Action { provider: provider.into(), model: review.into(), effort: String::new() };
+    settings.summary = Action { provider: provider.into(), model: summary.into(), effort: String::new() };
+    settings.explain = Action { provider: provider.into(), model: explain.into(), effort: String::new() };
+    settings.commit = Action { provider: provider.into(), model: commit.into(), effort: String::new() };
     settings.active_profile = profile.to_string();
     Ok(())
 }
@@ -906,7 +914,7 @@ pub async fn ai_save_fallback(app: State<'_, App>, enabled: bool, provider: Stri
         }
         let mut settings = a.settings()?;
         settings.fallback_enabled = enabled;
-        settings.fallback = Action { provider, model };
+        settings.fallback = Action { provider, model, effort: String::new() };
         store_settings(&a.db.lock().unwrap(), &settings)?;
         Ok(settings)
     })
@@ -1150,6 +1158,7 @@ impl Run<'_> {
             Some(self.project_id),
             &self.action.provider,
             &self.action.model,
+            &self.action.effort,
             self.action_label,
             system,
             user,
@@ -1309,6 +1318,7 @@ pub async fn ai_explain(app: State<'_, App>, id: i64, text: String, on_progress:
             Some(id),
             &action.provider,
             &action.model,
+            &action.effort,
             "explain",
             EXPLAIN_SKILL,
             &text,
@@ -1404,10 +1414,6 @@ pub async fn publish_summary(app: State<'_, App>, id: i64, number: u64, mode: St
 
 // ---------------------------------------------------------------- commit e criação de PR com IA
 
-const COMMIT_SKILL: &str = "Você escreve mensagens de commit objetivas usando Conventional Commits (feat:, fix:, refactor:, chore:, docs:, style:, test:) com base apenas no diff fornecido.
-Responda em português, apenas com a mensagem final do commit (sem crases, sem aspas, sem explicações extras).
-A primeira linha deve ter no máximo 72 caracteres. Se útil, adicione uma linha em branco e 2 a 4 tópicos curtos.";
-
 const PR_DRAFT_SKILL: &str = "Você prepara o título e a descrição de um Pull Request em português com base nos commits e no diff fornecidos.
 Na PRIMEIRA linha responda apenas o título curto e claro do PR (sem prefixos como 'Título:').
 Deixe a segunda linha em branco e, a partir da terceira linha, escreva a descrição em Markdown com as seções **Resumo** e **Como testar**.";
@@ -1446,8 +1452,9 @@ pub async fn ai_commit_message(app: State<'_, App>, id: i64) -> Result<String, S
             Some(id),
             &action.provider,
             &action.model,
+            &action.effort,
             "commit",
-            COMMIT_SKILL,
+            settings.commit_skill.as_deref().unwrap_or(review::COMMIT_SKILL),
             &prompt,
             &context,
             &cancel,
@@ -1496,6 +1503,7 @@ pub async fn ai_draft_pr(app: State<'_, App>, id: i64, base: String) -> Result<P
             Some(id),
             &action.provider,
             &action.model,
+            &action.effort,
             "pr_draft",
             PR_DRAFT_SKILL,
             &prompt,
@@ -1859,6 +1867,7 @@ pub async fn ai_daily_standup(app: State<'_, App>, hours: u32, extra_notes: Stri
             None,
             &action.provider,
             &action.model,
+            &action.effort,
             "daily",
             DAILY_SKILL,
             &prompt,
@@ -1942,6 +1951,7 @@ pub async fn ai_resolve_conflict(
             Some(id),
             &action.provider,
             &action.model,
+            &action.effort,
             "conflict_merge",
             CONFLICT_MERGE_SKILL,
             &prompt,
@@ -2010,6 +2020,7 @@ pub async fn ai_generate_changelog(
             Some(id),
             &action.provider,
             &action.model,
+            &action.effort,
             "changelog",
             CHANGELOG_SKILL,
             &prompt,
@@ -2173,6 +2184,7 @@ pub async fn ai_project_chat(
             Some(id),
             &action.provider,
             &action.model,
+            &action.effort,
             "chat",
             PROJECT_CHAT_SKILL,
             &prompt,
@@ -2310,7 +2322,7 @@ mod tests {
 
         apply_profile_to_settings(&mut s, "economico", "cli", false, false, false).unwrap();
         assert_eq!(s.active_profile, "economico");
-        assert_eq!(s.review, Action { provider: "claude-cli".into(), model: "haiku".into() });
+        assert_eq!(s.review, Action { provider: "claude-cli".into(), model: "haiku".into(), effort: String::new() });
         assert_eq!(s.summary.model, "haiku");
         assert_eq!(s.explain.model, "haiku");
         assert_eq!(s.commit.model, "haiku");
@@ -2331,19 +2343,19 @@ mod tests {
 
         // API sem chaves específicas cai em anthropic
         apply_profile_to_settings(&mut s, "qualidade", "api", false, false, false).unwrap();
-        assert_eq!(s.review, Action { provider: "anthropic".into(), model: "claude-opus-5-5".into() });
+        assert_eq!(s.review, Action { provider: "anthropic".into(), model: "claude-opus-5-5".into(), effort: String::new() });
 
         // API com apenas OpenAI
         apply_profile_to_settings(&mut s, "balanceado", "api", false, true, true).unwrap();
-        assert_eq!(s.review, Action { provider: "openai".into(), model: "gpt-4o".into() });
-        assert_eq!(s.explain, Action { provider: "openai".into(), model: "gpt-4o-mini".into() });
+        assert_eq!(s.review, Action { provider: "openai".into(), model: "gpt-4o".into(), effort: String::new() });
+        assert_eq!(s.explain, Action { provider: "openai".into(), model: "gpt-4o-mini".into(), effort: String::new() });
 
         // API com apenas Gemini
         apply_profile_to_settings(&mut s, "economico", "api", false, false, true).unwrap();
-        assert_eq!(s.review, Action { provider: "gemini".into(), model: "gemini-2.5-flash".into() });
+        assert_eq!(s.review, Action { provider: "gemini".into(), model: "gemini-2.5-flash".into(), effort: String::new() });
         apply_profile_to_settings(&mut s, "qualidade", "api", false, false, true).unwrap();
-        assert_eq!(s.review, Action { provider: "gemini".into(), model: "gemini-2.5-pro".into() });
-        assert_eq!(s.commit, Action { provider: "gemini".into(), model: "gemini-2.5-flash".into() });
+        assert_eq!(s.review, Action { provider: "gemini".into(), model: "gemini-2.5-pro".into(), effort: String::new() });
+        assert_eq!(s.commit, Action { provider: "gemini".into(), model: "gemini-2.5-flash".into(), effort: String::new() });
 
         assert!(apply_profile_to_settings(&mut s, "invalido", "cli", false, false, false).is_err());
         assert!(apply_profile_to_settings(&mut s, "economico", "ssh", false, false, false).is_err());
@@ -2357,10 +2369,10 @@ mod tests {
         db.execute("INSERT INTO settings (key, value) VALUES ('ai', ?1)", [legacy_json]).unwrap();
 
         let loaded = load_settings(&db).unwrap();
-        assert_eq!(loaded.review, Action { provider: "openai".into(), model: "gpt-4o".into() });
+        assert_eq!(loaded.review, Action { provider: "openai".into(), model: "gpt-4o".into(), effort: String::new() });
         assert_eq!(loaded.compatible_url, "http://localhost:11434/v1");
         assert_eq!(loaded.active_profile, "custom");
         assert!(!loaded.fallback_enabled);
-        assert_eq!(loaded.fallback, Action { provider: "codex-cli".into(), model: String::new() });
+        assert_eq!(loaded.fallback, Action { provider: "codex-cli".into(), model: String::new(), effort: String::new() });
     }
 }

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Project, ProjectScript, SavedCommand } from "./api";
 import { IconCode, IconColumns, IconPlay, IconPlus, IconRefresh, IconTerminal, IconTrash, IconX } from "./Icons";
-import { activeSession, closeSession, openTerminal, select, Session, sessionsOf, Shell } from "./terminals";
+import { activeSession, closeSession, GENERAL, openTerminal, select, Session, sessionsOf, Shell } from "./terminals";
 
-export const shellName = (p: Project) => (p.env === "Windows" ? "PowerShell" : "Terminal");
+export const shellName = (p: { env: string }) => (p.env === "Windows" ? "PowerShell" : "Terminal");
 
 /** Abre os comandos salvos que ainda não estão rodando. Devolve quantos o projeto tem. */
 export async function runSavedCommands(projectId: number) {
@@ -33,6 +33,21 @@ export function Screen({ session }: { session: Session }) {
 }
 
 export default function TerminalsTab({ project }: { project: Project }) {
+  return (
+    <>
+      <TerminalPanel project={project} />
+      <DetectedScripts project={project} />
+      <Commands project={project} />
+    </>
+  );
+}
+
+/** Terminais do sistema, fora de qualquer projeto. */
+export function GeneralTerminals() {
+  return <TerminalPanel project={{ id: GENERAL, env: navigator.userAgent.includes("Windows") ? "Windows" : "Linux" }} />;
+}
+
+function TerminalPanel({ project }: { project: { id: number; env: string } }) {
   const sessions = sessionsOf(project.id);
   const current = activeSession(project.id);
   const [split, setSplit] = useState(false);
@@ -53,7 +68,6 @@ export default function TerminalsTab({ project }: { project: Project }) {
   const rightSession = rightCandidates.find((s) => s.key === rightKey) ?? rightCandidates[0] ?? null;
 
   return (
-    <>
       <section className="term-panel">
         <div className="row term-tabs">
           {sessions.map((s) => (
@@ -91,7 +105,9 @@ export default function TerminalsTab({ project }: { project: Project }) {
         {!current ? (
           <div className="term-box empty" style={{ border: 0, borderRadius: 0 }}>
             <IconTerminal size={28} className="muted" />
-            <div className="muted">Nenhum terminal aberto neste projeto.</div>
+            <div className="muted">
+              {project.id === GENERAL ? "Nenhum terminal aberto. Os novos começam na sua pasta de usuário." : "Nenhum terminal aberto neste projeto."}
+            </div>
             <button className="start" onClick={() => open("default", shellName(project))}>
               <IconPlus size={14} />
               Abrir {shellName(project)}
@@ -148,9 +164,6 @@ export default function TerminalsTab({ project }: { project: Project }) {
           </div>
         )}
       </section>
-      <DetectedScripts project={project} />
-      <Commands project={project} />
-    </>
   );
 }
 

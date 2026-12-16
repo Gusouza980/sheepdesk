@@ -8,7 +8,7 @@ export type Severity = "urgente" | "alto" | "medio" | "baixo";
 export const SEVERITIES: Severity[] = ["urgente", "alto", "medio", "baixo"];
 export const SEVERITY_NAMES: Record<Severity, string> = { urgente: "Urgente", alto: "Alto", medio: "Médio", baixo: "Baixo" };
 
-export type Action = { provider: string; model: string };
+export type Action = { provider: string; model: string; effort?: string };
 export type Settings = {
   review: Action;
   summary: Action;
@@ -24,6 +24,7 @@ export type Settings = {
   use_gitlab_git_login: boolean;
   review_skill: string | null;
   summary_skill: string | null;
+  commit_skill: string | null;
   active_profile?: string;
   fallback_enabled?: boolean;
   fallback?: Action;
@@ -34,6 +35,7 @@ export type SettingsView = {
   providers: Provider[];
   default_review_skill: string;
   default_summary_skill: string;
+  default_commit_skill: string;
   review_format: string;
   has_github_token: boolean;
   has_gitlab_token: boolean;

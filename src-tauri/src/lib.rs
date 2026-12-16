@@ -833,6 +833,12 @@ async fn term_open(
                     runner::resolve(dir)?
                 }
             }
+            // Terminais gerais (id negativo) não pertencem a um projeto: começam na pasta do usuário.
+            None if id < 0 => {
+                let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                    .map_err(|_| "Não foi possível descobrir a pasta do usuário".to_string())?;
+                runner::resolve(&home)?
+            }
             None => a.load(&a.project(id)?, false)?.location,
         };
         let env = if shell == "container" { sail::env(&location) } else { Vec::new() };
@@ -1328,6 +1334,7 @@ pub fn run() {
             assistant::ai_save_fallback,
             ai_usage::ai_usage_summary,
             ai_usage::ai_save_budget,
+            ai_usage::limits::ai_subscription_limits,
             ai_sessions::ai_cli_tools,
             ai_sessions::ai_worktree_create_session,
             ai_sessions::ai_sessions_list,

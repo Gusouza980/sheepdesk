@@ -22,8 +22,9 @@ const ACTIONS: { kind: AiKind | "explain" | "commit"; title: string; hint: strin
   { kind: "commit", title: "Mensagem de commit", hint: "Gera mensagens Conventional Commits a partir dos arquivos marcados." },
 ];
 
-/** A explicação de erros e a mensagem de commit não têm skill editável. */
-const SKILLS = ACTIONS.filter((a): a is { kind: AiKind; title: string; hint: string } => a.kind === "review" || a.kind === "summary");
+/** A explicação de erros não tem skill editável. */
+type SkillKind = AiKind | "commit";
+const SKILLS = ACTIONS.filter((a): a is { kind: SkillKind; title: string; hint: string } => a.kind === "review" || a.kind === "summary" || a.kind === "commit");
 
 export default function AiSettings({ onImported }: { onImported?: () => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
@@ -191,6 +192,44 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
   );
 }
 
+const EFFORTS: [string, string][] = [
+  ["low", "Baixo"],
+  ["medium", "Médio"],
+  ["high", "Alto"],
+  ["xhigh", "Extra alto"],
+  ["max", "Máximo"],
+];
+
+/** Níveis de effort que o provedor e o modelo aceitam; vazio quando não há o que escolher. */
+function effortsFor(provider: string, model: string): [string, string][] {
+  switch (provider) {
+    case "claude-cli":
+    case "anthropic":
+      if (model.includes("haiku-4")) return [];
+      return model.endsWith("-4-6") ? EFFORTS.filter(([id]) => id !== "xhigh") : EFFORTS;
+    case "codex-cli":
+      return EFFORTS;
+    case "openai":
+    case "gemini":
+      return model.startsWith("gpt-4") ? [] : EFFORTS.slice(0, 3);
+    case "compatible":
+      return EFFORTS.slice(0, 3);
+    default:
+      return [];
+  }
+}
+
+/** "claude-opus-4-8" vira "Opus 4.8". */
+function modelLabel(id: string): string {
+  const match = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d+))?$/);
+  if (!match) return id;
+  const [, family, major, minor] = match;
+  return `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
+}
+
+const ALIASES: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable" };
+const CUSTOM_MODEL = "__custom__";
+
 function ActionCard(props: {
   title: string;
   hint: string;
@@ -201,16 +240,36 @@ function ActionCard(props: {
   const provider = props.providers.find((p) => p.id === props.action.provider);
   const [model, setModel] = useState(props.action.model);
   const [models, setModels] = useState<string[]>([]);
+  const [typing, setTyping] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => setModel(props.action.model), [props.action.model]);
   useEffect(() => {
     setModels([]);
     setError("");
+    setTyping(false);
+    // Codex e Cursor mantêm a própria lista: não precisa de chave nem de clique.
+    if (props.action.provider !== "codex-cli" && props.action.provider !== "cursor-cli") return;
+    let stale = false;
+    ai.models(props.action.provider)
+      .then((found) => !stale && setModels(found))
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
   }, [props.action.provider]);
 
   const options = models.length ? models : (provider?.models ?? []);
-  const list = `models-${props.title.replace(/\s/g, "-")}`;
+  const current = props.action.model;
+  const aliases = options.filter((m) => m in ALIASES);
+  const versions = options.filter((m) => !(m in ALIASES));
+  const efforts = effortsFor(props.action.provider, current);
+
+  function pick(next: string) {
+    const effort = props.action.effort ?? "";
+    const allowed = effortsFor(props.action.provider, next).some(([id]) => id === effort);
+    props.change({ ...props.action, model: next, effort: allowed ? effort : "" });
+  }
 
   async function fetchModels() {
     setBusy(true);
@@ -218,6 +277,7 @@ function ActionCard(props: {
     try {
       const found = await ai.models(props.action.provider);
       setModels(found);
+      setTyping(false);
       if (!found.length) setError("O serviço não informou nenhum modelo.");
     } catch (e) {
       setError(String(e));
@@ -238,7 +298,7 @@ function ActionCard(props: {
           onChange={(e) => {
             const next = props.providers.find((p) => p.id === e.target.value)!;
             // Modelo de uma API é obrigatório: já entra com o primeiro conhecido.
-            props.change({ provider: next.id, model: next.kind === "api" ? (next.models[0] ?? "") : "" });
+            props.change({ provider: next.id, model: next.kind === "api" ? (next.models[0] ?? "") : "", effort: "" });
           }}
         >
           {props.providers.map((p) => (
@@ -249,38 +309,72 @@ function ActionCard(props: {
         </select>
       </label>
       <label>
-        Modelo
+        Modelo e versão
         <div className="row">
-          <input
-            className="grow mono"
-            list={list}
-            value={model}
-            placeholder={provider?.kind === "cli" ? "padrão" : "escolha ou digite"}
-            onChange={(e) => {
-              setModel(e.target.value);
-              // Escolher da lista já salva.
-              if (options.includes(e.target.value)) props.change({ ...props.action, model: e.target.value });
-            }}
-            onBlur={() => model !== props.action.model && props.change({ ...props.action, model })}
-          />
-          <button type="button" disabled={busy} onClick={fetchModels}>
-            {busy ? "Buscando..." : "Buscar"}
-          </button>
-        </div>
-        <datalist id={list}>
-          {options.map((m) => (
-            <option key={m} value={m} />
-          ))}
-        </datalist>
-      </label>
-      {options.length > 0 && (
-        <div className="row">
-          {options.slice(0, 8).map((m) => (
-            <button key={m} className={"pick mono" + (m === props.action.model ? " active" : "")} onClick={() => props.change({ ...props.action, model: m })}>
-              {m}
+          {typing ? (
+            <input
+              className="grow mono"
+              autoFocus
+              value={model}
+              placeholder="nome do modelo"
+              onChange={(e) => setModel(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              onBlur={() => {
+                setTyping(false);
+                if (model !== current) pick(model.trim());
+              }}
+            />
+          ) : (
+            <select
+              className="grow"
+              value={current}
+              onChange={(e) => (e.target.value === CUSTOM_MODEL ? setTyping(true) : pick(e.target.value))}
+            >
+              <option value="">{provider?.kind === "cli" ? "Padrão da ferramenta" : "Escolha um modelo"}</option>
+              {current && !options.includes(current) && <option value={current}>{modelLabel(current)}</option>}
+              {aliases.length > 0 && (
+                <optgroup label="Sempre a versão mais nova">
+                  {aliases.map((m) => (
+                    <option key={m} value={m}>
+                      {ALIASES[m]} (mais recente)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {versions.length > 0 && (
+                <optgroup label={aliases.length ? "Versão fixa" : "Modelos"}>
+                  {versions.map((m) => (
+                    <option key={m} value={m}>
+                      {modelLabel(m)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <option value={CUSTOM_MODEL}>Outro (digitar o nome)...</option>
+            </select>
+          )}
+          {props.action.provider !== "claude-cli" && (
+            <button type="button" disabled={busy} onClick={fetchModels}>
+              {busy ? "Buscando..." : "Buscar"}
             </button>
-          ))}
+          )}
         </div>
+      </label>
+      {efforts.length > 0 && (
+        <label>
+          Effort (quanto o modelo raciocina)
+          <select value={props.action.effort ?? ""} onChange={(e) => props.change({ ...props.action, effort: e.target.value })}>
+            <option value="">Padrão do modelo</option>
+            {efforts.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {props.action.provider === "cursor-cli" && (
+        <div className="muted small">No Cursor o effort faz parte do modelo: escolha a variante low, medium, high...</div>
       )}
       {error && <div className="error small wrap">{error}</div>}
       {provider?.kind === "api" && !provider.has_key && provider.id !== "compatible" && (
@@ -805,15 +899,15 @@ function GitLabCard({
 }
 
 function Skills({ view, save }: { view: SettingsView; save: (patch: Partial<Settings>, message?: string) => Promise<boolean | undefined> }) {
-  const [kind, setKind] = useState<AiKind>("review");
-  const custom = kind === "review" ? view.settings.review_skill : view.settings.summary_skill;
-  const original = kind === "review" ? view.default_review_skill : view.default_summary_skill;
-  const [drafts, setDrafts] = useState<Partial<Record<AiKind, string>>>({});
+  const [kind, setKind] = useState<SkillKind>("review");
+  const custom = view.settings[`${kind}_skill`];
+  const original = view[`default_${kind}_skill`];
+  const [drafts, setDrafts] = useState<Partial<Record<SkillKind, string>>>({});
   const text = drafts[kind] ?? custom ?? original;
   const dirty = text !== (custom ?? original);
 
   async function apply(value: string | null) {
-    const ok = await save(kind === "review" ? { review_skill: value } : { summary_skill: value }, value ? "Skill salva" : "Skill original restaurada");
+    const ok = await save({ [`${kind}_skill`]: value }, value ? "Skill salva" : "Skill original restaurada");
     // Se não salvou, o texto digitado continua na tela.
     if (ok) setDrafts((d) => ({ ...d, [kind]: undefined }));
   }

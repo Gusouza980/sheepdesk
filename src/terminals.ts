@@ -9,6 +9,9 @@ import { notify } from "./notifications";
 
 export type Shell = "default" | "wsl" | "container";
 
+/** `projectId` dos terminais que não pertencem a nenhum projeto. */
+export const GENERAL = -1;
+
 export type Session = {
   key: number;
   projectId: number;

@@ -265,7 +265,7 @@ fn execute(
 }
 
 /// Argumentos para uma resposta única, sem ferramentas nem configurações do usuário.
-fn cli_args<'a>(id: &str, model: &'a str) -> Vec<&'a str> {
+fn cli_args(id: &str, model: &str, effort: &str) -> Vec<String> {
     let mut args: Vec<&str> = match id {
         "claude-cli" => vec![
             "-p",
@@ -283,8 +283,17 @@ fn cli_args<'a>(id: &str, model: &'a str) -> Vec<&'a str> {
     if !model.is_empty() {
         args.extend(["--model", model]);
     }
+    let mut args: Vec<String> = args.into_iter().map(String::from).collect();
+    // No Cursor o esforço já faz parte do nome do modelo.
+    if !effort.is_empty() {
+        match id {
+            "claude-cli" => args.extend(["--effort".into(), effort.into()]),
+            "codex-cli" => args.extend(["-c".into(), format!("model_reasoning_effort={effort}")]),
+            _ => {}
+        }
+    }
     if id == "codex-cli" {
-        args.push("-");
+        args.push("-".into());
     }
     args
 }
@@ -292,6 +301,7 @@ fn cli_args<'a>(id: &str, model: &'a str) -> Vec<&'a str> {
 fn run_cli(
     p: &Provider,
     model: &str,
+    effort: &str,
     prompt: &str,
     context: &Context,
     cancel: &AtomicBool,
@@ -301,7 +311,9 @@ fn run_cli(
         format!("O comando `{}` não foi encontrado. Instale a ferramenta e conecte a conta em IA e integrações.", p.target)
     })?;
     let _ = std::fs::create_dir_all(&context.sandbox);
-    let command = tool_command(&tool, &cli_args(p.id, model), &context.sandbox);
+    let args = cli_args(p.id, model, effort);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let command = tool_command(&tool, &args, &context.sandbox);
     let (ok, out, errors) = execute(command, prompt, Duration::from_secs(20 * 60), cancel, progress)?;
     if ok && !out.trim().is_empty() {
         return Ok(out);
@@ -379,7 +391,7 @@ fn request_error(p: &Provider, status: u16, body: &str) -> String {
 }
 
 /// Corpo de um pedido à API do Claude.
-fn anthropic_body(model: &str, system: &str, user: &str) -> (Value, bool) {
+fn anthropic_body(model: &str, effort: &str, system: &str, user: &str) -> (Value, bool) {
     let mut body = json!({
         "model": model,
         "max_tokens": 32000,
@@ -392,14 +404,20 @@ fn anthropic_body(model: &str, system: &str, user: &str) -> (Value, bool) {
     if fallback {
         body["fallbacks"] = json!("default");
     }
-    if model == "claude-opus-5-5" {
-        body["output_config"] = json!({ "effort": "high" });
+    let effort = match effort {
+        "" if model == "claude-opus-5-5" => "high",
+        _ if model.starts_with("claude-haiku-4") => "",
+        "xhigh" if model.ends_with("-4-6") => "high",
+        other => other,
+    };
+    if !effort.is_empty() {
+        body["output_config"] = json!({ "effort": effort });
     }
     (body, fallback)
 }
 
 /// Corpo de um pedido à API compatível com OpenAI.
-fn openai_body(provider_id: &str, model: &str, system: &str, user: &str) -> Value {
+fn openai_body(provider_id: &str, model: &str, effort: &str, system: &str, user: &str) -> Value {
     let mut body = json!({
         "model": model,
         "stream": true,
@@ -408,6 +426,11 @@ fn openai_body(provider_id: &str, model: &str, system: &str, user: &str) -> Valu
     // Somente a API oficial aceita `stream_options`; provedores compatíveis podem rejeitar.
     if provider_id == "openai" {
         body["stream_options"] = json!({ "include_usage": true });
+    }
+    if !effort.is_empty() && !model.starts_with("gpt-4") {
+        // Estas APIs vão só até "high".
+        let effort = if matches!(effort, "xhigh" | "max") && provider_id != "compatible" { "high" } else { effort };
+        body["reasoning_effort"] = json!(effort);
     }
     body
 }
@@ -479,6 +502,7 @@ fn read_event(kind: Kind, event: &Value, text: &mut String, usage: &mut Usage) -
 fn run_api(
     p: &Provider,
     model: &str,
+    effort: &str,
     system: &str,
     user: &str,
     context: &Context,
@@ -494,7 +518,7 @@ fn run_api(
     let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com {}: {e}", p.name);
 
     let response = if p.kind == Kind::Anthropic {
-        let (body, fallback) = anthropic_body(model, system, user);
+        let (body, fallback) = anthropic_body(model, effort, system, user);
         let mut request = agent
             .post(format!("{base}/v1/messages"))
             .header("x-api-key", key.unwrap_or_default())
@@ -505,7 +529,7 @@ fn run_api(
         }
         request.send(body.to_string())
     } else {
-        let body = openai_body(p.id, model, system, user);
+        let body = openai_body(p.id, model, effort, system, user);
         let mut request = agent.post(format!("{base}/chat/completions")).header("content-type", "application/json");
         if let Some(key) = key {
             request = request.header("authorization", format!("Bearer {key}"));
@@ -547,6 +571,7 @@ fn run_api(
 pub fn ask_with_usage(
     provider_id: &str,
     model: &str,
+    effort: &str,
     system: &str,
     user: &str,
     context: &Context,
@@ -555,19 +580,23 @@ pub fn ask_with_usage(
 ) -> Result<(String, Usage), String> {
     let p = provider(provider_id)?;
     let model = model.trim();
+    let effort = effort.trim();
+    if !matches!(effort, "" | "low" | "medium" | "high" | "xhigh" | "max") {
+        return Err("Nível de effort inválido".into());
+    }
     if p.kind == Kind::Cli {
         // Nomes de modelo vão na linha de comando.
         if !model.chars().all(|c| c.is_ascii_alphanumeric() || "-._:/[]".contains(c)) {
             return Err("Nome de modelo inválido".into());
         }
         let prompt = defuse(&format!("{system}\n\n{user}"));
-        run_cli(p, model, &prompt, context, cancel, progress)
+        run_cli(p, model, effort, &prompt, context, cancel, progress)
             .map(|answer| (answer.replace('\u{200b}', ""), Usage::default()))
     } else {
-        let (model, system, user) = (model.to_string(), system.to_string(), user.to_string());
+        let (model, effort, system, user) = (model.to_string(), effort.to_string(), system.to_string(), user.to_string());
         let (context, stop) = (context.clone(), Arc::new(AtomicBool::new(false)));
         let flag = stop.clone();
-        cancellable(cancel, &stop, progress, move |progress| run_api(p, &model, &system, &user, &context, &flag, progress))
+        cancellable(cancel, &stop, progress, move |progress| run_api(p, &model, &effort, &system, &user, &context, &flag, progress))
     }
 }
 
@@ -582,7 +611,7 @@ pub fn ask(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(usize),
 ) -> Result<String, String> {
-    ask_with_usage(provider_id, model, system, user, context, cancel, progress).map(|(text, _)| text)
+    ask_with_usage(provider_id, model, "", system, user, context, cancel, progress).map(|(text, _)| text)
 }
 
 /// Roda o pedido à parte: a rede pode ficar muda por minutos e o cancelamento não espera.
@@ -629,16 +658,41 @@ fn model_ids(json: &Value) -> Vec<String> {
 /// Sugestões para a caixa de modelo, sem precisar consultar ninguém.
 pub fn default_models(id: &str) -> Vec<&'static str> {
     match id {
-        "claude-cli" => vec!["opus", "sonnet", "haiku", "fable"],
+        "claude-cli" => vec![
+            "opus", "sonnet", "haiku", "fable",
+            "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+            "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+            "claude-haiku-5-5", "claude-haiku-4-5",
+            "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+        ],
         "anthropic" => vec!["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
         _ => Vec::new(),
     }
+}
+
+/// Modelos que o Codex oferece à conta, lidos da lista que ele mesmo mantém em disco.
+fn codex_models() -> Vec<String> {
+    let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(PathBuf::from(home).join(".codex").join("models_cache.json")) else {
+        return Vec::new();
+    };
+    let json: Value = serde_json::from_str(&raw).unwrap_or_default();
+    let list = json.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+    list.iter()
+        .filter(|m| m.get("visibility").and_then(Value::as_str) != Some("hide"))
+        .filter_map(|m| m.get("slug").and_then(Value::as_str).map(String::from))
+        .collect()
 }
 
 /// Modelos que a conta pode usar.
 pub fn list_models(provider_id: &str, context: &Context) -> Result<Vec<String>, String> {
     let p = provider(provider_id)?;
     if p.kind == Kind::Cli {
+        if p.id == "codex-cli" {
+            return Ok(codex_models());
+        }
         if p.id != "cursor-cli" {
             return Ok(default_models(p.id).into_iter().map(String::from).collect());
         }
@@ -782,19 +836,19 @@ mod tests {
             }
         );
 
-        assert!(openai_body("openai", "gpt-4o", "sys", "usr").get("stream_options").is_some());
-        assert!(openai_body("gemini", "gemini-2.5-flash", "sys", "usr").get("stream_options").is_none());
-        assert!(openai_body("compatible", "llama3", "sys", "usr").get("stream_options").is_none());
+        assert!(openai_body("openai", "gpt-4o", "", "sys", "usr").get("stream_options").is_some());
+        assert!(openai_body("gemini", "gemini-2.5-flash", "", "sys", "usr").get("stream_options").is_none());
+        assert!(openai_body("compatible", "llama3", "", "sys", "usr").get("stream_options").is_none());
     }
 
     #[test]
     fn ferramentas_rodam_sem_poder_agir() {
-        let claude = cli_args("claude-cli", "opus");
+        let claude = cli_args("claude-cli", "opus", "");
         assert!(claude.windows(2).any(|w| w == ["--tools", ""]));
-        assert!(claude.ends_with(&["--model", "opus"]));
-        assert!(cli_args("codex-cli", "").windows(2).any(|w| w == ["--sandbox", "read-only"]));
-        assert_eq!(cli_args("codex-cli", "").last(), Some(&"-"));
-        assert!(cli_args("cursor-cli", "").windows(2).any(|w| w == ["--mode", "ask"]));
+        assert!(claude.ends_with(&["--model".to_string(), "opus".to_string()]));
+        assert!(cli_args("codex-cli", "", "").windows(2).any(|w| w[0] == "--sandbox" && w[1] == "read-only"));
+        assert_eq!(cli_args("codex-cli", "", "").last().map(String::as_str), Some("-"));
+        assert!(cli_args("cursor-cli", "", "").windows(2).any(|w| w[0] == "--mode" && w[1] == "ask"));
     }
 
     #[test]
@@ -820,5 +874,18 @@ mod tests {
         assert!(!read_login(true, "Not logged in"));
         assert!(!read_login(false, ""));
         assert_eq!(account(r#"{"email": "a@b.c", "subscriptionType": "pro"}"#), "a@b.c · pro");
+    }
+
+    #[test]
+    fn effort_chega_as_clis_e_as_apis() {
+        assert!(cli_args("claude-cli", "opus", "max").windows(2).any(|w| w[0] == "--effort" && w[1] == "max"));
+        let codex = cli_args("codex-cli", "", "high");
+        assert!(codex.windows(2).any(|w| w[0] == "-c" && w[1] == "model_reasoning_effort=high"));
+        assert_eq!(codex.last().map(String::as_str), Some("-"));
+        assert!(!cli_args("cursor-cli", "", "high").iter().any(|a| a.contains("high")));
+        assert_eq!(anthropic_body("claude-opus-4-8", "xhigh", "s", "u").0["output_config"]["effort"], "xhigh");
+        assert!(anthropic_body("claude-haiku-4-5", "high", "s", "u").0.get("output_config").is_none());
+        assert_eq!(openai_body("openai", "o3", "max", "s", "u")["reasoning_effort"], "high");
+        assert!(openai_body("openai", "gpt-4o", "high", "s", "u").get("reasoning_effort").is_none());
     }
 }

@@ -1131,6 +1131,7 @@ pub async fn ai_explain_test_failure(
             Some(id),
             &action.provider,
             &action.model,
+            &action.effort,
             "test_explain",
             TEST_EXPLAIN_SKILL,
             &user_prompt,

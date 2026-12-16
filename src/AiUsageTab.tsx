@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import AiSubscriptionLimits from "./AiSubscriptionLimits";
 import type { Project } from "./api";
 import {
   IconAlert,
@@ -63,6 +64,7 @@ export type UsageSummary = {
   total_cache_write_tokens: number;
   cache_hit_rate: number;
   total_requests: number;
+  api_configured: boolean;
   budget: AiBudget;
   by_day: DailyUsage[];
   by_provider: BreakdownRow[];
@@ -358,6 +360,10 @@ export default function AiUsageTab({ projects }: Props) {
     });
   }
 
+  // Uso por login sai da assinatura; custo só faz sentido com API.
+  const showCost = !!summary && (summary.api_configured || summary.month_cost_usd > 0 || summary.total_cost_usd > 0);
+  const metric: ChartMetric = showCost ? chartMetric : "tokens";
+
   const dailyBudget = summary ? budgetMetrics(summary.today_cost_usd, summary.budget.daily_usd) : null;
   const window5hQuota = summary
     ? budgetMetrics(summary.window_5h_tokens, summary.budget.window_5h_tokens_limit)
@@ -423,8 +429,8 @@ export default function AiUsageTab({ projects }: Props) {
             : null,
         metrics: budgetMetrics(summary.window_7d_tokens, summary.budget.window_7d_tokens_limit),
       },
-    ];
-  }, [summary]);
+    ].filter((item) => showCost || !item.id.endsWith("_usd"));
+  }, [summary, showCost]);
 
   useEffect(() => {
     for (const item of budgetItems) {
@@ -494,10 +500,10 @@ export default function AiUsageTab({ projects }: Props) {
   const chartMax = useMemo(() => {
     if (chartDays.length === 0) return 1;
     const max = Math.max(
-      ...chartDays.map((d) => (chartMetric === "cost" ? d.cost_usd : rowTotalTokens(d))),
+      ...chartDays.map((d) => (metric === "cost" ? d.cost_usd : rowTotalTokens(d))),
     );
     return max > 0 ? max : 1;
-  }, [chartDays, chartMetric]);
+  }, [chartDays, metric]);
 
   const cacheHitPct = summary ? normalizeCacheHitPercent(summary) : 0;
   const totalPeriodTokens = summary
@@ -627,7 +633,7 @@ export default function AiUsageTab({ projects }: Props) {
       <div className="toolbar-card usage-toolbar">
         <div className="row grow">
           <IconSparkles size={17} className="ok" />
-          <h2>Consumo &amp; Custos de IA</h2>
+          <h2>Consumo de IA</h2>
           <div className="segmented" role="group" aria-label="Período de análise">
             {PERIOD_OPTIONS.map((opt) => (
               <button
@@ -689,6 +695,8 @@ export default function AiUsageTab({ projects }: Props) {
         </div>
       )}
 
+      <AiSubscriptionLimits />
+
       {!loading && summary && !hasAnyUsage ? (
         <div className="empty">
           <IconSparkles size={28} className="muted" />
@@ -720,6 +728,7 @@ export default function AiUsageTab({ projects }: Props) {
       ) : (
         <>
           <div className="usage-kpi-grid">
+            {showCost && (
             <article className="card usage-kpi-card">
               <div className="row">
                 <IconZap size={15} className="ok" />
@@ -740,6 +749,7 @@ export default function AiUsageTab({ projects }: Props) {
                 {summary ? ` · ${formatTokens(summary.today_tokens)} tokens hoje` : ""}
               </div>
             </article>
+            )}
 
             <article className="card usage-kpi-card">
               <div className="row">
@@ -757,9 +767,11 @@ export default function AiUsageTab({ projects }: Props) {
                 {summary ? `${formatTokens(summary.window_5h_tokens)} tokens` : "—"}
               </div>
               <div className="small muted">
-                {summary
-                  ? `Equivalente a ${formatUsd(summary.window_5h_cost_usd)} nas últimas 5h`
-                  : "Calculando janela móvel..."}
+                {!summary
+                  ? "Calculando janela móvel..."
+                  : showCost
+                    ? `${formatUsd(summary.window_5h_cost_usd)} via API nas últimas 5h`
+                    : "Entrada, saída e cache nas últimas 5h"}
               </div>
             </article>
 
@@ -779,12 +791,15 @@ export default function AiUsageTab({ projects }: Props) {
                 {summary ? `${formatTokens(summary.window_7d_tokens)} tokens` : "—"}
               </div>
               <div className="small muted">
-                {summary
-                  ? `Equivalente a ${formatUsd(summary.window_7d_cost_usd)} nos últimos 7 dias`
-                  : "Calculando janela semanal..."}
+                {!summary
+                  ? "Calculando janela semanal..."
+                  : showCost
+                    ? `${formatUsd(summary.window_7d_cost_usd)} via API nos últimos 7 dias`
+                    : "Entrada, saída e cache nos últimos 7 dias"}
               </div>
             </article>
 
+            {showCost && (
             <article className="card usage-kpi-card">
               <div className="row">
                 <IconCalendar size={15} className="ok" />
@@ -803,6 +818,7 @@ export default function AiUsageTab({ projects }: Props) {
                   : "Carregando acumulado e projeção mensal..."}
               </div>
             </article>
+            )}
 
             <article className="card usage-kpi-card">
               <div className="row">
@@ -868,6 +884,7 @@ export default function AiUsageTab({ projects }: Props) {
             <div className="row">
               <IconLayers size={15} className="ok" />
               <h2 className="grow">Evolução Diária</h2>
+              {showCost && (
               <div className="segmented" role="group" aria-label="Métrica do gráfico">
                 <button
                   type="button"
@@ -886,13 +903,16 @@ export default function AiUsageTab({ projects }: Props) {
                   Tokens
                 </button>
               </div>
+              )}
             </div>
 
             <div className="usage-chart-tooltip" aria-live="polite">
               {hoveredDay ? (
                 <div className="row small">
                   <span className="mono">{formatDateFull(hoveredDay.date)}</span>
-                  <span className="pill ok-pill mono">{formatUsd(hoveredDay.cost_usd)}</span>
+                  {showCost && (
+                    <span className="pill ok-pill mono">{formatUsd(hoveredDay.cost_usd)}</span>
+                  )}
                   <span className="chip mono">
                     {formatTokens(rowTotalTokens(hoveredDay))} tokens
                   </span>
@@ -919,14 +939,14 @@ export default function AiUsageTab({ projects }: Props) {
                 viewBox={`0 0 ${svgW} ${svgH}`}
                 role="img"
                 aria-label={`Gráfico de barras de ${
-                  chartMetric === "cost" ? "custo em dólares" : "tokens consumidos"
+                  metric === "cost" ? "custo em dólares" : "tokens consumidos"
                 } por dia`}
               >
                 {[0, 0.5, 1].map((ratio) => {
                   const y = pad.top + plotH * (1 - ratio);
                   const val = chartMax * ratio;
                   const label =
-                    chartMetric === "cost" ? formatUsd(val) : formatTokens(val);
+                    metric === "cost" ? formatUsd(val) : formatTokens(val);
                   return (
                     <g key={ratio}>
                       <line
@@ -953,7 +973,7 @@ export default function AiUsageTab({ projects }: Props) {
                 })}
 
                 {chartDays.map((day, idx) => {
-                  const val = chartMetric === "cost" ? day.cost_usd : rowTotalTokens(day);
+                  const val = metric === "cost" ? day.cost_usd : rowTotalTokens(day);
                   const barH = val > 0 ? Math.max(3, (val / chartMax) * plotH) : 0;
                   const xCenter = pad.left + slotW * idx + slotW / 2;
                   const x = xCenter - barW / 2;
@@ -969,9 +989,9 @@ export default function AiUsageTab({ projects }: Props) {
                       key={day.date}
                       tabIndex={0}
                       role="button"
-                      aria-label={`${formatDateFull(day.date)}: ${formatUsd(
-                        day.cost_usd,
-                      )}, ${formatTokens(rowTotalTokens(day))} tokens, ${day.requests} chamadas`}
+                      aria-label={`${formatDateFull(day.date)}: ${
+                        showCost ? `${formatUsd(day.cost_usd)}, ` : ""
+                      }${formatTokens(rowTotalTokens(day))} tokens, ${day.requests} chamadas`}
                       onMouseEnter={() => setHoveredDay(day)}
                       onMouseLeave={() => setHoveredDay(null)}
                       onFocus={() => setHoveredDay(day)}
@@ -1081,7 +1101,7 @@ export default function AiUsageTab({ projects }: Props) {
                           {row.requests === 1 ? "req" : "reqs"}
                         </span>
                         <span className="chip mono small">{sharePct}%</span>
-                        <span className="mono">{formatUsd(row.cost_usd)}</span>
+                        {showCost && <span className="mono">{formatUsd(row.cost_usd)}</span>}
                       </div>
 
                       <div className="usage-bar-track" aria-hidden="true">

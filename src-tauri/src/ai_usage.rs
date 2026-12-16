@@ -15,6 +15,8 @@ use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
+pub(crate) mod limits;
+
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS ai_usage_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -86,6 +88,8 @@ pub(crate) struct LocalCliSession {
     pub started_at: i64,
     pub duration_secs: u64,
     pub updated_at: i64,
+    /// Arquivo de um subagente: compartilha o `id` da sessão principal.
+    pub subagent: bool,
     /// Eventos individuais: `(timestamp, model, input, output, cache_read, cache_write, cost_usd)`.
     pub daily: Vec<(i64, String, u64, u64, u64, u64, f64)>,
 }
@@ -139,6 +143,8 @@ pub struct UsageSummary {
     pub total_cache_write_tokens: u64,
     pub cache_hit_rate: f64,
     pub total_requests: usize,
+    /// Há chave de API cadastrada. Sem ela (e sem gasto via API), a tela esconde os custos.
+    pub api_configured: bool,
     pub budget: AiBudget,
     pub by_day: Vec<DailyUsage>,
     pub by_provider: Vec<BreakdownRow>,
@@ -171,15 +177,59 @@ fn is_o_series(m: &str, name: &str) -> bool {
         || m.contains(&format!("/{name}"))
 }
 
+/// Preços de tabela da API da Anthropic, em USD por milhão de tokens:
+/// `(entrada, saída, leitura de cache, escrita de cache de 5 min)`.
+/// Aliases sem versão ("opus", "sonnet"...) usam o modelo atual da família.
+fn claude_rates(m: &str, prompt_tokens: u64) -> Option<(f64, f64, f64, f64)> {
+    let m = m.replace('.', "-");
+    let has = |ids: &[&str]| ids.iter().any(|id| m.contains(id));
+    let rates = if has(&["fable", "mythos"]) {
+        if has(&["fable-5-2", "mythos-5-2"]) || m == "fable" || m == "mythos" {
+            (8.0, 40.0, 0.20, 10.0)
+        } else {
+            (10.0, 50.0, 1.00, 12.50)
+        }
+    } else if m.contains("opus") {
+        if m.contains("opus-5-5") || m == "opus" {
+            (4.0, 20.0, 0.20, 5.0)
+        } else if has(&["opus-5", "opus-4-5", "opus-4-6", "opus-4-7", "opus-4-8"]) {
+            (5.0, 25.0, 0.50, 6.25)
+        } else {
+            (15.0, 75.0, 1.50, 18.75)
+        }
+    } else if m.contains("sonnet") {
+        if m.contains("sonnet-5-5") || m == "sonnet" {
+            (2.0, 10.0, 0.10, 2.50)
+        } else if m.contains("sonnet-5") {
+            (2.0, 10.0, 0.20, 2.50)
+        } else {
+            (3.0, 15.0, 0.30, 3.75)
+        }
+    } else if m.contains("haiku") {
+        if m.contains("haiku-5-5") || m == "haiku" {
+            if prompt_tokens > 100_000 {
+                (0.50, 2.50, 0.05, 0.625)
+            } else {
+                (0.10, 0.50, 0.01, 0.125)
+            }
+        } else if m.contains("haiku-4-5") {
+            (1.0, 5.0, 0.10, 1.25)
+        } else {
+            (0.80, 4.0, 0.08, 1.00)
+        }
+    } else {
+        return None;
+    };
+    Some(rates)
+}
+
 /// Estima o custo em dólares (USD) a partir do modelo e da contagem de tokens.
 pub fn estimate_cost_usd(model: &str, input: u64, output: u64, cache_read: u64, cache_write: u64) -> f64 {
     let m = model.to_ascii_lowercase();
-    let (in_rate, out_rate, cache_read_rate, cache_write_rate) = if m.contains("opus") {
-        (15.0, 75.0, 1.50, 18.75)
-    } else if m.contains("sonnet") || m.contains("fable") {
-        (3.0, 15.0, 0.30, 3.75)
-    } else if m.contains("haiku") {
-        (0.80, 4.0, 0.08, 1.00)
+    let (in_rate, out_rate, cache_read_rate, cache_write_rate) = if let Some(rates) =
+        claude_rates(&m, input + cache_read + cache_write)
+    {
+        rates
     } else if m.contains("gpt-4o-mini") || m.contains("gpt-5-mini") || m.contains("o4-mini") || m.contains("o3-mini") {
         (0.15, 0.60, 0.075, 0.0)
     } else if m.contains("gpt-4o") || m.contains("gpt-4.1") || m.contains("gpt-5") || m.contains("codex") {
@@ -238,6 +288,7 @@ pub(crate) fn ask_tracked(
     project_id: Option<i64>,
     provider_id: &str,
     model: &str,
+    effort: &str,
     action_label: &str,
     system: &str,
     user: &str,
@@ -248,7 +299,7 @@ pub(crate) fn ask_tracked(
 ) -> Result<String, String> {
     let started = Instant::now();
     let (answer, raw_usage, used_provider, used_model, used_action, elapsed_ms) =
-        match crate::ai::ask_with_usage(provider_id, model, system, user, context, cancel, progress) {
+        match crate::ai::ask_with_usage(provider_id, model, effort, system, user, context, cancel, progress) {
             Ok((answer, raw_usage)) => {
                 let effective_model = if model.trim().is_empty() {
                     provider_id.trim().to_string()
@@ -278,6 +329,7 @@ pub(crate) fn ask_tracked(
                             match crate::ai::ask_with_usage(
                                 fb_provider,
                                 fb_model,
+                                "",
                                 system,
                                 user,
                                 context,
@@ -824,15 +876,18 @@ fn parse_claude_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSess
         started_at,
         duration_secs,
         updated_at,
+        subagent: false,
         daily,
     })
 }
 
+/// Retorna `(entrada sem cache, entrada em cache, saída)`. No Codex, `input_tokens`
+/// já inclui `cached_input_tokens`, então o cache é descontado para não contar duas vezes.
 fn read_codex_usage_tuple(u: &Value) -> (u64, u64, u64) {
     let input = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
     let cached = u.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0);
     let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-    (input, cached, output)
+    (input.saturating_sub(cached), cached, output)
 }
 
 fn parse_codex_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSession> {
@@ -1012,6 +1067,7 @@ fn parse_codex_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSessi
         started_at,
         duration_secs,
         updated_at,
+        subagent: false,
         daily,
     })
 }
@@ -1227,6 +1283,7 @@ fn parse_gemini_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSess
         started_at,
         duration_secs,
         updated_at,
+        subagent: false,
         daily,
     })
 }
@@ -1265,7 +1322,8 @@ fn scan_local_cli_sessions_in(
             CliKind::Codex => parse_codex_session(&path, mtime),
             CliKind::Gemini => parse_gemini_session(&path, mtime),
         };
-        if let Some(session) = parsed {
+        if let Some(mut session) = parsed {
+            session.subagent = path.components().any(|c| c.as_os_str() == "subagents");
             sessions.push(session);
         }
     }
@@ -1499,6 +1557,10 @@ fn action_source_label(action: &str) -> String {
     }
 }
 
+fn is_login_provider(id: &str) -> bool {
+    crate::ai::provider(id).is_ok_and(|p| p.kind == crate::ai::Kind::Cli)
+}
+
 fn add_breakdown(map: &mut HashMap<String, BreakdownRow>, label: &str, ev: &UsageEvent) {
     let entry = map.entry(label.to_string()).or_insert_with(|| BreakdownRow {
         label: label.to_string(),
@@ -1566,7 +1628,8 @@ fn build_usage_summary(
             output_tokens: row.output_tokens,
             cache_read_tokens: row.cache_read_tokens,
             cache_write_tokens: row.cache_write_tokens,
-            cost_usd: row.cost_usd,
+            // Chamadas por CLI logada saem da assinatura: contam tokens, não custo.
+            cost_usd: if is_login_provider(&row.provider) { 0.0 } else { row.cost_usd },
         });
     }
 
@@ -1581,7 +1644,7 @@ fn build_usage_summary(
                 (lbl.clone(), lbl)
             }
         };
-        for (ts, model, input, output, cache_read, cache_write, cost) in session.daily {
+        for (ts, model, input, output, cache_read, cache_write, _) in session.daily {
             events.push(UsageEvent {
                 created_at: ts,
                 provider: provider.clone(),
@@ -1592,7 +1655,7 @@ fn build_usage_summary(
                 output_tokens: output,
                 cache_read_tokens: cache_read,
                 cache_write_tokens: cache_write,
-                cost_usd: cost,
+                cost_usd: 0.0,
             });
         }
     }
@@ -1704,6 +1767,7 @@ fn build_usage_summary(
         total_cache_write_tokens,
         cache_hit_rate,
         total_requests,
+        api_configured: false,
         budget,
         by_day: daily_map.into_values().collect(),
         by_provider: sort_breakdown(by_provider),
@@ -1729,7 +1793,11 @@ pub async fn ai_usage_summary(app: State<'_, App>, days: u32) -> Result<UsageSum
         };
 
         let cli_sessions = scan_local_cli_sessions(400);
-        Ok(build_usage_summary(days, now, budget, &projects, db_rows, cli_sessions))
+        let mut summary = build_usage_summary(days, now, budget, &projects, db_rows, cli_sessions);
+        summary.api_configured = ["anthropic", "openai", "gemini", "compatible"]
+            .iter()
+            .any(|id| a.secrets.get(id).is_some());
+        Ok(summary)
     })
     .await
 }
@@ -1784,10 +1852,18 @@ mod tests {
 
     #[test]
     fn calcula_precos_por_modelo_e_fallback() {
-        assert!(approx(estimate_cost_usd("claude-opus-4-6", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 110.25));
+        assert!(approx(estimate_cost_usd("claude-opus-4-6", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 36.75));
         assert!(approx(estimate_cost_usd("claude-sonnet-4-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 22.05));
-        assert!(approx(estimate_cost_usd("claude-fable-5-2", 1_000_000, 0, 0, 0), 3.0));
-        assert!(approx(estimate_cost_usd("claude-haiku-4-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 5.88));
+        assert!(approx(estimate_cost_usd("claude-fable-5-2", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 58.20));
+        assert!(approx(estimate_cost_usd("claude-haiku-4-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 7.35));
+        assert!(approx(estimate_cost_usd("claude-opus-5-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 29.20));
+        assert!(approx(estimate_cost_usd("claude-opus-5", 1_000_000, 0, 0, 0), 5.0));
+        assert!(approx(estimate_cost_usd("claude-opus-4-1", 1_000_000, 0, 0, 0), 15.0));
+        assert!(approx(estimate_cost_usd("claude-sonnet-5-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 14.60));
+        assert!(approx(estimate_cost_usd("claude-sonnet-5", 0, 0, 1_000_000, 0), 0.20));
+        assert!(approx(estimate_cost_usd("claude-fable-5-1", 1_000_000, 0, 0, 0), 10.0));
+        assert!(approx(estimate_cost_usd("claude-haiku-5-5", 100_000, 0, 0, 0), 0.01));
+        assert!(approx(estimate_cost_usd("claude-haiku-5-5", 200_000, 0, 0, 0), 0.10));
         assert!(approx(estimate_cost_usd("gpt-4o-mini", 1_000_000, 1_000_000, 1_000_000, 0), 0.825));
         assert!(approx(estimate_cost_usd("o4-mini", 1_000_000, 1_000_000, 0, 0), 0.75));
         assert!(approx(estimate_cost_usd("gpt-4o", 1_000_000, 1_000_000, 1_000_000, 0), 13.75));
@@ -1893,7 +1969,9 @@ mod tests {
         assert_eq!(s.cwd, "/home/u/web");
         assert_eq!(s.title, "Adicionar paginação na listagem");
         assert_eq!(s.model, "gpt-5-codex");
-        assert_eq!(s.input_tokens, 500);
+        // input_tokens do Codex inclui o cache: 500 totais - 180 em cache.
+        assert_eq!(s.input_tokens, 320);
+        assert!(approx(s.cost_usd, 0.001925));
         assert_eq!(s.cache_read_tokens, 180);
         assert_eq!(s.output_tokens, 90);
         assert_eq!(s.daily.len(), 2);
@@ -2146,11 +2224,14 @@ mod tests {
             started_at: ts - 600,
             duration_secs: 0,
             updated_at: ts - 600,
+            subagent: false,
             daily: vec![(ts - 600, "claude-sonnet-4-5".into(), 400, 100, 500, 0, 0.00285)],
         }];
         let summary = build_usage_summary(7, ts + 60, load_budget(&db).unwrap(), &projects, rows, cli);
         assert_eq!(summary.by_day.len(), 7);
         assert_eq!(summary.total_requests, 2);
+        // Só a chamada via API entra no custo; a sessão de CLI logada conta apenas tokens.
+        assert!(approx(summary.total_cost_usd, estimate_cost_usd("claude-sonnet-4-5", 1_000, 500, 200, 0)));
         assert_eq!(summary.window_5h_tokens, 1_700 + 1_000);
         assert!(summary.by_project.iter().any(|p| p.label == "SheepAPI"));
         assert!(summary.by_source.iter().any(|s| s.label == "SheepDesk · Code Review"));

@@ -14,6 +14,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::UNIX_EPOCH;
 use tauri::State;
 
+mod cursor;
+
 /// Lista fixa de arquivos de regras/MCP permitidos para leitura e escrita no projeto.
 pub const ALLOWED_RULE_FILES: [&str; 5] = [
     "CLAUDE.md",
@@ -104,6 +106,7 @@ pub fn build_resume_command(cli: &str, id: &str) -> Result<String, String> {
         "claude" => Ok(format!("claude --resume {safe_id}")),
         "codex" => Ok(format!("codex resume {safe_id}")),
         "gemini" => Ok(format!("gemini --resume {safe_id}")),
+        "cursor" => Ok(format!("cursor-agent --resume {safe_id}")),
         other => Err(format!("CLI não suporta resume: {other}")),
     }
 }
@@ -333,15 +336,49 @@ fn write_project_file(location: &Location, filename: &str, content: &str) -> Res
 
 // ---------------------------------------------------------------- comando 1: ai_cli_sessions
 
+/// Junta a sessão principal e os arquivos dos seus subagentes em uma entrada só.
+fn merge_sessions(sessions: Vec<LocalCliSession>) -> Vec<LocalCliSession> {
+    let mut merged: BTreeMap<(String, String), LocalCliSession> = BTreeMap::new();
+    for mut session in sessions {
+        let key = (session.cli.clone(), session.id.clone());
+        let Some(current) = merged.get_mut(&key) else {
+            merged.insert(key, session);
+            continue;
+        };
+        if current.subagent && !session.subagent {
+            std::mem::swap(current, &mut session);
+        }
+        current.input_tokens += session.input_tokens;
+        current.output_tokens += session.output_tokens;
+        current.cache_read_tokens += session.cache_read_tokens;
+        current.cache_write_tokens += session.cache_write_tokens;
+        current.cost_usd += session.cost_usd;
+        current.updated_at = current.updated_at.max(session.updated_at);
+        if session.started_at > 0 && (current.started_at <= 0 || session.started_at < current.started_at) {
+            current.started_at = session.started_at;
+        }
+        if current.started_at > 0 {
+            current.duration_secs = current.duration_secs.max((current.updated_at - current.started_at).max(0) as u64);
+        }
+    }
+    merged.into_values().collect()
+}
+
 fn build_session_summaries(
     sessions: Vec<LocalCliSession>,
     projects: &[Project],
     limit: Option<u32>,
 ) -> Vec<CliSessionSummary> {
     let max_items = limit.unwrap_or(100).clamp(1, 300) as usize;
-    let mut sorted = sessions;
+    let mut sorted = merge_sessions(sessions);
     sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
-    sorted.truncate(max_items);
+    // O limite vale por CLI, para uma não esconder as outras.
+    let mut per_cli: BTreeMap<String, usize> = BTreeMap::new();
+    sorted.retain(|s| {
+        let count = per_cli.entry(s.cli.clone()).or_default();
+        *count += 1;
+        *count <= max_items
+    });
 
     sorted
         .into_iter()
@@ -350,7 +387,11 @@ fn build_session_summaries(
                 Some((id, name)) => (Some(id), Some(name)),
                 None => (None, None),
             };
-            let resume_command = build_resume_command(&s.cli, &s.id).unwrap_or_default();
+            let resume_command = if s.cli == "cursor" && !cursor::resumable(&s.id) {
+                String::new()
+            } else {
+                build_resume_command(&s.cli, &s.id).unwrap_or_default()
+            };
             CliSessionSummary {
                 id: s.id,
                 cli: s.cli,
@@ -384,7 +425,8 @@ pub async fn ai_cli_sessions(
             let db = a.db.lock().unwrap();
             db::list(&db)?
         };
-        let sessions = scan_local_cli_sessions(400);
+        let mut sessions = scan_local_cli_sessions(400);
+        sessions.extend(cursor::sessions(300));
         Ok(build_session_summaries(sessions, &projects, limit))
     })
     .await
@@ -649,7 +691,9 @@ fn find_session_excerpts_in(
             collect_session_candidates(root, SessionCli::Gemini, 0, 4, &mut files);
         }
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    // A conversa principal vem antes dos arquivos de subagentes, que têm o mesmo id.
+    let is_subagent = |path: &Path| path.components().any(|c| c.as_os_str() == "subagents");
+    files.sort_by(|a, b| is_subagent(&a.2).cmp(&is_subagent(&b.2)).then(b.0.cmp(&a.0)));
     files.truncate(400);
 
     for (_, kind, path) in files {
@@ -661,6 +705,9 @@ fn find_session_excerpts_in(
 }
 
 fn find_session_excerpts(session_id: &str, cli_hint: Option<&str>) -> Vec<String> {
+    if cli_hint == Some("cursor") {
+        return cursor::excerpts(session_id);
+    }
     let homes = home_dirs();
     let claude_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".claude").join("projects")).collect();
     let codex_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".codex").join("sessions")).collect();
@@ -823,7 +870,8 @@ pub async fn ai_build_handoff(
         };
 
         if let Some(sid) = clean_sid.as_deref() {
-            let sessions = scan_local_cli_sessions(400);
+            let mut sessions = merge_sessions(scan_local_cli_sessions(400));
+            sessions.extend(cursor::sessions(300));
             if let Some(found) = sessions.into_iter().find(|s| {
                 s.id == sid && clean_cli.as_deref().is_none_or(|c| c == s.cli)
             }) {
@@ -869,6 +917,7 @@ pub async fn ai_build_handoff(
                 project_id,
                 &action.provider,
                 &action.model,
+                &action.effort,
                 "handoff",
                 HANDOFF_SKILL,
                 &raw_ctx,
@@ -1470,6 +1519,37 @@ mod tests {
     }
 
     #[test]
+    fn junta_subagentes_na_sessao_principal() {
+        let session = |subagent: bool, title: &str, updated_at: i64| LocalCliSession {
+            id: "mesma".into(),
+            cli: "claude".into(),
+            cwd: "/srv/x".into(),
+            title: title.into(),
+            model: String::new(),
+            input_tokens: 10,
+            output_tokens: 1,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: 0.0,
+            messages_count: 1,
+            started_at: updated_at,
+            updated_at,
+            duration_secs: 0,
+            subagent,
+            daily: Vec::new(),
+        };
+        let out = build_session_summaries(
+            vec![session(true, "sub", 30), session(false, "principal", 10), session(true, "sub 2", 20)],
+            &[],
+            None,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].title, "principal");
+        assert_eq!(out[0].input_tokens, 30);
+        assert_eq!(out[0].updated_at, 30);
+    }
+
+    #[test]
     fn valida_whitelist_e_rejeita_path_traversal() {
         for allowed in ALLOWED_RULE_FILES {
             assert_eq!(validate_rule_filename(allowed).unwrap(), allowed);
@@ -1605,7 +1685,7 @@ approval_policy = "on-request"
         assert!(build_resume_command("claude", "abc;rm -rf /").is_err());
         assert!(build_resume_command("codex", "../etc/passwd").is_err());
         assert!(build_resume_command("gemini", "-rf").is_err());
-        assert!(build_resume_command("cursor", "abc123").is_err());
+        assert!(build_resume_command("cursor", "-rf").is_err());
     }
 
     #[test]
@@ -1682,6 +1762,7 @@ approval_policy = "on-request"
                 started_at: 1_699_999_700,
                 updated_at: 1_700_000_000,
                 duration_secs: 300,
+                subagent: false,
                 daily: Vec::new(),
             }],
             &projects,
@@ -1741,6 +1822,7 @@ approval_policy = "on-request"
                 started_at: 1_700_000_000,
                 updated_at: 1_700_000_420,
                 duration_secs: 420,
+                subagent: false,
                 daily: Vec::new(),
             }],
             &[],

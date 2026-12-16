@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update } from "./api";
-import TerminalsTab, { runSavedCommands, shellName } from "./TerminalsTab";
+import TerminalsTab, { GeneralTerminals, runSavedCommands, shellName } from "./TerminalsTab";
 import AppVersion from "./AppVersion";
 import EditorButton from "./EditorButton";
 import GitTab from "./GitTab";
@@ -35,7 +35,7 @@ import ProjectChatDrawer from "./ProjectChatDrawer";
 import TestRunnerTab from "./TestRunnerTab";
 import TunnelModal, { ActiveTunnel } from "./TunnelModal";
 import { dismissToast, notify, useToasts } from "./notifications";
-import { aiSessions, closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
+import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import {
   IconAlert,
   IconArchive,
@@ -96,11 +96,12 @@ export default function App() {
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
-  const [screen, setScreen] = useState<"tasks" | "settings" | "repos" | "ai-hub" | null>(null);
+  const [screen, setScreen] = useState<"tasks" | "settings" | "repos" | "ai-hub" | "terminals" | null>(null);
   const allTasks = screen === "tasks";
   const settings = screen === "settings";
   const repos = screen === "repos";
   const aiHub = screen === "ai-hub";
+  const generalTerminals = screen === "terminals";
   const [aiHubTab, setAiHubTab] = useState<AiHubTab>("sessions");
   const [aiLaunch, setAiLaunch] = useState<InitialLaunch | null>(null);
   const cloneJob = useCloneJob();
@@ -444,6 +445,7 @@ export default function App() {
       { id: "nav:ai-hub", group: "Tela", label: "Central de IAs (Sessões, Consumo, Histórico & Regras)", icon: <IconCpu size={15} />, run: () => openAiHub("sessions") },
       { id: "nav:ai-usage", group: "Tela", label: "Consumo & Custos de IA", icon: <IconSparkles size={15} />, run: () => openAiHub("usage") },
       { id: "nav:repos", group: "Tela", label: "Repositórios (GitHub e GitLab)", icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
+      { id: "nav:terminals", group: "Tela", label: "Terminais gerais", icon: <IconTerminal size={15} />, run: () => setScreen("terminals") },
       { id: "nav:settings", group: "Tela", label: "IA e integrações", icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
       { id: "act:standup", group: "Produtividade", label: "Daily / Standup com IA", icon: <IconSparkles size={15} />, run: () => setStandupOpen(true) },
       { id: "act:cleanup", group: "Docker", label: "Disco e Limpeza Docker (prune)", icon: <IconArchive size={15} />, run: () => setCleanupOpen(true) },
@@ -604,6 +606,15 @@ export default function App() {
               </span>
             ) : null}
           </button>
+          <button className={"nav" + (generalTerminals ? " active" : "")} onClick={() => setScreen("terminals")}>
+            <IconTerminal size={16} />
+            <span className="grow">Terminais</span>
+            {sessionsOf(GENERAL).some((s) => !s.exited) && (
+              <span className="nav-badge" title="Terminais gerais abertos">
+                {sessionsOf(GENERAL).filter((s) => !s.exited).length}
+              </span>
+            )}
+          </button>
           <button className={"nav" + (settings ? " active" : "")} onClick={() => setScreen("settings")}>
             <IconSparkles size={16} />
             <span className="grow">IA e integrações</span>
@@ -666,7 +677,7 @@ export default function App() {
       <main>
         <header className="topbar">
           <div className="topbar-title">
-            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : aiHub ? "Central de IAs" : settings ? "IA e integrações" : repos ? "Repositórios" : "Visão geral"}</h1>
+            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : aiHub ? "Central de IAs" : generalTerminals ? "Terminais" : settings ? "IA e integrações" : repos ? "Repositórios" : "Visão geral"}</h1>
             <div className="topbar-meta">
               {project ? (
                 <>
@@ -684,6 +695,8 @@ export default function App() {
                 </>
               ) : aiHub ? (
                 <span>Sessões em worktrees, consumo/custos, histórico (--resume), handoff e regras MCP</span>
+              ) : generalTerminals ? (
+                <span>Terminais do sistema, fora dos projetos</span>
               ) : settings ? (
                 <span>Modelos, logins, chaves, GitHub, GitLab e skills</span>
               ) : repos ? (
@@ -820,6 +833,7 @@ export default function App() {
               initialLaunch={aiLaunch}
               onConsumeInitialLaunch={() => setAiLaunch(null)}
               onFocusTerminal={(pid) => {
+                if (pid === GENERAL) return setScreen("terminals");
                 if (data.projects.some((p) => p.id === pid)) {
                   openProject(pid);
                   setTab("terminals");
@@ -828,6 +842,8 @@ export default function App() {
               onOpenSettings={() => setScreen("settings")}
             />
           )}
+
+          {generalTerminals && <GeneralTerminals />}
 
           {settings && <AiSettings onImported={() => { reload(true); store.reload(); }} />}
 
