@@ -1050,7 +1050,7 @@ pub async fn ai_session_test_frameworks(
     id: String,
 ) -> Result<Vec<crate::tests_runner::TestFramework>, String> {
     blocking(app, move |a| {
-        let (_, location) = resolve_session_worktree(a, &id)?;
+        let (_, location) = resolve_session_worktree(&a, &id)?;
         Ok(crate::tests_runner::detect_frameworks_in_location(&location))
     })
     .await
@@ -1069,7 +1069,7 @@ pub async fn ai_session_run_tests(
         if let Some(f) = filter.as_deref() {
             crate::tests_runner::validate_filter(f)?;
         }
-        let (_, location) = resolve_session_worktree(a, &id)?;
+        let (_, location) = resolve_session_worktree(&a, &id)?;
         let wt_repo = git::locate(&location)?;
         let changed_paths: Vec<String> = if changed_only {
             let status = wt_repo.status()?;
