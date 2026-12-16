@@ -14,6 +14,8 @@ pub fn agent() -> ureq::Agent {
         .tls_config(tls)
         // As mensagens de erro vêm no corpo; quem trata o status é quem chamou.
         .http_status_as_error(false)
+        // Repositório renomeado ou transferido responde 301; sem o token, o privado vira 404.
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(600)))
         .timeout_recv_body(Some(Duration::from_secs(1200)))
