@@ -1461,7 +1461,7 @@ mod tests {
 
     #[test]
     fn parse_openapi_3_e_swagger_2() {
-        let openapi3 = r#"{
+        let openapi3 = r##"{
             "openapi": "3.0.3",
             "servers": [{ "url": "https://api.acme.dev/v2/" }],
             "paths": {
@@ -1492,7 +1492,7 @@ mod tests {
                     }
                 }
             }
-        }"#;
+        }"##;
 
         let reqs3 = parse_openapi_json(openapi3).unwrap();
         assert_eq!(reqs3.len(), 2);
