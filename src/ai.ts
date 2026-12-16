@@ -102,6 +102,7 @@ export type Pull = {
   deletions: number | null;
   changed_files: number | null;
   commits: number | null;
+  requested_reviewers?: string[];
 };
 export type PullFile = {
   filename: string;

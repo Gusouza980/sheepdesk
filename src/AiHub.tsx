@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { Project } from "./api";
-import AiHealthTab from "./AiHealthTab";
-import AiHistoryTab, { type InitialHandoff } from "./AiHistoryTab";
-import AiRulesTab from "./AiRulesTab";
-import AiSessionsTab, { type AiSessionView, type InitialLaunch } from "./AiSessionsTab";
-import AiSkillsTab from "./AiSkillsTab";
-import AiUsageTab from "./AiUsageTab";
+import type { InitialHandoff } from "./AiHistoryTab";
+import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
 import { IconClock, IconCode, IconCpu, IconEnv, IconShield, IconSparkles, IconZap } from "./Icons";
 import { aiSessions, getVersion, subscribe } from "./terminals";
+
+const AiHealthTab = lazy(() => import("./AiHealthTab"));
+const AiHistoryTab = lazy(() => import("./AiHistoryTab"));
+const AiRulesTab = lazy(() => import("./AiRulesTab"));
+const AiSessionsTab = lazy(() => import("./AiSessionsTab"));
+const AiSkillsTab = lazy(() => import("./AiSkillsTab"));
+const AiUsageTab = lazy(() => import("./AiUsageTab"));
 
 export type AiHubTab = "sessions" | "usage" | "history" | "rules" | "skills" | "health";
 
@@ -163,33 +166,35 @@ export default function AiHub({
         </button>
       </header>
 
-      {tab === "sessions" && (
-        <AiSessionsTab
-          projects={projects}
-          initialLaunch={initialLaunch}
-          onConsumeInitialLaunch={onConsumeInitialLaunch}
-          onFocusTerminal={onFocusTerminal}
-          onOpenHandoff={handleOpenHandoff}
-        />
-      )}
+      <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando módulo...</span></div>}>
+        {tab === "sessions" && (
+          <AiSessionsTab
+            projects={projects}
+            initialLaunch={initialLaunch}
+            onConsumeInitialLaunch={onConsumeInitialLaunch}
+            onFocusTerminal={onFocusTerminal}
+            onOpenHandoff={handleOpenHandoff}
+          />
+        )}
 
-      {tab === "usage" && <AiUsageTab projects={projects} />}
+        {tab === "usage" && <AiUsageTab projects={projects} />}
 
-      {tab === "history" && (
-        <AiHistoryTab
-          projects={projects}
-          initialHandoff={initialHandoff}
-          onConsumeInitialHandoff={handleConsumeHandoff}
-          onFocusTerminal={onFocusTerminal}
-          onOpenSettings={onOpenSettings}
-        />
-      )}
+        {tab === "history" && (
+          <AiHistoryTab
+            projects={projects}
+            initialHandoff={initialHandoff}
+            onConsumeInitialHandoff={handleConsumeHandoff}
+            onFocusTerminal={onFocusTerminal}
+            onOpenSettings={onOpenSettings}
+          />
+        )}
 
-      {tab === "rules" && <AiRulesTab projects={projects} />}
+        {tab === "rules" && <AiRulesTab projects={projects} />}
 
-      {tab === "skills" && <AiSkillsTab projects={projects} />}
+        {tab === "skills" && <AiSkillsTab projects={projects} />}
 
-      {tab === "health" && <AiHealthTab onOpenSettings={onOpenSettings} />}
+        {tab === "health" && <AiHealthTab onOpenSettings={onOpenSettings} />}
+      </Suspense>
     </div>
   );
 }

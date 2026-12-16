@@ -2,9 +2,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Service } from "./api";
-import DbExplorer from "./DbExplorer";
+
+const DbExplorer = lazy(() => import("./DbExplorer"));
 import {
   IconAlert,
   IconCheck,
@@ -681,13 +682,15 @@ export default function DatabaseTab(props: Props) {
       )}
 
       {subtab === "explorer" && (
-        <DbExplorer
-          projectId={props.projectId}
-          service={name ?? ""}
-          engine={service?.engine ?? ""}
-          database={database}
-          ready={ready}
-        />
+        <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando explorador SQL...</span></div>}>
+          <DbExplorer
+            projectId={props.projectId}
+            service={name ?? ""}
+            engine={service?.engine ?? ""}
+            database={database}
+            ready={ready}
+          />
+        </Suspense>
       )}
 
       {subtab === "migrations" && (

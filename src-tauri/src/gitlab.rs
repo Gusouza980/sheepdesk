@@ -393,6 +393,16 @@ fn pull(v: &Value) -> Pull {
     let changed_files = v
         .get("changes_count")
         .and_then(|c| c.as_u64().or_else(|| c.as_str().and_then(|s| s.parse::<u64>().ok())));
+    let requested_reviewers = v
+        .get("reviewers")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|r| r.get("username").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     Pull {
         number: v.get("iid").and_then(Value::as_u64).unwrap_or_default(),
         title,
@@ -409,6 +419,7 @@ fn pull(v: &Value) -> Pull {
         deletions: None,
         changed_files,
         commits: None,
+        requested_reviewers,
     }
 }
 

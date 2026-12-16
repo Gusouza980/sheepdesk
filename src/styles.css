@@ -5393,3 +5393,84 @@ textarea.http-body:not(.xterm-helper-textarea) {
   }
 }
 
+/* ── Inbox Global de PRs ── */
+.pr-inbox-card {
+  padding: 12px 14px;
+}
+
+/* ── Timeline Unificada de Logs Multi-Serviço ── */
+.unified-sources {
+  padding: 10px 12px;
+}
+
+.unified-source-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.unified-log-stream {
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  max-height: 54vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.unified-log-row {
+  display: grid;
+  grid-template-columns: 74px minmax(140px, 210px) minmax(0, 1fr);
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  line-height: 1.4;
+}
+
+.unified-log-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.unified-log-row.is-error {
+  background: var(--danger-bg);
+}
+
+.unified-log-row.is-warn {
+  background: rgba(255, 184, 77, 0.08);
+}
+
+.unified-log-time {
+  color: var(--muted);
+}
+
+.unified-log-src {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unified-log-msg {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ── Biblioteca de Snippets & Runbooks ── */
+.snippets-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 920px) {
+  .snippets-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+

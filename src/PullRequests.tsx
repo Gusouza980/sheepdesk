@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { ai, Pulls, SEVERITIES, SEVERITY_NAMES, useJobs } from "./ai";
 import { api, GitBranch, Project } from "./api";
 import type { InitialLaunch } from "./AiSessionsTab";
 import CiStatus from "./CiStatus";
-import CreatePrModal from "./CreatePrModal";
 import { IconAlert, IconGitHub, IconGitLab, IconPullRequest, IconRefresh, IconSparkles } from "./Icons";
-import IssuesModal from "./IssuesModal";
-import PrView from "./PrView";
+
+const CreatePrModal = lazy(() => import("./CreatePrModal"));
+const IssuesModal = lazy(() => import("./IssuesModal"));
+const PrView = lazy(() => import("./PrView"));
 
 export function ago(iso: string) {
   const minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
@@ -197,47 +198,53 @@ export default function PullRequests({ project, openSettings, tasksChanged, onFi
       />
 
       {creating && (
-        <CreatePrModal
-          projectId={project.id}
-          provider={provider}
-          headBranch={creating.head}
-          branches={creating.branches}
-          close={() => setCreating(null)}
-          created={(prNumber) => {
-            setCreating(null);
-            reload(true);
-            setOpen(prNumber);
-          }}
-        />
+        <Suspense fallback={null}>
+          <CreatePrModal
+            projectId={project.id}
+            provider={provider}
+            headBranch={creating.head}
+            branches={creating.branches}
+            close={() => setCreating(null)}
+            created={(prNumber) => {
+              setCreating(null);
+              reload(true);
+              setOpen(prNumber);
+            }}
+          />
+        </Suspense>
       )}
 
       {issuesOpen && (
-        <IssuesModal
-          projectId={project.id}
-          projectName={project.name}
-          provider={provider}
-          close={() => setIssuesOpen(false)}
-          openSettings={openSettings}
-          onImported={(createdBranch) => {
-            tasksChanged();
-            if (createdBranch) reload(true);
-          }}
-        />
+        <Suspense fallback={null}>
+          <IssuesModal
+            projectId={project.id}
+            projectName={project.name}
+            provider={provider}
+            close={() => setIssuesOpen(false)}
+            openSettings={openSettings}
+            onImported={(createdBranch) => {
+              tasksChanged();
+              if (createdBranch) reload(true);
+            }}
+          />
+        </Suspense>
       )}
 
       {open !== null && (
-        <PrView
-          key={open}
-          project={project}
-          number={open}
-          provider={provider}
-          close={() => {
-            setOpen(null);
-            reload(true);
-          }}
-          openSettings={openSettings}
-          tasksChanged={tasksChanged}
-        />
+        <Suspense fallback={null}>
+          <PrView
+            key={open}
+            project={project}
+            number={open}
+            provider={provider}
+            close={() => {
+              setOpen(null);
+              reload(true);
+            }}
+            openSettings={openSettings}
+            tasksChanged={tasksChanged}
+          />
+        </Suspense>
       )}
     </>
   );

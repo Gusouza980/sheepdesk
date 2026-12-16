@@ -32,6 +32,7 @@ mod scripts;
 mod search;
 mod secrets;
 mod skills;
+mod snippets;
 mod tasks;
 mod terminal;
 mod tests_runner;
@@ -1324,6 +1325,7 @@ pub fn run() {
             assistant::github_status,
             assistant::gitlab_status,
             assistant::pulls,
+            assistant::global_pulls_inbox,
             assistant::pull_detail,
             assistant::pr_results,
             assistant::ai_run,
@@ -1341,6 +1343,10 @@ pub fn run() {
             assistant::ci_job_log,
             assistant::ci_rerun_failed,
             assistant::ai_explain_ci_failure,
+            assistant::ai_correlate_logs,
+            snippets::snippets_list,
+            snippets::snippet_save,
+            snippets::snippet_delete,
             assistant::daily_context,
             assistant::ai_daily_standup,
             assistant::github_issues,

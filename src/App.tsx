@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -7,36 +7,44 @@ import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, 
 import TerminalsTab, { GeneralTerminals, runSavedCommands, shellName } from "./TerminalsTab";
 import AppVersion from "./AppVersion";
 import EditorButton from "./EditorButton";
-import GitTab from "./GitTab";
 import HealthChecks from "./HealthChecks";
-import HttpClient from "./HttpClient";
 import InfraTab, { useInfraOverview } from "./InfraTab";
 import Profiles, { plan } from "./Profiles";
 import Updates, { useUpdates } from "./Updates";
-import AiSettings from "./AiSettings";
-import PullRequests from "./PullRequests";
 import EnvTab, { EnvNotice, hasEnvDraft, useEnv } from "./Env";
 import Repos, { useCloneJob } from "./Repos";
 import Logs from "./Logs";
 import Explain, { ExplainRequest } from "./Explain";
 import DatabaseTab, { useDbServices } from "./Database";
 import Board, { clock, elapsed, useTasks } from "./Board";
-import AuditModal from "./AuditModal";
 import CommandPalette, { PaletteAction } from "./CommandPalette";
-import DockerCleanup from "./DockerCleanup";
 import OverviewCockpit from "./OverviewCockpit";
 import Sparkline from "./Sparkline";
-import StandupModal from "./StandupModal";
-import AiHub, { AiHubTab } from "./AiHub";
-import { InitialLaunch } from "./AiSessionsTab";
-import ContainerFilesModal from "./ContainerFilesModal";
-import DockerResources from "./DockerResources";
-import GlobalSearchModal from "./GlobalSearchModal";
-import ProjectChatDrawer from "./ProjectChatDrawer";
-import TestRunnerTab from "./TestRunnerTab";
-import TunnelModal, { ActiveTunnel } from "./TunnelModal";
+import type { AiHubTab } from "./AiHub";
+import type { InitialLaunch } from "./AiSessionsTab";
+import type { SnippetItem } from "./SnippetsModal";
+import type { ActiveTunnel } from "./TunnelModal";
 import { dismissToast, notify, useToasts } from "./notifications";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
+
+const GitTab = lazy(() => import("./GitTab"));
+const HttpClient = lazy(() => import("./HttpClient"));
+const AiSettings = lazy(() => import("./AiSettings"));
+const PullRequests = lazy(() => import("./PullRequests"));
+const AuditModal = lazy(() => import("./AuditModal"));
+const DockerCleanup = lazy(() => import("./DockerCleanup"));
+const StandupModal = lazy(() => import("./StandupModal"));
+const AiHub = lazy(() => import("./AiHub"));
+const ContainerFilesModal = lazy(() => import("./ContainerFilesModal"));
+const DockerResources = lazy(() => import("./DockerResources"));
+const GlobalSearchModal = lazy(() => import("./GlobalSearchModal"));
+const ProjectChatDrawer = lazy(() => import("./ProjectChatDrawer"));
+const TestRunnerTab = lazy(() => import("./TestRunnerTab"));
+const TunnelModal = lazy(() => import("./TunnelModal"));
+const PrInbox = lazy(() => import("./PrInbox"));
+const UnifiedLogs = lazy(() => import("./UnifiedLogs"));
+const SnippetsScreen = lazy(() => import("./SnippetsModal"));
+const RunSnippetModal = lazy(() => import("./SnippetsModal").then((m) => ({ default: m.RunSnippetModal })));
 import {
   IconAlert,
   IconArchive,
@@ -97,14 +105,21 @@ export default function App() {
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
-  const [screen, setScreen] = useState<"tasks" | "settings" | "repos" | "ai-hub" | "terminals" | null>(null);
+  const [screen, setScreen] = useState<
+    "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | null
+  >(null);
   const allTasks = screen === "tasks";
   const settings = screen === "settings";
   const repos = screen === "repos";
   const aiHub = screen === "ai-hub";
   const generalTerminals = screen === "terminals";
+  const prInbox = screen === "pr-inbox";
+  const unifiedLogs = screen === "unified-logs";
+  const snippetsScreen = screen === "snippets";
   const [aiHubTab, setAiHubTab] = useState<AiHubTab>("sessions");
   const [aiLaunch, setAiLaunch] = useState<InitialLaunch | null>(null);
+  const [snippets, setSnippets] = useState<SnippetItem[]>([]);
+  const [activeSnippet, setActiveSnippet] = useState<SnippetItem | null>(null);
   const cloneJob = useCloneJob();
   const [explaining, setExplaining] = useState<ExplainRequest | null>(null);
   const [projectQuery, setProjectQuery] = useState("");
@@ -264,6 +279,15 @@ export default function App() {
     }, 15000);
     return () => clearInterval(timer);
   }, [refreshTunnels]);
+
+  const reloadSnippets = useCallback(() => {
+    invoke<SnippetItem[]>("snippets_list", { projectId: null })
+      .then(setSnippets, () => {});
+  }, []);
+
+  useEffect(() => {
+    reloadSnippets();
+  }, [reloadSnippets]);
 
   const onHealthRefresh = useCallback((list: HealthResult[]) => {
     setHealthResults((prev) => {
@@ -434,6 +458,34 @@ export default function App() {
     if (launch) setAiLaunch(launch);
     setScreen("ai-hub");
   };
+
+  function executeSnippet(snippet: SnippetItem, resolvedCommand?: string, targetProjectId?: number | null) {
+    if (!resolvedCommand && snippet.variables.length > 0) {
+      setActiveSnippet(snippet);
+      return;
+    }
+    const cmd = resolvedCommand ?? snippet.command;
+    if (snippet.target === "clipboard") {
+      navigator.clipboard.writeText(cmd).catch(() => {});
+      notify("Snippet copiado", snippet.title, "success");
+      return;
+    }
+    const pid = targetProjectId !== undefined ? targetProjectId : (snippet.project_id ?? selected);
+    const useContainer = pid != null && snippet.target === "container" && Boolean(snippet.service);
+    openTerminal({
+      projectId: pid ?? GENERAL,
+      title: snippet.title,
+      shell: useContainer ? "container" : "default",
+      service: useContainer ? snippet.service ?? undefined : undefined,
+      command: cmd,
+    });
+    if (pid != null) {
+      openProject(pid);
+      setTab("terminals");
+    } else {
+      setScreen("terminals");
+    }
+  }
   const activeAiList = aiSessions().filter((s) => !s.exited);
   const waitingAiCount = activeAiList.filter((s) => s.waitingInput).length;
   const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
@@ -447,6 +499,9 @@ export default function App() {
     const list: PaletteAction[] = [
       { id: "nav:overview", group: "Tela", label: "Visão geral", icon: <IconOverview size={15} />, run: () => openProject(null) },
       { id: "nav:tasks", group: "Tela", label: "Todas as tarefas", icon: <IconTasks size={15} />, run: () => setScreen("tasks") },
+      { id: "nav:pr-inbox", group: "Tela", label: "Inbox Global de PRs / MRs", icon: <IconPullRequest size={15} />, run: () => setScreen("pr-inbox") },
+      { id: "nav:unified-logs", group: "Tela", label: "Logs unificados multi-serviço", icon: <IconLogs size={15} />, run: () => setScreen("unified-logs") },
+      { id: "nav:snippets", group: "Tela", label: "Snippets & Runbooks parametrizados", icon: <IconCommand size={15} />, run: () => setScreen("snippets") },
       { id: "nav:ai-hub", group: "Tela", label: "Central de IAs (Sessões, Consumo, Histórico & Regras)", icon: <IconCpu size={15} />, run: () => openAiHub("sessions") },
       { id: "nav:ai-usage", group: "Tela", label: "Consumo & Custos de IA", icon: <IconSparkles size={15} />, run: () => openAiHub("usage") },
       { id: "nav:repos", group: "Tela", label: "Repositórios (GitHub e GitLab)", icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
@@ -544,8 +599,19 @@ export default function App() {
         run: () => toggle(p),
       });
     }
+    for (const s of snippets) {
+      if (s.project_id != null && project && s.project_id !== project.id) continue;
+      list.push({
+        id: `snip:${s.id}`,
+        group: `Runbook · ${s.category}`,
+        label: s.title,
+        hint: s.command,
+        icon: <IconTerminal size={15} />,
+        run: () => executeSnippet(s),
+      });
+    }
     return list;
-  }, [data?.projects, project, reload, store]);
+  }, [data?.projects, project, reload, store, snippets]);
 
   /** `service`: inclui os logs dele; `logs`: texto já em mãos (a aba Logs). */
   function explain(target: Project, what: { service?: string; error?: string; logs?: string }) {
@@ -605,6 +671,19 @@ export default function App() {
             <IconTasks size={16} />
             <span className="grow">Todas as tarefas</span>
             {openTasksCount > 0 && <span className="nav-badge">{openTasksCount}</span>}
+          </button>
+          <button className={"nav" + (prInbox ? " active" : "")} onClick={() => setScreen("pr-inbox")}>
+            <IconPullRequest size={16} />
+            <span className="grow">Inbox de PRs</span>
+          </button>
+          <button className={"nav" + (unifiedLogs ? " active" : "")} onClick={() => setScreen("unified-logs")}>
+            <IconLogs size={16} />
+            <span className="grow">Logs unificados</span>
+          </button>
+          <button className={"nav" + (snippetsScreen ? " active" : "")} onClick={() => setScreen("snippets")}>
+            <IconCommand size={16} />
+            <span className="grow">Snippets &amp; Runbooks</span>
+            {snippets.length > 0 && <span className="nav-badge">{snippets.length}</span>}
           </button>
           <button className={"nav" + (repos ? " active" : "")} onClick={() => setScreen("repos")}>
             <IconGitHub size={16} />
@@ -695,7 +774,27 @@ export default function App() {
       <main>
         <header className="topbar">
           <div className="topbar-title">
-            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : aiHub ? "Central de IAs" : generalTerminals ? "Terminais" : settings ? "IA e integrações" : repos ? "Repositórios" : "Visão geral"}</h1>
+            <h1>
+              {project
+                ? project.name
+                : allTasks
+                  ? "Todas as tarefas"
+                  : prInbox
+                    ? "Inbox Global de PRs"
+                    : unifiedLogs
+                      ? "Logs Unificados"
+                      : snippetsScreen
+                        ? "Snippets & Runbooks"
+                        : aiHub
+                          ? "Central de IAs"
+                          : generalTerminals
+                            ? "Terminais"
+                            : settings
+                              ? "IA e integrações"
+                              : repos
+                                ? "Repositórios"
+                                : "Visão geral"}
+            </h1>
             <div className="topbar-meta">
               {project ? (
                 <>
@@ -711,6 +810,12 @@ export default function App() {
                     </span>
                   )}
                 </>
+              ) : prInbox ? (
+                <span>Pull Requests e Merge Requests abertos em todos os projetos conectados</span>
+              ) : unifiedLogs ? (
+                <span>Linha do tempo em tempo real combinando múltiplos serviços + diagnóstico IA</span>
+              ) : snippetsScreen ? (
+                <span>Comandos reutilizáveis parametrizados com execução rápida no Ctrl+K</span>
               ) : aiHub ? (
                 <span>Sessões em worktrees, consumo/custos, histórico (--resume), handoff e regras MCP</span>
               ) : generalTerminals ? (
@@ -844,26 +949,50 @@ export default function App() {
             />
           )}
 
-          {data && aiHub && (
-            <AiHub
-              projects={data.projects}
-              initialTab={aiHubTab}
-              initialLaunch={aiLaunch}
-              onConsumeInitialLaunch={() => setAiLaunch(null)}
-              onFocusTerminal={(pid) => {
-                if (pid === GENERAL) return setScreen("terminals");
-                if (data.projects.some((p) => p.id === pid)) {
+          <Suspense fallback={<div className="row muted small" style={{ padding: 20 }}><span className="spinner" /><span>Carregando tela...</span></div>}>
+            {data && aiHub && (
+              <AiHub
+                projects={data.projects}
+                initialTab={aiHubTab}
+                initialLaunch={aiLaunch}
+                onConsumeInitialLaunch={() => setAiLaunch(null)}
+                onFocusTerminal={(pid) => {
+                  if (pid === GENERAL) return setScreen("terminals");
+                  if (data.projects.some((p) => p.id === pid)) {
+                    openProject(pid);
+                    setTab("terminals");
+                  }
+                }}
+                onOpenSettings={() => setScreen("settings")}
+              />
+            )}
+
+            {data && prInbox && (
+              <PrInbox
+                onOpenProjectPrs={(pid) => {
                   openProject(pid);
-                  setTab("terminals");
-                }
-              }}
-              onOpenSettings={() => setScreen("settings")}
-            />
-          )}
+                  setTab("prs");
+                }}
+                onStartWithAi={(launch) => openAiHub("sessions", launch)}
+                onOpenSettings={() => setScreen("settings")}
+              />
+            )}
 
-          {generalTerminals && <GeneralTerminals />}
+            {data && unifiedLogs && <UnifiedLogs projects={data.projects} />}
 
-          {settings && <AiSettings onImported={() => { reload(true); store.reload(); }} />}
+            {data && snippetsScreen && (
+              <SnippetsScreen
+                projects={data.projects}
+                currentProjectId={selected}
+                onExecuteSnippet={(s) => executeSnippet(s)}
+                onChanged={reloadSnippets}
+              />
+            )}
+
+            {generalTerminals && <GeneralTerminals />}
+
+            {settings && <AiSettings onImported={() => { reload(true); store.reload(); }} />}
+          </Suspense>
 
           {data && repos && (
             <Repos
@@ -1027,30 +1156,76 @@ export default function App() {
 
       {paletteOpen && <CommandPalette actions={paletteActions} close={() => setPaletteOpen(false)} />}
 
-      {globalSearchOpen && (
-        <GlobalSearchModal
-          projects={data?.projects ?? []}
-          currentProjectId={project?.id ?? null}
-          onSelectProject={(pid) => openProject(pid)}
-          close={() => setGlobalSearchOpen(false)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {activeSnippet && (
+          <RunSnippetModal
+            snippet={activeSnippet}
+            projects={data?.projects ?? []}
+            defaultProjectId={project?.id ?? null}
+            onRun={(s, finalCmd, pid) => {
+              setActiveSnippet(null);
+              executeSnippet(s, finalCmd, pid);
+            }}
+            close={() => setActiveSnippet(null)}
+          />
+        )}
 
-      {cleanupOpen && <DockerCleanup close={() => setCleanupOpen(false)} changed={() => reload(true)} />}
+        {globalSearchOpen && (
+          <GlobalSearchModal
+            projects={data?.projects ?? []}
+            currentProjectId={project?.id ?? null}
+            onSelectProject={(pid) => openProject(pid)}
+            close={() => setGlobalSearchOpen(false)}
+          />
+        )}
 
-      {standupOpen && <StandupModal close={() => setStandupOpen(false)} openSettings={() => setScreen("settings")} />}
+        {cleanupOpen && <DockerCleanup close={() => setCleanupOpen(false)} changed={() => reload(true)} />}
 
-      {auditingProject && (
-        <AuditModal
-          projectId={auditingProject.id}
-          projectName={auditingProject.name}
-          close={() => setAuditingProject(null)}
-          onFixCommand={(command) => {
-            openTerminal({ projectId: auditingProject.id, title: command, shell: "default", command });
-            setTab("terminals");
-          }}
-        />
-      )}
+        {standupOpen && <StandupModal close={() => setStandupOpen(false)} openSettings={() => setScreen("settings")} />}
+
+        {auditingProject && (
+          <AuditModal
+            projectId={auditingProject.id}
+            projectName={auditingProject.name}
+            close={() => setAuditingProject(null)}
+            onFixCommand={(command) => {
+              openTerminal({ projectId: auditingProject.id, title: command, shell: "default", command });
+              setTab("terminals");
+            }}
+          />
+        )}
+
+        {tunneling && (
+          <TunnelModal
+            port={tunneling.port}
+            projectId={tunneling.projectId}
+            currentTunnel={tunnels[tunneling.port]}
+            close={() => setTunneling(null)}
+            changed={refreshTunnels}
+          />
+        )}
+
+        {browsingFiles && (
+          <ContainerFilesModal
+            projectId={browsingFiles.projectId}
+            service={browsingFiles.service}
+            close={() => setBrowsingFiles(null)}
+          />
+        )}
+
+        {project && chatOpen && (
+          <ProjectChatDrawer
+            projectId={project.id}
+            projectName={project.name}
+            branch={project.branch}
+            close={() => setChatOpen(false)}
+            openSettings={() => {
+              setChatOpen(false);
+              setScreen("settings");
+            }}
+          />
+        )}
+      </Suspense>
 
       {editingPort && (
         <PortLabelModal
@@ -1062,37 +1237,6 @@ export default function App() {
           saved={() => {
             setEditingPort(null);
             reload(true);
-          }}
-        />
-      )}
-
-      {tunneling && (
-        <TunnelModal
-          port={tunneling.port}
-          projectId={tunneling.projectId}
-          currentTunnel={tunnels[tunneling.port]}
-          close={() => setTunneling(null)}
-          changed={refreshTunnels}
-        />
-      )}
-
-      {browsingFiles && (
-        <ContainerFilesModal
-          projectId={browsingFiles.projectId}
-          service={browsingFiles.service}
-          close={() => setBrowsingFiles(null)}
-        />
-      )}
-
-      {project && chatOpen && (
-        <ProjectChatDrawer
-          projectId={project.id}
-          projectName={project.name}
-          branch={project.branch}
-          close={() => setChatOpen(false)}
-          openSettings={() => {
-            setChatOpen(false);
-            setScreen("settings");
           }}
         />
       )}
@@ -1586,20 +1730,42 @@ function ProjectPage(props: {
         />
       )}
 
-      {props.tab === "http" && (
-        <HttpClient
-          projectId={p.id}
-          suggestedPorts={p.services.flatMap((s) =>
-            s.ports.map((port) => {
-              const lbl = p.port_labels.find((l) => l.port === port);
-              return { port, label: lbl?.label || s.name, path: lbl?.path };
-            }),
-          )}
-          onOpenTunnel={props.onOpenTunnel}
-        />
-      )}
+      <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando aba...</span></div>}>
+        {props.tab === "http" && (
+          <HttpClient
+            projectId={p.id}
+            suggestedPorts={p.services.flatMap((s) =>
+              s.ports.map((port) => {
+                const lbl = p.port_labels.find((l) => l.port === port);
+                return { port, label: lbl?.label || s.name, path: lbl?.path };
+              }),
+            )}
+            onOpenTunnel={props.onOpenTunnel}
+          />
+        )}
 
-      {props.tab === "tests" && <TestRunnerTab project={p} openSettings={props.openSettings} />}
+        {props.tab === "tests" && <TestRunnerTab project={p} openSettings={props.openSettings} />}
+
+        {props.tab === "prs" && (
+          <PullRequests
+            project={p}
+            openSettings={props.openSettings}
+            tasksChanged={props.store.reload}
+            onFixCiWithAi={props.onFixCiWithAi}
+          />
+        )}
+
+        {props.tab === "git" && (
+          <GitTab
+            project={p}
+            openSettings={props.openSettings}
+            openTerminal={() => {
+              openTerminal({ projectId: p.id, title: shellName(p), shell: "default" });
+              props.setTab("terminals");
+            }}
+          />
+        )}
+      </Suspense>
 
       {props.tab === "terminals" && <TerminalsTab project={p} />}
 
@@ -1611,26 +1777,6 @@ function ProjectPage(props: {
           onGit={props.reload}
           openSettings={props.openSettings}
           onStartWithAi={props.onStartWithAi}
-        />
-      )}
-
-      {props.tab === "prs" && (
-        <PullRequests
-          project={p}
-          openSettings={props.openSettings}
-          tasksChanged={props.store.reload}
-          onFixCiWithAi={props.onFixCiWithAi}
-        />
-      )}
-
-      {props.tab === "git" && (
-        <GitTab
-          project={p}
-          openSettings={props.openSettings}
-          openTerminal={() => {
-            openTerminal({ projectId: p.id, title: shellName(p), shell: "default" });
-            props.setTab("terminals");
-          }}
         />
       )}
 
@@ -1779,7 +1925,9 @@ function ProjectPage(props: {
             results={props.healthResults}
             onRefresh={props.onHealthRefresh}
           />
-          <DockerResources projectId={p.id} signal={running(p)} />
+          <Suspense fallback={null}>
+            <DockerResources projectId={p.id} signal={running(p)} />
+          </Suspense>
         </>
       )}
 

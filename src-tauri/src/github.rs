@@ -102,6 +102,7 @@ pub struct Pull {
     pub deletions: Option<u64>,
     pub changed_files: Option<u64>,
     pub commits: Option<u64>,
+    pub requested_reviewers: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -310,6 +311,16 @@ fn parse_workflow_jobs(value: &Value) -> Vec<WorkflowJob> {
 fn pull(v: &Value) -> Pull {
     let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
     let number = |key: &str| v.get(key).and_then(Value::as_u64);
+    let requested_reviewers = v
+        .get("requested_reviewers")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|r| r.get("login").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     Pull {
         number: number("number").unwrap_or_default(),
         title: text("/title"),
@@ -326,6 +337,7 @@ fn pull(v: &Value) -> Pull {
         deletions: number("deletions"),
         changed_files: number("changed_files"),
         commits: number("commits"),
+        requested_reviewers,
     }
 }
 
