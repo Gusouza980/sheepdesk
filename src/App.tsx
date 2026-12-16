@@ -10,6 +10,7 @@ import EditorButton from "./EditorButton";
 import GitTab from "./GitTab";
 import HealthChecks from "./HealthChecks";
 import HttpClient from "./HttpClient";
+import InfraTab, { useInfraOverview } from "./InfraTab";
 import Profiles, { plan } from "./Profiles";
 import Updates, { useUpdates } from "./Updates";
 import AiSettings from "./AiSettings";
@@ -26,6 +27,11 @@ import DockerCleanup from "./DockerCleanup";
 import OverviewCockpit from "./OverviewCockpit";
 import Sparkline from "./Sparkline";
 import StandupModal from "./StandupModal";
+import ContainerFilesModal from "./ContainerFilesModal";
+import DockerResources from "./DockerResources";
+import ProjectChatDrawer from "./ProjectChatDrawer";
+import TestRunnerTab from "./TestRunnerTab";
+import TunnelModal, { ActiveTunnel } from "./TunnelModal";
 import { dismissToast, notify, useToasts } from "./notifications";
 import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import {
@@ -33,6 +39,7 @@ import {
   IconArchive,
   IconBell,
   IconBox,
+  IconCheck,
   IconChevronRight,
   IconCommand,
   IconCpu,
@@ -44,6 +51,7 @@ import {
   IconGitHub,
   IconGlobe,
   IconHammer,
+  IconLayers,
   IconLogs,
   IconOverview,
   IconPause,
@@ -72,7 +80,7 @@ const running = (p: Project) => p.services.filter((s) => s.state === "running").
 const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.services.length ? "on" : "partial");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
-type Tab = "containers" | "logs" | "db" | "env" | "http" | "terminals" | "git" | "prs" | "tasks";
+type Tab = "containers" | "logs" | "db" | "infra" | "env" | "http" | "tests" | "terminals" | "git" | "prs" | "tasks";
 
 export default function App() {
   const [data, setData] = useState<Snapshot | null>(null);
@@ -103,6 +111,10 @@ export default function App() {
   const [standupOpen, setStandupOpen] = useState(false);
   const [auditingProject, setAuditingProject] = useState<Project | null>(null);
   const [editingPort, setEditingPort] = useState<{ projectId: number; projectName: string; port: number; current?: PortLabel } | null>(null);
+  const [tunnels, setTunnels] = useState<Record<number, ActiveTunnel>>({});
+  const [tunneling, setTunneling] = useState<{ port: number; projectId: number | null } | null>(null);
+  const [browsingFiles, setBrowsingFiles] = useState<{ projectId: number; service: string } | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
   const prevStates = useRef<Map<string, string>>(new Map());
   const alertedHealth = useRef<Set<string>>(new Set());
   const dueNotified = useRef<Set<number>>(new Set());
@@ -225,6 +237,25 @@ export default function App() {
     }, 30000);
     return () => clearInterval(timer);
   }, [refreshHealth]);
+
+  const refreshTunnels = useCallback(() => {
+    invoke<ActiveTunnel[]>("tunnel_list").then(
+      (list) => {
+        const map: Record<number, ActiveTunnel> = {};
+        for (const t of list) map[t.port] = t;
+        setTunnels(map);
+      },
+      () => {},
+    );
+  }, []);
+
+  useEffect(() => {
+    refreshTunnels();
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshTunnels();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [refreshTunnels]);
 
   const onHealthRefresh = useCallback((list: HealthResult[]) => {
     setHealthResults((prev) => {
@@ -420,7 +451,9 @@ export default function App() {
         { id: "containers", label: "Containers" },
         { id: "logs", label: "Logs" },
         { id: "env", label: ".env" },
+        { id: "infra", label: "Infra (Redis / E-mail / Filas)" },
         { id: "http", label: "HTTP" },
+        { id: "tests", label: "Testes" },
         { id: "terminals", label: "Terminais" },
         { id: "git", label: "Git" },
         { id: "prs", label: "Pull Requests" },
@@ -448,6 +481,13 @@ export default function App() {
         label: `Auditar dependências de ${project.name}`,
         icon: <IconShield size={15} />,
         run: () => setAuditingProject(project),
+      });
+      list.push({
+        id: `proj:chat:${project.id}`,
+        group: project.name,
+        label: `Abrir chat IA contextual de ${project.name}`,
+        icon: <IconSparkles size={15} />,
+        run: () => setChatOpen(true),
       });
     }
     for (const p of data?.projects ?? []) {
@@ -636,6 +676,12 @@ export default function App() {
               <IconRefresh size={15} />
               Atualizar
             </button>
+            {project && (
+              <button className={chatOpen ? "primary" : ""} onClick={() => setChatOpen((v) => !v)} title="Chat IA contextual do projeto">
+                <IconSparkles size={14} />
+                Chat IA
+              </button>
+            )}
             {project && <EditorButton projectId={project.id} onError={setError} />}
             {project && (
               <button
@@ -800,6 +846,8 @@ export default function App() {
                   stoppingPorts={stoppingPorts}
                   stopPort={stopPort}
                   editPort={(p, port, current) => setEditingPort({ projectId: p.id, projectName: p.name, port, current })}
+                  tunnels={tunnels}
+                  onOpenTunnel={(port, projectId) => setTunneling({ port, projectId })}
                 />
               </div>
             </>
@@ -834,6 +882,9 @@ export default function App() {
               restart={(service) => act(project.id, () => api.restartService(project.id, service))}
               rebuild={(service) => act(project.id, () => api.rebuildService(project.id, service))}
               editPort={(port, current) => setEditingPort({ projectId: project.id, projectName: project.name, port, current })}
+              tunnels={tunnels}
+              onOpenTunnel={(port) => setTunneling({ port, projectId: project.id })}
+              onOpenFiles={(service) => setBrowsingFiles({ projectId: project.id, service })}
               resetPorts={() => act(project.id, () => api.resetPorts(project.id))}
               applyEnv={() => up(project.id, null)}
               explain={(what) => explain(project, what)}
@@ -894,6 +945,37 @@ export default function App() {
           saved={() => {
             setEditingPort(null);
             reload(true);
+          }}
+        />
+      )}
+
+      {tunneling && (
+        <TunnelModal
+          port={tunneling.port}
+          projectId={tunneling.projectId}
+          currentTunnel={tunnels[tunneling.port]}
+          close={() => setTunneling(null)}
+          changed={refreshTunnels}
+        />
+      )}
+
+      {browsingFiles && (
+        <ContainerFilesModal
+          projectId={browsingFiles.projectId}
+          service={browsingFiles.service}
+          close={() => setBrowsingFiles(null)}
+        />
+      )}
+
+      {project && chatOpen && (
+        <ProjectChatDrawer
+          projectId={project.id}
+          projectName={project.name}
+          branch={project.branch}
+          close={() => setChatOpen(false)}
+          openSettings={() => {
+            setChatOpen(false);
+            setScreen("settings");
           }}
         />
       )}
@@ -989,6 +1071,8 @@ function Overview(props: {
   stoppingPorts: Set<string>;
   stopPort: (row: PortRow) => void;
   editPort: (p: Project, port: number, current?: PortLabel) => void;
+  tunnels: Record<number, ActiveTunnel>;
+  onOpenTunnel: (port: number, projectId: number | null) => void;
 }) {
   const portIndex = new Map<number, { project: Project; label?: PortLabel }>();
   for (const p of props.data.projects) {
@@ -1064,17 +1148,28 @@ function Overview(props: {
                 {ports.map((port, i) => {
                   const lbl = p.port_labels.find((l) => l.port === port);
                   const url = portUrl(port, lbl);
+                  const tun = props.tunnels[port];
                   return (
-                    <button
-                      key={i}
-                      type="button"
-                      className="port-chip"
-                      title={`Abrir ${url} no navegador`}
-                      onClick={() => openUrl(url)}
-                    >
-                      {lbl ? `${lbl.label} :${port}` : `:${port}`}
-                      <IconExternalLink size={11} />
-                    </button>
+                    <div key={i} className="row" style={{ gap: "3px" }}>
+                      <button
+                        type="button"
+                        className="port-chip"
+                        title={`Abrir ${url} no navegador`}
+                        onClick={() => openUrl(url)}
+                      >
+                        {lbl ? `${lbl.label} :${port}` : `:${port}`}
+                        <IconExternalLink size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        className={tun ? "tunnel-pill" : "ghost icon-btn"}
+                        title={tun ? `Túnel ativo (${tun.public_url})` : `Expor porta ${port} via túnel público`}
+                        onClick={() => props.onOpenTunnel(port, p.id)}
+                      >
+                        <IconGlobe size={11} />
+                        {tun && <span>Online</span>}
+                      </button>
+                    </div>
                   );
                 })}
                 {!ports.length && <span className="muted small">Sem portas ativas</span>}
@@ -1107,6 +1202,8 @@ function Overview(props: {
         stop={props.stopPort}
         portIndex={portIndex}
         editPort={props.editPort}
+        tunnels={props.tunnels}
+        onOpenTunnel={props.onOpenTunnel}
       />
     </>
   );
@@ -1118,12 +1215,16 @@ function Ports({
   stop,
   portIndex,
   editPort,
+  tunnels,
+  onOpenTunnel,
 }: {
   rows: PortRow[];
   stopping: Set<string>;
   stop: (row: PortRow) => void;
   portIndex: Map<number, { project: Project; label?: PortLabel }>;
   editPort: (p: Project, port: number, current?: PortLabel) => void;
+  tunnels: Record<number, ActiveTunnel>;
+  onOpenTunnel: (port: number, projectId: number | null) => void;
 }) {
   if (!rows.length) return null;
   return (
@@ -1156,6 +1257,15 @@ function Ports({
                     <button type="button" className="port-chip" title={`Abrir ${url}`} onClick={() => openUrl(url)}>
                       {match?.label ? `${match.label} · :${r.port}` : `localhost:${r.port}`}
                       <IconExternalLink size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className={tunnels[r.port] ? "tunnel-pill" : "ghost icon-btn"}
+                      title={tunnels[r.port] ? `Túnel ativo (${tunnels[r.port].public_url})` : `Expor porta ${r.port} via túnel público`}
+                      onClick={() => onOpenTunnel(r.port, match?.project.id ?? null)}
+                    >
+                      <IconGlobe size={12} />
+                      {tunnels[r.port] && <span>Túnel</span>}
                     </button>
                     {match && (
                       <button
@@ -1214,6 +1324,9 @@ function ProjectPage(props: {
   restart: (service: string) => void;
   rebuild: (service: string) => void;
   editPort: (port: number, current?: PortLabel) => void;
+  tunnels: Record<number, ActiveTunnel>;
+  onOpenTunnel: (port: number) => void;
+  onOpenFiles: (service: string) => void;
   resetPorts: () => void;
   /** Recria o que mudou depois de editar o .env. */
   applyEnv: () => void;
@@ -1226,6 +1339,8 @@ function ProjectPage(props: {
   const [confirming, setConfirming] = useState(false);
   const envStore = useEnv(p.id, p.error);
   const databases = useDbServices(p.id, p.error);
+  const infra = useInfraOverview(p.id, p.error);
+  const hasInfra = infra.redis.length > 0 || infra.mail.length > 0 || infra.queues_available.length > 0;
   const [envFile, setEnvFile] = useState<string | null>(null);
   const termCount = sessionsOf(p.id).length;
   const pendingTasks = props.store.tasks.filter((t) => t.project_id === p.id && t.status < 3).length;
@@ -1270,6 +1385,12 @@ function ProjectPage(props: {
             Banco
           </button>
         )}
+        {hasInfra && (
+          <button className={props.tab === "infra" ? "active" : ""} onClick={() => props.setTab("infra")}>
+            <IconLayers size={15} />
+            Infra
+          </button>
+        )}
         <button className={props.tab === "env" ? "active" : ""} onClick={() => props.setTab("env")}>
           <IconEnv size={15} />
           .env{hasEnvDraft(p.id) ? " •" : ""}
@@ -1277,6 +1398,10 @@ function ProjectPage(props: {
         <button className={props.tab === "http" ? "active" : ""} onClick={() => props.setTab("http")}>
           <IconGlobe size={15} />
           HTTP
+        </button>
+        <button className={props.tab === "tests" ? "active" : ""} onClick={() => props.setTab("tests")}>
+          <IconCheck size={15} />
+          Testes
         </button>
         <button className={props.tab === "terminals" ? "active" : ""} onClick={() => props.setTab("terminals")}>
           <IconTerminal size={15} />
@@ -1326,6 +1451,10 @@ function ProjectPage(props: {
         />
       )}
 
+      {props.tab === "infra" && hasInfra && (
+        <InfraTab projectId={p.id} overview={infra} services={p.services} startService={props.up} />
+      )}
+
       {props.tab === "env" && (
         <EnvTab
           projectId={p.id}
@@ -1346,8 +1475,11 @@ function ProjectPage(props: {
               return { port, label: lbl?.label || s.name, path: lbl?.path };
             }),
           )}
+          onOpenTunnel={props.onOpenTunnel}
         />
       )}
+
+      {props.tab === "tests" && <TestRunnerTab project={p} openSettings={props.openSettings} />}
 
       {props.tab === "terminals" && <TerminalsTab project={p} />}
 
@@ -1360,6 +1492,7 @@ function ProjectPage(props: {
       {props.tab === "git" && (
         <GitTab
           project={p}
+          openSettings={props.openSettings}
           openTerminal={() => {
             openTerminal({ projectId: p.id, title: shellName(p), shell: "default" });
             props.setTab("terminals");
@@ -1431,6 +1564,15 @@ function ProjectPage(props: {
                           )}
                           <button
                             type="button"
+                            className={props.tunnels[x] ? "tunnel-pill" : "ghost icon-btn"}
+                            title={props.tunnels[x] ? `Túnel ativo (${props.tunnels[x].public_url})` : `Expor porta ${x} via túnel público`}
+                            onClick={() => props.onOpenTunnel(x)}
+                          >
+                            <IconGlobe size={12} />
+                            {props.tunnels[x] && <span>Túnel</span>}
+                          </button>
+                          <button
+                            type="button"
                             className="ghost icon-btn"
                             title="Configurar apelido/caminho desta porta"
                             onClick={() => props.editPort(x, lbl)}
@@ -1444,6 +1586,14 @@ function ProjectPage(props: {
                     <span className="muted small mono">interna</span>
                   )}
                 </div>
+                <button
+                  disabled={!on}
+                  title={on ? "Explorar arquivos dentro do container" : "Inicie o serviço para navegar nos arquivos"}
+                  onClick={() => props.onOpenFiles(s.name)}
+                >
+                  <IconFolder size={14} />
+                  Arquivos
+                </button>
                 <button
                   disabled={!on}
                   title={on ? "Abrir terminal dentro do container" : "Inicie o serviço para abrir um terminal"}
@@ -1495,6 +1645,7 @@ function ProjectPage(props: {
             results={props.healthResults}
             onRefresh={props.onHealthRefresh}
           />
+          <DockerResources projectId={p.id} signal={running(p)} />
         </>
       )}
 

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ai } from "./ai";
 import { api, BranchTarget, Commit, FileChange, GitBranch, GitStatus, Project, StashEntry } from "./api";
 import CommitViewer from "./CommitViewer";
+import ConflictResolverModal from "./ConflictResolverModal";
 import CreatePrModal from "./CreatePrModal";
+import ReleaseModal from "./ReleaseModal";
 import WorktreesModal from "./WorktreesModal";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
@@ -19,6 +21,7 @@ import {
   IconPullRequest,
   IconRefresh,
   IconSparkles,
+  IconTag,
   IconTerminal,
   IconTrash,
   IconUnlock,
@@ -28,7 +31,15 @@ import {
 const branchKey = (b: BranchTarget) => `${b.remote ? "R" : "L"}:${b.name}`;
 const shortName = (b: BranchTarget) => (b.remote && b.name.includes("/") ? b.name.slice(b.name.indexOf("/") + 1) : b.name);
 
-export default function GitTab({ project, openTerminal }: { project: Project; openTerminal: () => void }) {
+export default function GitTab({
+  project,
+  openTerminal,
+  openSettings,
+}: {
+  project: Project;
+  openTerminal: () => void;
+  openSettings: () => void;
+}) {
   const id = project.id;
   const [status, setStatus] = useState<GitStatus | null | undefined>(undefined);
   const [busy, setBusy] = useState("");
@@ -41,6 +52,8 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const [stashOpen, setStashOpen] = useState(false);
   const [stashCount, setStashCount] = useState<number | null>(null);
   const [creatingPr, setCreatingPr] = useState(false);
+  const [releaseOpen, setReleaseOpen] = useState(false);
+  const [resolvingConflict, setResolvingConflict] = useState<string | null>(null);
   const [worktreesOpen, setWorktreesOpen] = useState(false);
   const [name, setName] = useState("");
   const [base, setBase] = useState("");
@@ -307,6 +320,10 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
           <IconPullRequest size={14} />
           Criar PR
         </button>
+        <button type="button" disabled={!!busy} onClick={() => setReleaseOpen(true)}>
+          <IconTag size={14} />
+          Release / Changelog
+        </button>
         <span className="grow" />
         <span className="pill">
           {busy
@@ -425,6 +442,12 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
             </button>
           </div>
           <div className="files">
+            {files.some((f) => f.conflict) && (
+              <div className="banner warning small">
+                <IconAlert size={15} />
+                <span className="grow">Há arquivos em conflito de merge. Use o resolvedor visual para mesclar ou pedir sugestão à IA.</span>
+              </div>
+            )}
             {files.map((f) => (
               <div key={f.path} className="file">
                 <input
@@ -444,6 +467,17 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
                   {f.orig ? `${f.orig} → ` : ""}
                   {f.path}
                 </button>
+                {f.conflict && (
+                  <button
+                    type="button"
+                    className="pick"
+                    title="Abrir resolvedor visual de conflitos"
+                    onClick={() => setResolvingConflict(f.path)}
+                  >
+                    <IconSparkles size={12} />
+                    Resolver conflito
+                  </button>
+                )}
               </div>
             ))}
             {!files.length && <div className="muted small">Nada para commitar.</div>}
@@ -552,6 +586,29 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
             setCreatingPr(false);
             reload();
           }}
+        />
+      )}
+
+      {releaseOpen && (
+        <ReleaseModal
+          projectId={id}
+          projectName={project.name}
+          currentBranch={status.branch}
+          close={() => setReleaseOpen(false)}
+          openSettings={openSettings}
+        />
+      )}
+
+      {resolvingConflict && (
+        <ConflictResolverModal
+          projectId={id}
+          filePath={resolvingConflict}
+          branch={status.branch}
+          close={() => setResolvingConflict(null)}
+          resolved={() => {
+            void reload();
+          }}
+          openSettings={openSettings}
         />
       )}
 

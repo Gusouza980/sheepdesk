@@ -181,6 +181,15 @@ pub struct Issue {
     pub updated_at: String,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct ReleaseInfo {
+    pub tag_name: String,
+    pub name: String,
+    pub url: String,
+    pub draft: bool,
+    pub prerelease: bool,
+}
+
 /// Converte data ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`) em segundos desde a época Unix.
 pub fn parse_iso_epoch_secs(iso: &str) -> Option<i64> {
     let s = iso.trim().strip_suffix('Z')?;
@@ -360,6 +369,18 @@ fn parse_issues(value: &Value) -> Vec<Issue> {
         .as_array()
         .map(|items| items.iter().filter(|v| v.get("pull_request").is_none()).map(issue).collect())
         .unwrap_or_default()
+}
+
+fn release_info(v: &Value) -> ReleaseInfo {
+    let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let flag = |key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
+    ReleaseInfo {
+        tag_name: text("tag_name"),
+        name: text("name"),
+        url: text("html_url"),
+        draft: flag("draft"),
+        prerelease: flag("prerelease"),
+    }
 }
 
 pub struct GitHub {
@@ -575,6 +596,40 @@ impl GitHub {
         Ok(parse_issues(&value))
     }
 
+    /// Cria uma release no repositório do GitHub.
+    pub fn create_release(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+        name: &str,
+        body: &str,
+        target: Option<&str>,
+        draft: bool,
+        prerelease: bool,
+    ) -> Result<ReleaseInfo, String> {
+        self.require_token()?;
+        check_slug(owner, "Dono")?;
+        check_slug(repo, "Repositório")?;
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return Err("A tag da release não pode estar vazia.".into());
+        }
+        let mut payload = json!({
+            "tag_name": tag,
+            "name": name,
+            "body": body,
+            "draft": draft,
+            "prerelease": prerelease,
+            "generate_release_notes": false,
+        });
+        if let Some(t) = target.map(str::trim).filter(|t| !t.is_empty()) {
+            payload["target_commitish"] = Value::String(t.to_string());
+        }
+        let v = self.call("POST", &format!("/repos/{owner}/{repo}/releases"), Some(&payload))?;
+        Ok(release_info(&v))
+    }
+
     fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
@@ -780,5 +835,50 @@ mod tests {
         let gh = GitHub::new(None);
         assert!(gh.open_issues("-evil", "repo", None).is_err());
         assert!(gh.open_issues("org", "../repo", Some("ana")).is_err());
+    }
+
+    #[test]
+    fn interpreta_release_do_github_e_valida_entradas() {
+        let payload = json!({
+            "id": 1,
+            "tag_name": "v1.2.0",
+            "name": "Versão 1.2.0",
+            "html_url": "https://github.com/org/repo/releases/tag/v1.2.0",
+            "draft": false,
+            "prerelease": true,
+            "body": "Notas da versão"
+        });
+
+        let rel = release_info(&payload);
+        assert_eq!(
+            rel,
+            ReleaseInfo {
+                tag_name: "v1.2.0".into(),
+                name: "Versão 1.2.0".into(),
+                url: "https://github.com/org/repo/releases/tag/v1.2.0".into(),
+                draft: false,
+                prerelease: true,
+            }
+        );
+
+        let draft_payload = json!({
+            "tag_name": "v1.3.0-rc1",
+            "name": null,
+            "html_url": "https://github.com/org/repo/releases/tag/v1.3.0-rc1",
+            "draft": true
+        });
+        let draft_rel = release_info(&draft_payload);
+        assert_eq!(draft_rel.tag_name, "v1.3.0-rc1");
+        assert_eq!(draft_rel.name, "");
+        assert!(draft_rel.draft);
+        assert!(!draft_rel.prerelease);
+
+        let sem_token = GitHub::new(None);
+        assert!(sem_token.create_release("org", "repo", "v1.0.0", "v1.0.0", "", None, false, false).is_err());
+
+        let com_token = GitHub::new(Some("tok".into()));
+        assert!(com_token.create_release("-evil", "repo", "v1.0.0", "v1.0.0", "", None, false, false).is_err());
+        assert!(com_token.create_release("org", "../repo", "v1.0.0", "v1.0.0", "", None, false, false).is_err());
+        assert!(com_token.create_release("org", "repo", "   ", "v1.0.0", "", None, false, false).is_err());
     }
 }

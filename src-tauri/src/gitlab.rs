@@ -1,6 +1,6 @@
 //! Integração com GitLab (gitlab.com e instâncias self-hosted) pela API v4.
 
-use crate::github::{Issue, Pull, PullFile, RateLimit, Repository, WorkflowJob, WorkflowRun};
+use crate::github::{Issue, Pull, PullFile, RateLimit, ReleaseInfo, Repository, WorkflowJob, WorkflowRun};
 use crate::http;
 use crate::runner::Runner;
 use serde_json::{json, Value};
@@ -606,6 +606,33 @@ fn parse_issues(value: &Value) -> Vec<Issue> {
         .unwrap_or_default()
 }
 
+fn release_info(base_url: &str, owner: &str, repo: &str, fallback_tag: &str, v: &Value) -> ReleaseInfo {
+    let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
+    let tag_name = {
+        let t = text("/tag_name");
+        if t.is_empty() { fallback_tag.to_string() } else { t }
+    };
+    let url = {
+        let self_link = text("/_links/self");
+        if self_link.is_empty() {
+            format!(
+                "{}/{owner}/{repo}/-/releases/{}",
+                base_url.trim_end_matches('/'),
+                percent_encode(&tag_name)
+            )
+        } else {
+            self_link
+        }
+    };
+    ReleaseInfo {
+        tag_name,
+        name: text("/name"),
+        url,
+        draft: false,
+        prerelease: false,
+    }
+}
+
 pub struct GitLab {
     agent: ureq::Agent,
     base_url: String,
@@ -914,6 +941,36 @@ impl GitLab {
         Ok(parse_issues(&value))
     }
 
+    /// Cria uma release no projeto do GitLab pela API v4.
+    pub fn create_release(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+        name: &str,
+        body: &str,
+        target: Option<&str>,
+        _draft: bool,
+        _prerelease: bool,
+    ) -> Result<ReleaseInfo, String> {
+        self.require_token()?;
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return Err("A tag da release não pode estar vazia.".into());
+        }
+        let proj = project_id(owner, repo)?;
+        let mut payload = json!({
+            "tag_name": tag,
+            "name": name,
+            "description": body,
+        });
+        if let Some(r) = target.map(str::trim).filter(|r| !r.is_empty()) {
+            payload["ref"] = Value::String(r.to_string());
+        }
+        let v = self.call("POST", &format!("/projects/{proj}/releases"), Some(&payload))?;
+        Ok(release_info(&self.base_url, owner, repo, tag, &v))
+    }
+
     fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
@@ -1140,5 +1197,48 @@ mod tests {
         assert!(gl.open_issues("-evil", "app", None).is_err());
         assert!(gl.open_pulls("org/../x", "app").is_err());
         assert!(gl.pull("org", "-repo", 1).is_err());
+    }
+
+    #[test]
+    fn interpreta_release_do_gitlab_e_valida_entradas() {
+        let payload = json!({
+            "tag_name": "v2.0.0",
+            "name": "Release v2.0.0",
+            "description": "Changelog completo",
+            "_links": {
+                "self": "https://gitlab.com/empresa/time/app/-/releases/v2.0.0"
+            }
+        });
+        let rel = release_info("https://gitlab.com", "empresa/time", "app", "v2.0.0", &payload);
+        assert_eq!(
+            rel,
+            ReleaseInfo {
+                tag_name: "v2.0.0".into(),
+                name: "Release v2.0.0".into(),
+                url: "https://gitlab.com/empresa/time/app/-/releases/v2.0.0".into(),
+                draft: false,
+                prerelease: false,
+            }
+        );
+
+        let sem_links = json!({
+            "tag_name": "v2.1.0",
+            "name": "v2.1.0"
+        });
+        let rel_fallback = release_info("https://gitlab.empresa.com/", "empresa", "app", "v2.1.0", &sem_links);
+        assert_eq!(
+            rel_fallback.url,
+            "https://gitlab.empresa.com/empresa/app/-/releases/v2.1.0"
+        );
+        assert!(!rel_fallback.draft);
+        assert!(!rel_fallback.prerelease);
+
+        let sem_token = GitLab::new("https://gitlab.com".into(), None, false);
+        assert!(sem_token.create_release("empresa", "app", "v1.0.0", "v1.0.0", "", None, false, false).is_err());
+
+        let com_token = GitLab::new("https://gitlab.com".into(), Some("tok".into()), false);
+        assert!(com_token.create_release("empresa", "app", "   ", "v1.0.0", "", None, false, false).is_err());
+        assert!(com_token.create_release("org/../x", "app", "v1.0.0", "v1.0.0", "", None, false, false).is_err());
+        assert!(com_token.create_release("org", "-app", "v1.0.0", "v1.0.0", "", None, false, false).is_err());
     }
 }

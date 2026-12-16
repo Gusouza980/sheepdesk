@@ -110,6 +110,24 @@ pub struct Worktree {
     pub main: bool,
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ConflictHunk {
+    pub index: usize,
+    pub ours_label: String,
+    pub ours: String,
+    pub theirs_label: String,
+    pub theirs: String,
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ConflictFile {
+    pub path: String,
+    pub hunks: Vec<ConflictHunk>,
+    pub raw: String,
+}
+
 /// Nome curto da branch (sem o prefixo do remoto, ex.: `origin/develop` -> `develop`).
 pub fn short_name(name: &str, remote: bool) -> &str {
     if remote { name.split_once('/').map(|x| x.1).unwrap_or(name) } else { name }
@@ -524,6 +542,186 @@ impl Repo {
         };
         Ok(parse_log(&raw))
     }
+
+    fn check_log_ref(&self, r: &str) -> Result<(), String> {
+        check_ref(r)?;
+        if r == "HEAD" {
+            return Ok(());
+        }
+        if r.starts_with("refs/") {
+            if self.git(&["check-ref-format", r]).is_err() {
+                return Err(format!("Referência inválida: {r}"));
+            }
+            return Ok(());
+        }
+        self.check_name(r)
+    }
+
+    pub fn read_conflict(&self, path: &str) -> Result<ConflictFile, String> {
+        check_rel_path(path)?;
+        let content = match &self.runner {
+            Runner::Wsl(_) => self
+                .runner
+                .run(Some(&self.dir), "cat", &["--", path])
+                .map_err(|e| format!("Não foi possível ler {path}: {e}"))?,
+            Runner::Native => {
+                let full = Path::new(&self.dir).join(path);
+                std::fs::read_to_string(&full).map_err(|e| format!("Não foi possível ler {path}: {e}"))?
+            }
+        };
+        Ok(parse_conflicts(path, &content))
+    }
+
+    pub fn resolve_conflict(&self, path: &str, content: &str) -> Result<(), String> {
+        check_rel_path(path)?;
+        match &self.runner {
+            Runner::Wsl(_) => {
+                self.runner
+                    .run_with_input(Some(&self.dir), "sh", &["-c", "cat > \"$1\"", "sh", path], Some(content))
+                    .map_err(|e| format!("Não foi possível gravar {path}: {e}"))?;
+            }
+            Runner::Native => {
+                let full = Path::new(&self.dir).join(path);
+                std::fs::write(&full, content).map_err(|e| format!("Não foi possível gravar {path}: {e}"))?;
+            }
+        }
+        self.git(&["add", "--", path]).map(|_| ())
+    }
+
+    pub fn list_tags(&self) -> Result<Vec<String>, String> {
+        let raw = self.git(&["tag", "--sort=-creatordate"])?;
+        Ok(raw
+            .lines()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .take(500)
+            .map(String::from)
+            .collect())
+    }
+
+    pub fn commits_between(&self, from: &str, to: &str) -> Result<Vec<Commit>, String> {
+        let from = from.trim();
+        let to = to.trim();
+        if to.is_empty() {
+            return Err("Informe a referência de destino".into());
+        }
+        self.check_log_ref(to)?;
+        let range = if from.is_empty() {
+            to.to_string()
+        } else {
+            self.check_log_ref(from)?;
+            format!("{from}..{to}")
+        };
+        let raw = match self.git(&["log", "-n", "200", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s", &range, "--"]) {
+            Ok(out) => out,
+            Err(e) if e.contains("does not have any commits yet") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(parse_log(&raw))
+    }
+}
+
+fn check_rel_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() || path.starts_with('-') || path.contains(['\0', '\n', '\r']) {
+        return Err(format!("Caminho relativo inválido: {path}"));
+    }
+    let p = Path::new(path);
+    if p.is_absolute()
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.as_bytes().get(1) == Some(&b':')
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)
+            )
+        })
+        || path.split(['/', '\\']).any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!("Caminho relativo inseguro: {path}"));
+    }
+    Ok(())
+}
+
+/// Interpreta marcadores de conflito Git (`<<<<<<<`, `=======`, `>>>>>>>`), inclusive diff3 e CRLF.
+pub fn parse_conflicts(path: &str, content: &str) -> ConflictFile {
+    enum State {
+        Outside,
+        Ours { start_line: usize, ours_label: String, ours: Vec<String> },
+        Base { start_line: usize, ours_label: String, ours: Vec<String> },
+        Theirs { start_line: usize, ours_label: String, ours: Vec<String>, theirs: Vec<String> },
+    }
+
+    let mut hunks = Vec::new();
+    let mut state = State::Outside;
+
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line = raw_line.trim_end_matches('\r');
+        let line_no = idx + 1;
+        match &mut state {
+            State::Outside => {
+                if line == "<<<<<<<" || line.starts_with("<<<<<<< ") || line.starts_with("<<<<<<<\t") {
+                    let label = line["<<<<<<<".len()..].trim().to_string();
+                    state = State::Ours {
+                        start_line: line_no,
+                        ours_label: label,
+                        ours: Vec::new(),
+                    };
+                }
+            }
+            State::Ours { start_line, ours_label, ours } => {
+                if line == "|||||||" || line.starts_with("||||||| ") || line.starts_with("|||||||\t") {
+                    state = State::Base {
+                        start_line: *start_line,
+                        ours_label: std::mem::take(ours_label),
+                        ours: std::mem::take(ours),
+                    };
+                } else if line == "=======" {
+                    state = State::Theirs {
+                        start_line: *start_line,
+                        ours_label: std::mem::take(ours_label),
+                        ours: std::mem::take(ours),
+                        theirs: Vec::new(),
+                    };
+                } else {
+                    ours.push(line.to_string());
+                }
+            }
+            State::Base { start_line, ours_label, ours } => {
+                if line == "=======" {
+                    state = State::Theirs {
+                        start_line: *start_line,
+                        ours_label: std::mem::take(ours_label),
+                        ours: std::mem::take(ours),
+                        theirs: Vec::new(),
+                    };
+                }
+            }
+            State::Theirs { start_line, ours_label, ours, theirs } => {
+                if line == ">>>>>>>" || line.starts_with(">>>>>>> ") || line.starts_with(">>>>>>>\t") {
+                    let theirs_label = line[">>>>>>>".len()..].trim().to_string();
+                    hunks.push(ConflictHunk {
+                        index: hunks.len(),
+                        ours_label: std::mem::take(ours_label),
+                        ours: ours.join("\n"),
+                        theirs_label,
+                        theirs: theirs.join("\n"),
+                        start_line: *start_line,
+                        end_line: line_no,
+                    });
+                    state = State::Outside;
+                } else {
+                    theirs.push(line.to_string());
+                }
+            }
+        }
+    }
+
+    ConflictFile {
+        path: path.to_string(),
+        hunks,
+        raw: content.to_string(),
+    }
 }
 
 pub fn parse_status(raw: &str) -> Head {
@@ -915,6 +1113,73 @@ bare
         assert!(check_ref("feat..main").is_err());
         assert!(check_ref("a b").is_err());
         assert!(check_ref("branch.lock").is_err());
+    }
+
+    #[test]
+    fn interpreta_conflitos_e_valida_caminho_relativo() {
+        let content = "\
+fn main() {
+<<<<<<< HEAD
+    let a = 1;
+    let b = 2;
+=======
+    let a = 10;
+>>>>>>> feature/auth-v2
+    println!(\"{a}\");
+<<<<<<< ours
+    old();
+=======
+    new();
+>>>>>>> origin/main
+}
+";
+        let parsed = parse_conflicts("src/main.rs", content);
+        assert_eq!(parsed.path, "src/main.rs");
+        assert_eq!(parsed.raw, content);
+        assert_eq!(
+            parsed.hunks,
+            vec![
+                ConflictHunk {
+                    index: 0,
+                    ours_label: "HEAD".into(),
+                    ours: "    let a = 1;\n    let b = 2;".into(),
+                    theirs_label: "feature/auth-v2".into(),
+                    theirs: "    let a = 10;".into(),
+                    start_line: 2,
+                    end_line: 7,
+                },
+                ConflictHunk {
+                    index: 1,
+                    ours_label: "ours".into(),
+                    ours: "    old();".into(),
+                    theirs_label: "origin/main".into(),
+                    theirs: "    new();".into(),
+                    start_line: 9,
+                    end_line: 13,
+                },
+            ]
+        );
+
+        let crlf = "<<<<<<< HEAD\r\nlinha 1\r\n=======\r\nlinha 2\r\n>>>>>>> feat/crlf\r\n";
+        let parsed_crlf = parse_conflicts("a.txt", crlf);
+        assert_eq!(parsed_crlf.hunks.len(), 1);
+        assert_eq!(parsed_crlf.hunks[0].ours, "linha 1");
+        assert_eq!(parsed_crlf.hunks[0].theirs, "linha 2");
+        assert_eq!(parsed_crlf.hunks[0].ours_label, "HEAD");
+        assert_eq!(parsed_crlf.hunks[0].theirs_label, "feat/crlf");
+        assert_eq!((parsed_crlf.hunks[0].start_line, parsed_crlf.hunks[0].end_line), (1, 5));
+
+        assert!(check_rel_path("src/main.rs").is_ok());
+        assert!(check_rel_path("README.md").is_ok());
+        assert!(check_rel_path("").is_err());
+        assert!(check_rel_path(".").is_err());
+        assert!(check_rel_path("../segredo.txt").is_err());
+        assert!(check_rel_path("src/../segredo.txt").is_err());
+        assert!(check_rel_path("src\\..\\segredo.txt").is_err());
+        assert!(check_rel_path("/etc/passwd").is_err());
+        assert!(check_rel_path("C:\\Windows\\win.ini").is_err());
+        assert!(check_rel_path("-malicioso.txt").is_err());
+        assert!(check_rel_path("a\0b.txt").is_err());
     }
 
     /// Fluxo completo com o git real e um remoto local: `cargo test -- --ignored`.

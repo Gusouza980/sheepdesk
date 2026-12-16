@@ -7,6 +7,7 @@ mod config_io;
 mod database;
 mod db;
 mod docker;
+mod docker_ext;
 mod editor;
 mod envfile;
 mod git;
@@ -15,9 +16,11 @@ mod gitlab;
 mod health;
 mod http;
 mod httpclient;
+mod infra;
 mod logs;
 mod migrations;
 mod profiles;
+mod redis;
 mod review;
 mod runner;
 mod sail;
@@ -25,7 +28,10 @@ mod scripts;
 mod secrets;
 mod tasks;
 mod terminal;
+mod tests_runner;
+mod tunnels;
 mod updates;
+mod webhooks;
 
 use awake::Awake;
 use docker::{Config, Conflict, Container};
@@ -1174,6 +1180,27 @@ pub fn run() {
             health::health_save,
             health::health_delete,
             health::health_check_all,
+            redis::redis_services,
+            redis::redis_scan,
+            redis::redis_get,
+            redis::redis_delete,
+            redis::redis_flushdb,
+            infra::infra_overview,
+            infra::mail_messages,
+            infra::mail_read,
+            infra::mail_clear,
+            infra::queue_stats,
+            tunnels::tunnel_providers,
+            tunnels::tunnel_list,
+            tunnels::tunnel_start,
+            tunnels::tunnel_stop,
+            docker_ext::container_ls,
+            docker_ext::container_read_file,
+            docker_ext::docker_project_resources,
+            docker_ext::docker_remove_volume,
+            tests_runner::test_frameworks,
+            tests_runner::run_project_tests,
+            tests_runner::ai_explain_test_failure,
             list_commands,
             add_command,
             remove_command,
@@ -1265,10 +1292,28 @@ pub fn run() {
             assistant::ai_daily_standup,
             assistant::github_issues,
             assistant::import_github_issue,
+            assistant::git_read_conflict,
+            assistant::git_resolve_conflict,
+            assistant::ai_resolve_conflict,
+            assistant::git_tags,
+            assistant::git_range_commits,
+            assistant::ai_generate_changelog,
+            assistant::forge_create_release,
+            assistant::ai_project_chat,
             httpclient::http_send,
             httpclient::http_list,
             httpclient::http_save,
             httpclient::http_delete,
+            httpclient::http_list_vars,
+            httpclient::http_save_var,
+            httpclient::http_delete_var,
+            httpclient::http_parse_curl,
+            httpclient::http_import_openapi,
+            webhooks::webhook_start,
+            webhooks::webhook_stop,
+            webhooks::webhook_status,
+            webhooks::webhook_list,
+            webhooks::webhook_clear,
             config_io::export_config,
             config_io::import_config
         ])
@@ -1281,6 +1326,8 @@ pub fn run() {
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 state.terminals.close_all();
                 logs::shutdown();
+                tunnels::shutdown_all();
+                webhooks::shutdown_all();
                 state.awake.release_all();
             }
         });
