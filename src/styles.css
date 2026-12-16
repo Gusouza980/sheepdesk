@@ -2948,6 +2948,7 @@ button.port-chip:hover:not(:disabled) {
 
 /* Stash e commits */
 .commit-btn {
+  flex-shrink: 0;
   border: 1px solid var(--line);
   background: var(--deep);
   border-radius: 8px;
