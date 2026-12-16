@@ -54,6 +54,24 @@ pub struct Conflict {
     pub used_by: String,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ContainerStat {
+    pub id: String,
+    pub name: String,
+    pub cpu_percent: String,
+    pub mem_usage: String,
+    pub mem_percent: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct DiskRow {
+    pub kind: String,
+    pub total: String,
+    pub active: String,
+    pub size: String,
+    pub reclaimable: String,
+}
+
 pub fn parse_config(json: &str) -> Result<Config, String> {
     let v: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("Resposta inesperada do docker compose: {e}"))?;
@@ -248,6 +266,60 @@ pub fn find_conflicts(
     conflicts
 }
 
+pub fn parse_stats(out: &str) -> Vec<ContainerStat> {
+    out.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\t').collect();
+            (f.len() == 5).then(|| ContainerStat {
+                id: f[0].trim().into(),
+                name: f[1].trim().into(),
+                cpu_percent: f[2].trim().into(),
+                mem_usage: f[3].trim().into(),
+                mem_percent: f[4].trim().into(),
+            })
+        })
+        .collect()
+}
+
+pub fn stats(runner: &Runner) -> Result<Vec<ContainerStat>, String> {
+    let format = "{{.ID}}\t{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}";
+    let out = runner.run(None, "docker", &["stats", "--no-stream", "--format", format])?;
+    Ok(parse_stats(&out))
+}
+
+pub fn parse_disk_usage(out: &str) -> Vec<DiskRow> {
+    out.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\t').collect();
+            (f.len() == 5).then(|| DiskRow {
+                kind: f[0].trim().into(),
+                total: f[1].trim().into(),
+                active: f[2].trim().into(),
+                size: f[3].trim().into(),
+                reclaimable: f[4].trim().into(),
+            })
+        })
+        .collect()
+}
+
+pub fn disk_usage(runner: &Runner) -> Result<Vec<DiskRow>, String> {
+    let format = "{{.Type}}\t{{.TotalCount}}\t{{.Active}}\t{{.Size}}\t{{.Reclaimable}}";
+    let out = runner.run(None, "docker", &["system", "df", "--format", format])?;
+    Ok(parse_disk_usage(&out))
+}
+
+pub fn prune(runner: &Runner, target: &str) -> Result<String, String> {
+    let args: &[&str] = match target {
+        "containers" => &["container", "prune", "-f"],
+        "images" => &["image", "prune", "-af"],
+        "volumes" => &["volume", "prune", "-f"],
+        "build_cache" => &["builder", "prune", "-af"],
+        "all" => &["system", "prune", "-af"],
+        _ => return Err("Tipo de limpeza inválido".into()),
+    };
+    runner.run_combined(None, "docker", args).map(|t| t.trim().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +377,18 @@ mod tests {
         let mut o = Overrides::new();
         o.entry("web".into()).or_default().insert(8080, 8081);
         assert!(override_yaml(&c, &o).contains("published: \"8081\""));
+    }
+
+    #[test]
+    fn le_stats_e_uso_de_disco() {
+        let s = parse_stats("abc123\tapi\t1.25%\t128MiB / 7.7GiB\t1.62%\n");
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].name, "api");
+        assert_eq!(s[0].cpu_percent, "1.25%");
+
+        let df = parse_disk_usage("Images\t12\t3\t4.2GB\t2.1GB (50%)\nContainers\t5\t2\t120MB\t80MB (66%)\n");
+        assert_eq!(df.len(), 2);
+        assert_eq!(df[0].kind, "Images");
+        assert_eq!(df[1].reclaimable, "80MB (66%)");
     }
 }

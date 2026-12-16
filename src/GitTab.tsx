@@ -1,13 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, BranchTarget, Commit, FileChange, GitBranch, GitStatus, Project } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ai } from "./ai";
+import { api, BranchTarget, Commit, FileChange, GitBranch, GitStatus, Project, StashEntry } from "./api";
+import CommitViewer from "./CommitViewer";
+import CreatePrModal from "./CreatePrModal";
+import { parseDiff } from "./diff";
+import DiffView from "./DiffView";
 import DiffViewer from "./DiffViewer";
 import {
   IconAlert,
+  IconArchive,
   IconCheck,
   IconGitBranch,
   IconLock,
+  IconPlay,
   IconPlus,
+  IconPullRequest,
   IconRefresh,
+  IconSparkles,
   IconTerminal,
   IconTrash,
   IconUnlock,
@@ -24,7 +33,12 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const [error, setError] = useState("");
   const [output, setOutput] = useState("");
   const [message, setMessage] = useState("");
+  const [generatingCommit, setGeneratingCommit] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [viewingCommit, setViewingCommit] = useState<string | null>(null);
+  const [stashOpen, setStashOpen] = useState(false);
+  const [stashCount, setStashCount] = useState<number | null>(null);
+  const [creatingPr, setCreatingPr] = useState(false);
   const [name, setName] = useState("");
   const [base, setBase] = useState("");
   const [selectedBranches, setSelectedBranches] = useState<Map<string, BranchTarget>>(new Map());
@@ -66,6 +80,10 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
           });
         }
       }
+      api.gitStashes(id).then(
+        (list) => setStashCount(list.length),
+        () => {},
+      );
     } catch (e) {
       setStatus(null);
       setError(String(e));
@@ -159,6 +177,19 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
       setError(String(e));
     }
     setLoadingMore(false);
+  }
+
+  async function generateCommit() {
+    await queue.current;
+    setGeneratingCommit(true);
+    setError("");
+    try {
+      const generated = await ai.commitMessage(id);
+      if (generated) setMessage(generated);
+    } catch (e) {
+      setError(String(e));
+    }
+    setGeneratingCommit(false);
   }
 
   if (status === undefined) return <div className="muted">Lendo o repositório...</div>;
@@ -260,6 +291,14 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
         </button>
         <button className={status.ahead > 0 ? "start" : ""} disabled={!!busy} onClick={() => act("Push", () => api.gitSync(id, "push"))}>
           {status.upstream ? `Push ↑ ${status.ahead}` : "Publicar branch"}
+        </button>
+        <button type="button" disabled={!!busy} onClick={() => setStashOpen(true)}>
+          <IconArchive size={14} />
+          Stashes{stashCount ? ` (${stashCount})` : ""}
+        </button>
+        <button type="button" disabled={!!busy || !status.branch} onClick={() => setCreatingPr(true)}>
+          <IconPullRequest size={14} />
+          Criar PR
         </button>
         <span className="grow" />
         <span className="pill">
@@ -412,6 +451,19 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
               });
             }}
           >
+            <div className="row">
+              <span className="muted small grow">Mensagem do commit</span>
+              <button
+                type="button"
+                className="pick"
+                disabled={!!busy || generatingCommit || !staged.length}
+                title="Gerar mensagem usando os arquivos marcados"
+                onClick={generateCommit}
+              >
+                <IconSparkles size={12} />
+                {generatingCommit ? "Gerando..." : "Gerar com IA"}
+              </button>
+            </div>
             <textarea aria-label="Mensagem do commit" rows={3} placeholder="Mensagem do commit..." value={message} onChange={(e) => setMessage(e.target.value)} />
             <button className="primary" disabled={!!busy || staging > 0 || !staged.length || !message.trim()}>
               <IconCheck size={14} />
@@ -430,12 +482,18 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
           </div>
           <div className="commits-list">
             {commits.map((c, idx) => (
-              <div key={`${c.hash}-${idx}`} className="commit-item">
+              <button
+                key={`${c.hash}-${idx}`}
+                type="button"
+                className="commit-btn"
+                title="Inspecionar arquivos e diff deste commit"
+                onClick={() => setViewingCommit(c.hash)}
+              >
                 <div className="wrap">{c.subject}</div>
                 <div className="mono muted small">
                   <span className="ok">{c.hash}</span> · {c.author} · {c.date}
                 </div>
-              </div>
+              </button>
             ))}
             {!commits.length && <div className="muted small">Sem commits.</div>}
           </div>
@@ -456,6 +514,37 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
           stage={setStage}
           revision={status}
           close={() => setViewing(null)}
+        />
+      )}
+
+      {viewingCommit && (
+        <CommitViewer
+          projectId={id}
+          hash={viewingCommit}
+          close={() => setViewingCommit(null)}
+          changed={reload}
+        />
+      )}
+
+      {stashOpen && (
+        <StashModal
+          projectId={id}
+          hasChanges={files.length > 0}
+          close={() => setStashOpen(false)}
+          changed={reload}
+        />
+      )}
+
+      {creatingPr && (
+        <CreatePrModal
+          projectId={id}
+          headBranch={status.branch}
+          branches={branches}
+          close={() => setCreatingPr(false)}
+          created={() => {
+            setCreatingPr(false);
+            reload();
+          }}
         />
       )}
 
@@ -491,6 +580,155 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
         />
       )}
     </>
+  );
+}
+
+function StashModal({
+  projectId,
+  hasChanges,
+  close,
+  changed,
+}: {
+  projectId: number;
+  hasChanges: boolean;
+  close: () => void;
+  changed: () => Promise<void>;
+}) {
+  const [stashes, setStashes] = useState<StashEntry[]>([]);
+  const [message, setMessage] = useState("");
+  const [untracked, setUntracked] = useState(true);
+  const [selectedRef, setSelectedRef] = useState("");
+  const [diffText, setDiffText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const list = await api.gitStashes(projectId);
+      setStashes(list);
+      setSelectedRef((cur) => (list.some((s) => s.index === cur) ? cur : (list[0]?.index ?? "")));
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!selectedRef) {
+      setDiffText("");
+      return;
+    }
+    api.gitStashDiff(projectId, selectedRef).then(setDiffText, (e) => setError(String(e)));
+  }, [projectId, selectedRef, stashes.length]);
+
+  const parsed = useMemo(() => (diffText ? parseDiff(diffText, selectedRef || "stash") : null), [diffText, selectedRef]);
+
+  async function saveStash(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api.gitStashSave(projectId, message, untracked);
+      setMessage("");
+      await load();
+      await changed();
+    } catch (err) {
+      setError(String(err));
+    }
+    setBusy(false);
+  }
+
+  async function run(ref: string, action: "apply" | "pop" | "drop") {
+    setBusy(true);
+    setError("");
+    try {
+      await api.gitStashAction(projectId, ref, action);
+      await load();
+      await changed();
+    } catch (err) {
+      setError(String(err));
+    }
+    setBusy(false);
+  }
+
+  return (
+    <div className="overlay">
+      <div className="modal wide" role="dialog" aria-label="Stashes do Git" onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
+        <div className="row">
+          <IconArchive size={18} className="ok" />
+          <h2 className="grow">Gerenciador de Stash</h2>
+          <button type="button" className="ghost" onClick={close}>
+            <IconX size={15} />
+          </button>
+        </div>
+
+        <form className="toolbar-card" onSubmit={saveStash}>
+          <input
+            className="grow"
+            placeholder="Descrição do stash (opcional)..."
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+          />
+          <label className="check small">
+            <input type="checkbox" checked={untracked} onChange={(e) => setUntracked(e.target.checked)} />
+            Incluir não rastreados
+          </label>
+          <button className="primary" disabled={busy || !hasChanges}>
+            <IconPlus size={14} />
+            Guardar stash
+          </button>
+        </form>
+
+        {error && (
+          <div className="banner danger" role="alert">
+            <pre className="grow">{error}</pre>
+          </div>
+        )}
+
+        {!stashes.length ? (
+          <div className="muted small">Nenhum stash salvo neste repositório.</div>
+        ) : (
+          <div className="stack">
+            {stashes.map((s) => (
+              <div key={s.index} className="stash-row">
+                <button
+                  type="button"
+                  className={"branch mono grow" + (s.index === selectedRef ? " active" : "")}
+                  onClick={() => setSelectedRef(s.index)}
+                >
+                  <span className="ok">{s.index}</span> · {s.message} <span className="muted">({s.date})</span>
+                </button>
+                <button type="button" disabled={busy} title="Aplicar mantendo o stash" onClick={() => run(s.index, "apply")}>
+                  <IconPlay size={13} />
+                  Apply
+                </button>
+                <button type="button" className="start" disabled={busy} title="Aplicar e remover da lista" onClick={() => run(s.index, "pop")}>
+                  Pop
+                </button>
+                <button type="button" className="stop" disabled={busy} title="Descartar stash" onClick={() => run(s.index, "drop")}>
+                  <IconTrash size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {parsed && (
+          <div style={{ maxHeight: "300px", overflow: "auto" }}>
+            <DiffView key={selectedRef} parsed={parsed} split={false} />
+          </div>
+        )}
+
+        <div className="row end">
+          <button type="button" disabled={busy} onClick={close}>
+            Fechar
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

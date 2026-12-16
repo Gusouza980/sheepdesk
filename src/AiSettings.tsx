@@ -14,14 +14,15 @@ const INSTALL: Record<string, { windows: string; linux: string }> = {
   "codex-cli": { windows: "npm install -g @openai/codex", linux: "curl -fsSL https://chatgpt.com/codex/install.sh | sh" },
 };
 
-const ACTIONS: { kind: AiKind | "explain"; title: string; hint: string }[] = [
+const ACTIONS: { kind: AiKind | "explain" | "commit"; title: string; hint: string }[] = [
   { kind: "review", title: "Code review", hint: "Encontra problemas no PR e os classifica por urgência." },
   { kind: "summary", title: "Resumo do PR", hint: "Descreve o que foi feito e escreve o guia de testes." },
   { kind: "explain", title: "Explicar erros", hint: "Analisa o erro e os logs de um container e sugere a correção." },
+  { kind: "commit", title: "Mensagem de commit", hint: "Gera mensagens Conventional Commits a partir dos arquivos marcados." },
 ];
 
-/** A explicação de erros não tem skill editável. */
-const SKILLS = ACTIONS.filter((a): a is { kind: AiKind; title: string; hint: string } => a.kind !== "explain");
+/** A explicação de erros e a mensagem de commit não têm skill editável. */
+const SKILLS = ACTIONS.filter((a): a is { kind: AiKind; title: string; hint: string } => a.kind === "review" || a.kind === "summary");
 
 export default function AiSettings() {
   const [view, setView] = useState<SettingsView | null>(null);
@@ -142,7 +143,12 @@ export default function AiSettings() {
             <h2>GitHub</h2>
           </div>
         </div>
-        <GitHubCard view={view} useGit={(use_git_login) => save({ use_git_login })} changed={reload} />
+        <GitHubCard
+          view={view}
+          setAuth={(github_auth) => save({ github_auth }, "Modo de autenticação salvo")}
+          useGit={(use_git_login) => save({ use_git_login })}
+          changed={reload}
+        />
       </section>
 
       <section className="settings-section">
@@ -424,16 +430,28 @@ const SOURCES = {
   anonimo: "sem login",
 };
 
-function GitHubCard({ view, useGit, changed }: { view: SettingsView; useGit: (use: boolean) => void; changed: () => void }) {
+function GitHubCard({
+  view,
+  setAuth,
+  useGit,
+  changed,
+}: {
+  view: SettingsView;
+  setAuth: (mode: string) => void;
+  useGit: (use: boolean) => void;
+  changed: () => void;
+}) {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [token, setToken] = useState("");
+  const [orgName, setOrgName] = useState("");
+  const [orgToken, setOrgToken] = useState("");
   const [error, setError] = useState("");
 
   const check = useCallback(() => {
     setStatus(null);
     ai.githubStatus().then(setStatus, (e) => setError(String(e)));
   }, []);
-  useEffect(check, [check, view.has_github_token, view.settings.use_git_login]);
+  useEffect(check, [check, view.has_github_token, view.settings.use_git_login, view.settings.github_auth]);
 
   async function store(value: string) {
     setError("");
@@ -447,6 +465,21 @@ function GitHubCard({ view, useGit, changed }: { view: SettingsView; useGit: (us
     }
   }
 
+  async function saveOrg(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      await ai.setOrgToken(orgName, orgToken);
+      setOrgName("");
+      setOrgToken("");
+      changed();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  const sourceLabel = status ? (SOURCES[status.source as keyof typeof SOURCES] ?? status.source) : "";
+
   return (
     <section className="card">
       <div className="row">
@@ -454,12 +487,26 @@ function GitHubCard({ view, useGit, changed }: { view: SettingsView; useGit: (us
         <strong className="grow">
           {!status ? "Verificando..." : status.login ? `Conectado como ${status.login}` : "Sem login: só repositórios públicos"}
         </strong>
-        {status && <span className={status.login ? "pill ok-pill" : "tag"}>{SOURCES[status.source]}</span>}
+        {status?.rate_limit?.remaining != null && status.rate_limit.limit != null && (
+          <span className="pill mono">
+            {status.rate_limit.remaining}/{status.rate_limit.limit} req
+          </span>
+        )}
+        {status && <span className={status.login ? "pill ok-pill" : "tag"}>{sourceLabel}</span>}
       </div>
       {status?.error && <div className="error small wrap">{status.error}</div>}
+      <label>
+        Origem da autenticação padrão
+        <select value={view.settings.github_auth} onChange={(e) => setAuth(e.target.value)}>
+          <option value="auto">Automático (token salvo → gh → Git)</option>
+          <option value="gh">Sempre usar GitHub CLI (gh)</option>
+          <option value="token">Sempre usar token salvo</option>
+          <option value="git">Sempre usar credencial do Git</option>
+        </select>
+      </label>
       <label className="check small">
         <input type="checkbox" checked={view.settings.use_git_login} onChange={(e) => useGit(e.target.checked)} />
-        Usar a mesma credencial que o meu Git já usa no github.com
+        No modo automático, usar a credencial que o Git já usa no github.com
       </label>
       <form
         className="row"
@@ -485,11 +532,57 @@ function GitHubCard({ view, useGit, changed }: { view: SettingsView; useGit: (us
         )}
       </form>
       <div className="muted small">
-        Para publicar resumos, o token precisa de “Pull requests: leitura e escrita” e “Contents: leitura”.{" "}
+        Para organizações diferentes ou múltiplas orgs, prefira um Classic Token com escopo <span className="mono">repo</span> ou tokens por organização abaixo.{" "}
+        <button className="link" onClick={() => openUrl("https://github.com/settings/tokens/new?scopes=repo")}>
+          Classic Token <IconExternalLink size={12} />
+        </button>{" "}
+        ·{" "}
         <button className="link" onClick={() => openUrl("https://github.com/settings/personal-access-tokens/new")}>
-          Criar um token no GitHub <IconExternalLink size={12} />
+          Fine-grained <IconExternalLink size={12} />
         </button>
       </div>
+
+      <div className="stack" style={{ borderTop: "1px solid var(--line)", paddingTop: "10px" }}>
+        <strong className="small">Tokens específicos por organização</strong>
+        <div className="muted small">Se preenchido para uma org, tem prioridade automática nos repositórios dela.</div>
+        {view.settings.github_orgs.length > 0 && (
+          <div className="row chips">
+            {view.settings.github_orgs.map((org) => (
+              <span key={org} className="pill ok-pill">
+                <span className="mono">{org}</span>
+                <button
+                  type="button"
+                  className="ghost icon-btn"
+                  aria-label={`Remover token de ${org}`}
+                  onClick={() => ai.setOrgToken(org, "").then(changed, (err) => setError(String(err)))}
+                >
+                  <IconX size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <form className="row" onSubmit={saveOrg}>
+          <input
+            aria-label="Nome da organização"
+            className="mono"
+            placeholder="nome-da-org"
+            value={orgName}
+            onChange={(e) => setOrgName(e.target.value)}
+          />
+          <input
+            aria-label="Token da organização"
+            className="grow mono"
+            type="password"
+            autoComplete="off"
+            placeholder="token específico desta org"
+            value={orgToken}
+            onChange={(e) => setOrgToken(e.target.value)}
+          />
+          <button disabled={!orgName.trim() || !orgToken.trim()}>Salvar org</button>
+        </form>
+      </div>
+
       {error && <div className="error small">{error}</div>}
     </section>
   );

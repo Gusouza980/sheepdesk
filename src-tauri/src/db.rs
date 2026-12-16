@@ -24,6 +24,13 @@ pub struct SavedCommand {
     pub service: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
+pub struct PortLabel {
+    pub port: u16,
+    pub label: String,
+    pub path: String,
+}
+
 fn err(e: rusqlite::Error) -> String {
     e.to_string()
 }
@@ -54,6 +61,13 @@ pub fn open(file: &Path) -> Result<Connection, String> {
             project_id INTEGER NOT NULL,
             path TEXT NOT NULL,
             PRIMARY KEY (project_id, path)
+        );
+        CREATE TABLE IF NOT EXISTS port_labels (
+            project_id INTEGER NOT NULL,
+            port INTEGER NOT NULL,
+            label TEXT NOT NULL,
+            path TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (project_id, port)
         );",
     )
     .map_err(err)?;
@@ -96,6 +110,7 @@ pub fn remove(db: &Connection, id: i64) -> Result<(), String> {
     db.execute("DELETE FROM commands WHERE project_id = ?1", [id]).map_err(err)?;
     db.execute("DELETE FROM locked_branches WHERE project_id = ?1", [id]).map_err(err)?;
     db.execute("DELETE FROM dismissed_env WHERE project_id = ?1", [id]).map_err(err)?;
+    db.execute("DELETE FROM port_labels WHERE project_id = ?1", [id]).map_err(err)?;
     crate::tasks::delete_of_project(db, id)?;
     crate::profiles::forget_project(db, id)?;
     crate::updates::forget(db, id)?;
@@ -178,6 +193,40 @@ pub fn set_env_dismissed(db: &Connection, project_id: i64, path: &str, dismissed
     }
 }
 
+pub fn port_labels(db: &Connection, project_id: i64) -> Result<Vec<PortLabel>, String> {
+    let mut stmt = db
+        .prepare("SELECT port, label, path FROM port_labels WHERE project_id = ?1 ORDER BY port")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([project_id], |r| {
+            Ok(PortLabel {
+                port: r.get::<_, i64>(0)? as u16,
+                label: r.get(1)?,
+                path: r.get(2)?,
+            })
+        })
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+pub fn set_port_label(db: &Connection, project_id: i64, port: u16, label: &str, path: &str) -> Result<Vec<PortLabel>, String> {
+    let label = label.trim();
+    let path = path.trim();
+    if label.is_empty() && path.is_empty() {
+        db.execute("DELETE FROM port_labels WHERE project_id = ?1 AND port = ?2", params![project_id, port as i64])
+            .map_err(err)?;
+    } else {
+        let final_label = if label.is_empty() { format!(":{port}") } else { label.to_string() };
+        let clean_path = if path.is_empty() || path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+        db.execute(
+            "INSERT OR REPLACE INTO port_labels (project_id, port, label, path) VALUES (?1, ?2, ?3, ?4)",
+            params![project_id, port as i64, final_label, clean_path],
+        )
+        .map_err(err)?;
+    }
+    port_labels(db, project_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,10 +251,15 @@ mod tests {
         set_env_dismissed(&db, id, ".env", false).unwrap();
         assert!(!dismissed_env(&db, id).unwrap().contains(".env"));
         set_env_dismissed(&db, id, ".env", true).unwrap();
+        let labels = set_port_label(&db, id, 8080, "API", "docs").unwrap();
+        assert_eq!(labels, vec![PortLabel { port: 8080, label: "API".into(), path: "/docs".into() }]);
+        assert!(set_port_label(&db, id, 8080, "", "").unwrap().is_empty());
+        set_port_label(&db, id, 3000, "Web", "").unwrap();
         remove(&db, id).unwrap();
         assert!(commands(&db, id).unwrap().is_empty());
         assert!(locked_branches(&db, id).unwrap().is_empty());
         assert!(dismissed_env(&db, id).unwrap().is_empty());
+        assert!(port_labels(&db, id).unwrap().is_empty());
         assert!(list(&db).unwrap().is_empty());
     }
 }

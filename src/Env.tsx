@@ -1,7 +1,7 @@
 // Os arquivos .env do projeto: aviso quando falta e editor.
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
-import { IconAlert, IconCheck, IconEnv, IconRefresh, IconX } from "./Icons";
+import { IconAlert, IconCheck, IconEnv, IconEye, IconEyeOff, IconRefresh, IconX } from "./Icons";
 
 export type EnvFile = { path: string; exists: boolean; example: string | null; missing: string[]; dismissed: boolean };
 
@@ -205,6 +205,8 @@ function Editor(props: Props & { file: EnvFile }) {
   const [conflict, setConflict] = useState(false);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [masked, setMasked] = useState(false);
+  const [revealed, setRevealed] = useState<Set<number>>(new Set());
   const dirty = base !== null && text !== base;
 
   const load = useCallback(
@@ -273,6 +275,18 @@ function Editor(props: Props & { file: EnvFile }) {
           {dirty && <span className="warn small"> · não salvo</span>}
         </span>
         <span className={"small " + (message?.error ? "error" : "ok")}>{message?.text}</span>
+        <button
+          type="button"
+          className={masked ? "toggled" : ""}
+          title="Ocultar valores sensíveis ao compartilhar tela"
+          onClick={() => {
+            setMasked((m) => !m);
+            setRevealed(new Set());
+          }}
+        >
+          {masked ? <IconEye size={14} /> : <IconEyeOff size={14} />}
+          {masked ? "Editar texto" : "Privacidade"}
+        </button>
         <button title="Ler o arquivo de novo, descartando o que não foi salvo" onClick={reread}>
           <IconRefresh size={14} />
           {dirty ? "Descartar alterações" : "Recarregar"}
@@ -311,22 +325,63 @@ function Editor(props: Props & { file: EnvFile }) {
         </div>
       )}
 
-      <textarea
-        className="mono env-editor"
-        aria-label={`Conteúdo de ${path}`}
-        spellCheck={false}
-        autoComplete="off"
-        wrap="off"
-        value={text}
-        disabled={base === null}
-        onChange={(e) => edit(e.target.value)}
-        onKeyDown={(e) => {
-          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-            e.preventDefault();
-            save();
-          }
-        }}
-      />
+      {masked ? (
+        <div className="env-masked mono" aria-label={`Visualização protegida de ${path}`}>
+          {text.split("\n").map((line, i) => {
+            const trimmed = line.trim();
+            const eq = line.indexOf("=");
+            const isPair = !trimmed.startsWith("#") && eq > 0;
+            const shown = revealed.has(i);
+            const k = isPair ? line.slice(0, eq + 1) : "";
+            const v = isPair ? line.slice(eq + 1) : "";
+            return (
+              <div key={i} className="env-line">
+                {isPair ? (
+                  <>
+                    <span className="ok">{k}</span>
+                    <span className="grow wrap">{shown || !v.trim() ? v : "••••••••••••"}</span>
+                    {v.trim() && (
+                      <button
+                        type="button"
+                        className="ghost icon-btn"
+                        aria-label={shown ? "Ocultar valor" : "Revelar valor"}
+                        onClick={() =>
+                          setRevealed((prev) => {
+                            const next = new Set(prev);
+                            if (!next.delete(i)) next.add(i);
+                            return next;
+                          })
+                        }
+                      >
+                        {shown ? <IconEyeOff size={13} /> : <IconEye size={13} />}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <span className="muted grow wrap">{line || " "}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <textarea
+          className="mono env-editor"
+          aria-label={`Conteúdo de ${path}`}
+          spellCheck={false}
+          autoComplete="off"
+          wrap="off"
+          value={text}
+          disabled={base === null}
+          onChange={(e) => edit(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+              e.preventDefault();
+              save();
+            }
+          }}
+        />
+      )}
     </>
   );
 }

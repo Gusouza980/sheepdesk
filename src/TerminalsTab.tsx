@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Project, SavedCommand } from "./api";
-import { IconPlay, IconPlus, IconTerminal, IconTrash, IconX } from "./Icons";
+import { api, Project, ProjectScript, SavedCommand } from "./api";
+import { IconCode, IconColumns, IconPlay, IconPlus, IconRefresh, IconTerminal, IconTrash, IconX } from "./Icons";
 import { activeSession, closeSession, openTerminal, select, Session, sessionsOf, Shell } from "./terminals";
 
 export const shellName = (p: Project) => (p.env === "Windows" ? "PowerShell" : "Terminal");
@@ -35,8 +35,22 @@ export function Screen({ session }: { session: Session }) {
 export default function TerminalsTab({ project }: { project: Project }) {
   const sessions = sessionsOf(project.id);
   const current = activeSession(project.id);
-  const open = (shell: Shell, name: string) =>
+  const [split, setSplit] = useState(false);
+  const [rightKey, setRightKey] = useState<number | null>(null);
+
+  const open = (shell: Shell, name: string, targetSide?: "right") => {
     openTerminal({ projectId: project.id, title: `${name} ${sessions.length + 1}`, shell });
+    if (targetSide === "right" && current) {
+      const latest = sessionsOf(project.id).pop();
+      if (latest) {
+        setRightKey(latest.key);
+        select(current);
+      }
+    }
+  };
+
+  const rightCandidates = sessions.filter((s) => s.key !== current?.key);
+  const rightSession = rightCandidates.find((s) => s.key === rightKey) ?? rightCandidates[0] ?? null;
 
   return (
     <>
@@ -64,10 +78,17 @@ export default function TerminalsTab({ project }: { project: Project }) {
               WSL
             </button>
           )}
+          <span className="grow" />
+          <button
+            className={split ? "toggled" : "ghost"}
+            title="Exibir dois terminais lado a lado"
+            onClick={() => setSplit((v) => !v)}
+          >
+            <IconColumns size={14} />
+            {split ? "Tela única" : "Dividir tela"}
+          </button>
         </div>
-        {current ? (
-          <Screen session={current} />
-        ) : (
+        {!current ? (
           <div className="term-box empty" style={{ border: 0, borderRadius: 0 }}>
             <IconTerminal size={28} className="muted" />
             <div className="muted">Nenhum terminal aberto neste projeto.</div>
@@ -76,10 +97,147 @@ export default function TerminalsTab({ project }: { project: Project }) {
               Abrir {shellName(project)}
             </button>
           </div>
+        ) : !split ? (
+          <Screen session={current} />
+        ) : (
+          <div className="term-split">
+            <div className="term-pane">
+              <div className="term-pane-head">
+                <span className={"dot " + (current.exited ? "off" : "on")} />
+                <strong className="grow ellipsis">{current.title}</strong>
+                <span className="muted small">Esquerda</span>
+              </div>
+              <Screen session={current} />
+            </div>
+            <div className="term-pane">
+              <div className="term-pane-head">
+                {rightCandidates.length > 0 ? (
+                  <>
+                    <span className={"dot " + (rightSession?.exited ? "off" : "on")} />
+                    <select
+                      aria-label="Terminal da direita"
+                      className="grow"
+                      value={rightSession?.key ?? ""}
+                      onChange={(e) => setRightKey(Number(e.target.value))}
+                    >
+                      {rightCandidates.map((s) => (
+                        <option key={s.key} value={s.key}>
+                          {s.title}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                ) : (
+                  <strong className="grow muted">Painel direito</strong>
+                )}
+                <span className="muted small">Direita</span>
+              </div>
+              {rightSession ? (
+                <Screen session={rightSession} />
+              ) : (
+                <div className="term-box empty" style={{ border: 0, borderRadius: 0 }}>
+                  <IconColumns size={26} className="muted" />
+                  <div className="muted small">Abra outro terminal para usar lado a lado.</div>
+                  <button className="start" onClick={() => open("default", shellName(project), "right")}>
+                    <IconPlus size={14} />
+                    Abrir {shellName(project)} aqui
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         )}
       </section>
+      <DetectedScripts project={project} />
       <Commands project={project} />
     </>
+  );
+}
+
+function DetectedScripts({ project }: { project: Project }) {
+  const [scripts, setScripts] = useState<ProjectScript[]>([]);
+  const [source, setSource] = useState("all");
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    api.listProjectScripts(project.id).then(
+      (list) => {
+        setScripts(list);
+        setLoading(false);
+      },
+      () => {
+        setScripts([]);
+        setLoading(false);
+      },
+    );
+  }, [project.id]);
+
+  useEffect(load, [load]);
+
+  if (!loading && !scripts.length) return null;
+
+  const sources = [...new Set(scripts.map((s) => s.source))];
+  const shown = source === "all" ? scripts : scripts.filter((s) => s.source === source);
+
+  const run = (s: ProjectScript) => {
+    const useContainer = !!s.service && project.services.some((svc) => svc.name === s.service && svc.state === "running");
+    openTerminal({
+      projectId: project.id,
+      title: `${s.source}: ${s.name}`,
+      shell: useContainer ? "container" : "default",
+      service: useContainer ? s.service : null,
+      command: useContainer ? s.command : s.command.replace(/^gosu sail /, ""),
+    });
+  };
+
+  return (
+    <section className="commands">
+      <div className="row">
+        <div className="section-title">
+          <IconCode size={16} />
+          <h2>Scripts detectados</h2>
+          <span className="section-count">{scripts.length}</span>
+        </div>
+        {sources.length > 1 && (
+          <div className="row">
+            <button type="button" className={"pick" + (source === "all" ? " active" : "")} onClick={() => setSource("all")}>
+              Todos
+            </button>
+            {sources.map((src) => (
+              <button key={src} type="button" className={"pick" + (source === src ? " active" : "")} onClick={() => setSource(src)}>
+                {src}
+              </button>
+            ))}
+          </div>
+        )}
+        <button type="button" className="ghost" title="Reescanear scripts" onClick={load}>
+          <IconRefresh size={14} />
+        </button>
+      </div>
+      {loading && !scripts.length ? (
+        <div className="muted small">Procurando scripts em package.json, composer.json, Makefile e artisan...</div>
+      ) : (
+        <div className="scripts-grid">
+          {shown.map((s) => (
+            <div key={`${s.source}:${s.name}`} className="script-item">
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div className="row">
+                  <strong className="ellipsis">{s.name}</strong>
+                  <span className="tag">{s.source}</span>
+                </div>
+                <div className="mono muted small ellipsis" title={s.command}>
+                  {s.command}
+                </div>
+              </div>
+              <button type="button" className="start" title={`Executar ${s.command}`} onClick={() => run(s)}>
+                <IconPlay size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 

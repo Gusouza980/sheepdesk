@@ -13,7 +13,10 @@ export type Settings = {
   review: Action;
   summary: Action;
   explain: Action;
+  commit: Action;
   compatible_url: string;
+  github_auth: string;
+  github_orgs: string[];
   use_git_login: boolean;
   review_skill: string | null;
   summary_skill: string | null;
@@ -28,7 +31,9 @@ export type SettingsView = {
   has_github_token: boolean;
 };
 export type CliStatus = { installed: boolean; place: string | null; logged_in: boolean | null; detail: string };
-export type GitHubStatus = { source: "token" | "gh" | "git" | "anonimo"; login: string | null; error: string | null };
+export type RateLimit = { remaining: number | null; limit: number | null; reset: number | null };
+export type GitHubStatus = { source: string; login: string | null; error: string | null; rate_limit: RateLimit | null };
+export type PrDraft = { title: string; body: string };
 
 export type Pull = {
   number: number;
@@ -56,7 +61,7 @@ export type PullFile = {
   patch: string | null;
 };
 export type Badge = { review: Partial<Record<Severity, number>> | null; review_sha: string | null; summary_sha: string | null };
-export type Pulls = { repository: string; source: string; pulls: Pull[]; badges: Record<number, Badge> };
+export type Pulls = { repository: string; source: string; pulls: Pull[]; badges: Record<number, Badge>; rate_limit: RateLimit | null };
 export type Finding = {
   severity: Severity;
   file: string;
@@ -95,6 +100,11 @@ export const ai = {
   saveSummary: (id: number, number: number, markdown: string) => invoke<void>("save_summary", { id, number, markdown }),
   publishSummary: (id: number, number: number, mode: "comment" | "description") =>
     invoke<void>("publish_summary", { id, number, mode }),
+  setOrgToken: (org: string, value: string) => invoke<string[]>("ai_set_org_token", { org, value }),
+  commitMessage: (id: number) => invoke<string>("ai_commit_message", { id }),
+  draftPr: (id: number, base: string) => invoke<PrDraft>("ai_draft_pr", { id, base }),
+  createPr: (id: number, title: string, body: string, base: string, draft: boolean) =>
+    invoke<Pull>("github_create_pr", { id, title, body, base, draft }),
 };
 
 // Os pedidos demoram: ficam aqui, fora do React, para continuarem ao trocar de tela.

@@ -4,6 +4,34 @@ use crate::http;
 use crate::runner::Runner;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+#[derive(Debug, Serialize, Clone, Default)]
+pub struct RateLimit {
+    pub remaining: Option<u32>,
+    pub limit: Option<u32>,
+    pub reset: Option<i64>,
+}
+
+static ETAG_CACHE: LazyLock<Mutex<HashMap<(String, String), (String, Value)>>> = LazyLock::new(Default::default);
+static RATE_LIMITS: LazyLock<Mutex<HashMap<String, RateLimit>>> = LazyLock::new(Default::default);
+
+fn hash_token(token: Option<&str>) -> String {
+    let Some(t) = token else { return "anon".into() };
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in t.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn repo_prefix(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/repos/")?;
+    let mut parts = rest.split('/');
+    Some(format!("/repos/{}/{}", parts.next()?, parts.next()?))
+}
 
 /// Dono e nome do repositório a partir do endereço do remoto.
 pub fn parse_remote(url: &str) -> Option<(String, String)> {
@@ -149,8 +177,22 @@ impl GitHub {
         GitHub { agent: http::agent(), base: http::base("SHEEPDESK_GITHUB_API", "https://api.github.com"), token }
     }
 
+    fn auth_key(&self) -> String {
+        hash_token(self.token.as_deref())
+    }
+
+    pub fn rate_limit(&self) -> Option<RateLimit> {
+        RATE_LIMITS.lock().unwrap().get(&self.auth_key()).cloned()
+    }
+
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
         let url = format!("{}{path}", self.base);
+        let auth = self.auth_key();
+        let cached = if method == "GET" {
+            ETAG_CACHE.lock().unwrap().get(&(auth.clone(), url.clone())).cloned()
+        } else {
+            None
+        };
         let mut request = ureq::http::Request::builder()
             .method(method)
             .uri(&url)
@@ -158,6 +200,9 @@ impl GitHub {
             .header("X-GitHub-Api-Version", "2022-11-28");
         if let Some(token) = &self.token {
             request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        if let Some((etag, _)) = &cached {
+            request = request.header("If-None-Match", etag);
         }
         let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com o GitHub: {e}");
         let mut response = match body {
@@ -169,19 +214,57 @@ impl GitHub {
         }
         .map_err(|e| failed(&e))?;
         let status = response.status().as_u16();
-        let exhausted = response.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0");
+        let header_u32 = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u32>().ok());
+        let header_i64 = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok());
+        let remaining = header_u32("x-ratelimit-remaining");
+        let limit = header_u32("x-ratelimit-limit");
+        let reset = header_i64("x-ratelimit-reset");
+        if remaining.is_some() || limit.is_some() {
+            RATE_LIMITS.lock().unwrap().insert(auth.clone(), RateLimit { remaining, limit, reset });
+        }
+        let etag = response.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let exhausted = remaining == Some(0);
+
+        if status == 304 {
+            if let Some((_, val)) = cached {
+                return Ok(val);
+            }
+        }
+
         let text = response.body_mut().with_config().limit(40 * 1024 * 1024).read_to_string().map_err(|e| failed(&e))?;
         if (200..300).contains(&status) {
-            return serde_json::from_str(&text).map_err(|e| failed(&e));
+            let val: Value = serde_json::from_str(&text).map_err(|e| failed(&e))?;
+            if method == "GET" {
+                if let Some(etag) = etag {
+                    let mut cache = ETAG_CACHE.lock().unwrap();
+                    if cache.len() >= 200 {
+                        cache.clear();
+                    }
+                    cache.insert((auth, url), (etag, val.clone()));
+                }
+            } else if let Some(prefix) = repo_prefix(path) {
+                let needle = format!("{}{prefix}", self.base);
+                ETAG_CACHE.lock().unwrap().retain(|(k_auth, k_url), _| k_auth != &auth || !k_url.starts_with(&needle));
+            }
+            return Ok(val);
         }
         let detail = http::error_message(&text);
         Err(match status {
             401 => "O GitHub recusou o token. Confira em IA e integrações.".into(),
-            403 | 429 if exhausted => match self.token {
-                Some(_) => "Limite de consultas do GitHub atingido. Tente mais tarde.".into(),
-                None => "Limite de consultas sem login atingido (60 por hora). Conecte o GitHub em IA e integrações.".into(),
-            },
-            404 => "Não encontrado no GitHub. Se o repositório é privado, conecte uma conta com acesso em IA e integrações.".into(),
+            403 | 429 if exhausted => {
+                let wait = reset
+                    .map(|r| {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                        let mins = ((r - now).max(60) + 59) / 60;
+                        format!(" (renova em ~{mins} min)")
+                    })
+                    .unwrap_or_default();
+                match self.token {
+                    Some(_) => format!("Limite de consultas do GitHub atingido{wait}. Tente mais tarde."),
+                    None => format!("Limite de consultas sem login atingido (60/hora){wait}. Conecte o GitHub em IA e integrações."),
+                }
+            }
+            404 => "Não encontrado no GitHub. Se o repositório é privado ou de organização, confira as permissões do token ou do GitHub CLI (gh) em IA e integrações.".into(),
             _ => format!("O GitHub respondeu {status}: {detail}"),
         })
     }
@@ -241,6 +324,25 @@ impl GitHub {
     pub fn set_body(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {
         self.require_token()?;
         self.call("PATCH", &format!("/repos/{owner}/{repo}/pulls/{number}"), Some(&json!({ "body": body }))).map(|_| ())
+    }
+
+    pub fn create_pull(
+        &self,
+        owner: &str,
+        repo: &str,
+        title: &str,
+        body: &str,
+        head: &str,
+        base: &str,
+        draft: bool,
+    ) -> Result<Pull, String> {
+        self.require_token()?;
+        let v = self.call(
+            "POST",
+            &format!("/repos/{owner}/{repo}/pulls"),
+            Some(&json!({ "title": title, "body": body, "head": head, "base": base, "draft": draft })),
+        )?;
+        Ok(pull(&v))
     }
 
     fn require_token(&self) -> Result<(), String> {

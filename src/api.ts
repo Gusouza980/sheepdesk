@@ -1,6 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type Service = { name: string; image: string; state: string; ports: number[] };
+export type PortLabel = { port: number; label: string; path: string };
+export type ServiceStat = { cpu: string; mem: string; mem_percent: string };
+export type DiskRow = { kind: string; total: string; active: string; size: string; reclaimable: string };
+export type ProjectScript = { name: string; command: string; source: string; service: string | null };
+export type StashEntry = { index: string; date: string; message: string };
+export type CommitFile = { path: string; code: string; added: number; removed: number };
+export type CommitDetail = {
+  hash: string;
+  author: string;
+  date: string;
+  subject: string;
+  body: string;
+  files: CommitFile[];
+};
 export type Project = {
   id: number;
   name: string;
@@ -10,6 +24,7 @@ export type Project = {
   error: string | null;
   has_overrides: boolean;
   branch: string | null;
+  port_labels: PortLabel[];
 };
 export type FileChange = {
   path: string;
@@ -81,6 +96,14 @@ export const api = {
   stopService: (id: number, service: string) => invoke<void>("stop_service", { id, service }),
   stopContainer: (id: number, containerId: string) => invoke<void>("stop_container", { id, containerId }),
   stopPortContainer: (containerId: string, engine: string) => invoke<void>("stop_port_container", { containerId, engine }),
+  restartService: (id: number, service: string) => invoke<void>("restart_service", { id, service }),
+  rebuildService: (id: number, service: string) => invoke<void>("rebuild_service", { id, service }),
+  dockerStats: () => invoke<Record<string, ServiceStat>>("docker_stats"),
+  dockerDiskUsage: (engine: string | null = null) => invoke<DiskRow[]>("docker_disk_usage", { engine }),
+  dockerPrune: (target: string, engine: string | null = null) => invoke<string>("docker_prune", { target, engine }),
+  setPortLabel: (id: number, port: number, label: string, path: string) =>
+    invoke<PortLabel[]>("set_port_label", { id, port, label, path }),
+  listProjectScripts: (id: number) => invoke<ProjectScript[]>("list_project_scripts", { id }),
   changePort: (id: number, service: string, from: number, to: number) =>
     invoke<void>("change_port", { id, service, from, to }),
   resetPorts: (id: number) => invoke<void>("reset_ports", { id }),
@@ -100,6 +123,16 @@ export const api = {
     invoke<GitBranch[]>("git_merged_branches", { id, includeRemote }),
   gitToggleBranchLock: (id: number, name: string, locked: boolean) =>
     invoke<string[]>("git_toggle_branch_lock", { id, name, locked }),
+  gitStashes: (id: number) => invoke<StashEntry[]>("git_stashes", { id }),
+  gitStashSave: (id: number, message: string, includeUntracked: boolean) =>
+    invoke<string>("git_stash_save", { id, message, includeUntracked }),
+  gitStashDiff: (id: number, stashRef: string) => invoke<string>("git_stash_diff", { id, stashRef }),
+  gitStashAction: (id: number, stashRef: string, action: "apply" | "pop" | "drop") =>
+    invoke<string>("git_stash_action", { id, stashRef, action }),
+  gitCommitDetail: (id: number, hash: string) => invoke<CommitDetail>("git_commit_detail", { id, hash }),
+  gitCommitDiff: (id: number, hash: string, path: string) => invoke<string>("git_commit_diff", { id, hash, path }),
+  gitCommitAction: (id: number, hash: string, action: "cherry-pick" | "revert") =>
+    invoke<string>("git_commit_action", { id, hash, action }),
   listTasks: () => invoke<Task[]>("list_tasks"),
   addTask: (projectId: number, title: string, notes = "", dueDate: string | null = null) =>
     invoke<number>("add_task", { projectId, title, notes, dueDate: dueDate || null }),

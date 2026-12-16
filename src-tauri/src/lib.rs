@@ -15,6 +15,7 @@ mod profiles;
 mod review;
 mod runner;
 mod sail;
+mod scripts;
 mod secrets;
 mod tasks;
 mod terminal;
@@ -72,6 +73,14 @@ struct ProjectView {
     error: Option<String>,
     has_overrides: bool,
     branch: Option<String>,
+    port_labels: Vec<db::PortLabel>,
+}
+
+#[derive(Serialize)]
+struct ServiceStat {
+    cpu: String,
+    mem: String,
+    mem_percent: String,
 }
 
 #[derive(Serialize)]
@@ -120,6 +129,7 @@ impl App {
         let mut owners: HashMap<String, (String, String)> = HashMap::new();
 
         for p in &projects {
+            let port_labels = db::port_labels(&self.db.lock().unwrap(), p.id).unwrap_or_default();
             let mut view = ProjectView {
                 id: p.id,
                 name: p.name.clone(),
@@ -129,6 +139,7 @@ impl App {
                 error: None,
                 has_overrides: !p.overrides.is_empty(),
                 branch: None,
+                port_labels,
             };
             match self.load(p, refresh) {
                 Err(e) => view.error = Some(e),
@@ -395,6 +406,111 @@ async fn stop_port_container(app: State<'_, App>, container_id: String, engine: 
 }
 
 #[tauri::command]
+async fn restart_service(app: State<'_, App>, id: i64, service: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let project = a.project(id)?;
+        let loaded = a.load(&project, false)?;
+        a.compose(&project, &loaded, &["restart", &service]).map(|_| ())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn rebuild_service(app: State<'_, App>, id: i64, service: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let project = a.project(id)?;
+        let loaded = a.load(&project, true)?;
+        a.compose(&project, &loaded, &["up", "-d", "--build", "--no-deps", &service]).map(|_| ())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn docker_stats(app: State<'_, App>) -> Result<HashMap<String, ServiceStat>, String> {
+    blocking(app, move |a| {
+        let projects = db::list(&a.db.lock().unwrap())?;
+        let mut by_runner: HashMap<Runner, Vec<(i64, Location)>> = HashMap::new();
+        for p in &projects {
+            if let Ok(loaded) = a.load(p, false) {
+                by_runner.entry(loaded.location.runner.clone()).or_default().push((p.id, loaded.location));
+            }
+        }
+        let mut out = HashMap::new();
+        for (runner, locs) in by_runner {
+            let Ok(containers) = docker::list_containers(&runner) else { continue };
+            let Ok(stats) = docker::stats(&runner) else { continue };
+            let mut by_name: HashMap<String, (i64, String)> = HashMap::new();
+            for c in containers.into_iter().filter(|c| c.state == "running") {
+                for (pid, loc) in &locs {
+                    if docker::belongs_to(&c, loc) {
+                        by_name.insert(c.name.clone(), (*pid, c.service.clone()));
+                        break;
+                    }
+                }
+            }
+            for s in stats {
+                if let Some((pid, service)) = by_name.get(&s.name) {
+                    out.insert(
+                        format!("{pid}:{service}"),
+                        ServiceStat { cpu: s.cpu_percent, mem: s.mem_usage, mem_percent: s.mem_percent },
+                    );
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+fn pick_runner(a: &App, engine: Option<String>) -> Result<Runner, String> {
+    if let Some(e) = engine {
+        return Ok(if e.trim().is_empty() { Runner::Native } else { Runner::Wsl(e) });
+    }
+    let projects = db::list(&a.db.lock().unwrap())?;
+    for p in &projects {
+        if let Ok(loaded) = a.load(p, false) {
+            return Ok(loaded.location.runner);
+        }
+    }
+    if cfg!(windows) && !runner::has_native_docker() {
+        return Ok(Runner::Wsl(runner::default_distro()?));
+    }
+    Ok(Runner::Native)
+}
+
+#[tauri::command]
+async fn docker_disk_usage(app: State<'_, App>, engine: Option<String>) -> Result<Vec<docker::DiskRow>, String> {
+    blocking(app, move |a| docker::disk_usage(&pick_runner(&a, engine)?)).await
+}
+
+#[tauri::command]
+async fn docker_prune(app: State<'_, App>, target: String, engine: Option<String>) -> Result<String, String> {
+    blocking(app, move |a| docker::prune(&pick_runner(&a, engine)?, &target)).await
+}
+
+#[tauri::command]
+async fn set_port_label(
+    app: State<'_, App>,
+    id: i64,
+    port: u16,
+    label: String,
+    path: String,
+) -> Result<Vec<db::PortLabel>, String> {
+    with_db(app, move |db| db::set_port_label(db, id, port, &label, &path)).await
+}
+
+#[tauri::command]
+async fn list_project_scripts(app: State<'_, App>, id: i64) -> Result<Vec<scripts::ProjectScript>, String> {
+    blocking(app, move |a| {
+        let loaded = a.load(&a.project(id)?, false)?;
+        let services: Vec<String> = loaded.config.map(|c| c.services.keys().cloned().collect()).unwrap_or_default();
+        let sail = sail::app_service(&loaded.location.host_dir, &services);
+        Ok(scripts::detect(std::path::Path::new(&loaded.location.host_dir), sail.as_deref()))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn change_port(app: State<'_, App>, id: i64, service: String, from: u16, to: u16) -> Result<(), String> {
     blocking(app, move |a| {
         let project = a.project(id)?;
@@ -492,6 +608,41 @@ async fn git_merged_branches(app: State<'_, App>, id: i64, include_remote: bool)
             .collect())
     })
     .await
+}
+
+#[tauri::command]
+async fn git_stashes(app: State<'_, App>, id: i64) -> Result<Vec<git::StashEntry>, String> {
+    blocking(app, move |a| a.repo(id)?.stash_list()).await
+}
+
+#[tauri::command]
+async fn git_stash_save(app: State<'_, App>, id: i64, message: String, include_untracked: bool) -> Result<String, String> {
+    blocking(app, move |a| a.repo(id)?.stash_save(&message, include_untracked)).await
+}
+
+#[tauri::command]
+async fn git_stash_diff(app: State<'_, App>, id: i64, stash_ref: String) -> Result<String, String> {
+    blocking(app, move |a| a.repo(id)?.stash_diff(&stash_ref)).await
+}
+
+#[tauri::command]
+async fn git_stash_action(app: State<'_, App>, id: i64, stash_ref: String, action: String) -> Result<String, String> {
+    blocking(app, move |a| a.repo(id)?.stash_action(&stash_ref, &action)).await
+}
+
+#[tauri::command]
+async fn git_commit_detail(app: State<'_, App>, id: i64, hash: String) -> Result<git::CommitDetail, String> {
+    blocking(app, move |a| a.repo(id)?.commit_detail(&hash)).await
+}
+
+#[tauri::command]
+async fn git_commit_diff(app: State<'_, App>, id: i64, hash: String, path: String) -> Result<String, String> {
+    blocking(app, move |a| a.repo(id)?.commit_file_diff(&hash, &path)).await
+}
+
+#[tauri::command]
+async fn git_commit_action(app: State<'_, App>, id: i64, hash: String, action: String) -> Result<String, String> {
+    blocking(app, move |a| a.repo(id)?.commit_action(&hash, &action)).await
 }
 
 #[tauri::command]
@@ -847,6 +998,13 @@ pub fn run() {
             stop_service,
             stop_container,
             stop_port_container,
+            restart_service,
+            rebuild_service,
+            docker_stats,
+            docker_disk_usage,
+            docker_prune,
+            set_port_label,
+            list_project_scripts,
             change_port,
             reset_ports,
             database::db_services,
@@ -880,6 +1038,13 @@ pub fn run() {
             git_delete_branches,
             git_merged_branches,
             git_toggle_branch_lock,
+            git_stashes,
+            git_stash_save,
+            git_stash_diff,
+            git_stash_action,
+            git_commit_detail,
+            git_commit_diff,
+            git_commit_action,
             list_tasks,
             add_task,
             update_task,
@@ -908,6 +1073,7 @@ pub fn run() {
             assistant::ai_settings,
             assistant::ai_save_settings,
             assistant::ai_set_key,
+            assistant::ai_set_org_token,
             assistant::ai_cli_status,
             assistant::ai_models,
             assistant::ai_login,
@@ -921,7 +1087,10 @@ pub fn run() {
             assistant::ai_explain_cancel,
             assistant::review_create_tasks,
             assistant::save_summary,
-            assistant::publish_summary
+            assistant::publish_summary,
+            assistant::ai_commit_message,
+            assistant::ai_draft_pr,
+            assistant::github_create_pr
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o SheepDesk")

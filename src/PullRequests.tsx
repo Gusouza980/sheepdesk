@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ai, Pulls, SEVERITIES, SEVERITY_NAMES, useJobs } from "./ai";
-import { Project } from "./api";
+import { api, GitBranch, Project } from "./api";
+import CreatePrModal from "./CreatePrModal";
 import { IconAlert, IconPullRequest, IconRefresh, IconSparkles } from "./Icons";
 import PrView from "./PrView";
 
@@ -13,20 +14,33 @@ export function ago(iso: string) {
   return days < 30 ? `há ${days} dia${days > 1 ? "s" : ""}` : new Date(iso).toLocaleDateString("pt-BR");
 }
 
+const TTL = 90_000;
+const prCache = new Map<number, { data: Pulls; at: number }>();
+
 type Props = { project: Project; openSettings: () => void; tasksChanged: () => Promise<unknown> };
 
 export default function PullRequests({ project, openSettings, tasksChanged }: Props) {
-  const [data, setData] = useState<Pulls | null>(null);
+  const cached = prCache.get(project.id);
+  const [data, setData] = useState<Pulls | null>(cached?.data ?? null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cached);
   const [open, setOpen] = useState<number | null>(null);
+  const [creating, setCreating] = useState<{ head: string; branches: GitBranch[] } | null>(null);
   const [search, setSearch] = useState("");
   const jobOf = useJobs();
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (force = false) => {
+    const hit = prCache.get(project.id);
+    if (!force && hit && Date.now() - hit.at < TTL) {
+      setData(hit.data);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      setData(await ai.pulls(project.id));
+      const next = await ai.pulls(project.id);
+      prCache.set(project.id, { data: next, at: Date.now() });
+      setData(next);
       setError("");
     } catch (e) {
       setError(String(e));
@@ -35,36 +49,66 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
   }, [project.id]);
 
   useEffect(() => {
-    reload();
+    reload(false);
   }, [reload]);
 
+  async function openCreate() {
+    try {
+      const git = await api.gitStatus(project.id);
+      if (!git || !git.branch) {
+        setError("Abra ou inicialize um repositório Git antes de criar um PR.");
+        return;
+      }
+      setCreating({ head: git.branch, branches: git.branches });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   const shown = data?.pulls.filter((p) => `#${p.number} ${p.title} ${p.author} ${p.head}`.toLowerCase().includes(search.toLowerCase()));
+  const rl = data?.rate_limit;
 
   return (
     <>
       <div className="toolbar-card">
         <IconPullRequest size={15} className="ok" />
         <span className="muted small grow">
-          {data ? `${data.repository} · ${data.pulls.length} PR(s) aberto(s)${data.source === "anonimo" ? " · sem login no GitHub" : ""}` : ""}
+          {data ? `${data.repository} · ${data.pulls.length} PR(s) aberto(s)` : ""}
         </span>
+        {data && (
+          <span className={"tag" + (data.source === "anonimo" ? " warn" : "")} title="Origem da autenticação GitHub">
+            auth: {data.source}
+          </span>
+        )}
+        {rl?.remaining != null && rl.limit != null && (
+          <span className="pill mono" title="Requisições restantes na hora atual do GitHub">
+            {rl.remaining}/{rl.limit} req
+          </span>
+        )}
         {data && data.pulls.length > 4 && (
           <input aria-label="Filtrar PRs" placeholder="Filtrar..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        )}
+        {project.branch && (
+          <button className="primary" onClick={openCreate}>
+            <IconPullRequest size={14} />
+            Criar PR
+          </button>
         )}
         <button onClick={openSettings}>
           <IconSparkles size={14} />
           IA e integrações
         </button>
-        <button disabled={loading} onClick={reload}>
+        <button disabled={loading} onClick={() => reload(true)}>
           <IconRefresh size={14} />
-          {loading ? "Consultando o GitHub..." : "Atualizar"}
+          {loading ? "Consultando..." : "Atualizar"}
         </button>
       </div>
 
       {error && (
         <div role="alert" className="banner danger">
           <IconAlert size={17} />
-          <span className="grow wrap">{error}</span>
-          <button onClick={openSettings}>Conectar o GitHub</button>
+          <pre className="grow wrap">{error}</pre>
+          <button onClick={openSettings}>Configurar GitHub</button>
         </div>
       )}
 
@@ -118,6 +162,20 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
         })}
       </div>
 
+      {creating && (
+        <CreatePrModal
+          projectId={project.id}
+          headBranch={creating.head}
+          branches={creating.branches}
+          close={() => setCreating(null)}
+          created={(prNumber) => {
+            setCreating(null);
+            reload(true);
+            setOpen(prNumber);
+          }}
+        />
+      )}
+
       {open !== null && (
         <PrView
           key={open}
@@ -125,7 +183,7 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
           number={open}
           close={() => {
             setOpen(null);
-            reload();
+            reload(true);
           }}
           openSettings={openSettings}
           tasksChanged={tasksChanged}

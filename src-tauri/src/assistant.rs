@@ -40,19 +40,42 @@ impl Default for Action {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
     pub review: Action,
     pub summary: Action,
     /// Quem explica erros de containers.
     pub explain: Action,
+    /// Quem gera mensagens de commit.
+    pub commit: Action,
     pub compatible_url: String,
+    /// Modo de autenticação do GitHub: "auto", "gh", "token" ou "git".
+    pub github_auth: String,
+    /// Organizações com token específico salvo no cofre.
+    pub github_orgs: Vec<String>,
     /// Usar no GitHub a mesma credencial guardada pelo Git.
     pub use_git_login: bool,
     /// Skills editadas pelo usuário; `None` usa a que vem no app.
     pub review_skill: Option<String>,
     pub summary_skill: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            review: Action::default(),
+            summary: Action::default(),
+            explain: Action::default(),
+            commit: Action::default(),
+            compatible_url: String::new(),
+            github_auth: "auto".into(),
+            github_orgs: Vec::new(),
+            use_git_login: false,
+            review_skill: None,
+            summary_skill: None,
+        }
+    }
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -127,28 +150,41 @@ impl App {
         }
     }
 
-    /// Cliente do GitHub e de onde veio o login: "token", "gh", "git" ou "anonimo".
-    pub(crate) fn github(&self, runner: Option<&Runner>) -> Result<(GitHub, &'static str), String> {
-        let (token, source) = if let Some(t) = self.secrets.get(GITHUB) {
-            (Some(t), "token")
-        } else if let Some(t) = github::gh_token() {
-            (Some(t), "gh")
-        } else {
-            let git = self.settings()?.use_git_login.then(|| github::git_token(runner.unwrap_or(&Runner::Native))).flatten();
-            match git {
-                Some(t) => (Some(t), "git"),
-                None => (None, "anonimo"),
+    /// Cliente do GitHub e de onde veio o login: "token", "gh", "git", "org:<dono>" ou "anonimo".
+    pub(crate) fn github(&self, runner: Option<&Runner>) -> Result<(GitHub, String), String> {
+        self.github_for(runner, None)
+    }
+
+    pub(crate) fn github_for(&self, runner: Option<&Runner>, owner: Option<&str>) -> Result<(GitHub, String), String> {
+        let settings = self.settings()?;
+        if let Some(org) = owner {
+            let key = format!("github:org:{}", org.to_ascii_lowercase());
+            if let Some(t) = self.secrets.get(&key) {
+                return Ok((GitHub::new(Some(t)), format!("org:{org}")));
             }
+        }
+        let from_token = || self.secrets.get(GITHUB).map(|t| (Some(t), "token".to_string()));
+        let from_gh = || github::gh_token().map(|t| (Some(t), "gh".to_string()));
+        let from_git = || github::git_token(runner.unwrap_or(&Runner::Native)).map(|t| (Some(t), "git".to_string()));
+
+        let (token, source) = match settings.github_auth.as_str() {
+            "gh" => from_gh().unwrap_or((None, "anonimo".into())),
+            "token" => from_token().unwrap_or((None, "anonimo".into())),
+            "git" => from_git().unwrap_or((None, "anonimo".into())),
+            _ => from_token()
+                .or_else(from_gh)
+                .or_else(|| settings.use_git_login.then(from_git).flatten())
+                .unwrap_or((None, "anonimo".into())),
         };
         Ok((GitHub::new(token), source))
     }
 
     /// Repositório do GitHub do projeto, a partir do remoto `origin`.
-    fn github_of(&self, project: i64) -> Result<(GitHub, &'static str, String, String), String> {
+    fn github_of(&self, project: i64) -> Result<(GitHub, String, String, String), String> {
         let repo = self.repo(project)?;
         let url = repo.remote_url().map_err(|_| "O repositório não tem o remoto `origin`".to_string())?;
         let (owner, name) = github::parse_remote(&url).ok_or("O remoto `origin` não é do GitHub. Por enquanto só o GitHub é suportado.")?;
-        let (client, source) = self.github(Some(repo.runner()))?;
+        let (client, source) = self.github_for(Some(repo.runner()), Some(&owner))?;
         Ok((client, source, owner, name))
     }
 }
@@ -204,16 +240,51 @@ pub async fn ai_save_settings(app: State<'_, App>, mut settings: Settings) -> Re
         ai::provider(&settings.review.provider)?;
         ai::provider(&settings.summary.provider)?;
         ai::provider(&settings.explain.provider)?;
+        ai::provider(&settings.commit.provider)?;
+        if !matches!(settings.github_auth.as_str(), "auto" | "gh" | "token" | "git") {
+            settings.github_auth = "auto".into();
+        }
         // Uma skill igual à original (ou vazia) continua recebendo as melhorias do app.
         settings.review_skill = settings.review_skill.filter(|s| !s.trim().is_empty() && s.trim() != review::REVIEW_SKILL.trim());
         settings.summary_skill = settings.summary_skill.filter(|s| !s.trim().is_empty() && s.trim() != review::SUMMARY_SKILL.trim());
         settings.compatible_url = settings.compatible_url.trim().to_string();
-        let previous = a.settings()?.compatible_url;
+        let current = a.settings()?;
+        settings.github_orgs = current.github_orgs;
+        let previous = current.compatible_url;
         // A chave vale para um endereço: trocou o endereço, ela não é reaproveitada.
         if !previous.is_empty() && previous != settings.compatible_url {
             a.secrets.delete("compatible")?;
         }
         store_settings(&a.db.lock().unwrap(), &settings)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_set_org_token(app: State<'_, App>, org: String, value: String) -> Result<Vec<String>, String> {
+    blocking(app, move |a| {
+        let org = org.trim().to_ascii_lowercase();
+        let valid = !org.is_empty() && org.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !valid {
+            return Err("Informe um nome válido de organização (ex.: minha-org)".into());
+        }
+        let secret_key = format!("github:org:{org}");
+        let value = value.trim();
+        let mut settings = a.settings()?;
+        if value.is_empty() {
+            a.secrets.delete(&secret_key)?;
+            settings.github_orgs.retain(|o| o != &org);
+        } else if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("O token não pode ter espaços ou quebras de linha".into());
+        } else {
+            a.secrets.set(&secret_key, value)?;
+            if !settings.github_orgs.contains(&org) {
+                settings.github_orgs.push(org);
+                settings.github_orgs.sort();
+            }
+        }
+        store_settings(&a.db.lock().unwrap(), &settings)?;
+        Ok(settings.github_orgs)
     })
     .await
 }
@@ -292,23 +363,25 @@ pub async fn ai_login(
 
 #[derive(Serialize)]
 pub struct GitHubStatus {
-    source: &'static str,
+    source: String,
     login: Option<String>,
     error: Option<String>,
+    rate_limit: Option<github::RateLimit>,
 }
 
 #[tauri::command]
 pub async fn github_status(app: State<'_, App>) -> Result<GitHubStatus, String> {
     blocking(app, |a| {
         let (client, source) = a.github(None)?;
-        let (login, error) = match source {
+        let (login, error) = match source.as_str() {
             "anonimo" => (None, None),
             _ => match client.user() {
                 Ok(login) => (Some(login), None),
                 Err(e) => (None, Some(e)),
             },
         };
-        Ok(GitHubStatus { source, login, error })
+        let rate_limit = client.rate_limit();
+        Ok(GitHubStatus { source, login, error, rate_limit })
     })
     .await
 }
@@ -326,9 +399,10 @@ pub struct Badge {
 #[derive(Serialize)]
 pub struct Pulls {
     repository: String,
-    source: &'static str,
+    source: String,
     pulls: Vec<Pull>,
     badges: HashMap<u64, Badge>,
+    rate_limit: Option<github::RateLimit>,
 }
 
 fn badges(db: &Connection, project: i64) -> Result<HashMap<u64, Badge>, String> {
@@ -355,13 +429,22 @@ fn badges(db: &Connection, project: i64) -> Result<HashMap<u64, Badge>, String> 
     Ok(all)
 }
 
+fn with_context(err: String, owner: &str, name: &str, source: &str) -> String {
+    if err.starts_with("Não encontrado no GitHub") {
+        format!("{err}\n({owner}/{name} · autenticação usada: {source})")
+    } else {
+        err
+    }
+}
+
 #[tauri::command]
 pub async fn pulls(app: State<'_, App>, id: i64) -> Result<Pulls, String> {
     blocking(app, move |a| {
         let (client, source, owner, name) = a.github_of(id)?;
-        let pulls = client.open_pulls(&owner, &name)?;
+        let pulls = client.open_pulls(&owner, &name).map_err(|e| with_context(e, &owner, &name, &source))?;
+        let rate_limit = client.rate_limit();
         let badges = badges(&a.db.lock().unwrap(), id)?;
-        Ok(Pulls { repository: format!("{owner}/{name}"), source, pulls, badges })
+        Ok(Pulls { repository: format!("{owner}/{name}"), source, pulls, badges, rate_limit })
     })
     .await
 }
@@ -375,8 +458,10 @@ pub struct PullDetail {
 #[tauri::command]
 pub async fn pull_detail(app: State<'_, App>, id: i64, number: u64) -> Result<PullDetail, String> {
     blocking(app, move |a| {
-        let (client, _, owner, name) = a.github_of(id)?;
-        Ok(PullDetail { pull: client.pull(&owner, &name, number)?, files: client.files(&owner, &name, number)? })
+        let (client, source, owner, name) = a.github_of(id)?;
+        let pull = client.pull(&owner, &name, number).map_err(|e| with_context(e, &owner, &name, &source))?;
+        let files = client.files(&owner, &name, number).map_err(|e| with_context(e, &owner, &name, &source))?;
+        Ok(PullDetail { pull, files })
     })
     .await
 }
@@ -658,6 +743,114 @@ pub async fn publish_summary(app: State<'_, App>, id: i64, number: u64, mode: St
         }
         stored.published_at = Some(now());
         store_result(&a.db.lock().unwrap(), id, number, "summary", &stored)
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- commit e criação de PR com IA
+
+const COMMIT_SKILL: &str = "Você escreve mensagens de commit objetivas usando Conventional Commits (feat:, fix:, refactor:, chore:, docs:, style:, test:) com base apenas no diff fornecido.
+Responda em português, apenas com a mensagem final do commit (sem crases, sem aspas, sem explicações extras).
+A primeira linha deve ter no máximo 72 caracteres. Se útil, adicione uma linha em branco e 2 a 4 tópicos curtos.";
+
+const PR_DRAFT_SKILL: &str = "Você prepara o título e a descrição de um Pull Request em português com base nos commits e no diff fornecidos.
+Na PRIMEIRA linha responda apenas o título curto e claro do PR (sem prefixos como 'Título:').
+Deixe a segunda linha em branco e, a partir da terceira linha, escreva a descrição em Markdown com as seções **Resumo** e **Como testar**.";
+
+#[derive(Serialize)]
+pub struct PrDraft {
+    pub title: String,
+    pub body: String,
+}
+
+fn trim_diff(text: String, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text;
+    }
+    let head: String = text.chars().take(limit).collect();
+    format!("{head}\n\n[diff truncado]")
+}
+
+#[tauri::command]
+pub async fn ai_commit_message(app: State<'_, App>, id: i64) -> Result<String, String> {
+    blocking(app, move |a| {
+        let diff = a.repo(id)?.staged_diff()?;
+        if diff.trim().is_empty() {
+            return Err("Marque ao menos um arquivo antes de gerar a mensagem.".into());
+        }
+        let settings = a.settings()?;
+        let action = &settings.commit;
+        let context = a.ai_context(&settings);
+        let cancel = AtomicBool::new(false);
+        let prompt = format!("## Diff marcado (staged)\n{}", trim_diff(diff, 36_000));
+        let answer = ai::ask(&action.provider, &action.model, COMMIT_SKILL, &prompt, &context, &cancel, &mut |_| {})?;
+        let cleaned = answer
+            .trim()
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim()
+            .to_string();
+        Ok(cleaned)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_draft_pr(app: State<'_, App>, id: i64, base: String) -> Result<PrDraft, String> {
+    blocking(app, move |a| {
+        let repo = a.repo(id)?;
+        let branch = repo.status()?.head.branch;
+        let commits = repo.between(&base, &branch).unwrap_or_default();
+        let diff = repo.diff_range(&base)?;
+        if commits.is_empty() && diff.trim().is_empty() {
+            return Err(format!("Não há diferenças entre `{base}` e `{branch}`."));
+        }
+        let commit_lines = commits
+            .iter()
+            .map(|c| format!("- {} {}", c.hash, c.subject))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let prompt = format!(
+            "Branch: {branch} -> {base}\n\n## Commits\n{commit_lines}\n\n## Diff\n{}",
+            trim_diff(diff, 45_000)
+        );
+        let settings = a.settings()?;
+        let action = &settings.summary;
+        let context = a.ai_context(&settings);
+        let cancel = AtomicBool::new(false);
+        let answer = ai::ask(&action.provider, &action.model, PR_DRAFT_SKILL, &prompt, &context, &cancel, &mut |_| {})?;
+        let trimmed = answer.trim();
+        let (title, body) = match trimmed.split_once('\n') {
+            Some((first, rest)) => (first.trim().trim_start_matches('#').trim().to_string(), rest.trim().to_string()),
+            None => (trimmed.to_string(), String::new()),
+        };
+        Ok(PrDraft { title, body })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_create_pr(
+    app: State<'_, App>,
+    id: i64,
+    title: String,
+    body: String,
+    base: String,
+    draft: bool,
+) -> Result<Pull, String> {
+    blocking(app, move |a| {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Informe o título do Pull Request.".into());
+        }
+        let head = a.repo(id)?.status()?.head.branch;
+        if head.is_empty() || head == base {
+            return Err("Troque para uma branch diferente da branch base para abrir o PR.".into());
+        }
+        let (client, source, owner, name) = a.github_of(id)?;
+        client
+            .create_pull(&owner, &name, title, body.trim(), &head, base.trim(), draft)
+            .map_err(|e| with_context(e, &owner, &name, &source))
     })
     .await
 }

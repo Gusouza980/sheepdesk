@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, Conflict, PortRow, Profile, Project, Snapshot, Update } from "./api";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { api, Conflict, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Update } from "./api";
 import TerminalsTab, { runSavedCommands, shellName } from "./TerminalsTab";
 import AppVersion from "./AppVersion";
 import EditorButton from "./EditorButton";
@@ -16,16 +17,25 @@ import Logs from "./Logs";
 import Explain, { ExplainRequest } from "./Explain";
 import DatabaseTab, { useDbServices } from "./Database";
 import Board, { clock, elapsed, useTasks } from "./Board";
+import CommandPalette, { PaletteAction } from "./CommandPalette";
+import DockerCleanup from "./DockerCleanup";
+import { dismissToast, notify, useToasts } from "./notifications";
 import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import {
   IconAlert,
+  IconArchive,
+  IconBell,
   IconBox,
   IconChevronRight,
+  IconCommand,
+  IconCpu,
   IconDatabase,
   IconEnv,
+  IconExternalLink,
   IconFolder,
   IconGitBranch,
   IconGitHub,
+  IconHammer,
   IconLogs,
   IconOverview,
   IconPause,
@@ -38,6 +48,7 @@ import {
   IconSearch,
   IconSparkles,
   IconStop,
+  IconTag,
   IconTasks,
   IconTerminal,
   IconTrash,
@@ -45,6 +56,8 @@ import {
   IconZap,
   SheepLogo,
 } from "./Icons";
+
+const portUrl = (port: number, label?: PortLabel) => `http://localhost:${port}${label?.path ?? ""}`;
 
 const running = (p: Project) => p.services.filter((s) => s.state === "running").length;
 const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.services.length ? "on" : "partial");
@@ -72,6 +85,12 @@ export default function App() {
   const [explaining, setExplaining] = useState<ExplainRequest | null>(null);
   const [projectQuery, setProjectQuery] = useState("");
   const [stoppingPorts, setStoppingPorts] = useState<Set<string>>(new Set());
+  const [stats, setStats] = useState<Record<string, ServiceStat>>({});
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [editingPort, setEditingPort] = useState<{ projectId: number; projectName: string; port: number; current?: PortLabel } | null>(null);
+  const prevStates = useRef<Map<string, string>>(new Map());
+  const dueNotified = useRef<Set<number>>(new Set());
   const store = useTasks(setError);
   const { updates, reload: reloadUpdates } = useUpdates();
   const [activating, setActivating] = useState(false);
@@ -84,13 +103,26 @@ export default function App() {
     if (loading.current && !refresh) return;
     loading.current = true;
     try {
-      setData(await api.snapshot(refresh));
+      const next = await api.snapshot(refresh);
+      const nextMap = new Map<string, string>();
+      for (const p of next.projects) {
+        for (const s of p.services) {
+          const key = `${p.id}:${s.name}`;
+          const prev = prevStates.current.get(key);
+          if (prev === "running" && (s.state === "exited" || s.state === "dead" || s.state === "restarting") && !busy.has(p.id)) {
+            notify(`Container ${s.name} caiu`, `Projeto ${p.name} (${s.state})`, "danger");
+          }
+          nextMap.set(key, s.state);
+        }
+      }
+      prevStates.current = nextMap;
+      setData(next);
     } catch (e) {
       setError(String(e));
     } finally {
       loading.current = false;
     }
-  }, [setError]);
+  }, [busy, setError]);
 
   useEffect(() => {
     reload(true);
@@ -99,6 +131,54 @@ export default function App() {
     }, 4000);
     return () => clearInterval(timer);
   }, [reload]);
+
+  const anyRunning = !!data?.projects.some((p) => running(p) > 0);
+  useEffect(() => {
+    if (!anyRunning) {
+      setStats({});
+      return;
+    }
+    let active = true;
+    const poll = () =>
+      api.dockerStats().then(
+        (res) => active && setStats(res),
+        () => {},
+      );
+    poll();
+    const timer = setInterval(() => {
+      if (!document.hidden) poll();
+    }, 8000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [anyRunning]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    const now = new Date();
+    const two = (n: number) => String(n).padStart(2, "0");
+    const today = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+    const due = store.tasks.filter((t) => t.status < 3 && t.due_date && t.due_date <= today && !dueNotified.current.has(t.id));
+    if (due.length > 0) {
+      due.forEach((t) => dueNotified.current.add(t.id));
+      notify(
+        `${due.length} tarefa(s) com prazo hoje ou atrasada(s)`,
+        due.slice(0, 2).map((t) => t.title).join(" · "),
+        "warn",
+      );
+    }
+  }, [store.tasks]);
 
   /** Executa uma ação marcando o projeto como ocupado e atualizando no final. */
   async function act(id: number, work: () => Promise<void>) {
@@ -220,6 +300,74 @@ export default function App() {
   );
   const conflict = pending?.conflicts[0];
 
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const list: PaletteAction[] = [
+      { id: "nav:overview", group: "Tela", label: "Visão geral", icon: <IconOverview size={15} />, run: () => openProject(null) },
+      { id: "nav:tasks", group: "Tela", label: "Todas as tarefas", icon: <IconTasks size={15} />, run: () => setScreen("tasks") },
+      { id: "nav:repos", group: "Tela", label: "Repositórios do GitHub", icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
+      { id: "nav:settings", group: "Tela", label: "IA e integrações", icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
+      { id: "act:cleanup", group: "Docker", label: "Disco e Limpeza Docker (prune)", icon: <IconArchive size={15} />, run: () => setCleanupOpen(true) },
+      { id: "act:add-proj", group: "Projeto", label: "Adicionar novo projeto", icon: <IconPlus size={15} />, run: () => setAdding(true) },
+      { id: "act:reload", group: "Sistema", label: "Atualizar status do Docker", icon: <IconRefresh size={15} />, run: () => reload(true) },
+    ];
+    if (store.running) {
+      list.unshift({
+        id: "timer:stop",
+        group: "Cronômetro",
+        label: `Pausar: ${store.running.title}`,
+        hint: clock(elapsed(store.running)),
+        icon: <IconPause size={15} />,
+        run: () => store.change(api.stopTimer),
+      });
+    }
+    if (project) {
+      const tabs: { id: Tab; label: string }[] = [
+        { id: "containers", label: "Containers" },
+        { id: "logs", label: "Logs" },
+        { id: "env", label: ".env" },
+        { id: "terminals", label: "Terminais" },
+        { id: "git", label: "Git" },
+        { id: "prs", label: "Pull Requests" },
+        { id: "tasks", label: "Tarefas" },
+      ];
+      for (const t of tabs) {
+        list.push({
+          id: `tab:${t.id}`,
+          group: project.name,
+          label: `Ir para aba ${t.label}`,
+          icon: <IconChevronRight size={15} />,
+          run: () => setTab(t.id),
+        });
+      }
+      list.push({
+        id: `proj:env:${project.id}`,
+        group: project.name,
+        label: `Iniciar ambiente de ${project.name}`,
+        icon: <IconZap size={15} />,
+        run: () => act(project.id, () => start(project.id, null, true)),
+      });
+    }
+    for (const p of data?.projects ?? []) {
+      list.push({
+        id: `proj:open:${p.id}`,
+        group: "Projetos",
+        label: p.name,
+        hint: p.branch ?? p.env,
+        icon: <span className={"dot " + level(p)} />,
+        run: () => openProject(p.id),
+      });
+      list.push({
+        id: `proj:toggle:${p.id}`,
+        group: "Docker",
+        label: level(p) === "off" ? `Subir ${p.name}` : `Derrubar ${p.name}`,
+        hint: p.env,
+        icon: level(p) === "off" ? <IconPlay size={15} /> : <IconStop size={15} />,
+        run: () => toggle(p),
+      });
+    }
+    return list;
+  }, [data?.projects, project, reload, store]);
+
   /** `service`: inclui os logs dele; `logs`: texto já em mãos (a aba Logs). */
   function explain(target: Project, what: { service?: string; error?: string; logs?: string }) {
     setExplaining({
@@ -260,6 +408,11 @@ export default function App() {
         </div>
 
         <div className="nav-group">
+          <button className="nav" onClick={() => setPaletteOpen(true)} title="Atalho: Ctrl+K">
+            <IconCommand size={16} />
+            <span className="grow">Comando rápido</span>
+            <span className="kbd-hint">Ctrl+K</span>
+          </button>
           <button className={"nav" + (!project && !screen ? " active" : "")} onClick={() => openProject(null)}>
             <IconOverview size={16} />
             <span className="grow">Visão geral</span>
@@ -507,6 +660,10 @@ export default function App() {
                     <h2>Projetos</h2>
                     <span className="section-count">{data.projects.length}</span>
                   </div>
+                  <button className="ghost" onClick={() => setCleanupOpen(true)}>
+                    <IconArchive size={14} />
+                    Limpeza Docker
+                  </button>
                   <button className="dashed" onClick={() => setAdding(true)}>
                     <IconPlus size={14} />
                     Novo projeto
@@ -514,11 +671,13 @@ export default function App() {
                 </div>
                 <Overview
                   data={data}
+                  stats={stats}
                   busy={busy}
                   toggle={toggle}
                   openProject={openProject}
                   stoppingPorts={stoppingPorts}
                   stopPort={stopPort}
+                  editPort={(p, port, current) => setEditingPort({ projectId: p.id, projectName: p.name, port, current })}
                 />
               </div>
             </>
@@ -537,6 +696,7 @@ export default function App() {
             <ProjectPage
               key={project.id}
               project={project}
+              stats={stats}
               busy={busy.has(project.id)}
               tab={tab}
               setTab={setTab}
@@ -546,6 +706,9 @@ export default function App() {
               reload={() => reload(true)}
               up={(service) => up(project.id, service)}
               stop={(service) => act(project.id, () => api.stopService(project.id, service))}
+              restart={(service) => act(project.id, () => api.restartService(project.id, service))}
+              rebuild={(service) => act(project.id, () => api.rebuildService(project.id, service))}
+              editPort={(port, current) => setEditingPort({ projectId: project.id, projectName: project.name, port, current })}
               resetPorts={() => act(project.id, () => api.resetPorts(project.id))}
               applyEnv={() => up(project.id, null)}
               explain={(what) => explain(project, what)}
@@ -576,6 +739,26 @@ export default function App() {
           }}
         />
       )}
+
+      {paletteOpen && <CommandPalette actions={paletteActions} close={() => setPaletteOpen(false)} />}
+
+      {cleanupOpen && <DockerCleanup close={() => setCleanupOpen(false)} changed={() => reload(true)} />}
+
+      {editingPort && (
+        <PortLabelModal
+          projectId={editingPort.projectId}
+          projectName={editingPort.projectName}
+          port={editingPort.port}
+          current={editingPort.current}
+          close={() => setEditingPort(null)}
+          saved={() => {
+            setEditingPort(null);
+            reload(true);
+          }}
+        />
+      )}
+
+      <ToastStack />
     </div>
   );
 }
@@ -656,12 +839,23 @@ function OverviewStats({
 
 function Overview(props: {
   data: Snapshot;
+  stats: Record<string, ServiceStat>;
   busy: Set<number>;
   toggle: (p: Project) => void;
   openProject: (id: number) => void;
   stoppingPorts: Set<string>;
   stopPort: (row: PortRow) => void;
+  editPort: (p: Project, port: number, current?: PortLabel) => void;
 }) {
+  const portIndex = new Map<number, { project: Project; label?: PortLabel }>();
+  for (const p of props.data.projects) {
+    for (const s of p.services.filter((x) => x.state === "running")) {
+      for (const port of s.ports) {
+        portIndex.set(port, { project: p, label: p.port_labels.find((l) => l.port === port) });
+      }
+    }
+  }
+
   return (
     <>
       <div className="cards">
@@ -670,6 +864,8 @@ function Overview(props: {
           const upCount = running(p);
           const pct = p.services.length ? Math.round((upCount / p.services.length) * 100) : 0;
           const ports = p.services.filter((s) => s.state === "running").flatMap((s) => s.ports);
+          const svcStats = p.services.map((s) => props.stats[`${p.id}:${s.name}`]).filter((x): x is ServiceStat => !!x);
+          const cpuSum = svcStats.reduce((sum, s) => sum + (parseFloat(s.cpu) || 0), 0);
 
           return (
             <section key={p.id} className={"card" + (st === "on" ? " running" : st === "partial" ? " partial" : "")}>
@@ -697,12 +893,33 @@ function Overview(props: {
                 <div className="meter-fill" style={{ width: `${pct}%` }} />
               </div>
 
-              <div className="row chips">
-                {ports.map((port, i) => (
-                  <span key={i} className="port-chip">
-                    :{port}
+              {svcStats.length > 0 && (
+                <div className="row">
+                  <span className="metric-pill">
+                    <IconCpu size={12} className="ok" />
+                    CPU {cpuSum.toFixed(1)}%
                   </span>
-                ))}
+                  <span className="metric-pill">{svcStats[0].mem.split(" / ")[0]} ({svcStats.length} proc)</span>
+                </div>
+              )}
+
+              <div className="row chips">
+                {ports.map((port, i) => {
+                  const lbl = p.port_labels.find((l) => l.port === port);
+                  const url = portUrl(port, lbl);
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      className="port-chip"
+                      title={`Abrir ${url} no navegador`}
+                      onClick={() => openUrl(url)}
+                    >
+                      {lbl ? `${lbl.label} :${port}` : `:${port}`}
+                      <IconExternalLink size={11} />
+                    </button>
+                  );
+                })}
                 {!ports.length && <span className="muted small">Sem portas ativas</span>}
               </div>
 
@@ -727,7 +944,13 @@ function Overview(props: {
           );
         })}
       </div>
-      <Ports rows={props.data.ports} stopping={props.stoppingPorts} stop={props.stopPort} />
+      <Ports
+        rows={props.data.ports}
+        stopping={props.stoppingPorts}
+        stop={props.stopPort}
+        portIndex={portIndex}
+        editPort={props.editPort}
+      />
     </>
   );
 }
@@ -736,10 +959,14 @@ function Ports({
   rows,
   stopping,
   stop,
+  portIndex,
+  editPort,
 }: {
   rows: PortRow[];
   stopping: Set<string>;
   stop: (row: PortRow) => void;
+  portIndex: Map<number, { project: Project; label?: PortLabel }>;
+  editPort: (p: Project, port: number, current?: PortLabel) => void;
 }) {
   if (!rows.length) return null;
   return (
@@ -763,10 +990,27 @@ function Ports({
         <tbody>
           {rows.map((r, i) => {
             const busy = stopping.has(r.container_id);
+            const match = portIndex.get(r.port);
+            const url = portUrl(r.port, match?.label);
             return (
               <tr key={i}>
                 <th scope="row">
-                  <span className="port-chip">localhost:{r.port}</span>
+                  <div className="row">
+                    <button type="button" className="port-chip" title={`Abrir ${url}`} onClick={() => openUrl(url)}>
+                      {match?.label ? `${match.label} · :${r.port}` : `localhost:${r.port}`}
+                      <IconExternalLink size={11} />
+                    </button>
+                    {match && (
+                      <button
+                        type="button"
+                        className="ghost icon-btn"
+                        title="Configurar apelido e caminho da porta"
+                        onClick={() => editPort(match.project, r.port, match.label)}
+                      >
+                        <IconTag size={12} />
+                      </button>
+                    )}
+                  </div>
                 </th>
                 <td>{r.project}</td>
                 <td className="mono muted">
@@ -797,6 +1041,7 @@ function Ports({
 
 function ProjectPage(props: {
   project: Project;
+  stats: Record<string, ServiceStat>;
   busy: boolean;
   tab: Tab;
   setTab: (tab: Tab) => void;
@@ -806,6 +1051,9 @@ function ProjectPage(props: {
   reload: () => void;
   up: (service: string) => void;
   stop: (service: string) => void;
+  restart: (service: string) => void;
+  rebuild: (service: string) => void;
+  editPort: (port: number, current?: PortLabel) => void;
   resetPorts: () => void;
   /** Recria o que mudou depois de editar o .env. */
   applyEnv: () => void;
@@ -941,11 +1189,20 @@ function ProjectPage(props: {
           {p.services.map((s) => {
             const on = s.state === "running";
             const restarting = s.state === "restarting";
+            const stat = props.stats[`${p.id}:${s.name}`];
             return (
               <div key={s.name} className="service">
                 <span className={"dot " + (on ? "on" : restarting ? "partial" : "off")} />
                 <div className="grow">
-                  <strong>{s.name}</strong>
+                  <div className="row">
+                    <strong>{s.name}</strong>
+                    {stat && (
+                      <span className="metric-pill">
+                        <IconCpu size={11} className="ok" />
+                        {stat.cpu} · {stat.mem.split(" / ")[0]}
+                      </span>
+                    )}
+                  </div>
                   <div className="mono muted small">{s.image}</div>
                 </div>
                 <span className={"status-badge " + (on ? "on" : restarting ? "partial" : "")}>
@@ -959,11 +1216,35 @@ function ProjectPage(props: {
                 )}
                 <div className="row ports">
                   {s.ports.length ? (
-                    s.ports.map((x, idx) => (
-                      <span key={idx} className={on ? "port-chip" : "chip mono"}>
-                        localhost:{x}
-                      </span>
-                    ))
+                    s.ports.map((x, idx) => {
+                      const lbl = p.port_labels.find((l) => l.port === x);
+                      const url = portUrl(x, lbl);
+                      return (
+                        <div key={idx} className="row" style={{ gap: "4px" }}>
+                          {on ? (
+                            <button
+                              type="button"
+                              className="port-chip"
+                              title={`Abrir ${url} no navegador`}
+                              onClick={() => openUrl(url)}
+                            >
+                              {lbl ? `${lbl.label} :${x}` : `localhost:${x}`}
+                              <IconExternalLink size={11} />
+                            </button>
+                          ) : (
+                            <span className="chip mono">{lbl ? `${lbl.label} :${x}` : `localhost:${x}`}</span>
+                          )}
+                          <button
+                            type="button"
+                            className="ghost icon-btn"
+                            title="Configurar apelido/caminho desta porta"
+                            onClick={() => props.editPort(x, lbl)}
+                          >
+                            <IconTag size={12} />
+                          </button>
+                        </div>
+                      );
+                    })
                   ) : (
                     <span className="muted small mono">interna</span>
                   )}
@@ -987,6 +1268,14 @@ function ProjectPage(props: {
                 >
                   <IconLogs size={14} />
                   Logs
+                </button>
+                {on && (
+                  <button disabled={props.busy} title="Reiniciar serviço" onClick={() => props.restart(s.name)}>
+                    <IconRefresh size={13} />
+                  </button>
+                )}
+                <button disabled={props.busy} title="Reconstruir imagem e recriar serviço" onClick={() => props.rebuild(s.name)}>
+                  <IconHammer size={13} />
                 </button>
                 <button
                   className={on ? "stop" : "start"}
@@ -1098,6 +1387,103 @@ function AddProject({ close, added }: { close: () => void; added: (id: number) =
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+function PortLabelModal({
+  projectId,
+  projectName,
+  port,
+  current,
+  close,
+  saved,
+}: {
+  projectId: number;
+  projectName: string;
+  port: number;
+  current?: PortLabel;
+  close: () => void;
+  saved: () => void;
+}) {
+  const [label, setLabel] = useState(current?.label ?? "");
+  const [path, setPath] = useState(current?.path ?? "");
+  const [busy, setBusy] = useState(false);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.setPortLabel(projectId, port, label, path);
+      saved();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="overlay">
+      <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <div className="row">
+          <IconTag size={17} className="ok" />
+          <h2 className="grow">
+            Porta :{port} · {projectName}
+          </h2>
+        </div>
+        <div className="muted small">Configure um apelido e caminho inicial para abrir no navegador com 1 clique.</div>
+        <label>
+          Apelido (ex.: App, Swagger, Mailpit)
+          <input value={label} onChange={(e) => setLabel(e.target.value)} autoFocus placeholder="App" />
+        </label>
+        <label>
+          Caminho (opcional)
+          <input className="mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/docs ou /api/health" />
+        </label>
+        <div className="row end">
+          {current && (
+            <button
+              type="button"
+              className="ghost"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                await api.setPortLabel(projectId, port, "", "");
+                saved();
+              }}
+            >
+              Limpar
+            </button>
+          )}
+          <span className="grow" />
+          <button type="button" onClick={close}>
+            Cancelar
+          </button>
+          <button className="primary" disabled={busy}>
+            Salvar
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function ToastStack() {
+  const toasts = useToasts();
+  if (!toasts.length) return null;
+  return (
+    <div className="toast-stack" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={"toast-card " + t.kind}>
+          <IconBell size={16} className={t.kind === "danger" ? "error" : t.kind === "warn" ? "warn" : "ok"} />
+          <div className="grow">
+            <strong>{t.title}</strong>
+            {t.body && <div className="muted small wrap">{t.body}</div>}
+          </div>
+          <button type="button" className="ghost icon-btn" aria-label="Fechar aviso" onClick={() => dismissToast(t.id)}>
+            <IconX size={13} />
+          </button>
+        </div>
+      ))}
     </div>
   );
 }

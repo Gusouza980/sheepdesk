@@ -76,6 +76,31 @@ pub struct LogPage {
     pub has_more: bool,
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+pub struct StashEntry {
+    pub index: String,
+    pub date: String,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CommitFile {
+    pub path: String,
+    pub code: char,
+    pub added: u32,
+    pub removed: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommitDetail {
+    pub hash: String,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+    pub body: String,
+    pub files: Vec<CommitFile>,
+}
+
 /// Nome curto da branch (sem o prefixo do remoto, ex.: `origin/develop` -> `develop`).
 pub fn short_name(name: &str, remote: bool) -> &str {
     if remote { name.split_once('/').map(|x| x.1).unwrap_or(name) } else { name }
@@ -308,6 +333,85 @@ impl Repo {
         Ok(())
     }
 
+    pub fn staged_diff(&self) -> Result<String, String> {
+        self.git(&["diff", "--cached", "--no-color", "--no-ext-diff", "-M"])
+    }
+
+    pub fn diff_range(&self, base: &str) -> Result<String, String> {
+        self.check_name(base)?;
+        let range = format!("{base}...HEAD");
+        self.git(&["diff", "--no-color", "--no-ext-diff", "-M", &range])
+    }
+
+    pub fn stash_list(&self) -> Result<Vec<StashEntry>, String> {
+        let raw = self.git(&["stash", "list", "--date=format:%d/%m %H:%M", "--format=%gd%x09%ad%x09%gs"])?;
+        Ok(parse_stashes(&raw))
+    }
+
+    pub fn stash_save(&self, message: &str, include_untracked: bool) -> Result<String, String> {
+        let mut args = vec!["stash", "push"];
+        if include_untracked {
+            args.push("-u");
+        }
+        let msg = message.trim();
+        if !msg.is_empty() {
+            args.extend(["-m", msg]);
+        }
+        self.talk(&args)
+    }
+
+    pub fn stash_diff(&self, stash_ref: &str) -> Result<String, String> {
+        check_stash_ref(stash_ref)?;
+        self.git(&["stash", "show", "-p", "--no-color", stash_ref])
+    }
+
+    pub fn stash_action(&self, stash_ref: &str, action: &str) -> Result<String, String> {
+        check_stash_ref(stash_ref)?;
+        match action {
+            "apply" | "pop" | "drop" => self.talk(&["stash", action, stash_ref]),
+            _ => Err(format!("Ação de stash inválida: {action}")),
+        }
+    }
+
+    pub fn commit_detail(&self, hash: &str) -> Result<CommitDetail, String> {
+        check_hash(hash)?;
+        let meta = self.git(&["show", "-s", "--date=format:%d/%m/%Y %H:%M", "--format=%H%x09%an%x09%ad%x09%s%x1f%b", hash])?;
+        let (header, body) = meta.split_once('\x1f').unwrap_or((meta.as_str(), ""));
+        let mut cols = header.splitn(4, '\t');
+        let full_hash = cols.next().unwrap_or(hash).trim().to_string();
+        let author = cols.next().unwrap_or_default().trim().to_string();
+        let date = cols.next().unwrap_or_default().trim().to_string();
+        let subject = cols.next().unwrap_or_default().trim().to_string();
+
+        let numstat = self.git(&["show", "--no-color", "--numstat", "-z", "-M", "--format=", hash]).unwrap_or_default();
+        let counts = parse_numstat(&numstat);
+        let namestatus = self.git(&["show", "--no-color", "--name-status", "-z", "-M", "--format=", hash]).unwrap_or_default();
+        let files = parse_commit_files(&namestatus, &counts);
+
+        Ok(CommitDetail {
+            hash: full_hash,
+            author,
+            date,
+            subject,
+            body: body.trim().to_string(),
+            files,
+        })
+    }
+
+    pub fn commit_file_diff(&self, hash: &str, path: &str) -> Result<String, String> {
+        check_hash(hash)?;
+        self.git(&["show", "--no-color", "--no-ext-diff", "-M", "--format=", hash, "--", path])
+    }
+
+    pub fn commit_action(&self, hash: &str, action: &str) -> Result<String, String> {
+        check_hash(hash)?;
+        match action {
+            "cherry-pick" => self.talk(&["cherry-pick", hash]),
+            "revert" => self.talk(&["revert", "--no-edit", hash]),
+            _ => Err(format!("Ação inválida: {action}")),
+        }
+    }
+
     pub fn switch(&self, name: &str, remote: bool) -> Result<(), String> {
         self.check_name(name)?;
         if !remote {
@@ -482,6 +586,52 @@ fn parse_merged_remote(text: &str) -> Vec<Branch> {
         .collect()
 }
 
+fn check_stash_ref(r: &str) -> Result<(), String> {
+    let valid = r
+        .strip_prefix("stash@{")
+        .and_then(|s| s.strip_suffix('}'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if valid { Ok(()) } else { Err(format!("Stash inválido: {r}")) }
+}
+
+fn check_hash(h: &str) -> Result<(), String> {
+    let valid = (4..=40).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit());
+    if valid { Ok(()) } else { Err(format!("Hash de commit inválido: {h}")) }
+}
+
+fn parse_stashes(text: &str) -> Vec<StashEntry> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.splitn(3, '\t');
+            Some(StashEntry {
+                index: f.next()?.trim().into(),
+                date: f.next()?.trim().into(),
+                message: f.next()?.trim().into(),
+            })
+        })
+        .collect()
+}
+
+fn parse_commit_files(namestatus: &str, counts: &HashMap<String, (u32, u32)>) -> Vec<CommitFile> {
+    let mut files = Vec::new();
+    let mut parts = namestatus.split('\0').filter(|p| !p.is_empty());
+    while let Some(status) = parts.next() {
+        let code = status.chars().next().unwrap_or('M');
+        let path = if code == 'R' || code == 'C' {
+            let _orig = parts.next();
+            parts.next().unwrap_or_default()
+        } else {
+            parts.next().unwrap_or_default()
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let (added, removed) = counts.get(path).copied().unwrap_or((0, 0));
+        files.push(CommitFile { path: path.to_string(), code, added, removed });
+    }
+    files
+}
+
 fn git_dir(host_dir: &str) -> Option<std::path::PathBuf> {
     let dot_git = Path::new(host_dir).ancestors().map(|d| d.join(".git")).find(|p| p.exists())?;
     if !dot_git.is_file() {
@@ -556,6 +706,26 @@ mod tests {
         assert_eq!(remotes.len(), 1);
         assert_eq!(remotes[0].name, "origin/feat/a");
         assert!(remotes[0].remote);
+    }
+
+    #[test]
+    fn valida_stash_hash_e_arquivos_do_commit() {
+        assert!(check_stash_ref("stash@{0}").is_ok());
+        assert!(check_stash_ref("stash@{12}").is_ok());
+        assert!(check_stash_ref("--all").is_err());
+        assert!(check_hash("a1b2c3d").is_ok());
+        assert!(check_hash("--flag").is_err());
+
+        let stashes = parse_stashes("stash@{0}\t15/12 10:00\tWIP on main: ajuste\n");
+        assert_eq!(stashes, vec![StashEntry { index: "stash@{0}".into(), date: "15/12 10:00".into(), message: "WIP on main: ajuste".into() }]);
+
+        let mut counts = HashMap::new();
+        counts.insert("novo.rs".to_string(), (5, 2));
+        counts.insert("a.rs".to_string(), (1, 0));
+        let files = parse_commit_files("A\0a.rs\0R100\0velho.rs\0novo.rs\0", &counts);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0], CommitFile { path: "a.rs".into(), code: 'A', added: 1, removed: 0 });
+        assert_eq!(files[1], CommitFile { path: "novo.rs".into(), code: 'R', added: 5, removed: 2 });
     }
 
     /// Fluxo completo com o git real e um remoto local: `cargo test -- --ignored`.
