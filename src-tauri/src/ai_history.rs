@@ -774,7 +774,8 @@ pub async fn ai_build_handoff(
             ctx.recent_excerpts = find_session_excerpts(sid, ctx.session_cli.as_deref());
         }
 
-        collect_git_context(&ctx.cwd, &mut ctx);
+        let git_cwd = ctx.cwd.clone();
+        collect_git_context(&git_cwd, &mut ctx);
         let fallback_markdown = build_fallback_handoff_markdown(&ctx);
 
         let summary_markdown = if use_ai_summary {
