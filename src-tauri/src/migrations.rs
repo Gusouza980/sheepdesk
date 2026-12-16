@@ -32,13 +32,44 @@ fn short_error(msg: &str) -> String {
     if lines.is_empty() {
         return "Falha ao verificar status das migrations".into();
     }
-    lines[lines.len().saturating_sub(6)..].join("\n")
+    // O começo é o que importa: o Laravel imprime a exceção no topo e o stack trace depois.
+    const MAX_LINES: usize = 200;
+    let mut text = lines[..lines.len().min(MAX_LINES)].join("\n");
+    if lines.len() > MAX_LINES {
+        text.push_str(&format!("\n... (+{} linhas)", lines.len() - MAX_LINES));
+    }
+    text
 }
 
 fn preferred_service(services: &[String], preferred: &[&str], exclude: Option<&str>) -> Option<String> {
     preferred
         .iter()
         .find_map(|p| services.iter().find(|s| *s == p && exclude != Some(s.as_str())).cloned())
+}
+
+/// Serviços que podem ser o do PHP, do mais provável para o menos.
+fn php_candidates<'a>(running: &[&'a str]) -> Vec<&'a str> {
+    const NAMES: [&str; 7] = ["php", "app", "laravel", "php-fpm", "api", "backend", "web"];
+    let rank = |s: &str| NAMES.iter().position(|n| *n == s).or_else(|| s.contains("php").then_some(NAMES.len()));
+    let mut found: Vec<&str> = running.iter().copied().filter(|s| rank(s).is_some()).collect();
+    found.sort_by_key(|s| rank(s));
+    found
+}
+
+/// Laravel com compose próprio (sem Sail): o container de pé que tem o PHP e o `artisan`.
+/// Sem nenhum, o artisan roda direto na máquina.
+fn compose_php_service(location: &Location, env: &[String]) -> Option<String> {
+    let (bin, args) = sail::docker(env, &["compose", "ps", "--services", "--status", "running"]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = location.runner.run(Some(&location.exec_dir), bin, &refs).ok()?;
+    let running: Vec<&str> = out.lines().map(str::trim).collect();
+    php_candidates(&running)
+        .into_iter()
+        .find(|svc| {
+            let probe = ["-r", "exit(is_file('artisan') ? 0 : 1);"];
+            run_cmd(location, env, Some(svc), "php", &probe, false).is_ok()
+        })
+        .map(String::from)
 }
 
 fn run_cmd(
@@ -301,7 +332,7 @@ fn detect_laravel(
     if !root.join("artisan").is_file() {
         return None;
     }
-    let service = sail.map(String::from);
+    let service = sail.map(String::from).or_else(|| compose_php_service(location, env));
     let (items, error) = match run_cmd(location, env, service.as_deref(), "php", &["artisan", "migrate:status", "--no-ansi"], false) {
         Ok(out) => (parse_laravel_status(&out), None),
         Err(e) => (Vec::new(), Some(short_error(&e))),
@@ -520,6 +551,21 @@ pub async fn db_migrations_status(app: State<'_, App>, id: i64) -> Result<Vec<Mi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erro_mantem_a_mensagem_do_topo() {
+        let trace: String = (1..=300).map(|i| format!("frame {i}\n")).collect();
+        let shown = short_error(&format!("SQLSTATE[HY000] [2002]\n\n{trace}"));
+        assert!(shown.starts_with("SQLSTATE[HY000] [2002]\nframe 1\n"));
+        assert!(shown.ends_with("... (+101 linhas)"));
+    }
+
+    #[test]
+    fn escolhe_candidatos_a_servico_php() {
+        let running = ["db", "nginx", "php-worker", "app", "redis", "php", "phpmyadmin"];
+        assert_eq!(php_candidates(&running), vec!["php", "app", "php-worker", "phpmyadmin"]);
+        assert!(php_candidates(&["db", "redis", ""]).is_empty());
+    }
 
     #[test]
     fn interpreta_laravel_status() {
