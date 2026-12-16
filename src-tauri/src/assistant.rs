@@ -775,6 +775,9 @@ struct Progress<'a> {
 
 struct Run<'a> {
     app: &'a AppHandle,
+    db: &'a std::sync::Mutex<Connection>,
+    project_id: i64,
+    action_label: &'a str,
     key: &'a str,
     cancel: &'a AtomicBool,
     context: ai::Context,
@@ -792,12 +795,23 @@ impl Run<'_> {
         }
         self.emit(stage, 0);
         let mut shown = 0;
-        ai::ask(&self.action.provider, &self.action.model, system, user, &self.context, self.cancel, &mut |chars| {
-            if chars >= shown + 120 {
-                shown = chars;
-                self.emit(stage, chars);
-            }
-        })
+        crate::ai_usage::ask_tracked(
+            self.db,
+            Some(self.project_id),
+            &self.action.provider,
+            &self.action.model,
+            self.action_label,
+            system,
+            user,
+            &self.context,
+            self.cancel,
+            &mut |chars| {
+                if chars >= shown + 120 {
+                    shown = chars;
+                    self.emit(stage, chars);
+                }
+            },
+        )
     }
 }
 
@@ -837,8 +851,9 @@ fn run_summary(run: &Run, skill: &str, header: &str, batches: &[String]) -> Resu
 fn execute(a: &App, handle: &AppHandle, id: i64, number: u64, kind: &str, key: &str, cancel: &AtomicBool) -> Result<Stored, String> {
     let settings = a.settings()?;
     let action = if kind == "review" { settings.review.clone() } else { settings.summary.clone() };
+    let action_label = if kind == "review" { "review" } else { "summary" };
     let context = a.ai_context(&settings);
-    let run = Run { app: handle, key, cancel, context, action };
+    let run = Run { app: handle, db: &a.db, project_id: id, action_label, key, cancel, context, action };
 
     run.emit("Baixando dados do PR/MR", 0);
     let (client, _, owner, name) = a.forge_of(id)?;
@@ -932,9 +947,20 @@ pub async fn ai_explain(app: State<'_, App>, id: i64, text: String, on_progress:
         let settings = a.settings()?;
         let action = &settings.explain;
         let context = a.ai_context(&settings);
-        ai::ask(&action.provider, &action.model, EXPLAIN_SKILL, &text, &context, &cancel, &mut |chars| {
-            let _ = on_progress.send(chars);
-        })
+        crate::ai_usage::ask_tracked(
+            &a.db,
+            Some(id),
+            &action.provider,
+            &action.model,
+            "explain",
+            EXPLAIN_SKILL,
+            &text,
+            &context,
+            &cancel,
+            &mut |chars| {
+                let _ = on_progress.send(chars);
+            },
+        )
     })
     .await;
     jobs.lock().unwrap().remove(EXPLAIN_JOB);
@@ -1054,7 +1080,18 @@ pub async fn ai_commit_message(app: State<'_, App>, id: i64) -> Result<String, S
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
         let prompt = format!("## Diff marcado (staged)\n{}", trim_diff(diff, 36_000));
-        let answer = ai::ask(&action.provider, &action.model, COMMIT_SKILL, &prompt, &context, &cancel, &mut |_| {})?;
+        let answer = crate::ai_usage::ask_tracked(
+            &a.db,
+            Some(id),
+            &action.provider,
+            &action.model,
+            "commit",
+            COMMIT_SKILL,
+            &prompt,
+            &context,
+            &cancel,
+            &mut |_| {},
+        )?;
         let cleaned = answer
             .trim()
             .trim_start_matches("```")
@@ -1089,7 +1126,18 @@ pub async fn ai_draft_pr(app: State<'_, App>, id: i64, base: String) -> Result<P
         let action = &settings.summary;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
-        let answer = ai::ask(&action.provider, &action.model, PR_DRAFT_SKILL, &prompt, &context, &cancel, &mut |_| {})?;
+        let answer = crate::ai_usage::ask_tracked(
+            &a.db,
+            Some(id),
+            &action.provider,
+            &action.model,
+            "pr_draft",
+            PR_DRAFT_SKILL,
+            &prompt,
+            &context,
+            &cancel,
+            &mut |_| {},
+        )?;
         let trimmed = answer.trim();
         let (title, body) = match trimmed.split_once('\n') {
             Some((first, rest)) => (first.trim().trim_start_matches('#').trim().to_string(), rest.trim().to_string()),
@@ -1447,7 +1495,18 @@ pub async fn ai_daily_standup(app: State<'_, App>, hours: u32, extra_notes: Stri
         let action = &settings.summary;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
-        let answer = ai::ask(&action.provider, &action.model, DAILY_SKILL, &prompt, &context, &cancel, &mut |_| {})?;
+        let answer = crate::ai_usage::ask_tracked(
+            &a.db,
+            None,
+            &action.provider,
+            &action.model,
+            "daily",
+            DAILY_SKILL,
+            &prompt,
+            &context,
+            &cancel,
+            &mut |_| {},
+        )?;
         Ok(answer.trim().to_string())
     })
     .await
@@ -1515,7 +1574,18 @@ pub async fn ai_resolve_conflict(
         let action = &settings.explain;
         let ai_ctx = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
-        let answer = ai::ask(&action.provider, &action.model, CONFLICT_MERGE_SKILL, &prompt, &ai_ctx, &cancel, &mut |_| {})?;
+        let answer = crate::ai_usage::ask_tracked(
+            &a.db,
+            Some(id),
+            &action.provider,
+            &action.model,
+            "conflict_merge",
+            CONFLICT_MERGE_SKILL,
+            &prompt,
+            &ai_ctx,
+            &cancel,
+            &mut |_| {},
+        )?;
         Ok(strip_code_fences(&answer))
     })
     .await
@@ -1568,7 +1638,18 @@ pub async fn ai_generate_changelog(
         let action = &settings.summary;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
-        let answer = ai::ask(&action.provider, &action.model, CHANGELOG_SKILL, &prompt, &context, &cancel, &mut |_| {})?;
+        let answer = crate::ai_usage::ask_tracked(
+            &a.db,
+            Some(id),
+            &action.provider,
+            &action.model,
+            "changelog",
+            CHANGELOG_SKILL,
+            &prompt,
+            &context,
+            &cancel,
+            &mut |_| {},
+        )?;
         Ok(answer.trim().to_string())
     })
     .await
@@ -1716,7 +1797,18 @@ pub async fn ai_project_chat(
         let action = &settings.explain;
         let context = a.ai_context(&settings);
         let cancel = AtomicBool::new(false);
-        let answer = ai::ask(&action.provider, &action.model, PROJECT_CHAT_SKILL, &prompt, &context, &cancel, &mut |_| {})?;
+        let answer = crate::ai_usage::ask_tracked(
+            &a.db,
+            Some(id),
+            &action.provider,
+            &action.model,
+            "chat",
+            PROJECT_CHAT_SKILL,
+            &prompt,
+            &context,
+            &cancel,
+            &mut |_| {},
+        )?;
         Ok(answer.trim().to_string())
     })
     .await

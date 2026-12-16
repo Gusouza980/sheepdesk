@@ -1,4 +1,7 @@
 mod ai;
+mod ai_history;
+mod ai_sessions;
+mod ai_usage;
 mod appimage;
 mod assistant;
 mod audit;
@@ -807,12 +810,31 @@ async fn term_open(
     id: i64,
     shell: String,
     service: Option<String>,
+    cwd: Option<String>,
     cols: u16,
     rows: u16,
     on_output: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     blocking(app, move |a| {
-        let location = a.load(&a.project(id)?, false)?.location;
+        let location = match cwd.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(dir) => {
+                if cfg!(windows) && dir.starts_with('/') {
+                    let fallback_runner = if id > 0 {
+                        a.load(&a.project(id)?, false)?.location.runner
+                    } else {
+                        Runner::Wsl(runner::default_distro()?)
+                    };
+                    Location {
+                        runner: fallback_runner,
+                        host_dir: dir.to_string(),
+                        exec_dir: dir.to_string(),
+                    }
+                } else {
+                    runner::resolve(dir)?
+                }
+            }
+            None => a.load(&a.project(id)?, false)?.location,
+        };
         let env = if shell == "container" { sail::env(&location) } else { Vec::new() };
         let spec = terminal::spec(&location, &shell, service.as_deref(), &env, runner::default_distro)?;
         a.terminals.open(spec, cols, rows, on_output)
@@ -1301,6 +1323,20 @@ pub fn run() {
             assistant::ai_generate_changelog,
             assistant::forge_create_release,
             assistant::ai_project_chat,
+            ai_usage::ai_usage_summary,
+            ai_usage::ai_save_budget,
+            ai_sessions::ai_cli_tools,
+            ai_sessions::ai_worktree_create_session,
+            ai_sessions::ai_sessions_list,
+            ai_sessions::ai_session_update_status,
+            ai_sessions::ai_session_diff,
+            ai_sessions::ai_session_merge,
+            ai_sessions::ai_session_cleanup,
+            ai_history::ai_cli_sessions,
+            ai_history::ai_build_handoff,
+            ai_history::ai_project_rules_list,
+            ai_history::ai_project_rule_save,
+            ai_history::ai_project_mcp_servers,
             httpclient::http_send,
             httpclient::http_list,
             httpclient::http_save,

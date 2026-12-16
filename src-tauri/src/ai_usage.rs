@@ -1,0 +1,1479 @@
+//! Telemetria de consumo, estimativa de custos e leitura de histórico local das CLIs de IA.
+
+use crate::ai::Usage;
+use crate::db::{self, Project};
+use crate::{blocking, App};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tauri::State;
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS ai_usage_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        action TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ai_budgets (
+        key TEXT PRIMARY KEY,
+        daily_usd REAL,
+        monthly_usd REAL
+    );";
+
+/// Sessão local lida dos arquivos `.jsonl` do Claude Code ou Codex CLI.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub(crate) struct LocalCliSession {
+    #[allow(dead_code)]
+    pub id: String,
+    pub cli: String,
+    pub cwd: String,
+    #[allow(dead_code)]
+    pub title: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost_usd: f64,
+    #[allow(dead_code)]
+    pub messages_count: usize,
+    pub updated_at: i64,
+    /// Eventos individuais: `(timestamp, model, input, output, cache_read, cache_write, cost_usd)`.
+    pub daily: Vec<(i64, String, u64, u64, u64, u64, f64)>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AiBudget {
+    pub daily_usd: Option<f64>,
+    pub monthly_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DailyUsage {
+    pub date: String,
+    pub requests: usize,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_tokens: u64,
+    pub cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BreakdownRow {
+    pub label: String,
+    pub requests: usize,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_tokens: u64,
+    pub cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct UsageSummary {
+    pub days: u32,
+    pub total_cost_usd: f64,
+    pub today_cost_usd: f64,
+    pub month_cost_usd: f64,
+    pub window_5h_tokens: u64,
+    pub window_5h_cost_usd: f64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cache_read_tokens: u64,
+    pub total_cache_write_tokens: u64,
+    pub cache_hit_rate: f64,
+    pub total_requests: usize,
+    pub budget: AiBudget,
+    pub by_day: Vec<DailyUsage>,
+    pub by_provider: Vec<BreakdownRow>,
+    pub by_model: Vec<BreakdownRow>,
+    pub by_project: Vec<BreakdownRow>,
+    pub by_source: Vec<BreakdownRow>,
+}
+
+fn err(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Preserva o histórico financeiro quando um projeto é removido do cadastro.
+pub fn forget_project(db: &Connection, project_id: i64) -> Result<(), String> {
+    db.execute("UPDATE ai_usage_logs SET project_id = NULL WHERE project_id = ?1", [project_id])
+        .map(|_| ())
+        .map_err(err)
+}
+
+fn is_o_series(m: &str, name: &str) -> bool {
+    m == name
+        || m.starts_with(&format!("{name}-"))
+        || m.contains(&format!("-{name}"))
+        || m.contains(&format!("/{name}"))
+}
+
+/// Estima o custo em dólares (USD) a partir do modelo e da contagem de tokens.
+pub fn estimate_cost_usd(model: &str, input: u64, output: u64, cache_read: u64, cache_write: u64) -> f64 {
+    let m = model.to_ascii_lowercase();
+    let (in_rate, out_rate, cache_read_rate, cache_write_rate) = if m.contains("opus") {
+        (15.0, 75.0, 1.50, 18.75)
+    } else if m.contains("sonnet") || m.contains("fable") {
+        (3.0, 15.0, 0.30, 3.75)
+    } else if m.contains("haiku") {
+        (0.80, 4.0, 0.08, 1.00)
+    } else if m.contains("gpt-4o-mini") || m.contains("gpt-5-mini") || m.contains("o4-mini") || m.contains("o3-mini") {
+        (0.15, 0.60, 0.075, 0.0)
+    } else if m.contains("gpt-4o") || m.contains("gpt-4.1") || m.contains("gpt-5") || m.contains("codex") {
+        (2.50, 10.0, 1.25, 0.0)
+    } else if is_o_series(&m, "o1") || is_o_series(&m, "o3") {
+        (15.0, 60.0, 0.0, 0.0)
+    } else if m.contains("gemini") {
+        if m.contains("flash") {
+            (0.10, 0.40, 0.0, 0.0)
+        } else {
+            (1.25, 5.0, 0.0, 0.0)
+        }
+    } else {
+        (2.0, 8.0, 0.20, 0.0)
+    };
+
+    (input as f64 * in_rate
+        + output as f64 * out_rate
+        + cache_read as f64 * cache_read_rate
+        + cache_write as f64 * cache_write_rate)
+        / 1_000_000.0
+}
+
+/// Quando a CLI não devolve contagem de tokens, estima a partir do tamanho de entrada/saída.
+pub fn usage_or_estimate(usage: Usage, prompt_chars: usize, output_chars: usize) -> Usage {
+    if usage.input_tokens + usage.output_tokens == 0 {
+        Usage {
+            input_tokens: (prompt_chars as u64 / 4).max(1),
+            output_tokens: (output_chars as u64 / 4).max(1),
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+        }
+    } else {
+        usage
+    }
+}
+
+/// Registra uma chamada de IA no histórico SQLite sem interromper o fluxo em caso de falha.
+pub fn record_usage(
+    db: &Connection,
+    project_id: Option<i64>,
+    provider: &str,
+    model: &str,
+    action: &str,
+    usage: Usage,
+    latency_ms: u64,
+) {
+    record_usage_at(db, project_id, provider, model, action, usage, latency_ms, now_unix());
+}
+
+/// Executa `ai::ask_with_usage`, mede latência e registra consumo/custo no SQLite.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ask_tracked(
+    db: &Mutex<Connection>,
+    project_id: Option<i64>,
+    provider_id: &str,
+    model: &str,
+    action_label: &str,
+    system: &str,
+    user: &str,
+    context: &crate::ai::Context,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(usize),
+) -> Result<String, String> {
+    let started = Instant::now();
+    let (answer, raw_usage) =
+        crate::ai::ask_with_usage(provider_id, model, system, user, context, cancel, progress)?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let resolved_usage = usage_or_estimate(raw_usage, system.len() + user.len(), answer.len());
+    let effective_model = if model.trim().is_empty() {
+        provider_id
+    } else {
+        model.trim()
+    };
+    if let Ok(conn) = db.lock() {
+        record_usage(
+            &conn,
+            project_id,
+            provider_id,
+            effective_model,
+            action_label,
+            resolved_usage,
+            latency_ms,
+        );
+    }
+    Ok(answer)
+}
+
+fn record_usage_at(
+    db: &Connection,
+    project_id: Option<i64>,
+    provider: &str,
+    model: &str,
+    action: &str,
+    usage: Usage,
+    latency_ms: u64,
+    created_at: i64,
+) {
+    let cost_usd = estimate_cost_usd(
+        model,
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
+    );
+    let _ = db.execute(
+        "INSERT INTO ai_usage_logs (
+            project_id, provider, model, action,
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+            cost_usd, latency_ms, created_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            project_id,
+            provider,
+            model,
+            action,
+            usage.input_tokens as i64,
+            usage.output_tokens as i64,
+            usage.cache_read_tokens as i64,
+            usage.cache_write_tokens as i64,
+            cost_usd,
+            latency_ms as i64,
+            created_at,
+        ],
+    );
+}
+
+// ---------------------------------------------------------------- datas ISO-8601 UTC
+
+/// Converte timestamp ISO-8601 (`YYYY-MM-DDTHH:MM:SS[.fff][Z|+HH:MM|-HH:MM]`) em epoch Unix UTC.
+fn parse_iso_epoch_secs(iso: &str) -> Option<i64> {
+    let trimmed = iso.trim();
+    let (date, rest) = trimmed.split_once('T')?;
+
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: i64 = d.next()?.parse().ok()?;
+    let day: i64 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let (hms_and_frac, tz_offset_secs) = if let Some(base) = rest.strip_suffix('Z') {
+        (base, 0_i64)
+    } else if let Some(pos) = rest.rfind(['+', '-']) {
+        let (base, tz) = rest.split_at(pos);
+        let sign = if tz.starts_with('-') { -1_i64 } else { 1_i64 };
+        let tz_digits = &tz[1..];
+        let (oh, om) = if let Some((h, m)) = tz_digits.split_once(':') {
+            (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
+        } else if tz_digits.len() == 4 {
+            (tz_digits[..2].parse::<i64>().ok()?, tz_digits[2..].parse::<i64>().ok()?)
+        } else {
+            return None;
+        };
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        (base, sign * (oh * 3_600 + om * 60))
+    } else {
+        (rest, 0_i64)
+    };
+
+    let hms = hms_and_frac.split_once('.').map_or(hms_and_frac, |(t, _)| t);
+    let mut t = hms.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec: i64 = t.next()?.parse().ok()?;
+    if t.next().is_some() || !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=59).contains(&sec) {
+        return None;
+    }
+
+    // Conversão civil -> dias Unix (algoritmo de Howard Hinnant).
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec - tz_offset_secs)
+}
+
+/// Converte epoch Unix UTC em data `YYYY-MM-DD`.
+fn date_from_unix(secs: i64) -> String {
+    let z = secs.div_euclid(86_400) + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+// ---------------------------------------------------------------- leitura de logs locais das CLIs
+
+#[derive(Clone, Copy)]
+enum CliKind {
+    Claude,
+    Codex,
+}
+
+fn home_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+            dirs.push(p);
+        }
+    };
+
+    if let Some(home) = std::env::var_os("HOME") {
+        push(PathBuf::from(home));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        push(PathBuf::from(profile));
+    }
+    #[cfg(windows)]
+    {
+        for home in wsl_homes() {
+            push(home);
+        }
+    }
+    dirs
+}
+
+#[cfg(windows)]
+fn wsl_homes() -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(out) = std::process::Command::new("wsl.exe")
+        .args(["-l", "-q"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = if out.stdout.len() >= 2
+        && out.stdout.iter().skip(1).step_by(2).filter(|b| **b == 0).count() > out.stdout.len() / 4
+    {
+        let units: Vec<u16> = out
+            .stdout
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let mut homes = Vec::new();
+    for distro in text.lines().map(|l| l.trim().trim_matches('\0')).filter(|l| !l.is_empty()) {
+        for base in [
+            format!(r"\\wsl.localhost\{distro}\home"),
+            format!(r"\\wsl$\{distro}\home"),
+        ] {
+            let Ok(entries) = fs::read_dir(&base) else { continue };
+            let mut found = false;
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    homes.push(entry.path());
+                    found = true;
+                }
+            }
+            if found {
+                break;
+            }
+        }
+    }
+    homes
+}
+
+fn collect_jsonl_files(
+    dir: &Path,
+    kind: CliKind,
+    depth: usize,
+    max_depth: usize,
+    out: &mut Vec<(i64, CliKind, PathBuf)>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            if depth < max_depth {
+                collect_jsonl_files(&path, kind, depth + 1, max_depth, out);
+            }
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            out.push((mtime, kind, path));
+        }
+    }
+}
+
+fn is_ignored_prompt(text: &str) -> bool {
+    let t = text.trim();
+    t.is_empty()
+        || t.starts_with("<command-name>")
+        || t.starts_with("<local-command-stdout>")
+        || t.starts_with("<system-reminder>")
+        || t.starts_with("<environment_context>")
+        || t.starts_with("<user_instructions>")
+        || t.starts_with("# AGENTS.md")
+        || t.starts_with("[Request interrupted")
+}
+
+fn truncate_title(text: &str, max_chars: usize) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = clean.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
+}
+
+fn extract_text_content(content: Option<&Value>) -> Option<String> {
+    let content = content?;
+    if let Some(s) = content.as_str() {
+        return Some(s.to_string());
+    }
+    let arr = content.as_array()?;
+    let mut parts = Vec::new();
+    for item in arr {
+        let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if item_type == "tool_result" {
+            continue;
+        }
+        if let Some(text) = item.get("text").and_then(Value::as_str) {
+            if !is_ignored_prompt(text) {
+                parts.push(text);
+            }
+        }
+    }
+    if parts.is_empty() { None } else { Some(parts.join(" ")) }
+}
+
+struct ClaudeMsg {
+    order: usize,
+    ts: i64,
+    model: String,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+}
+
+fn parse_claude_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSession> {
+    let file = fs::File::open(path).ok()?;
+    let reader = BufReader::new(file);
+
+    let mut session_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let mut cwd = String::new();
+    let mut title = String::new();
+    let mut max_ts = 0_i64;
+    let mut user_messages = 0_usize;
+    let mut dedup: HashMap<String, ClaudeMsg> = HashMap::new();
+
+    for (line_idx, line) in reader.lines().enumerate() {
+        let Ok(line) = line else { continue };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else { continue };
+
+        let ts = val
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_iso_epoch_secs);
+        if let Some(t) = ts {
+            max_ts = max_ts.max(t);
+        }
+        if cwd.is_empty() {
+            if let Some(c) = val.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                cwd = c.to_string();
+            }
+        }
+        if let Some(sid) = val.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            session_id = sid.to_string();
+        }
+
+        let msg_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        if msg_type == "user" {
+            let is_meta = val.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
+            if !is_meta {
+                if let Some(text) = extract_text_content(val.pointer("/message/content")) {
+                    if !is_ignored_prompt(&text) {
+                        user_messages += 1;
+                        if title.is_empty() {
+                            title = truncate_title(&text, 120);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(usage) = val.pointer("/message/usage").filter(|u| u.is_object()) {
+            let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let output = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cache_read = usage.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cache_write = usage.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let model = val
+                .pointer("/message/model")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if model == "<synthetic>" && input + output + cache_read + cache_write == 0 {
+                continue;
+            }
+            let key = val
+                .pointer("/message/id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| val.get("requestId").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("line-{line_idx}"));
+
+            let entry = dedup.entry(key).or_insert_with(|| ClaudeMsg {
+                order: line_idx,
+                ts: 0,
+                model: String::new(),
+                input: 0,
+                output: 0,
+                cache_read: 0,
+                cache_write: 0,
+            });
+            if let Some(t) = ts {
+                entry.ts = entry.ts.max(t);
+            }
+            if !model.is_empty() && model != "<synthetic>" {
+                entry.model = model.to_string();
+            }
+            entry.input = entry.input.max(input);
+            entry.output = entry.output.max(output);
+            entry.cache_read = entry.cache_read.max(cache_read);
+            entry.cache_write = entry.cache_write.max(cache_write);
+        }
+    }
+
+    let mut msgs: Vec<ClaudeMsg> = dedup.into_values().collect();
+    msgs.sort_by_key(|m| (m.ts, m.order));
+
+    let updated_at = if max_ts > 0 { max_ts } else { fallback_mtime };
+    let mut daily = Vec::new();
+    let mut latest_model = String::new();
+    let mut total_input = 0_u64;
+    let mut total_output = 0_u64;
+    let mut total_cache_read = 0_u64;
+    let mut total_cache_write = 0_u64;
+    let mut total_cost = 0.0_f64;
+
+    for m in msgs {
+        if m.input + m.output + m.cache_read + m.cache_write == 0 {
+            continue;
+        }
+        let ev_ts = if m.ts > 0 { m.ts } else { updated_at };
+        let ev_model = if m.model.is_empty() { "claude".to_string() } else { m.model };
+        let cost = estimate_cost_usd(&ev_model, m.input, m.output, m.cache_read, m.cache_write);
+        total_input += m.input;
+        total_output += m.output;
+        total_cache_read += m.cache_read;
+        total_cache_write += m.cache_write;
+        total_cost += cost;
+        latest_model = ev_model.clone();
+        daily.push((ev_ts, ev_model, m.input, m.output, m.cache_read, m.cache_write, cost));
+    }
+
+    if daily.is_empty() && title.is_empty() {
+        return None;
+    }
+
+    let messages_count = user_messages + daily.len();
+    Some(LocalCliSession {
+        id: session_id,
+        cli: "claude".into(),
+        cwd,
+        title,
+        model: latest_model,
+        input_tokens: total_input,
+        output_tokens: total_output,
+        cache_read_tokens: total_cache_read,
+        cache_write_tokens: total_cache_write,
+        cost_usd: total_cost,
+        messages_count,
+        updated_at,
+        daily,
+    })
+}
+
+fn read_codex_usage_tuple(u: &Value) -> (u64, u64, u64) {
+    let input = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let cached = u.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+    (input, cached, output)
+}
+
+fn parse_codex_session(path: &Path, fallback_mtime: i64) -> Option<LocalCliSession> {
+    let file = fs::File::open(path).ok()?;
+    let reader = BufReader::new(file);
+
+    let mut session_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let mut cwd = String::new();
+    let mut title = String::new();
+    let mut current_model = String::new();
+    let mut max_ts = 0_i64;
+    let mut user_messages = 0_usize;
+    let mut prev_total: Option<(u64, u64, u64)> = None;
+    let mut daily = Vec::new();
+    let mut total_input = 0_u64;
+    let mut total_output = 0_u64;
+    let mut total_cache_read = 0_u64;
+    let mut total_cost = 0.0_f64;
+
+    for line in reader.lines() {
+        let Ok(line) = line else { continue };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else { continue };
+
+        let ts = val
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .or_else(|| val.pointer("/payload/timestamp").and_then(Value::as_str))
+            .and_then(parse_iso_epoch_secs);
+        if let Some(t) = ts {
+            max_ts = max_ts.max(t);
+        }
+
+        if cwd.is_empty() {
+            if let Some(c) = val
+                .pointer("/payload/cwd")
+                .and_then(Value::as_str)
+                .or_else(|| val.get("cwd").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+            {
+                cwd = c.to_string();
+            }
+        }
+
+        let top_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        match top_type {
+            "session_meta" => {
+                if let Some(id) = val.pointer("/payload/id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    session_id = id.to_string();
+                }
+                if let Some(c) = val.pointer("/payload/cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    cwd = c.to_string();
+                }
+                if current_model.is_empty() {
+                    if let Some(m) = val.pointer("/payload/model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        current_model = m.to_string();
+                    }
+                }
+            }
+            "turn_context" => {
+                if let Some(m) = val.pointer("/payload/model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    current_model = m.to_string();
+                }
+            }
+            "response_item" => {
+                let payload_type = val.pointer("/payload/type").and_then(Value::as_str).unwrap_or("");
+                let role = val.pointer("/payload/role").and_then(Value::as_str).unwrap_or("");
+                if payload_type == "message" && role == "user" {
+                    if let Some(text) = extract_text_content(val.pointer("/payload/content")) {
+                        if !is_ignored_prompt(&text) {
+                            user_messages += 1;
+                            if title.is_empty() {
+                                title = truncate_title(&text, 120);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let payload_type = val.pointer("/payload/type").and_then(Value::as_str).unwrap_or("");
+        if top_type == "event_msg" && payload_type == "user_message" {
+            if let Some(msg) = val.pointer("/payload/message").and_then(Value::as_str) {
+                if !is_ignored_prompt(msg) {
+                    user_messages += 1;
+                    if title.is_empty() {
+                        title = truncate_title(msg, 120);
+                    }
+                }
+            }
+        }
+
+        if (top_type == "event_msg" && payload_type == "token_count") || top_type == "token_count" {
+            let Some(info) = val.pointer("/payload/info").or_else(|| val.get("info")).filter(|v| v.is_object()) else {
+                continue;
+            };
+            if let Some(m) = info
+                .get("model")
+                .or_else(|| info.get("model_name"))
+                .or_else(|| val.pointer("/payload/model"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                current_model = m.to_string();
+            }
+
+            let total_usage = info.get("total_token_usage").filter(|v| v.is_object());
+            let last_usage = info.get("last_token_usage").filter(|v| v.is_object());
+
+            let (d_in, d_cached, d_out) = match (total_usage, last_usage) {
+                (Some(tu), Some(lu)) => {
+                    let tot = read_codex_usage_tuple(tu);
+                    if prev_total == Some(tot) {
+                        continue;
+                    }
+                    prev_total = Some(tot);
+                    read_codex_usage_tuple(lu)
+                }
+                (None, Some(lu)) => read_codex_usage_tuple(lu),
+                (Some(tu), None) => {
+                    let tot = read_codex_usage_tuple(tu);
+                    let delta = match prev_total {
+                        Some(p) if tot.0 >= p.0 && tot.1 >= p.1 && tot.2 >= p.2 => {
+                            (tot.0 - p.0, tot.1 - p.1, tot.2 - p.2)
+                        }
+                        _ => tot,
+                    };
+                    prev_total = Some(tot);
+                    delta
+                }
+                (None, None) => (0, 0, 0),
+            };
+
+            if d_in + d_cached + d_out > 0 {
+                let ev_ts = ts.unwrap_or_else(|| if max_ts > 0 { max_ts } else { fallback_mtime });
+                let ev_model = if current_model.is_empty() {
+                    "codex".to_string()
+                } else {
+                    current_model.clone()
+                };
+                let cost = estimate_cost_usd(&ev_model, d_in, d_out, d_cached, 0);
+                total_input += d_in;
+                total_output += d_out;
+                total_cache_read += d_cached;
+                total_cost += cost;
+                daily.push((ev_ts, ev_model, d_in, d_out, d_cached, 0, cost));
+            }
+        }
+    }
+
+    if daily.is_empty() && title.is_empty() {
+        return None;
+    }
+
+    let updated_at = if max_ts > 0 { max_ts } else { fallback_mtime };
+    let messages_count = user_messages + daily.len();
+    Some(LocalCliSession {
+        id: session_id,
+        cli: "codex".into(),
+        cwd,
+        title,
+        model: current_model,
+        input_tokens: total_input,
+        output_tokens: total_output,
+        cache_read_tokens: total_cache_read,
+        cache_write_tokens: 0,
+        cost_usd: total_cost,
+        messages_count,
+        updated_at,
+        daily,
+    })
+}
+
+fn scan_local_cli_sessions_in(
+    claude_roots: &[PathBuf],
+    codex_roots: &[PathBuf],
+    max_files: usize,
+) -> Vec<LocalCliSession> {
+    if max_files == 0 {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    for root in claude_roots {
+        collect_jsonl_files(root, CliKind::Claude, 0, 4, &mut files);
+    }
+    for root in codex_roots {
+        collect_jsonl_files(root, CliKind::Codex, 0, 5, &mut files);
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.truncate(max_files);
+
+    let mut sessions = Vec::new();
+    for (mtime, kind, path) in files {
+        let parsed = match kind {
+            CliKind::Claude => parse_claude_session(&path, mtime),
+            CliKind::Codex => parse_codex_session(&path, mtime),
+        };
+        if let Some(session) = parsed {
+            sessions.push(session);
+        }
+    }
+    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    sessions
+}
+
+/// Lê as sessões mais recentes das CLIs locais (Claude Code e Codex CLI).
+pub(crate) fn scan_local_cli_sessions(max_files: usize) -> Vec<LocalCliSession> {
+    let homes = home_dirs();
+    let claude_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".claude").join("projects")).collect();
+    let codex_roots: Vec<PathBuf> = homes.iter().map(|h| h.join(".codex").join("sessions")).collect();
+    scan_local_cli_sessions_in(&claude_roots, &codex_roots, max_files)
+}
+
+// ---------------------------------------------------------------- agregação e comandos Tauri
+
+struct DbUsageRow {
+    project_id: Option<i64>,
+    provider: String,
+    model: String,
+    action: String,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+    cost_usd: f64,
+    created_at: i64,
+}
+
+struct UsageEvent {
+    created_at: i64,
+    provider: String,
+    model: String,
+    source: String,
+    project: String,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+    cost_usd: f64,
+}
+
+fn load_budget(db: &Connection) -> Result<AiBudget, String> {
+    let budget = db
+        .query_row(
+            "SELECT daily_usd, monthly_usd FROM ai_budgets WHERE key = 'default'",
+            [],
+            |r| Ok(AiBudget { daily_usd: r.get(0)?, monthly_usd: r.get(1)? }),
+        )
+        .optional()
+        .map_err(err)?
+        .unwrap_or(AiBudget { daily_usd: None, monthly_usd: None });
+    Ok(budget)
+}
+
+fn save_budget(db: &Connection, daily_usd: Option<f64>, monthly_usd: Option<f64>) -> Result<AiBudget, String> {
+    db.execute(
+        "INSERT OR REPLACE INTO ai_budgets (key, daily_usd, monthly_usd) VALUES ('default', ?1, ?2)",
+        params![daily_usd, monthly_usd],
+    )
+    .map_err(err)?;
+    Ok(AiBudget { daily_usd, monthly_usd })
+}
+
+fn validate_budget(value: Option<f64>, label: &str) -> Result<Option<f64>, String> {
+    match value {
+        None => Ok(None),
+        Some(v) if !v.is_finite() || v < 0.0 => Err(format!("Orçamento {label} inválido")),
+        Some(v) => Ok(Some(v)),
+    }
+}
+
+fn load_usage_rows(db: &Connection, since: i64) -> Result<Vec<DbUsageRow>, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT project_id, provider, model, action,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                    cost_usd, created_at
+             FROM ai_usage_logs
+             WHERE created_at >= ?1
+             ORDER BY created_at DESC",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([since], |r| {
+            Ok(DbUsageRow {
+                project_id: r.get(0)?,
+                provider: r.get(1)?,
+                model: r.get(2)?,
+                action: r.get(3)?,
+                input_tokens: r.get::<_, i64>(4)?.max(0) as u64,
+                output_tokens: r.get::<_, i64>(5)?.max(0) as u64,
+                cache_read_tokens: r.get::<_, i64>(6)?.max(0) as u64,
+                cache_write_tokens: r.get::<_, i64>(7)?.max(0) as u64,
+                cost_usd: r.get::<_, f64>(8)?.max(0.0),
+                created_at: r.get(9)?,
+            })
+        })
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+fn normalize_path_variants(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut slash = trimmed.replace('\\', "/");
+    if slash.len() > 1 {
+        slash = slash.trim_end_matches('/').to_string();
+    }
+    let lower_slash = slash.to_ascii_lowercase();
+    for prefix in ["//wsl.localhost/", "//wsl$/"] {
+        if let Some(rest) = lower_slash.strip_prefix(prefix) {
+            if let Some(pos) = rest.find('/') {
+                let linux = &slash[prefix.len() + pos..];
+                return vec![linux.to_string()];
+            }
+        }
+    }
+    let mut out = vec![slash.clone()];
+    let bytes = slash.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        out.push(format!("/mnt/{drive}{}", &slash[2..]));
+        out.push(format!("/mnt/{drive}{}", &lower_slash[2..]));
+        out.push(lower_slash);
+    } else if lower_slash.starts_with("/mnt/") {
+        out.push(lower_slash);
+    }
+    out
+}
+
+fn is_path_prefix(cwd: &str, project_path: &str) -> bool {
+    if cwd == project_path {
+        return true;
+    }
+    let prefix = if project_path == "/" {
+        "/".to_string()
+    } else {
+        format!("{project_path}/")
+    };
+    cwd.starts_with(&prefix)
+}
+
+fn match_project_name(cwd: &str, projects: &[Project]) -> String {
+    let cwd_variants = normalize_path_variants(cwd);
+    if cwd_variants.is_empty() {
+        return "Sem projeto".into();
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for project in projects {
+        for pv in normalize_path_variants(&project.path) {
+            if cwd_variants.iter().any(|cv| is_path_prefix(cv, &pv)) {
+                let len = pv.len();
+                if best.is_none_or(|(best_len, _)| len > best_len) {
+                    best = Some((len, &project.name));
+                }
+            }
+        }
+    }
+    best.map_or_else(|| "Sem projeto".into(), |(_, name)| name.to_string())
+}
+
+fn provider_label(provider: &str) -> String {
+    match provider {
+        "claude" => "Claude Code (CLI)".into(),
+        "codex" => "Codex (CLI)".into(),
+        other => crate::ai::provider(other).map_or_else(|_| other.to_string(), |p| p.name.to_string()),
+    }
+}
+
+fn action_source_label(action: &str) -> String {
+    match action.trim() {
+        "review" => "SheepDesk · Code Review".into(),
+        "summary" => "SheepDesk · Resumo de PR".into(),
+        "explain" => "SheepDesk · Explicar Erro".into(),
+        "commit" => "SheepDesk · Mensagem de Commit".into(),
+        "pr_draft" => "SheepDesk · Rascunho de PR".into(),
+        "daily" => "SheepDesk · Daily".into(),
+        "conflict" | "merge" => "SheepDesk · Conflito Git".into(),
+        "changelog" => "SheepDesk · Changelog".into(),
+        "chat" => "SheepDesk · Chat do Projeto".into(),
+        "tests" | "test_fix" => "SheepDesk · Testes".into(),
+        "" => "SheepDesk".into(),
+        other => format!("SheepDesk · {other}"),
+    }
+}
+
+fn add_breakdown(map: &mut HashMap<String, BreakdownRow>, label: &str, ev: &UsageEvent) {
+    let entry = map.entry(label.to_string()).or_insert_with(|| BreakdownRow {
+        label: label.to_string(),
+        requests: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_tokens: 0,
+        cost_usd: 0.0,
+    });
+    entry.requests += 1;
+    entry.input_tokens += ev.input_tokens;
+    entry.output_tokens += ev.output_tokens;
+    entry.cache_tokens += ev.cache_read_tokens + ev.cache_write_tokens;
+    entry.cost_usd += ev.cost_usd;
+}
+
+fn sort_breakdown(map: HashMap<String, BreakdownRow>) -> Vec<BreakdownRow> {
+    let mut rows: Vec<BreakdownRow> = map.into_values().collect();
+    rows.sort_by(|a, b| {
+        b.cost_usd
+            .total_cmp(&a.cost_usd)
+            .then_with(|| b.requests.cmp(&a.requests))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    rows
+}
+
+fn build_usage_summary(
+    days: u32,
+    now: i64,
+    budget: AiBudget,
+    projects: &[Project],
+    db_rows: Vec<DbUsageRow>,
+    cli_sessions: Vec<LocalCliSession>,
+) -> UsageSummary {
+    let days = days.clamp(1, 90);
+    let today_day = now.div_euclid(86_400);
+    let start_day = today_day - (days as i64 - 1);
+    let period_start = start_day * 86_400;
+    let month_cutoff = now - 30 * 86_400;
+    let window_5h_cutoff = now - 5 * 3_600;
+    let today_date = date_from_unix(now);
+
+    let project_names: HashMap<i64, &str> = projects.iter().map(|p| (p.id, p.name.as_str())).collect();
+    let mut events = Vec::with_capacity(db_rows.len() + cli_sessions.len() * 4);
+
+    for row in db_rows {
+        let project = match row.project_id {
+            Some(pid) => project_names
+                .get(&pid)
+                .map_or_else(|| "Projeto removido".to_string(), |n| (*n).to_string()),
+            None => "Sem projeto".into(),
+        };
+        events.push(UsageEvent {
+            created_at: row.created_at,
+            provider: provider_label(&row.provider),
+            model: if row.model.is_empty() { "padrão".into() } else { row.model },
+            source: action_source_label(&row.action),
+            project,
+            input_tokens: row.input_tokens,
+            output_tokens: row.output_tokens,
+            cache_read_tokens: row.cache_read_tokens,
+            cache_write_tokens: row.cache_write_tokens,
+            cost_usd: row.cost_usd,
+        });
+    }
+
+    for session in cli_sessions {
+        let project = match_project_name(&session.cwd, projects);
+        let provider = provider_label(&session.cli);
+        let source = if session.cli == "claude" {
+            "Claude Code (CLI)".to_string()
+        } else {
+            "Codex (CLI)".to_string()
+        };
+        for (ts, model, input, output, cache_read, cache_write, cost) in session.daily {
+            events.push(UsageEvent {
+                created_at: ts,
+                provider: provider.clone(),
+                model: if model.is_empty() { session.cli.clone() } else { model },
+                source: source.clone(),
+                project: project.clone(),
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                cost_usd: cost,
+            });
+        }
+    }
+
+    let mut daily_map: BTreeMap<String, DailyUsage> = BTreeMap::new();
+    for offset in 0..days {
+        let date = date_from_unix((start_day + offset as i64) * 86_400);
+        daily_map.insert(
+            date.clone(),
+            DailyUsage {
+                date,
+                requests: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_tokens: 0,
+                cost_usd: 0.0,
+            },
+        );
+    }
+
+    let mut total_cost_usd = 0.0_f64;
+    let mut today_cost_usd = 0.0_f64;
+    let mut month_cost_usd = 0.0_f64;
+    let mut window_5h_tokens = 0_u64;
+    let mut window_5h_cost_usd = 0.0_f64;
+    let mut total_input_tokens = 0_u64;
+    let mut total_output_tokens = 0_u64;
+    let mut total_cache_read_tokens = 0_u64;
+    let mut total_cache_write_tokens = 0_u64;
+    let mut total_requests = 0_usize;
+
+    let mut by_provider = HashMap::new();
+    let mut by_model = HashMap::new();
+    let mut by_project = HashMap::new();
+    let mut by_source = HashMap::new();
+
+    for ev in &events {
+        let ev_date = date_from_unix(ev.created_at);
+        if ev_date == today_date {
+            today_cost_usd += ev.cost_usd;
+        }
+        if ev.created_at >= month_cutoff {
+            month_cost_usd += ev.cost_usd;
+        }
+        if ev.created_at >= window_5h_cutoff {
+            window_5h_tokens += ev.input_tokens + ev.output_tokens + ev.cache_read_tokens + ev.cache_write_tokens;
+            window_5h_cost_usd += ev.cost_usd;
+        }
+        if ev.created_at < period_start {
+            continue;
+        }
+
+        total_cost_usd += ev.cost_usd;
+        total_input_tokens += ev.input_tokens;
+        total_output_tokens += ev.output_tokens;
+        total_cache_read_tokens += ev.cache_read_tokens;
+        total_cache_write_tokens += ev.cache_write_tokens;
+        total_requests += 1;
+
+        if let Some(day) = daily_map.get_mut(&ev_date) {
+            day.requests += 1;
+            day.input_tokens += ev.input_tokens;
+            day.output_tokens += ev.output_tokens;
+            day.cache_tokens += ev.cache_read_tokens + ev.cache_write_tokens;
+            day.cost_usd += ev.cost_usd;
+        }
+
+        add_breakdown(&mut by_provider, &ev.provider, ev);
+        add_breakdown(&mut by_model, &ev.model, ev);
+        add_breakdown(&mut by_project, &ev.project, ev);
+        add_breakdown(&mut by_source, &ev.source, ev);
+    }
+
+    let cache_denom = total_input_tokens + total_cache_read_tokens + total_cache_write_tokens;
+    let cache_hit_rate = if cache_denom > 0 {
+        total_cache_read_tokens as f64 / cache_denom as f64
+    } else {
+        0.0
+    };
+
+    UsageSummary {
+        days,
+        total_cost_usd,
+        today_cost_usd,
+        month_cost_usd,
+        window_5h_tokens,
+        window_5h_cost_usd,
+        total_input_tokens,
+        total_output_tokens,
+        total_cache_read_tokens,
+        total_cache_write_tokens,
+        cache_hit_rate,
+        total_requests,
+        budget,
+        by_day: daily_map.into_values().collect(),
+        by_provider: sort_breakdown(by_provider),
+        by_model: sort_breakdown(by_model),
+        by_project: sort_breakdown(by_project),
+        by_source: sort_breakdown(by_source),
+    }
+}
+
+/// Consolida o consumo e o custo estimado de IAs no período (`1..=90` dias).
+#[tauri::command]
+pub async fn ai_usage_summary(app: State<'_, App>, days: u32) -> Result<UsageSummary, String> {
+    let days = days.clamp(1, 90);
+    blocking(app, move |a| {
+        let now = now_unix();
+        let min_cutoff = (now.div_euclid(86_400) - (days.max(30) as i64 - 1)) * 86_400;
+        let min_cutoff = min_cutoff.min(now - 5 * 3_600);
+
+        // Solta o lock do SQLite antes de escanear os logs das CLIs em disco.
+        let (budget, projects, db_rows) = {
+            let db = a.db.lock().unwrap();
+            (load_budget(&db)?, db::list(&db)?, load_usage_rows(&db, min_cutoff)?)
+        };
+
+        let cli_sessions = scan_local_cli_sessions(400);
+        Ok(build_usage_summary(days, now, budget, &projects, db_rows, cli_sessions))
+    })
+    .await
+}
+
+/// Salva os limites opcionais de gasto diário e mensal em USD.
+#[tauri::command]
+pub async fn ai_save_budget(
+    app: State<'_, App>,
+    daily_usd: Option<f64>,
+    monthly_usd: Option<f64>,
+) -> Result<AiBudget, String> {
+    let daily_usd = validate_budget(daily_usd, "diário")?;
+    let monthly_usd = validate_budget(monthly_usd, "mensal")?;
+    blocking(app, move |a| {
+        let db = a.db.lock().unwrap();
+        save_budget(&db, daily_usd, monthly_usd)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::docker::Overrides;
+
+    fn approx(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("sheepdesk-ai-usage-{name}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn setup_db() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db
+    }
+
+    #[test]
+    fn calcula_precos_por_modelo_e_fallback() {
+        assert!(approx(estimate_cost_usd("claude-opus-4-6", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 110.25));
+        assert!(approx(estimate_cost_usd("claude-sonnet-4-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 22.05));
+        assert!(approx(estimate_cost_usd("claude-fable-5-2", 1_000_000, 0, 0, 0), 3.0));
+        assert!(approx(estimate_cost_usd("claude-haiku-4-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 5.88));
+        assert!(approx(estimate_cost_usd("gpt-4o-mini", 1_000_000, 1_000_000, 1_000_000, 0), 0.825));
+        assert!(approx(estimate_cost_usd("o4-mini", 1_000_000, 1_000_000, 0, 0), 0.75));
+        assert!(approx(estimate_cost_usd("gpt-4o", 1_000_000, 1_000_000, 1_000_000, 0), 13.75));
+        assert!(approx(estimate_cost_usd("gpt-5-codex", 1_000_000, 1_000_000, 1_000_000, 0), 13.75));
+        assert!(approx(estimate_cost_usd("o3", 1_000_000, 1_000_000, 0, 0), 75.0));
+        assert!(approx(estimate_cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000, 0, 0), 0.50));
+        assert!(approx(estimate_cost_usd("gemini-2.5-pro", 1_000_000, 1_000_000, 0, 0), 6.25));
+        assert!(approx(estimate_cost_usd("modelo-desconhecido", 1_000_000, 1_000_000, 1_000_000, 0), 10.20));
+    }
+
+    #[test]
+    fn estima_tokens_quando_cli_nao_informa() {
+        let estimated = usage_or_estimate(Usage::default(), 400, 2);
+        assert_eq!(
+            estimated,
+            Usage {
+                input_tokens: 100,
+                output_tokens: 1,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            }
+        );
+
+        let real = Usage {
+            input_tokens: 55,
+            output_tokens: 12,
+            cache_read_tokens: 10,
+            cache_write_tokens: 0,
+        };
+        assert_eq!(usage_or_estimate(real, 9999, 9999), real);
+    }
+
+    #[test]
+    fn converte_datas_iso_e_epoch_utc() {
+        assert_eq!(parse_iso_epoch_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso_epoch_secs("2024-02-29T12:30:45.987Z"), Some(1709209845));
+        assert_eq!(parse_iso_epoch_secs("2024-02-29T09:30:45-03:00"), Some(1709209845));
+        assert_eq!(parse_iso_epoch_secs("2024-02-29T14:30:45+02:00"), Some(1709209845));
+        assert_eq!(parse_iso_epoch_secs("invalido"), None);
+
+        assert_eq!(date_from_unix(0), "1970-01-01");
+        assert_eq!(date_from_unix(1709209845), "2024-02-29");
+    }
+
+    #[test]
+    fn deduplica_message_id_e_extrai_titulo_do_claude_jsonl() {
+        let dir = temp_dir("claude");
+        let proj_dir = dir.join("proj-a");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let file = proj_dir.join("sess-1.jsonl");
+        let content = [
+            r#"{"type":"user","isMeta":true,"timestamp":"2026-04-01T10:00:00Z","cwd":"/home/u/api","sessionId":"sess-1","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","timestamp":"2026-04-01T10:00:05Z","cwd":"/home/u/api","sessionId":"sess-1","message":{"role":"user","content":"Corrija   os testes da API de pagamentos agora"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-04-01T10:00:10Z","sessionId":"sess-1","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":500,"output_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":50}}}"#,
+            r#"{"type":"assistant","timestamp":"2026-04-01T10:00:15Z","sessionId":"sess-1","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":500,"output_tokens":120,"cache_read_input_tokens":100,"cache_creation_input_tokens":50}}}"#,
+            r#"{"type":"assistant","timestamp":"2026-04-01T10:01:00Z","sessionId":"sess-1","requestId":"req_2","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":200,"output_tokens":40}}}"#,
+        ]
+        .join("\n");
+        fs::write(&file, content).unwrap();
+
+        let sessions = scan_local_cli_sessions_in(&[dir.clone()], &[], 10);
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(s.id, "sess-1");
+        assert_eq!(s.cli, "claude");
+        assert_eq!(s.cwd, "/home/u/api");
+        assert_eq!(s.title, "Corrija os testes da API de pagamentos agora");
+        assert_eq!(s.model, "claude-haiku-4-5");
+        assert_eq!(s.input_tokens, 700);
+        assert_eq!(s.output_tokens, 160);
+        assert_eq!(s.cache_read_tokens, 100);
+        assert_eq!(s.cache_write_tokens, 50);
+        assert_eq!(s.daily.len(), 2);
+        assert_eq!(s.messages_count, 3);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn le_codex_last_e_total_token_usage_sem_duplicar() {
+        let dir = temp_dir("codex");
+        let day_dir = dir.join("2026").join("04").join("01");
+        fs::create_dir_all(&day_dir).unwrap();
+        let file = day_dir.join("rollout-1.jsonl");
+        let content = [
+            r#"{"timestamp":"2026-04-01T12:00:00Z","type":"session_meta","payload":{"id":"codex-1","cwd":"/home/u/web"}}"#,
+            r#"{"timestamp":"2026-04-01T12:00:01Z","type":"turn_context","payload":{"cwd":"/home/u/web","model":"gpt-5-codex"}}"#,
+            r#"{"timestamp":"2026-04-01T12:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"Adicionar paginação na listagem"}}"#,
+            r#"{"timestamp":"2026-04-01T12:00:10Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":50},"total_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":50}}}}"#,
+            r#"{"timestamp":"2026-04-01T12:00:11Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":50},"total_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":50}}}}"#,
+            r#"{"timestamp":"2026-04-01T12:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":500,"cached_input_tokens":180,"output_tokens":90}}}}"#,
+        ]
+        .join("\n");
+        fs::write(&file, content).unwrap();
+
+        let sessions = scan_local_cli_sessions_in(&[], &[dir.clone()], 10);
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(s.id, "codex-1");
+        assert_eq!(s.cli, "codex");
+        assert_eq!(s.cwd, "/home/u/web");
+        assert_eq!(s.title, "Adicionar paginação na listagem");
+        assert_eq!(s.model, "gpt-5-codex");
+        assert_eq!(s.input_tokens, 500);
+        assert_eq!(s.cache_read_tokens, 180);
+        assert_eq!(s.output_tokens, 90);
+        assert_eq!(s.daily.len(), 2);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn persiste_logs_orcamento_e_preserva_ao_esquecer_projeto() {
+        let db = setup_db();
+        let ts = parse_iso_epoch_secs("2026-04-10T15:00:00Z").unwrap();
+        let usage = Usage {
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cache_read_tokens: 200,
+            cache_write_tokens: 0,
+        };
+        record_usage_at(&db, Some(7), "anthropic", "claude-sonnet-4-5", "review", usage, 1250, ts);
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM ai_usage_logs WHERE project_id = 7", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+
+        forget_project(&db, 7).unwrap();
+        let project_id: Option<i64> = db
+            .query_row("SELECT project_id FROM ai_usage_logs LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(project_id, None);
+
+        assert!(validate_budget(Some(-1.0), "diário").is_err());
+        assert!(validate_budget(Some(f64::NAN), "mensal").is_err());
+        save_budget(&db, Some(5.0), Some(100.0)).unwrap();
+        assert_eq!(
+            load_budget(&db).unwrap(),
+            AiBudget {
+                daily_usd: Some(5.0),
+                monthly_usd: Some(100.0),
+            }
+        );
+
+        let projects = vec![Project {
+            id: 1,
+            name: "SheepAPI".into(),
+            path: "/home/u/api".into(),
+            overrides: Overrides::default(),
+        }];
+        let rows = load_usage_rows(&db, ts - 86_400).unwrap();
+        let cli = vec![LocalCliSession {
+            id: "s1".into(),
+            cli: "claude".into(),
+            cwd: "/home/u/api/backend".into(),
+            title: "Tarefa".into(),
+            model: "claude-sonnet-4-5".into(),
+            input_tokens: 400,
+            output_tokens: 100,
+            cache_read_tokens: 500,
+            cache_write_tokens: 0,
+            cost_usd: 0.00285,
+            messages_count: 2,
+            updated_at: ts - 600,
+            daily: vec![(ts - 600, "claude-sonnet-4-5".into(), 400, 100, 500, 0, 0.00285)],
+        }];
+        let summary = build_usage_summary(7, ts + 60, load_budget(&db).unwrap(), &projects, rows, cli);
+        assert_eq!(summary.by_day.len(), 7);
+        assert_eq!(summary.total_requests, 2);
+        assert_eq!(summary.window_5h_tokens, 1_700 + 1_000);
+        assert!(summary.by_project.iter().any(|p| p.label == "SheepAPI"));
+        assert!(summary.by_source.iter().any(|s| s.label == "SheepDesk · Code Review"));
+        assert!(summary.by_source.iter().any(|s| s.label == "Claude Code (CLI)"));
+    }
+}

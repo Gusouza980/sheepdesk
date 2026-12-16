@@ -1,6 +1,5 @@
 //! Detecção, execução e análise de resultados de suítes de testes do projeto.
 
-use crate::ai;
 use crate::docker;
 use crate::runner::Location;
 use crate::{blocking, sail, App};
@@ -1099,9 +1098,12 @@ pub async fn ai_explain_test_failure(
             trimmed_output
         );
         let cancel = AtomicBool::new(false);
-        ai::ask(
+        crate::ai_usage::ask_tracked(
+            &a.db,
+            Some(id),
             &action.provider,
             &action.model,
+            "test_explain",
             TEST_EXPLAIN_SKILL,
             &user_prompt,
             &context,

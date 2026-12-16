@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Update } from "./api";
+import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update } from "./api";
 import TerminalsTab, { runSavedCommands, shellName } from "./TerminalsTab";
 import AppVersion from "./AppVersion";
 import EditorButton from "./EditorButton";
@@ -27,13 +27,15 @@ import DockerCleanup from "./DockerCleanup";
 import OverviewCockpit from "./OverviewCockpit";
 import Sparkline from "./Sparkline";
 import StandupModal from "./StandupModal";
+import AiHub, { AiHubTab } from "./AiHub";
+import { InitialLaunch } from "./AiSessionsTab";
 import ContainerFilesModal from "./ContainerFilesModal";
 import DockerResources from "./DockerResources";
 import ProjectChatDrawer from "./ProjectChatDrawer";
 import TestRunnerTab from "./TestRunnerTab";
 import TunnelModal, { ActiveTunnel } from "./TunnelModal";
 import { dismissToast, notify, useToasts } from "./notifications";
-import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
+import { aiSessions, closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import {
   IconAlert,
   IconArchive,
@@ -94,10 +96,13 @@ export default function App() {
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
-  const [screen, setScreen] = useState<"tasks" | "settings" | "repos" | null>(null);
+  const [screen, setScreen] = useState<"tasks" | "settings" | "repos" | "ai-hub" | null>(null);
   const allTasks = screen === "tasks";
   const settings = screen === "settings";
   const repos = screen === "repos";
+  const aiHub = screen === "ai-hub";
+  const [aiHubTab, setAiHubTab] = useState<AiHubTab>("sessions");
+  const [aiLaunch, setAiLaunch] = useState<InitialLaunch | null>(null);
   const cloneJob = useCloneJob();
   const [explaining, setExplaining] = useState<ExplainRequest | null>(null);
   const [projectQuery, setProjectQuery] = useState("");
@@ -418,6 +423,13 @@ export default function App() {
     setScreen(null);
     setSelected(id);
   };
+  const openAiHub = (nextTab: AiHubTab = "sessions", launch: InitialLaunch | null = null) => {
+    setAiHubTab(nextTab);
+    if (launch) setAiLaunch(launch);
+    setScreen("ai-hub");
+  };
+  const activeAiList = aiSessions().filter((s) => !s.exited);
+  const waitingAiCount = activeAiList.filter((s) => s.waitingInput).length;
   const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
   const openTasksCount = store.tasks.filter((t) => t.status < 3).length;
   const filteredProjects = data?.projects.filter((p) =>
@@ -429,6 +441,8 @@ export default function App() {
     const list: PaletteAction[] = [
       { id: "nav:overview", group: "Tela", label: "Visão geral", icon: <IconOverview size={15} />, run: () => openProject(null) },
       { id: "nav:tasks", group: "Tela", label: "Todas as tarefas", icon: <IconTasks size={15} />, run: () => setScreen("tasks") },
+      { id: "nav:ai-hub", group: "Tela", label: "Central de IAs (Sessões, Consumo, Histórico & Regras)", icon: <IconCpu size={15} />, run: () => openAiHub("sessions") },
+      { id: "nav:ai-usage", group: "Tela", label: "Consumo & Custos de IA", icon: <IconSparkles size={15} />, run: () => openAiHub("usage") },
       { id: "nav:repos", group: "Tela", label: "Repositórios (GitHub e GitLab)", icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
       { id: "nav:settings", group: "Tela", label: "IA e integrações", icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
       { id: "act:standup", group: "Produtividade", label: "Daily / Standup com IA", icon: <IconSparkles size={15} />, run: () => setStandupOpen(true) },
@@ -488,6 +502,13 @@ export default function App() {
         label: `Abrir chat IA contextual de ${project.name}`,
         icon: <IconSparkles size={15} />,
         run: () => setChatOpen(true),
+      });
+      list.push({
+        id: `proj:ai-worktree:${project.id}`,
+        group: project.name,
+        label: `Lançar agente de IA em worktree de ${project.name}`,
+        icon: <IconCpu size={15} />,
+        run: () => openAiHub("sessions", { projectId: project.id, branch: project.branch ?? undefined }),
       });
     }
     for (const p of data?.projects ?? []) {
@@ -570,6 +591,19 @@ export default function App() {
             <span className="grow">Repositórios</span>
             {cloneJob?.running && <span className="spinner" title="Clonando..." />}
           </button>
+          <button className={"nav" + (aiHub ? " active" : "")} onClick={() => openAiHub("sessions")}>
+            <IconCpu size={16} />
+            <span className="grow">Central de IAs</span>
+            {waitingAiCount > 0 ? (
+              <span className="nav-badge warn" title={`${waitingAiCount} sessão(ões) aguardando input`}>
+                {waitingAiCount}
+              </span>
+            ) : activeAiList.length > 0 ? (
+              <span className="nav-badge" title={`${activeAiList.length} agente(s) ativo(s)`}>
+                {activeAiList.length}
+              </span>
+            ) : null}
+          </button>
           <button className={"nav" + (settings ? " active" : "")} onClick={() => setScreen("settings")}>
             <IconSparkles size={16} />
             <span className="grow">IA e integrações</span>
@@ -632,7 +666,7 @@ export default function App() {
       <main>
         <header className="topbar">
           <div className="topbar-title">
-            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : settings ? "IA e integrações" : repos ? "Repositórios" : "Visão geral"}</h1>
+            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : aiHub ? "Central de IAs" : settings ? "IA e integrações" : repos ? "Repositórios" : "Visão geral"}</h1>
             <div className="topbar-meta">
               {project ? (
                 <>
@@ -648,6 +682,8 @@ export default function App() {
                     </span>
                   )}
                 </>
+              ) : aiHub ? (
+                <span>Sessões em worktrees, consumo/custos, histórico (--resume), handoff e regras MCP</span>
               ) : settings ? (
                 <span>Modelos, logins, chaves, GitHub, GitLab e skills</span>
               ) : repos ? (
@@ -761,7 +797,36 @@ export default function App() {
           )}
 
           {data && allTasks && (
-            <Board projects={data.projects} store={store} onGit={() => reload(true)} openSettings={() => setScreen("settings")} />
+            <Board
+              projects={data.projects}
+              store={store}
+              onGit={() => reload(true)}
+              openSettings={() => setScreen("settings")}
+              onStartWithAi={(t) =>
+                openAiHub("sessions", {
+                  projectId: t.project_id,
+                  branch: t.branch ?? undefined,
+                  prompt: t.notes?.trim() ? `${t.title}\n\n${t.notes}` : t.title,
+                  taskId: t.id,
+                })
+              }
+            />
+          )}
+
+          {data && aiHub && (
+            <AiHub
+              projects={data.projects}
+              initialTab={aiHubTab}
+              initialLaunch={aiLaunch}
+              onConsumeInitialLaunch={() => setAiLaunch(null)}
+              onFocusTerminal={(pid) => {
+                if (data.projects.some((p) => p.id === pid)) {
+                  openProject(pid);
+                  setTab("terminals");
+                }
+              }}
+              onOpenSettings={() => setScreen("settings")}
+            />
           )}
 
           {settings && <AiSettings onImported={() => { reload(true); store.reload(); }} />}
@@ -874,6 +939,14 @@ export default function App() {
               tab={tab}
               setTab={setTab}
               openSettings={() => setScreen("settings")}
+              onStartWithAi={(t) =>
+                openAiHub("sessions", {
+                  projectId: t.project_id,
+                  branch: t.branch ?? undefined,
+                  prompt: t.notes?.trim() ? `${t.title}\n\n${t.notes}` : t.title,
+                  taskId: t.id,
+                })
+              }
               projects={data!.projects}
               store={store}
               reload={() => reload(true)}
@@ -1316,6 +1389,7 @@ function ProjectPage(props: {
   tab: Tab;
   setTab: (tab: Tab) => void;
   openSettings: () => void;
+  onStartWithAi: (task: Task) => void;
   projects: Project[];
   store: ReturnType<typeof useTasks>;
   reload: () => void;
@@ -1484,7 +1558,14 @@ function ProjectPage(props: {
       {props.tab === "terminals" && <TerminalsTab project={p} />}
 
       {props.tab === "tasks" && (
-        <Board projects={props.projects} project={p} store={props.store} onGit={props.reload} openSettings={props.openSettings} />
+        <Board
+          projects={props.projects}
+          project={p}
+          store={props.store}
+          onGit={props.reload}
+          openSettings={props.openSettings}
+          onStartWithAi={props.onStartWithAi}
+        />
       )}
 
       {props.tab === "prs" && <PullRequests project={p} openSettings={props.openSettings} tasksChanged={props.store.reload} />}

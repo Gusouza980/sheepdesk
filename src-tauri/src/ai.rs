@@ -16,6 +16,15 @@ use std::time::{Duration, Instant};
 
 pub const CANCELLED: &str = "Cancelado.";
 
+/// Contagem de tokens retornada por uma chamada de API.
+#[derive(Debug, Default, Clone, Copy, Serialize, PartialEq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Cli,
@@ -389,13 +398,56 @@ fn anthropic_body(model: &str, system: &str, user: &str) -> (Value, bool) {
     (body, fallback)
 }
 
-/// Um evento da resposta em streaming: acrescenta texto ou devolve o erro.
-fn read_event(kind: Kind, event: &Value, text: &mut String) -> Result<(), String> {
+/// Corpo de um pedido à API compatível com OpenAI.
+fn openai_body(provider_id: &str, model: &str, system: &str, user: &str) -> Value {
+    let mut body = json!({
+        "model": model,
+        "stream": true,
+        "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }],
+    });
+    // Somente a API oficial aceita `stream_options`; provedores compatíveis podem rejeitar.
+    if provider_id == "openai" {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
+    body
+}
+
+/// Um evento da resposta em streaming: acrescenta texto/uso ou devolve o erro.
+fn read_event(kind: Kind, event: &Value, text: &mut String, usage: &mut Usage) -> Result<(), String> {
     let str_at = |path: &str| event.pointer(path).and_then(Value::as_str);
+    let u64_at = |path: &str| event.pointer(path).and_then(Value::as_u64);
     if let Some(message) = str_at("/error/message") {
         return Err(message.to_string());
     }
     if kind == Kind::Anthropic {
+        if str_at("/type") == Some("message_start") {
+            if let Some(v) = u64_at("/message/usage/input_tokens") {
+                usage.input_tokens = usage.input_tokens.max(v);
+            }
+            if let Some(v) = u64_at("/message/usage/output_tokens") {
+                usage.output_tokens = usage.output_tokens.max(v);
+            }
+            if let Some(v) = u64_at("/message/usage/cache_read_input_tokens") {
+                usage.cache_read_tokens = usage.cache_read_tokens.max(v);
+            }
+            if let Some(v) = u64_at("/message/usage/cache_creation_input_tokens") {
+                usage.cache_write_tokens = usage.cache_write_tokens.max(v);
+            }
+        }
+        if str_at("/type") == Some("message_delta") || event.get("usage").is_some() {
+            if let Some(v) = u64_at("/usage/input_tokens") {
+                usage.input_tokens = usage.input_tokens.max(v);
+            }
+            if let Some(v) = u64_at("/usage/output_tokens") {
+                usage.output_tokens = usage.output_tokens.max(v);
+            }
+            if let Some(v) = u64_at("/usage/cache_read_input_tokens") {
+                usage.cache_read_tokens = usage.cache_read_tokens.max(v);
+            }
+            if let Some(v) = u64_at("/usage/cache_creation_input_tokens") {
+                usage.cache_write_tokens = usage.cache_write_tokens.max(v);
+            }
+        }
         if str_at("/delta/type") == Some("text_delta") {
             text.push_str(str_at("/delta/text").unwrap_or_default());
         }
@@ -405,6 +457,17 @@ fn read_event(kind: Kind, event: &Value, text: &mut String) -> Result<(), String
             _ => {}
         }
     } else {
+        if event.get("usage").is_some_and(|u| !u.is_null()) {
+            if let Some(v) = u64_at("/usage/prompt_tokens") {
+                usage.input_tokens = usage.input_tokens.max(v);
+            }
+            if let Some(v) = u64_at("/usage/completion_tokens") {
+                usage.output_tokens = usage.output_tokens.max(v);
+            }
+            if let Some(v) = u64_at("/usage/prompt_tokens_details/cached_tokens") {
+                usage.cache_read_tokens = usage.cache_read_tokens.max(v);
+            }
+        }
         text.push_str(str_at("/choices/0/delta/content").unwrap_or_default());
         if str_at("/choices/0/finish_reason") == Some("length") {
             return Err("A resposta passou do limite e foi cortada. Tente um PR menor.".into());
@@ -421,7 +484,7 @@ fn run_api(
     context: &Context,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(usize),
-) -> Result<String, String> {
+) -> Result<(String, Usage), String> {
     if model.is_empty() {
         return Err(format!("Escolha o modelo de {} em IA e integrações", p.name));
     }
@@ -442,11 +505,7 @@ fn run_api(
         }
         request.send(body.to_string())
     } else {
-        let body = json!({
-            "model": model,
-            "stream": true,
-            "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }],
-        });
+        let body = openai_body(p.id, model, system, user);
         let mut request = agent.post(format!("{base}/chat/completions")).header("content-type", "application/json");
         if let Some(key) = key {
             request = request.header("authorization", format!("Bearer {key}"));
@@ -461,6 +520,7 @@ fn run_api(
     }
 
     let mut text = String::new();
+    let mut usage = Usage::default();
     let reader = BufReader::new(response.body_mut().with_config().limit(50 * 1024 * 1024).reader());
     for line in reader.lines() {
         if cancel.load(Ordering::Relaxed) {
@@ -472,14 +532,43 @@ fn run_api(
             break;
         }
         if let Ok(event) = serde_json::from_str::<Value>(data) {
-            read_event(p.kind, &event, &mut text).map_err(|e| format!("{}: {e}", p.name))?;
+            read_event(p.kind, &event, &mut text, &mut usage).map_err(|e| format!("{}: {e}", p.name))?;
             progress(text.len());
         }
     }
     if text.trim().is_empty() {
         return Err(format!("{} devolveu uma resposta vazia", p.name));
     }
-    Ok(text)
+    Ok((text, usage))
+}
+
+/// Pede uma resposta ao modelo e devolve também o consumo real de tokens.
+#[allow(clippy::too_many_arguments)]
+pub fn ask_with_usage(
+    provider_id: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+    context: &Context,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(usize),
+) -> Result<(String, Usage), String> {
+    let p = provider(provider_id)?;
+    let model = model.trim();
+    if p.kind == Kind::Cli {
+        // Nomes de modelo vão na linha de comando.
+        if !model.chars().all(|c| c.is_ascii_alphanumeric() || "-._:/[]".contains(c)) {
+            return Err("Nome de modelo inválido".into());
+        }
+        let prompt = defuse(&format!("{system}\n\n{user}"));
+        run_cli(p, model, &prompt, context, cancel, progress)
+            .map(|answer| (answer.replace('\u{200b}', ""), Usage::default()))
+    } else {
+        let (model, system, user) = (model.to_string(), system.to_string(), user.to_string());
+        let (context, stop) = (context.clone(), Arc::new(AtomicBool::new(false)));
+        let flag = stop.clone();
+        cancellable(cancel, &stop, progress, move |progress| run_api(p, &model, &system, &user, &context, &flag, progress))
+    }
 }
 
 /// Pede uma resposta ao modelo. `progress` recebe o tamanho já respondido.
@@ -493,21 +582,7 @@ pub fn ask(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(usize),
 ) -> Result<String, String> {
-    let p = provider(provider_id)?;
-    let model = model.trim();
-    if p.kind == Kind::Cli {
-        // Nomes de modelo vão na linha de comando.
-        if !model.chars().all(|c| c.is_ascii_alphanumeric() || "-._:/[]".contains(c)) {
-            return Err("Nome de modelo inválido".into());
-        }
-        let prompt = defuse(&format!("{system}\n\n{user}"));
-        run_cli(p, model, &prompt, context, cancel, progress).map(|answer| answer.replace('\u{200b}', ""))
-    } else {
-        let (model, system, user) = (model.to_string(), system.to_string(), user.to_string());
-        let (context, stop) = (context.clone(), Arc::new(AtomicBool::new(false)));
-        let flag = stop.clone();
-        cancellable(cancel, &stop, progress, move |progress| run_api(p, &model, &system, &user, &context, &flag, progress))
-    }
+    ask_with_usage(provider_id, model, system, user, context, cancel, progress).map(|(text, _)| text)
 }
 
 /// Roda o pedido à parte: a rede pode ficar muda por minutos e o cancelamento não espera.
@@ -515,11 +590,11 @@ fn cancellable(
     cancel: &AtomicBool,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(usize),
-    work: impl FnOnce(&mut dyn FnMut(usize)) -> Result<String, String> + Send + 'static,
-) -> Result<String, String> {
+    work: impl FnOnce(&mut dyn FnMut(usize)) -> Result<(String, Usage), String> + Send + 'static,
+) -> Result<(String, Usage), String> {
     enum Message {
         Progress(usize),
-        Done(Result<String, String>),
+        Done(Result<(String, Usage), String>),
     }
     let (send, messages) = mpsc::channel();
     std::thread::spawn(move || {
@@ -615,13 +690,101 @@ mod tests {
     #[test]
     fn junta_o_texto_dos_dois_formatos_de_streaming() {
         let mut text = String::new();
+        let mut usage = Usage::default();
         let delta = json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Olá " } });
-        read_event(Kind::Anthropic, &delta, &mut text).unwrap();
-        read_event(Kind::Anthropic, &json!({ "delta": { "type": "thinking_delta", "thinking": "x" } }), &mut text).unwrap();
-        read_event(Kind::OpenAi, &json!({ "choices": [{ "delta": { "content": "mundo" } }] }), &mut text).unwrap();
+        read_event(Kind::Anthropic, &delta, &mut text, &mut usage).unwrap();
+        read_event(
+            Kind::Anthropic,
+            &json!({ "delta": { "type": "thinking_delta", "thinking": "x" } }),
+            &mut text,
+            &mut usage,
+        )
+        .unwrap();
+        read_event(Kind::OpenAi, &json!({ "choices": [{ "delta": { "content": "mundo" } }] }), &mut text, &mut usage)
+            .unwrap();
         assert_eq!(text, "Olá mundo");
-        assert!(read_event(Kind::Anthropic, &json!({ "delta": { "stop_reason": "refusal" } }), &mut text).is_err());
-        assert!(read_event(Kind::OpenAi, &json!({ "error": { "message": "boom" } }), &mut text).is_err());
+        assert!(read_event(Kind::Anthropic, &json!({ "delta": { "stop_reason": "refusal" } }), &mut text, &mut usage).is_err());
+        assert!(read_event(Kind::OpenAi, &json!({ "error": { "message": "boom" } }), &mut text, &mut usage).is_err());
+    }
+
+    #[test]
+    fn extrai_usage_do_streaming_anthropic_e_openai() {
+        let mut text = String::new();
+        let mut usage = Usage::default();
+        read_event(
+            Kind::Anthropic,
+            &json!({
+                "type": "message_start",
+                "message": {
+                    "usage": {
+                        "input_tokens": 1200,
+                        "output_tokens": 4,
+                        "cache_read_input_tokens": 800,
+                        "cache_creation_input_tokens": 300
+                    }
+                }
+            }),
+            &mut text,
+            &mut usage,
+        )
+        .unwrap();
+        read_event(
+            Kind::Anthropic,
+            &json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": "ok" } }),
+            &mut text,
+            &mut usage,
+        )
+        .unwrap();
+        read_event(
+            Kind::Anthropic,
+            &json!({
+                "type": "message_delta",
+                "delta": { "stop_reason": "end_turn" },
+                "usage": { "output_tokens": 250, "cache_read_input_tokens": 900 }
+            }),
+            &mut text,
+            &mut usage,
+        )
+        .unwrap();
+        assert_eq!(
+            usage,
+            Usage {
+                input_tokens: 1200,
+                output_tokens: 250,
+                cache_read_tokens: 900,
+                cache_write_tokens: 300,
+            }
+        );
+
+        let mut oai_text = String::new();
+        let mut oai_usage = Usage::default();
+        read_event(
+            Kind::OpenAi,
+            &json!({
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 450,
+                    "completion_tokens": 95,
+                    "prompt_tokens_details": { "cached_tokens": 128 }
+                }
+            }),
+            &mut oai_text,
+            &mut oai_usage,
+        )
+        .unwrap();
+        assert_eq!(
+            oai_usage,
+            Usage {
+                input_tokens: 450,
+                output_tokens: 95,
+                cache_read_tokens: 128,
+                cache_write_tokens: 0,
+            }
+        );
+
+        assert!(openai_body("openai", "gpt-4o", "sys", "usr").get("stream_options").is_some());
+        assert!(openai_body("gemini", "gemini-2.5-flash", "sys", "usr").get("stream_options").is_none());
+        assert!(openai_body("compatible", "llama3", "sys", "usr").get("stream_options").is_none());
     }
 
     #[test]
@@ -644,7 +807,7 @@ mod tests {
         let started = Instant::now();
         let result = cancellable(&cancel, &stop, &mut |_| {}, |_| {
             std::thread::sleep(Duration::from_secs(5));
-            Ok(String::new())
+            Ok((String::new(), Usage::default()))
         });
         assert_eq!(result, Err(CANCELLED.to_string()));
         assert!(stop.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(2));

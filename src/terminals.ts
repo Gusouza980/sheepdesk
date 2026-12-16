@@ -5,6 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { notify } from "./notifications";
 
 export type Shell = "default" | "wsl" | "container";
 
@@ -17,6 +18,11 @@ export type Session = {
   el: HTMLDivElement;
   backend: number | null;
   exited: boolean;
+  cwd?: string;
+  aiSessionId?: string;
+  agent?: string;
+  lastOutputAt: number;
+  waitingInput: boolean;
 };
 
 let sessions: Session[] = [];
@@ -50,6 +56,17 @@ export function select(session: Session) {
   changed();
 }
 
+export const aiSessions = () => sessions.filter((s) => !!s.aiSessionId);
+export const aiSessionById = (aiSessionId: string) => sessions.find((s) => s.aiSessionId === aiSessionId);
+
+export function focusAiSession(aiSessionId: string): Session | undefined {
+  const session = aiSessionById(aiSessionId);
+  if (!session) return undefined;
+  session.waitingInput = false;
+  select(session);
+  return session;
+}
+
 export function openTerminal(options: {
   projectId: number;
   title: string;
@@ -58,6 +75,9 @@ export function openTerminal(options: {
   command?: string;
   /** Em vez de um shell, o login da ferramenta de IA com este id. */
   login?: string;
+  cwd?: string;
+  aiSessionId?: string;
+  agent?: string;
 }) {
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, monospace',
@@ -99,11 +119,20 @@ export function openTerminal(options: {
     el,
     backend: null,
     exited: false,
+    cwd: options.cwd,
+    aiSessionId: options.aiSessionId,
+    agent: options.agent,
+    lastOutputAt: Date.now(),
+    waitingInput: false,
   };
 
   // As escritas são encadeadas para as teclas chegarem na ordem em que foram digitadas.
   let queue: Promise<unknown> = Promise.resolve();
   const send = (data: string) => {
+    if (session.waitingInput) {
+      session.waitingInput = false;
+      changed();
+    }
     queue = queue.then(() => session.backend && invoke("term_write", { term: session.backend, data })).catch(() => {});
   };
   let started: () => void;
@@ -129,9 +158,19 @@ export function openTerminal(options: {
     if (chunk === null) {
       session.exited = true;
       session.backend = null;
+      session.waitingInput = false;
       term.write("\r\n\x1b[90m[processo encerrado]\x1b[0m\r\n");
       changed();
+      if (session.aiSessionId) {
+        invoke("ai_session_update_status", { id: session.aiSessionId, status: "done" }).catch(() => {});
+        notify("Sessão de IA finalizada", session.title, "info");
+      }
     } else {
+      session.lastOutputAt = Date.now();
+      if (session.waitingInput) {
+        session.waitingInput = false;
+        changed();
+      }
       term.write(new Uint8Array(chunk));
     }
   };
@@ -147,6 +186,7 @@ export function openTerminal(options: {
             id: options.projectId,
             shell: options.shell,
             service: options.service ?? null,
+            cwd: options.cwd ?? null,
             cols: term.cols,
             rows: term.rows,
             onOutput: output,
@@ -162,11 +202,29 @@ export function openTerminal(options: {
     })
     .catch((e) => {
       session.exited = true;
+      session.waitingInput = false;
       term.write(`\x1b[31m${String(e)}\x1b[0m\r\n`);
       started();
       changed();
     });
+
+  return session;
 }
+
+setInterval(() => {
+  const now = Date.now();
+  let anyChanged = false;
+  for (const s of sessions) {
+    if (s.aiSessionId && !s.exited && s.backend != null && !s.waitingInput) {
+      if (now - s.lastOutputAt >= 12000) {
+        s.waitingInput = true;
+        anyChanged = true;
+        notify("IA aguardando resposta", s.title, "warn");
+      }
+    }
+  }
+  if (anyChanged) changed();
+}, 5000);
 
 export function closeSession(session: Session) {
   if (session.backend) invoke("term_close", { term: session.backend });

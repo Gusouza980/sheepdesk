@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
-import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconTrash } from "./Icons";
+import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconSparkles, IconTrash } from "./Icons";
 import IssuesModal from "./IssuesModal";
 
 export const COLUMNS = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
@@ -86,9 +86,10 @@ type Props = {
   /** Chamado quando o quadro cria ou troca de branch. */
   onGit: () => void;
   openSettings?: () => void;
+  onStartWithAi?: (task: Task) => void;
 };
 
-export default function Board({ projects, project, store, onGit, openSettings }: Props) {
+export default function Board({ projects, project, store, onGit, openSettings, onStartWithAi }: Props) {
   const [branching, setBranching] = useState<number | null>(null);
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -284,6 +285,19 @@ export default function Board({ projects, project, store, onGit, openSettings }:
                           <button aria-label="Mover para a próxima coluna" onClick={() => move(t.id, status + 1)}>
                             →
                           </button>
+                          {onStartWithAi && hasGit(t.project_id) && (
+                            <button
+                              type="button"
+                              className="pick"
+                              title="Iniciar tarefa com agente de IA em worktree isolado"
+                              onClick={() => {
+                                if (!t.running_since) void store.change(() => api.startTimer(t.id));
+                                onStartWithAi(t);
+                              }}
+                            >
+                              <IconSparkles size={13} />
+                            </button>
+                          )}
                           <button className="start" aria-label="Concluir" title="Concluir" onClick={() => move(t.id, 3)}>
                             <IconCheck size={14} />
                           </button>

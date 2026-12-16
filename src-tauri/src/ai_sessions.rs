@@ -1,0 +1,1150 @@
+//! Gerenciamento de sessões de agentes de IA em worktrees isolados (Mission Control).
+//!
+//! Cada sessão cria (ou reaproveita) um git worktree dedicado fora da pasta principal
+//! do projeto, monta o comando inicial para o PTY e acompanha alterações, diff, merge
+//! e limpeza sem bloquear a thread da interface.
+
+use crate::ai;
+use crate::db;
+use crate::git::{self, Commit, FileChange, Repo};
+use crate::runner::{Location, Runner};
+use crate::{blocking, App};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::State;
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS ai_agent_sessions (
+        id TEXT PRIMARY KEY,
+        project_id INTEGER NOT NULL,
+        agent TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '',
+        branch TEXT NOT NULL,
+        base_branch TEXT NOT NULL,
+        worktree_path TEXT NOT NULL,
+        prompt TEXT NOT NULL DEFAULT '',
+        permission_mode TEXT NOT NULL DEFAULT 'default',
+        task_id INTEGER,
+        status TEXT NOT NULL DEFAULT 'running',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );";
+
+const MAX_DIFF_BYTES: usize = 200 * 1024;
+const MAX_SESSIONS_LIST: usize = 60;
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+
+static ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const CLI_DEFS: [(&str, &str, &str); 4] = [
+    ("claude", "Claude Code", "claude"),
+    ("codex", "OpenAI Codex", "codex"),
+    ("cursor", "Cursor Agent", "cursor-agent"),
+    ("gemini", "Gemini CLI", "gemini"),
+];
+
+/// Informações de disponibilidade e versão de uma CLI de agente de IA.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AiCliInfo {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub available: bool,
+    pub version: String,
+}
+
+/// Registro persistido de uma sessão de agente em `ai_agent_sessions`.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AiSessionRecord {
+    pub id: String,
+    pub project_id: i64,
+    pub agent: String,
+    pub model: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub worktree_path: String,
+    pub prompt: String,
+    pub permission_mode: String,
+    pub task_id: Option<i64>,
+    pub status: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Resposta da criação de sessão: registro salvo e comando pronto para abrir no terminal PTY.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LaunchSessionResult {
+    pub session: AiSessionRecord,
+    pub launch_command: String,
+}
+
+/// Visão enriquecida para o painel Mission Control, com status leve do worktree.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AiSessionView {
+    pub id: String,
+    pub project_id: i64,
+    pub project_name: String,
+    pub agent: String,
+    pub model: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub worktree_path: String,
+    pub prompt: String,
+    pub permission_mode: String,
+    pub task_id: Option<i64>,
+    pub status: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub changed_files: usize,
+    pub insertions: u32,
+    pub deletions: u32,
+    pub worktree_exists: bool,
+    pub ahead_commits: usize,
+}
+
+/// Revisão completa das alterações de um worktree para o modal de diff e merge.
+#[derive(Debug, Serialize)]
+pub struct WorktreeReview {
+    pub session_id: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub files: Vec<FileChange>,
+    pub diff: String,
+    pub commits: Vec<Commit>,
+}
+
+fn err(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn next_session_id() -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("ai-{now_ms}-{seq}")
+}
+
+/// Remove sessões vinculadas quando um projeto é excluído do SheepDesk.
+pub fn forget_project(db: &Connection, project_id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM ai_agent_sessions WHERE project_id = ?1", [project_id])
+        .map(|_| ())
+        .map_err(err)
+}
+
+fn validate_agent(agent: &str) -> Result<&'static str, String> {
+    match agent {
+        "claude" => Ok("claude"),
+        "codex" => Ok("codex"),
+        "cursor" => Ok("cursor-agent"),
+        "gemini" => Ok("gemini"),
+        _ => Err(format!("Agente de IA desconhecido: {agent}")),
+    }
+}
+
+fn validate_permission_mode(mode: &str) -> Result<&'static str, String> {
+    match mode {
+        "plan" => Ok("plan"),
+        "default" => Ok("default"),
+        "auto" => Ok("auto"),
+        _ => Err(format!("Modo de permissão inválido: {mode}")),
+    }
+}
+
+fn validate_session_status(status: &str) -> Result<&'static str, String> {
+    match status {
+        "running" => Ok("running"),
+        "waiting" => Ok("waiting"),
+        "done" => Ok("done"),
+        "merged" => Ok("merged"),
+        "archived" => Ok("archived"),
+        _ => Err(format!("Status de sessão inválido: {status}")),
+    }
+}
+
+fn validate_model(model: &str) -> Result<String, String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Ok(String::new());
+    }
+    let valid = !model.starts_with('-')
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/[]".contains(&b));
+    if !valid {
+        return Err(format!("Nome de modelo inválido: {model}"));
+    }
+    Ok(model.to_string())
+}
+
+fn validate_branch_name(name: &str, label: &str) -> Result<String, String> {
+    let name = name.trim();
+    let invalid = name.is_empty()
+        || name == "@"
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.contains("//")
+        || name.contains("..")
+        || name.contains("@{")
+        || name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+        || name
+            .split('/')
+            .any(|seg| seg.is_empty() || seg.starts_with('.') || seg.ends_with(".lock"));
+    if invalid {
+        return Err(format!("{label} inválida: {name}"));
+    }
+    Ok(name.to_string())
+}
+
+/// Remove caracteres de controle perigosos preservando quebras `\n` e `\t`.
+fn sanitize_prompt(prompt: &str) -> String {
+    let normalized = prompt.replace("\r\n", "\n");
+    normalized
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || (!c.is_control() && c != '\x7f'))
+        .collect()
+}
+
+/// Escapa um argumento com aspas simples POSIX seguras contra injeção de shell.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Monta o comando interativo da CLI para execução dentro do PTY no worktree.
+pub fn build_launch_command(
+    agent: &str,
+    model: &str,
+    permission_mode: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    let binary = validate_agent(agent)?;
+    let mode = validate_permission_mode(permission_mode)?;
+    let model = validate_model(model)?;
+    let clean_prompt = sanitize_prompt(prompt);
+    let has_prompt = !clean_prompt.trim().is_empty();
+
+    let mut parts: Vec<String> = vec![binary.to_string()];
+
+    if !model.is_empty() {
+        parts.push("--model".into());
+        let formatted_model = if model.contains(['[', ']']) {
+            shell_quote(&model)
+        } else {
+            model
+        };
+        parts.push(formatted_model);
+    }
+
+    match agent {
+        "claude" => {
+            if mode == "plan" {
+                parts.push("--permission-mode".into());
+                parts.push("plan".into());
+            } else if mode == "auto" {
+                parts.push("--dangerously-skip-permissions".into());
+            }
+            if has_prompt {
+                if clean_prompt.starts_with('-') {
+                    parts.push("--".into());
+                }
+                parts.push(shell_quote(&clean_prompt));
+            }
+        }
+        "codex" => {
+            if mode == "plan" {
+                parts.push("--sandbox".into());
+                parts.push("read-only".into());
+            } else if mode == "auto" {
+                parts.push("--full-auto".into());
+            }
+            if has_prompt {
+                if clean_prompt.starts_with('-') {
+                    parts.push("--".into());
+                }
+                parts.push(shell_quote(&clean_prompt));
+            }
+        }
+        "cursor" => {
+            if mode == "plan" {
+                parts.push("--mode".into());
+                parts.push("ask".into());
+            } else if mode == "auto" {
+                parts.push("--force".into());
+            }
+            if has_prompt {
+                if clean_prompt.starts_with('-') {
+                    parts.push("--".into());
+                }
+                parts.push(shell_quote(&clean_prompt));
+            }
+        }
+        "gemini" => {
+            if mode == "auto" {
+                parts.push("--yolo".into());
+            }
+            if has_prompt {
+                let effective_prompt = if mode == "plan" {
+                    format!(
+                        "Modo planejamento (não altere arquivos; analise o código e proponha um plano primeiro):\n\n{clean_prompt}"
+                    )
+                } else {
+                    clean_prompt
+                };
+                parts.push("-i".into());
+                parts.push(shell_quote(&effective_prompt));
+            } else if mode == "plan" {
+                parts.push("-i".into());
+                parts.push(shell_quote(
+                    "Modo planejamento (não altere arquivos; analise o código e proponha um plano primeiro).",
+                ));
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    Ok(parts.join(" "))
+}
+
+fn split_parent_and_name(path: &str) -> Option<(String, String, char)> {
+    let sep = if path.contains('\\') && !path.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let idx = trimmed.rfind(['/', '\\'])?;
+    let parent = &trimmed[..idx];
+    let name = &trimmed[idx + 1..];
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let parent_str = if parent.is_empty() && path.starts_with('/') {
+        "/".to_string()
+    } else if parent.is_empty() {
+        return None;
+    } else {
+        parent.to_string()
+    };
+    Some((parent_str, name.to_string(), sep))
+}
+
+fn slugify_branch(branch: &str) -> Result<String, String> {
+    let trimmed = branch.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains(['\0', '\n', '\r'])
+    {
+        return Err(format!("Branch inválida para caminho de worktree: {branch}"));
+    }
+
+    let mut slug = String::with_capacity(trimmed.len());
+    let mut prev_dash = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            slug.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let slug: String = slug.chars().take(100).collect();
+    let slug = slug.trim_end_matches('-').to_string();
+    if slug.is_empty() {
+        return Err(format!("Branch inválida para caminho de worktree: {branch}"));
+    }
+    Ok(slug)
+}
+
+/// Constrói `<parent_of_repo>/.sheepdesk-worktrees/<repo_name>/<safe_slug_of_branch>`.
+/// Bloqueia `..`, caracteres de controle e qualquer escape para fora de `.sheepdesk-worktrees`.
+pub fn safe_worktree_path(repo_dir: &str, branch: &str) -> Result<String, String> {
+    let repo_trimmed = repo_dir.trim();
+    if repo_trimmed.is_empty()
+        || repo_trimmed.starts_with('-')
+        || repo_trimmed.contains(['\0', '\n', '\r'])
+        || repo_trimmed
+            .split(['/', '\\'])
+            .any(|seg| seg == "..")
+    {
+        return Err(format!("Caminho de repositório inválido: {repo_dir}"));
+    }
+
+    let (parent, repo_name, sep) = split_parent_and_name(repo_trimmed)
+        .ok_or_else(|| format!("Não foi possível determinar a pasta pai do repositório: {repo_dir}"))?;
+
+    if repo_name == ".sheepdesk-worktrees" {
+        return Err("Não é permitido aninhar worktree dentro de .sheepdesk-worktrees".into());
+    }
+
+    let slug = slugify_branch(branch)?;
+    let prefix = if parent == "/" {
+        String::new()
+    } else {
+        parent
+    };
+    let full = format!("{prefix}{sep}.sheepdesk-worktrees{sep}{repo_name}{sep}{slug}");
+
+    if full
+        .split(['/', '\\'])
+        .any(|seg| seg == ".." || seg == ".")
+    {
+        return Err("Caminho de worktree inseguro".into());
+    }
+    Ok(full)
+}
+
+fn probe_cli_version(tool: &ai::Tool) -> String {
+    let mut cmd = if cfg!(windows) && tool.runner == Runner::Native {
+        tool.runner.build(None, &tool.path, &["--version"])
+    } else {
+        let script = format!("{}\"$0\" \"$@\"", ai::prelude());
+        tool.runner
+            .build(None, "bash", &["-lc", &script, &tool.path, "--version"])
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return String::new();
+    };
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() >= VERSION_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return String::new();
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => return String::new(),
+        }
+    }
+
+    let mut out = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_end(&mut out);
+    }
+    let mut text = String::from_utf8_lossy(&out).trim().to_string();
+    if text.is_empty() {
+        let mut err_buf = Vec::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_end(&mut err_buf);
+        }
+        text = String::from_utf8_lossy(&err_buf).trim().to_string();
+    }
+
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(120)
+        .collect()
+}
+
+fn session_from_row(r: &rusqlite::Row) -> rusqlite::Result<AiSessionRecord> {
+    Ok(AiSessionRecord {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        agent: r.get(2)?,
+        model: r.get(3)?,
+        branch: r.get(4)?,
+        base_branch: r.get(5)?,
+        worktree_path: r.get(6)?,
+        prompt: r.get(7)?,
+        permission_mode: r.get(8)?,
+        task_id: r.get(9)?,
+        status: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
+const SELECT_SESSION: &str = "
+    SELECT id, project_id, agent, model, branch, base_branch, worktree_path,
+           prompt, permission_mode, task_id, status, created_at, updated_at
+    FROM ai_agent_sessions";
+
+fn insert_session(db: &Connection, record: &AiSessionRecord) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO ai_agent_sessions (
+            id, project_id, agent, model, branch, base_branch, worktree_path,
+            prompt, permission_mode, task_id, status, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            record.id,
+            record.project_id,
+            record.agent,
+            record.model,
+            record.branch,
+            record.base_branch,
+            record.worktree_path,
+            record.prompt,
+            record.permission_mode,
+            record.task_id,
+            record.status,
+            record.created_at,
+            record.updated_at,
+        ],
+    )
+    .map(|_| ())
+    .map_err(err)
+}
+
+fn get_session(db: &Connection, id: &str) -> Result<AiSessionRecord, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("Informe o identificador da sessão".into());
+    }
+    db.query_row(&format!("{SELECT_SESSION} WHERE id = ?1"), [id], session_from_row)
+        .optional()
+        .map_err(err)?
+        .ok_or_else(|| "Sessão de IA não encontrada".to_string())
+}
+
+fn list_sessions_db(db: &Connection, limit: usize) -> Result<Vec<AiSessionRecord>, String> {
+    let mut stmt = db
+        .prepare(&format!(
+            "{SELECT_SESSION} ORDER BY updated_at DESC, created_at DESC LIMIT ?1"
+        ))
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([limit as i64], session_from_row)
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+fn update_session_status_db(
+    db: &Connection,
+    id: &str,
+    status: &str,
+    updated_at: i64,
+) -> Result<(), String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("Informe o identificador da sessão".into());
+    }
+    let status = validate_session_status(status)?;
+    let affected = db
+        .execute(
+            "UPDATE ai_agent_sessions SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![status, updated_at, id],
+        )
+        .map_err(err)?;
+    if affected == 0 {
+        return Err("Sessão de IA não encontrada".into());
+    }
+    Ok(())
+}
+
+fn delete_session_db(db: &Connection, id: &str) -> Result<(), String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("Informe o identificador da sessão".into());
+    }
+    db.execute("DELETE FROM ai_agent_sessions WHERE id = ?1", [id])
+        .map(|_| ())
+        .map_err(err)
+}
+
+fn host_dir_for_runner(runner: &Runner, exec_path: &str) -> String {
+    match runner {
+        Runner::Native => exec_path.to_string(),
+        Runner::Wsl(distro) => format!(r"\\wsl.localhost\{distro}{}", exec_path.replace('/', "\\")),
+    }
+}
+
+fn worktree_exists_on_disk(runner: &Runner, wt_path: &str) -> bool {
+    let host_dir = host_dir_for_runner(runner, wt_path);
+    Path::new(&host_dir).is_dir()
+}
+
+fn open_worktree_repo(runner: &Runner, wt_path: &str) -> Result<Repo, String> {
+    let location = Location {
+        runner: runner.clone(),
+        exec_dir: wt_path.to_string(),
+        host_dir: host_dir_for_runner(runner, wt_path),
+    };
+    git::locate(&location)
+}
+
+fn ensure_worktree_parent(runner: &Runner, wt_path: &str) {
+    let Some((parent, _, _)) = split_parent_and_name(wt_path) else {
+        return;
+    };
+    match runner {
+        Runner::Native => {
+            let _ = std::fs::create_dir_all(&parent);
+        }
+        Runner::Wsl(_) => {
+            let _ = runner.run(None, "mkdir", &["-p", &parent]);
+        }
+    }
+}
+
+fn paths_match(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches(['/', '\\']).replace('\\', "/");
+    if cfg!(windows) {
+        norm(a).eq_ignore_ascii_case(&norm(b))
+    } else {
+        norm(a) == norm(b)
+    }
+}
+
+fn truncate_utf8(mut text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str("\n\n... (diff truncado em 200 KB)\n");
+    text
+}
+
+/// Verifica as CLIs de agentes de IA instaladas (Claude, Codex, Cursor, Gemini).
+#[tauri::command]
+pub async fn ai_cli_tools(app: State<'_, App>) -> Result<Vec<AiCliInfo>, String> {
+    blocking(app, move |_| {
+        let tools = CLI_DEFS
+            .iter()
+            .map(|(id, name, cmd)| match ai::find_tool(cmd) {
+                Some(tool) => AiCliInfo {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    command: (*cmd).into(),
+                    available: true,
+                    version: probe_cli_version(&tool),
+                },
+                None => AiCliInfo {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    command: (*cmd).into(),
+                    available: false,
+                    version: String::new(),
+                },
+            })
+            .collect();
+        Ok(tools)
+    })
+    .await
+}
+
+/// Cria um worktree isolado para a tarefa/branch e registra a sessão de IA no SQLite.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_worktree_create_session(
+    app: State<'_, App>,
+    project_id: i64,
+    agent: String,
+    model: String,
+    branch: String,
+    base_branch: String,
+    prompt: String,
+    permission_mode: String,
+    task_id: Option<i64>,
+) -> Result<LaunchSessionResult, String> {
+    let agent = agent.trim().to_string();
+    let permission_mode = permission_mode.trim().to_string();
+    let model = validate_model(&model)?;
+    let branch = validate_branch_name(&branch, "Branch")?;
+    let base_branch = validate_branch_name(&base_branch, "Branch base")?;
+    let prompt_clean = sanitize_prompt(&prompt);
+    let launch_command = build_launch_command(&agent, &model, &permission_mode, &prompt_clean)?;
+
+    blocking(app, move |a| {
+        let repo = a.repo(project_id)?;
+        let wt_path = safe_worktree_path(repo.dir(), &branch)?;
+
+        let existing_worktrees = repo.worktree_list().unwrap_or_default();
+        let already_exists = existing_worktrees
+            .iter()
+            .any(|wt| paths_match(&wt.path, &wt_path))
+            || worktree_exists_on_disk(repo.runner(), &wt_path);
+
+        if !already_exists {
+            ensure_worktree_parent(repo.runner(), &wt_path);
+            let branch_exists = repo.rev(&branch).is_ok();
+            if branch_exists {
+                repo.worktree_add(&wt_path, &branch, false, None)?;
+            } else if let Err(first_err) =
+                repo.worktree_add(&wt_path, &branch, true, Some(&base_branch))
+            {
+                if first_err.contains("already exists") {
+                    repo.worktree_add(&wt_path, &branch, false, None)?;
+                } else {
+                    return Err(first_err);
+                }
+            }
+        }
+
+        let now = now_unix();
+        let session = AiSessionRecord {
+            id: next_session_id(),
+            project_id,
+            agent,
+            model,
+            branch,
+            base_branch,
+            worktree_path: wt_path,
+            prompt: prompt_clean,
+            permission_mode,
+            task_id,
+            status: "running".into(),
+            created_at: now,
+            updated_at: now,
+        };
+
+        {
+            let db = a.db.lock().unwrap();
+            insert_session(&db, &session)?;
+        }
+
+        Ok(LaunchSessionResult {
+            session,
+            launch_command,
+        })
+    })
+    .await
+}
+
+/// Lista as últimas sessões de IA com status leve de arquivos alterados e commits à frente.
+#[tauri::command]
+pub async fn ai_sessions_list(app: State<'_, App>) -> Result<Vec<AiSessionView>, String> {
+    blocking(app, move |a| {
+        let (sessions, projects) = {
+            let db = a.db.lock().unwrap();
+            (list_sessions_db(&db, MAX_SESSIONS_LIST)?, db::list(&db)?)
+        };
+
+        let project_names: HashMap<i64, String> =
+            projects.into_iter().map(|p| (p.id, p.name)).collect();
+        let mut runner_cache: HashMap<i64, Option<Runner>> = HashMap::new();
+        let mut views = Vec::with_capacity(sessions.len());
+
+        for s in sessions {
+            let project_name = project_names
+                .get(&s.project_id)
+                .cloned()
+                .unwrap_or_else(|| "Projeto removido".into());
+
+            let runner = runner_cache
+                .entry(s.project_id)
+                .or_insert_with(|| a.repo(s.project_id).ok().map(|r| r.runner().clone()))
+                .clone()
+                .unwrap_or(Runner::Native);
+
+            let worktree_exists = worktree_exists_on_disk(&runner, &s.worktree_path);
+            let (changed_files, insertions, deletions, ahead_commits) = if worktree_exists {
+                match open_worktree_repo(&runner, &s.worktree_path) {
+                    Ok(wt_repo) => {
+                        let changed = wt_repo.status().map(|st| st.head.files.len()).unwrap_or(0);
+                        let counts = wt_repo.line_counts().unwrap_or_default();
+                        let ins: u32 = counts.values().map(|(add, _)| *add).sum();
+                        let del: u32 = counts.values().map(|(_, rem)| *rem).sum();
+                        let ahead = wt_repo
+                            .between(&s.base_branch, &s.branch)
+                            .map(|c| c.len())
+                            .unwrap_or(0);
+                        (changed, ins, del, ahead)
+                    }
+                    Err(_) => (0, 0, 0, 0),
+                }
+            } else {
+                (0, 0, 0, 0)
+            };
+
+            views.push(AiSessionView {
+                id: s.id,
+                project_id: s.project_id,
+                project_name,
+                agent: s.agent,
+                model: s.model,
+                branch: s.branch,
+                base_branch: s.base_branch,
+                worktree_path: s.worktree_path,
+                prompt: s.prompt,
+                permission_mode: s.permission_mode,
+                task_id: s.task_id,
+                status: s.status,
+                created_at: s.created_at,
+                updated_at: s.updated_at,
+                changed_files,
+                insertions,
+                deletions,
+                worktree_exists,
+                ahead_commits,
+            });
+        }
+
+        Ok(views)
+    })
+    .await
+}
+
+/// Atualiza o status de uma sessão (`running`, `waiting`, `done`, `merged`, `archived`).
+#[tauri::command]
+pub async fn ai_session_update_status(
+    app: State<'_, App>,
+    id: String,
+    status: String,
+) -> Result<(), String> {
+    let status = validate_session_status(status.trim())?.to_string();
+    blocking(app, move |a| {
+        let db = a.db.lock().unwrap();
+        update_session_status_db(&db, &id, &status, now_unix())
+    })
+    .await
+}
+
+/// Coleta arquivos alterados, diff unificado (até 200 KB) e commits do worktree da sessão.
+#[tauri::command]
+pub async fn ai_session_diff(app: State<'_, App>, id: String) -> Result<WorktreeReview, String> {
+    blocking(app, move |a| {
+        let session = {
+            let db = a.db.lock().unwrap();
+            get_session(&db, &id)?
+        };
+
+        let repo = a.repo(session.project_id)?;
+        if !worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
+            return Err("O worktree desta sessão não existe mais no disco".into());
+        }
+
+        let wt_repo = open_worktree_repo(repo.runner(), &session.worktree_path)?;
+        let files = wt_repo.status()?.head.files;
+        let commits = wt_repo
+            .between(&session.base_branch, &session.branch)
+            .unwrap_or_default();
+
+        let mut chunks: Vec<String> = Vec::new();
+        let mut total_bytes = 0usize;
+
+        let branch_diff = wt_repo.diff_range(&session.base_branch).unwrap_or_default();
+        if !branch_diff.trim().is_empty() {
+            total_bytes += branch_diff.len();
+            chunks.push(branch_diff);
+        }
+
+        if total_bytes < MAX_DIFF_BYTES {
+            let working_diff = wt_repo
+                .runner()
+                .run(
+                    Some(wt_repo.dir()),
+                    "git",
+                    &["diff", "--no-color", "--no-ext-diff", "-M", "HEAD", "--"],
+                )
+                .unwrap_or_default();
+            if !working_diff.trim().is_empty() {
+                total_bytes += working_diff.len();
+                chunks.push(working_diff);
+            }
+        }
+
+        if total_bytes < MAX_DIFF_BYTES {
+            for file in files.iter().filter(|f| f.untracked) {
+                if total_bytes >= MAX_DIFF_BYTES {
+                    break;
+                }
+                if let Ok(untracked_diff) = wt_repo.diff(&file.path, None, false, true, false) {
+                    if !untracked_diff.trim().is_empty() {
+                        total_bytes += untracked_diff.len();
+                        chunks.push(untracked_diff);
+                    }
+                }
+            }
+        }
+
+        let diff = truncate_utf8(chunks.join("\n"), MAX_DIFF_BYTES);
+
+        Ok(WorktreeReview {
+            session_id: session.id,
+            branch: session.branch,
+            base_branch: session.base_branch,
+            files,
+            diff,
+            commits,
+        })
+    })
+    .await
+}
+
+/// Faz merge da branch do worktree na branch base no repositório principal e atualiza o status.
+#[tauri::command]
+pub async fn ai_session_merge(
+    app: State<'_, App>,
+    id: String,
+    remove_worktree: bool,
+) -> Result<String, String> {
+    blocking(app, move |a| {
+        let session = {
+            let db = a.db.lock().unwrap();
+            get_session(&db, &id)?
+        };
+        let branch = validate_branch_name(&session.branch, "Branch")?;
+        let base_branch = validate_branch_name(&session.base_branch, "Branch base")?;
+
+        let repo = a.repo(session.project_id)?;
+        if worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
+            let wt_repo = open_worktree_repo(repo.runner(), &session.worktree_path)?;
+            let dirty = wt_repo.status()?.head.files;
+            if !dirty.is_empty() {
+                return Err(
+                    "O worktree tem alterações não commitadas. Faça commit ou descarte antes de fazer o merge."
+                        .into(),
+                );
+            }
+        }
+
+        repo.switch(&base_branch, false)?;
+        let out = repo
+            .runner()
+            .run(Some(repo.dir()), "git", &["merge", "--no-edit", &branch])?;
+
+        {
+            let db = a.db.lock().unwrap();
+            update_session_status_db(&db, &session.id, "merged", now_unix())?;
+        }
+
+        if remove_worktree {
+            repo.worktree_remove(&session.worktree_path, false)?;
+        }
+
+        Ok(out)
+    })
+    .await
+}
+
+/// Remove worktree e/ou branch associados (se solicitado) e exclui o registro da sessão.
+#[tauri::command]
+pub async fn ai_session_cleanup(
+    app: State<'_, App>,
+    id: String,
+    remove_worktree: bool,
+    delete_branch: bool,
+) -> Result<(), String> {
+    blocking(app, move |a| {
+        let session = {
+            let db = a.db.lock().unwrap();
+            get_session(&db, &id)?
+        };
+
+        if remove_worktree || delete_branch {
+            if let Ok(repo) = a.repo(session.project_id) {
+                if remove_worktree {
+                    let _ = repo.worktree_remove(&session.worktree_path, true);
+                }
+                if delete_branch {
+                    let current_branch = repo.status().ok().map(|s| s.head.branch);
+                    if current_branch.as_deref() != Some(session.branch.as_str())
+                        && repo.rev(&session.branch).is_ok()
+                    {
+                        repo.delete_branch(&session.branch, false, true)?;
+                    }
+                }
+            }
+        }
+
+        let db = a.db.lock().unwrap();
+        delete_session_db(&db, &session.id)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_db() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db
+    }
+
+    fn sample_session(id: &str, project_id: i64, updated_at: i64) -> AiSessionRecord {
+        AiSessionRecord {
+            id: id.into(),
+            project_id,
+            agent: "claude".into(),
+            model: "claude-sonnet-4-5".into(),
+            branch: "feat/mission-control".into(),
+            base_branch: "main".into(),
+            worktree_path: "/repos/.sheepdesk-worktrees/app/feat-mission-control".into(),
+            prompt: "Implementar painel".into(),
+            permission_mode: "default".into(),
+            task_id: Some(7),
+            status: "running".into(),
+            created_at: 1000,
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn valida_e_constroi_caminho_seguro_de_worktree() {
+        assert_eq!(
+            safe_worktree_path("/home/gustavo/work/sheepdesk", "feat/mission-control").unwrap(),
+            "/home/gustavo/work/.sheepdesk-worktrees/sheepdesk/feat-mission-control"
+        );
+        assert_eq!(
+            safe_worktree_path("/home/gustavo/work/sheepdesk/", "fix_v1.2/auth").unwrap(),
+            "/home/gustavo/work/.sheepdesk-worktrees/sheepdesk/fix_v1-2-auth"
+        );
+        assert_eq!(
+            safe_worktree_path(r"C:\work\sheepdesk", "feat/win").unwrap(),
+            r"C:\work\.sheepdesk-worktrees\sheepdesk\feat-win"
+        );
+
+        assert!(safe_worktree_path("/home/gustavo/work/sheepdesk", "../../etc/passwd").is_err());
+        assert!(safe_worktree_path("/home/gustavo/work/sheepdesk", "..").is_err());
+        assert!(safe_worktree_path("/home/gustavo/work/sheepdesk", "-rf").is_err());
+        assert!(safe_worktree_path("/home/gustavo/work/sheepdesk", "///").is_err());
+        assert!(safe_worktree_path("/home/gustavo/../etc/app", "feat/x").is_err());
+        assert!(safe_worktree_path("apenas_nome", "feat/x").is_err());
+        assert!(safe_worktree_path("/home/gustavo/.sheepdesk-worktrees", "feat/x").is_err());
+        assert!(safe_worktree_path("", "feat/x").is_err());
+    }
+
+    #[test]
+    fn monta_comandos_dos_4_agentes_nos_3_modos() {
+        // Claude
+        assert_eq!(
+            build_launch_command("claude", "claude-sonnet-4-5", "plan", "analisar").unwrap(),
+            "claude --model claude-sonnet-4-5 --permission-mode plan 'analisar'"
+        );
+        assert_eq!(
+            build_launch_command("claude", "", "default", "corrigir").unwrap(),
+            "claude 'corrigir'"
+        );
+        assert_eq!(
+            build_launch_command("claude", "opus", "auto", "").unwrap(),
+            "claude --model opus --dangerously-skip-permissions"
+        );
+
+        // Codex
+        assert_eq!(
+            build_launch_command("codex", "gpt-5.1-codex", "plan", "ler").unwrap(),
+            "codex --model gpt-5.1-codex --sandbox read-only 'ler'"
+        );
+        assert_eq!(
+            build_launch_command("codex", "", "default", "ajustar").unwrap(),
+            "codex 'ajustar'"
+        );
+        assert_eq!(
+            build_launch_command("codex", "o3", "auto", "rodar").unwrap(),
+            "codex --model o3 --full-auto 'rodar'"
+        );
+
+        // Cursor
+        assert_eq!(
+            build_launch_command("cursor", "sonnet-4", "plan", "revisar").unwrap(),
+            "cursor-agent --model sonnet-4 --mode ask 'revisar'"
+        );
+        assert_eq!(
+            build_launch_command("cursor", "", "default", "editar").unwrap(),
+            "cursor-agent 'editar'"
+        );
+        assert_eq!(
+            build_launch_command("cursor", "", "auto", "aplicar").unwrap(),
+            "cursor-agent --force 'aplicar'"
+        );
+
+        // Gemini
+        let gemini_plan = build_launch_command("gemini", "gemini-2.5-pro", "plan", "mapear").unwrap();
+        assert!(gemini_plan.starts_with("gemini --model gemini-2.5-pro -i 'Modo planejamento"));
+        assert!(gemini_plan.contains("mapear'"));
+        assert_eq!(
+            build_launch_command("gemini", "", "default", "perguntar").unwrap(),
+            "gemini -i 'perguntar'"
+        );
+        assert_eq!(
+            build_launch_command("gemini", "gemini-2.5-flash", "auto", "executar").unwrap(),
+            "gemini --model gemini-2.5-flash --yolo -i 'executar'"
+        );
+    }
+
+    #[test]
+    fn protege_contra_shell_injection_e_entradas_invalidas() {
+        let cmd = build_launch_command(
+            "claude",
+            "anthropic:claude[1m]",
+            "default",
+            "fix 'quote' && $(rm -rf /) `id`\nlinha 2\x00\x1b",
+        )
+        .unwrap();
+        assert_eq!(
+            cmd,
+            "claude --model 'anthropic:claude[1m]' 'fix '\\''quote'\\'' && $(rm -rf /) `id`\nlinha 2'"
+        );
+
+        let dash_prompt = build_launch_command("codex", "", "default", "- item inicial").unwrap();
+        assert_eq!(dash_prompt, "codex -- '- item inicial'");
+
+        assert!(build_launch_command("desconhecido", "", "default", "oi").is_err());
+        assert!(build_launch_command("claude", "", "yolo", "oi").is_err());
+        assert!(build_launch_command("claude", "m; rm -rf /", "default", "oi").is_err());
+        assert!(build_launch_command("claude", "--dangerously-skip-permissions", "default", "oi").is_err());
+    }
+
+    #[test]
+    fn crud_sqlite_e_forget_project() {
+        let db = test_db();
+        let s1 = sample_session("ai-1", 10, 100);
+        let s2 = sample_session("ai-2", 10, 300);
+        let s3 = sample_session("ai-3", 20, 200);
+
+        insert_session(&db, &s1).unwrap();
+        insert_session(&db, &s2).unwrap();
+        insert_session(&db, &s3).unwrap();
+
+        assert_eq!(get_session(&db, "ai-1").unwrap(), s1);
+        assert!(get_session(&db, "inexistente").is_err());
+
+        let listed = list_sessions_db(&db, MAX_SESSIONS_LIST).unwrap();
+        assert_eq!(
+            listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec!["ai-2", "ai-3", "ai-1"]
+        );
+
+        update_session_status_db(&db, "ai-1", "done", 500).unwrap();
+        let updated = get_session(&db, "ai-1").unwrap();
+        assert_eq!(updated.status, "done");
+        assert_eq!(updated.updated_at, 500);
+        assert!(update_session_status_db(&db, "ai-1", "invalido", 501).is_err());
+        assert!(update_session_status_db(&db, "nao-existe", "done", 501).is_err());
+
+        forget_project(&db, 10).unwrap();
+        let remaining = list_sessions_db(&db, MAX_SESSIONS_LIST).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "ai-3");
+
+        delete_session_db(&db, "ai-3").unwrap();
+        assert!(list_sessions_db(&db, MAX_SESSIONS_LIST).unwrap().is_empty());
+    }
+}
