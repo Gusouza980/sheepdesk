@@ -462,6 +462,26 @@ pub async fn env_apply_preset(app: State<'_, App>, id: i64, file: String, preset
     .await
 }
 
+#[tauri::command]
+pub async fn env_diff_projects(
+    app: State<'_, App>,
+    left_project_id: i64,
+    left_file: String,
+    right_project_id: i64,
+    right_file: String,
+) -> Result<Vec<EnvDiffEntry>, String> {
+    blocking(app, move |a| {
+        let left_root = a.env_root(left_project_id)?;
+        let right_root = a.env_root(right_project_id)?;
+        let left_path = resolve(&left_root, &left_file)?;
+        let right_path = resolve(&right_root, &right_file)?;
+        let left_text = if left_path.exists() { read_text(&left_path)?.0 } else { String::new() };
+        let right_text = if right_path.exists() { read_text(&right_path)?.0 } else { String::new() };
+        Ok(diff_pairs(&left_text, &right_text))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,5 +624,15 @@ mod tests {
         forget_project(&db, 1).unwrap();
         assert!(list_presets(&db, 1, ".env").unwrap().is_empty());
         assert_eq!(list_presets(&db, 2, ".env").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn diff_entre_arquivos_env() {
+        let diff = diff_pairs("APP_ENV=local\nONLY_LEFT=1\nDB_HOST=db\n", "APP_ENV=prod\nDB_HOST=db\nONLY_RIGHT=2\n");
+        let by_key: HashMap<&str, &EnvDiffEntry> = diff.iter().map(|d| (d.key.as_str(), d)).collect();
+        assert_eq!(by_key["APP_ENV"].status, "different");
+        assert_eq!(by_key["DB_HOST"].status, "same");
+        assert_eq!(by_key["ONLY_RIGHT"].status, "missing");
+        assert_eq!(by_key["ONLY_LEFT"].status, "extra");
     }
 }

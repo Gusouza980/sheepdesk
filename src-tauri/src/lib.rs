@@ -36,6 +36,7 @@ mod snippets;
 mod tasks;
 mod terminal;
 mod tests_runner;
+mod timesheet;
 mod tunnels;
 mod updates;
 mod webhooks;
@@ -95,6 +96,7 @@ struct ProjectView {
     has_overrides: bool,
     branch: Option<String>,
     port_labels: Vec<db::PortLabel>,
+    workspace: String,
 }
 
 #[derive(Serialize)]
@@ -162,6 +164,7 @@ impl App {
                 has_overrides: !p.overrides.is_empty(),
                 branch: None,
                 port_labels,
+                workspace: p.workspace.clone(),
             };
             match self.load(p, refresh) {
                 Err(e) => view.error = Some(e),
@@ -992,9 +995,70 @@ async fn save_profile(
     name: String,
     projects: Vec<i64>,
     scripts: Option<Vec<profiles::ProfileScript>>,
+    wait_health: Option<bool>,
+    boot_timeout_secs: Option<u32>,
 ) -> Result<(), String> {
     let scripts = scripts.unwrap_or_default();
-    with_db(app, move |db| profiles::save(db, id, &name, &projects, &scripts)).await
+    let wait = wait_health.unwrap_or(false);
+    let timeout = boot_timeout_secs.unwrap_or(45);
+    with_db(app, move |db| profiles::save_stack(db, id, &name, &projects, &scripts, wait, timeout)).await
+}
+
+#[tauri::command]
+async fn wait_project_ready(app: State<'_, App>, id: i64, timeout_secs: Option<u32>) -> Result<bool, String> {
+    blocking(app, move |a| {
+        let timeout = std::time::Duration::from_secs(u64::from(timeout_secs.unwrap_or(45).clamp(5, 300)));
+        let started = std::time::Instant::now();
+        let project = a.project(id)?;
+        let loaded = a.load(&project, false)?;
+        let checks = {
+            let db = a.db.lock().unwrap();
+            health::list(&db, Some(id)).unwrap_or_default()
+        };
+
+        loop {
+            let containers_ok = match docker::list_containers(&loaded.location.runner) {
+                Ok(list) => {
+                    let mine: Vec<_> = list.iter().filter(|c| docker::belongs_to(c, &loaded.location)).collect();
+                    !mine.is_empty() && mine.iter().all(|c| c.state == "running")
+                }
+                Err(_) => false,
+            };
+            let health_ok = if checks.is_empty() {
+                true
+            } else {
+                checks.iter().all(|c| health::probe(c).ok)
+            };
+            if containers_ok && health_ok {
+                return Ok(true);
+            }
+            if started.elapsed() >= timeout {
+                return Ok(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_workspaces(app: State<'_, App>) -> Result<Vec<db::Workspace>, String> {
+    with_db(app, db::list_workspaces).await
+}
+
+#[tauri::command]
+async fn save_workspace(app: State<'_, App>, name: String, color: String) -> Result<Vec<db::Workspace>, String> {
+    with_db(app, move |db| db::save_workspace(db, &name, &color)).await
+}
+
+#[tauri::command]
+async fn delete_workspace(app: State<'_, App>, name: String) -> Result<Vec<db::Workspace>, String> {
+    with_db(app, move |db| db::delete_workspace(db, &name)).await
+}
+
+#[tauri::command]
+async fn set_project_workspace(app: State<'_, App>, id: i64, workspace: String) -> Result<(), String> {
+    with_db(app, move |db| db::set_project_workspace(db, id, &workspace)).await
 }
 
 #[tauri::command]
@@ -1214,6 +1278,7 @@ pub fn run() {
             database::db_backup_path,
             database::db_tables,
             database::db_table_columns,
+            database::db_schema_diff,
             database::db_query,
             database::db_saved_queries,
             database::db_save_query,
@@ -1296,6 +1361,11 @@ pub fn run() {
             list_profiles,
             save_profile,
             delete_profile,
+            wait_project_ready,
+            list_workspaces,
+            save_workspace,
+            delete_workspace,
+            set_project_workspace,
             list_editors,
             open_editor,
             open_editor_at,
@@ -1314,6 +1384,7 @@ pub fn run() {
             envfile::env_save_preset,
             envfile::env_delete_preset,
             envfile::env_apply_preset,
+            envfile::env_diff_projects,
             assistant::ai_settings,
             assistant::ai_save_settings,
             assistant::ai_set_key,
@@ -1377,6 +1448,11 @@ pub fn run() {
             ai_sessions::ai_session_create_pr,
             ai_sessions::ai_session_cross_review,
             ai_sessions::ai_session_cross_review_get,
+            ai_sessions::ai_arena_launch,
+            ai_sessions::ai_arena_pick_winner,
+            ai_sessions::ai_playbook_get,
+            ai_sessions::ai_playbook_save,
+            ai_sessions::ai_session_run_playbook,
             skills::ai_skills_list,
             skills::ai_skill_save,
             skills::ai_skill_delete,
@@ -1401,7 +1477,11 @@ pub fn run() {
             webhooks::webhook_list,
             webhooks::webhook_clear,
             config_io::export_config,
-            config_io::import_config
+            config_io::import_config,
+            config_io::config_sync_status,
+            config_io::config_sync_push,
+            config_io::config_sync_pull,
+            timesheet::timesheet_report
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o SheepDesk")

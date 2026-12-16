@@ -693,12 +693,114 @@ impl GitHub {
         Ok(release_info(&v))
     }
 
+    pub fn create_secret_gist(&self, description: &str, filename: &str, content: &str) -> Result<GistInfo, String> {
+        self.require_token()?;
+        let fname = filename.trim();
+        if fname.is_empty() {
+            return Err("Nome do arquivo no Gist inválido.".into());
+        }
+        let payload = json!({
+            "description": description,
+            "public": false,
+            "files": {
+                fname: { "content": content }
+            }
+        });
+        let v = self.call("POST", "/gists", Some(&payload))?;
+        parse_gist_info(&v)
+    }
+
+    pub fn update_gist(&self, id: &str, description: &str, filename: &str, content: &str) -> Result<GistInfo, String> {
+        self.require_token()?;
+        let gist_id = valid_gist_id(id)?;
+        let fname = filename.trim();
+        if fname.is_empty() {
+            return Err("Nome do arquivo no Gist inválido.".into());
+        }
+        let payload = json!({
+            "description": description,
+            "files": {
+                fname: { "content": content }
+            }
+        });
+        let v = self.call("PATCH", &format!("/gists/{gist_id}"), Some(&payload))?;
+        parse_gist_info(&v)
+    }
+
+    pub fn get_gist(&self, id: &str, filename: &str) -> Result<GistContent, String> {
+        self.require_token()?;
+        let gist_id = valid_gist_id(id)?;
+        let v = self.call("GET", &format!("/gists/{gist_id}"), None)?;
+        parse_gist_content(&v, filename)
+    }
+
     fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
             None => Err("Para publicar no PR, conecte o GitHub em IA e integrações.".into()),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GistInfo {
+    pub id: String,
+    pub url: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GistContent {
+    pub info: GistInfo,
+    pub content: String,
+}
+
+fn valid_gist_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    // Aceita também URL completa do gist (ex.: https://gist.github.com/user/<id>).
+    let id = trimmed.rsplit('/').next().unwrap_or(trimmed).trim();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("ID de Gist inválido. Informe apenas o ID ou URL do Gist.".into());
+    }
+    Ok(id.to_string())
+}
+
+fn parse_gist_info(v: &Value) -> Result<GistInfo, String> {
+    let id = v
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Resposta do Gist sem identificador.".to_string())?
+        .to_string();
+    let url = v
+        .get("html_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let updated_at = v
+        .get("updated_at")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(GistInfo { id, url, updated_at })
+}
+
+fn parse_gist_content(v: &Value, filename: &str) -> Result<GistContent, String> {
+    let info = parse_gist_info(v)?;
+    let files = v
+        .get("files")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "O Gist não contém arquivos.".to_string())?;
+    let entry = files
+        .get(filename)
+        .or_else(|| files.iter().find(|(k, _)| k.ends_with(".json")).map(|(_, val)| val))
+        .ok_or_else(|| format!("Arquivo `{filename}` não encontrado neste Gist."))?;
+    let content = entry
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Conteúdo do arquivo no Gist não disponível.".to_string())?
+        .to_string();
+    Ok(GistContent { info, content })
 }
 
 const START: &str = "<!-- sheepdesk:resumo -->";
@@ -943,5 +1045,27 @@ mod tests {
         assert!(com_token.create_release("-evil", "repo", "v1.0.0", "v1.0.0", "", None, false, false).is_err());
         assert!(com_token.create_release("org", "../repo", "v1.0.0", "v1.0.0", "", None, false, false).is_err());
         assert!(com_token.create_release("org", "repo", "   ", "v1.0.0", "", None, false, false).is_err());
+    }
+
+    #[test]
+    fn valida_id_e_interpreta_gist() {
+        assert_eq!(valid_gist_id("abc123def").unwrap(), "abc123def");
+        assert_eq!(valid_gist_id("https://gist.github.com/user/deadbeef99").unwrap(), "deadbeef99");
+        assert!(valid_gist_id("../evil").is_err());
+        assert!(valid_gist_id("  ").is_err());
+
+        let payload = json!({
+            "id": "deadbeef99",
+            "html_url": "https://gist.github.com/deadbeef99",
+            "updated_at": "2026-12-16T18:00:00Z",
+            "files": {
+                "sheepdesk-config.json": {
+                    "content": "{\"version\":1}"
+                }
+            }
+        });
+        let parsed = parse_gist_content(&payload, "sheepdesk-config.json").unwrap();
+        assert_eq!(parsed.info.id, "deadbeef99");
+        assert_eq!(parsed.content, "{\"version\":1}");
     }
 }

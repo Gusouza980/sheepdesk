@@ -8,7 +8,7 @@ use crate::runner::Location;
 use crate::{blocking, sail, App};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
@@ -1176,60 +1176,290 @@ pub async fn db_backup_path(app: State<'_, App>, id: i64, file: String) -> Resul
     blocking(app, move |a| Ok(backup_path(&a.backups_folder(id)?, &file)?.to_string_lossy().into_owned())).await
 }
 
-#[tauri::command]
-pub async fn db_tables(app: State<'_, App>, id: i64, service: String, database: String) -> Result<Vec<DbTable>, String> {
-    blocking(app, move |a| {
-        if service.starts_with(SQLITE_SERVICE_PREFIX) {
-            let loaded = a.load(&a.project(id)?, false)?;
-            let (_, db_file) = resolve_sqlite_file(&loaded.location.host_dir, &service)?;
-            let conn = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|e| format!("Não foi possível abrir o SQLite: {e}"))?;
-            let mut stmt = conn
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-                .map_err(|e| e.to_string())?;
-            let names: Vec<String> = stmt
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(|e| e.to_string())?
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?;
-            let mut tables = Vec::with_capacity(names.len());
-            for name in names {
-                let rows_estimate = if valid_ident(&name) {
-                    conn.query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |r| r.get::<_, i64>(0))
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                tables.push(DbTable {
-                    name,
-                    rows_estimate,
-                    size: "SQLite".into(),
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ColumnDiff {
+    pub name: String,
+    pub status: String,
+    pub left_type: Option<String>,
+    pub right_type: Option<String>,
+    pub left_nullable: Option<bool>,
+    pub right_nullable: Option<bool>,
+    pub left_pk: Option<bool>,
+    pub right_pk: Option<bool>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct TableSchemaDiff {
+    pub table: String,
+    pub status: String,
+    pub columns: Vec<ColumnDiff>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SchemaDiffResult {
+    pub tables: Vec<TableSchemaDiff>,
+    pub summary_same: usize,
+    pub summary_changed: usize,
+    pub summary_only_left: usize,
+    pub summary_only_right: usize,
+}
+
+fn list_tables_sync(a: &App, id: i64, service: &str, database: &str) -> Result<Vec<DbTable>, String> {
+    if service.starts_with(SQLITE_SERVICE_PREFIX) {
+        let loaded = a.load(&a.project(id)?, false)?;
+        let (_, db_file) = resolve_sqlite_file(&loaded.location.host_dir, service)?;
+        let conn = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("Não foi possível abrir o SQLite: {e}"))?;
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .map_err(|e| e.to_string())?;
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        let mut tables = Vec::with_capacity(names.len());
+        for name in names {
+            let rows_estimate = if valid_ident(&name) {
+                conn.query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            tables.push(DbTable {
+                name,
+                rows_estimate,
+                size: "SQLite".into(),
+            });
+        }
+        return Ok(tables);
+    }
+    if !valid_database(database) {
+        return Err("Banco inválido".into());
+    }
+    let target = a.database(id, service)?;
+    let sql = match target.engine {
+        Engine::Postgres => "SELECT c.relname, COALESCE(c.reltuples::bigint, 0), pg_size_pretty(pg_total_relation_size(c.oid)) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') ORDER BY 1;",
+        Engine::MySql => "SELECT table_name, COALESCE(table_rows, 0), CONCAT(ROUND((COALESCE(data_length,0)+COALESCE(index_length,0))/1024, 1), ' KB') FROM information_schema.TABLES WHERE table_schema = DATABASE() ORDER BY 1;",
+    };
+    let out = target.run_sql(database, sql)?;
+    let (records, _) = parse_rows(target.engine, &out, usize::MAX);
+    Ok(records
+        .into_iter()
+        .skip(1)
+        .filter(|r| r.len() >= 3)
+        .map(|r| DbTable {
+            name: r[0].clone(),
+            rows_estimate: r[1].trim().parse::<i64>().unwrap_or(0).max(0),
+            size: r[2].clone(),
+        })
+        .collect())
+}
+
+fn list_columns_sync(a: &App, id: i64, service: &str, database: &str, table: &str) -> Result<Vec<DbColumn>, String> {
+    if !valid_ident(table) {
+        return Err("Tabela inválida".into());
+    }
+    if service.starts_with(SQLITE_SERVICE_PREFIX) {
+        let loaded = a.load(&a.project(id)?, false)?;
+        let (_, db_file) = resolve_sqlite_file(&loaded.location.host_dir, service)?;
+        let conn = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("Não foi possível abrir o SQLite: {e}"))?;
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+            .map_err(|e| e.to_string())?;
+        let cols = stmt
+            .query_map([], |r| {
+                let data_type: String = r.get::<_, String>(2).unwrap_or_default();
+                let notnull: i64 = r.get(3)?;
+                let default_val: Option<String> = r.get(4)?;
+                let pk: i64 = r.get(5)?;
+                Ok(DbColumn {
+                    name: r.get(1)?,
+                    data_type: if data_type.is_empty() { "ANY".into() } else { data_type },
+                    nullable: notnull == 0,
+                    default_val,
+                    primary_key: pk > 0,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        return Ok(cols);
+    }
+    if !valid_database(database) {
+        return Err("Banco inválido".into());
+    }
+    let target = a.database(id, service)?;
+    let sql = match target.engine {
+        Engine::Postgres => format!(
+            "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, COALESCE(pg_get_expr(d.adbin, d.adrelid), ''), CASE WHEN i.indisprimary THEN 'YES' ELSE 'NO' END FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum LEFT JOIN pg_index i ON i.indrelid = c.oid AND a.attnum = ANY(i.indkey) AND i.indisprimary WHERE n.nspname = 'public' AND c.relname = '{table}' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum;"
+        ),
+        Engine::MySql => format!(
+            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COALESCE(COLUMN_DEFAULT, ''), CASE WHEN COLUMN_KEY = 'PRI' THEN 'YES' ELSE 'NO' END FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = '{table}' ORDER BY ORDINAL_POSITION;"
+        ),
+    };
+    let out = target.run_sql(database, &sql)?;
+    let (records, _) = parse_rows(target.engine, &out, usize::MAX);
+    Ok(records
+        .into_iter()
+        .skip(1)
+        .filter(|r| r.len() >= 5)
+        .map(|r| DbColumn {
+            name: r[0].clone(),
+            data_type: r[1].clone(),
+            nullable: r[2].eq_ignore_ascii_case("YES"),
+            default_val: (!r[3].is_empty() && r[3] != "NULL").then(|| r[3].clone()),
+            primary_key: r[4].eq_ignore_ascii_case("YES"),
+        })
+        .collect())
+}
+
+pub fn diff_schemas(
+    left: &BTreeMap<String, Vec<DbColumn>>,
+    right: &BTreeMap<String, Vec<DbColumn>>,
+) -> SchemaDiffResult {
+    let mut table_names: Vec<String> = left
+        .keys()
+        .chain(right.keys())
+        .cloned()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    table_names.sort();
+
+    let mut tables = Vec::with_capacity(table_names.len());
+    let mut summary_same = 0usize;
+    let mut summary_changed = 0usize;
+    let mut summary_only_left = 0usize;
+    let mut summary_only_right = 0usize;
+
+    for table in table_names {
+        match (left.get(&table), right.get(&table)) {
+            (Some(lcols), None) => {
+                summary_only_left += 1;
+                let columns = lcols
+                    .iter()
+                    .map(|c| ColumnDiff {
+                        name: c.name.clone(),
+                        status: "removed".into(),
+                        left_type: Some(c.data_type.clone()),
+                        right_type: None,
+                        left_nullable: Some(c.nullable),
+                        right_nullable: None,
+                        left_pk: Some(c.primary_key),
+                        right_pk: None,
+                    })
+                    .collect();
+                tables.push(TableSchemaDiff {
+                    table,
+                    status: "only_left".into(),
+                    columns,
                 });
             }
-            return Ok(tables);
+            (None, Some(rcols)) => {
+                summary_only_right += 1;
+                let columns = rcols
+                    .iter()
+                    .map(|c| ColumnDiff {
+                        name: c.name.clone(),
+                        status: "added".into(),
+                        left_type: None,
+                        right_type: Some(c.data_type.clone()),
+                        left_nullable: None,
+                        right_nullable: Some(c.nullable),
+                        left_pk: None,
+                        right_pk: Some(c.primary_key),
+                    })
+                    .collect();
+                tables.push(TableSchemaDiff {
+                    table,
+                    status: "only_right".into(),
+                    columns,
+                });
+            }
+            (Some(lcols), Some(rcols)) => {
+                let lmap: HashMap<&str, &DbColumn> = lcols.iter().map(|c| (c.name.as_str(), c)).collect();
+                let rmap: HashMap<&str, &DbColumn> = rcols.iter().map(|c| (c.name.as_str(), c)).collect();
+                let mut columns = Vec::new();
+                let mut any_diff = false;
+
+                for lc in lcols {
+                    if let Some(rc) = rmap.get(lc.name.as_str()) {
+                        let same = lc.data_type.eq_ignore_ascii_case(&rc.data_type)
+                            && lc.nullable == rc.nullable
+                            && lc.primary_key == rc.primary_key;
+                        if !same {
+                            any_diff = true;
+                        }
+                        columns.push(ColumnDiff {
+                            name: lc.name.clone(),
+                            status: if same { "same".into() } else { "changed".into() },
+                            left_type: Some(lc.data_type.clone()),
+                            right_type: Some(rc.data_type.clone()),
+                            left_nullable: Some(lc.nullable),
+                            right_nullable: Some(rc.nullable),
+                            left_pk: Some(lc.primary_key),
+                            right_pk: Some(rc.primary_key),
+                        });
+                    } else {
+                        any_diff = true;
+                        columns.push(ColumnDiff {
+                            name: lc.name.clone(),
+                            status: "removed".into(),
+                            left_type: Some(lc.data_type.clone()),
+                            right_type: None,
+                            left_nullable: Some(lc.nullable),
+                            right_nullable: None,
+                            left_pk: Some(lc.primary_key),
+                            right_pk: None,
+                        });
+                    }
+                }
+                for rc in rcols {
+                    if !lmap.contains_key(rc.name.as_str()) {
+                        any_diff = true;
+                        columns.push(ColumnDiff {
+                            name: rc.name.clone(),
+                            status: "added".into(),
+                            left_type: None,
+                            right_type: Some(rc.data_type.clone()),
+                            left_nullable: None,
+                            right_nullable: Some(rc.nullable),
+                            left_pk: None,
+                            right_pk: Some(rc.primary_key),
+                        });
+                    }
+                }
+                let status = if any_diff {
+                    summary_changed += 1;
+                    "changed"
+                } else {
+                    summary_same += 1;
+                    "same"
+                };
+                tables.push(TableSchemaDiff {
+                    table,
+                    status: status.into(),
+                    columns,
+                });
+            }
+            (None, None) => {}
         }
-        if !valid_database(&database) {
-            return Err("Banco inválido".into());
-        }
-        let target = a.database(id, &service)?;
-        let sql = match target.engine {
-            Engine::Postgres => "SELECT c.relname, COALESCE(c.reltuples::bigint, 0), pg_size_pretty(pg_total_relation_size(c.oid)) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') ORDER BY 1;",
-            Engine::MySql => "SELECT table_name, COALESCE(table_rows, 0), CONCAT(ROUND((COALESCE(data_length,0)+COALESCE(index_length,0))/1024, 1), ' KB') FROM information_schema.TABLES WHERE table_schema = DATABASE() ORDER BY 1;",
-        };
-        let out = target.run_sql(&database, sql)?;
-        let (records, _) = parse_rows(target.engine, &out, usize::MAX);
-        Ok(records
-            .into_iter()
-            .skip(1)
-            .filter(|r| r.len() >= 3)
-            .map(|r| DbTable {
-                name: r[0].clone(),
-                rows_estimate: r[1].trim().parse::<i64>().unwrap_or(0).max(0),
-                size: r[2].clone(),
-            })
-            .collect())
-    })
-    .await
+    }
+
+    SchemaDiffResult {
+        tables,
+        summary_same,
+        summary_changed,
+        summary_only_left,
+        summary_only_right,
+    }
+}
+
+#[tauri::command]
+pub async fn db_tables(app: State<'_, App>, id: i64, service: String, database: String) -> Result<Vec<DbTable>, String> {
+    blocking(app, move |a| list_tables_sync(&a, id, &service, &database)).await
 }
 
 #[tauri::command]
@@ -1240,63 +1470,37 @@ pub async fn db_table_columns(
     database: String,
     table: String,
 ) -> Result<Vec<DbColumn>, String> {
+    blocking(app, move |a| list_columns_sync(&a, id, &service, &database, &table)).await
+}
+
+#[tauri::command]
+pub async fn db_schema_diff(
+    app: State<'_, App>,
+    left_project_id: i64,
+    left_service: String,
+    left_database: String,
+    right_project_id: i64,
+    right_service: String,
+    right_database: String,
+) -> Result<SchemaDiffResult, String> {
     blocking(app, move |a| {
-        if !valid_ident(&table) {
-            return Err("Tabela inválida".into());
+        let left_list = list_tables_sync(&a, left_project_id, &left_service, &left_database)?;
+        let right_list = list_tables_sync(&a, right_project_id, &right_service, &right_database)?;
+        let mut left_map = BTreeMap::new();
+        for t in left_list {
+            if valid_ident(&t.name) {
+                let cols = list_columns_sync(&a, left_project_id, &left_service, &left_database, &t.name)?;
+                left_map.insert(t.name, cols);
+            }
         }
-        if service.starts_with(SQLITE_SERVICE_PREFIX) {
-            let loaded = a.load(&a.project(id)?, false)?;
-            let (_, db_file) = resolve_sqlite_file(&loaded.location.host_dir, &service)?;
-            let conn = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|e| format!("Não foi possível abrir o SQLite: {e}"))?;
-            let mut stmt = conn
-                .prepare(&format!("PRAGMA table_info(\"{table}\")"))
-                .map_err(|e| e.to_string())?;
-            let cols = stmt
-                .query_map([], |r| {
-                    let data_type: String = r.get::<_, String>(2).unwrap_or_default();
-                    let notnull: i64 = r.get(3)?;
-                    let default_val: Option<String> = r.get(4)?;
-                    let pk: i64 = r.get(5)?;
-                    Ok(DbColumn {
-                        name: r.get(1)?,
-                        data_type: if data_type.is_empty() { "ANY".into() } else { data_type },
-                        nullable: notnull == 0,
-                        default_val,
-                        primary_key: pk > 0,
-                    })
-                })
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            return Ok(cols);
+        let mut right_map = BTreeMap::new();
+        for t in right_list {
+            if valid_ident(&t.name) {
+                let cols = list_columns_sync(&a, right_project_id, &right_service, &right_database, &t.name)?;
+                right_map.insert(t.name, cols);
+            }
         }
-        if !valid_database(&database) {
-            return Err("Banco inválido".into());
-        }
-        let target = a.database(id, &service)?;
-        let sql = match target.engine {
-            Engine::Postgres => format!(
-                "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, COALESCE(pg_get_expr(d.adbin, d.adrelid), ''), CASE WHEN i.indisprimary THEN 'YES' ELSE 'NO' END FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum LEFT JOIN pg_index i ON i.indrelid = c.oid AND a.attnum = ANY(i.indkey) AND i.indisprimary WHERE n.nspname = 'public' AND c.relname = '{table}' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum;"
-            ),
-            Engine::MySql => format!(
-                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COALESCE(COLUMN_DEFAULT, ''), CASE WHEN COLUMN_KEY = 'PRI' THEN 'YES' ELSE 'NO' END FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = '{table}' ORDER BY ORDINAL_POSITION;"
-            ),
-        };
-        let out = target.run_sql(&database, &sql)?;
-        let (records, _) = parse_rows(target.engine, &out, usize::MAX);
-        Ok(records
-            .into_iter()
-            .skip(1)
-            .filter(|r| r.len() >= 5)
-            .map(|r| DbColumn {
-                name: r[0].clone(),
-                data_type: r[1].clone(),
-                nullable: r[2].eq_ignore_ascii_case("YES"),
-                default_val: (!r[3].is_empty() && r[3] != "NULL").then(|| r[3].clone()),
-                primary_key: r[4].eq_ignore_ascii_case("YES"),
-            })
-            .collect())
+        Ok(diff_schemas(&left_map, &right_map))
     })
     .await
 }
@@ -1525,5 +1729,48 @@ mod tests {
         assert_eq!(q.rows, vec![vec!["a"]]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compara_schemas_entre_dois_bancos() {
+        let mut left = BTreeMap::new();
+        left.insert(
+            "users".into(),
+            vec![
+                DbColumn { name: "id".into(), data_type: "bigint".into(), nullable: false, default_val: None, primary_key: true },
+                DbColumn { name: "email".into(), data_type: "varchar(120)".into(), nullable: false, default_val: None, primary_key: false },
+                DbColumn { name: "legacy".into(), data_type: "text".into(), nullable: true, default_val: None, primary_key: false },
+            ],
+        );
+        left.insert(
+            "old_logs".into(),
+            vec![DbColumn { name: "id".into(), data_type: "int".into(), nullable: false, default_val: None, primary_key: true }],
+        );
+
+        let mut right = BTreeMap::new();
+        right.insert(
+            "users".into(),
+            vec![
+                DbColumn { name: "id".into(), data_type: "BIGINT".into(), nullable: false, default_val: None, primary_key: true },
+                DbColumn { name: "email".into(), data_type: "varchar(255)".into(), nullable: false, default_val: None, primary_key: false },
+                DbColumn { name: "role".into(), data_type: "varchar(32)".into(), nullable: false, default_val: None, primary_key: false },
+            ],
+        );
+        right.insert(
+            "sessions".into(),
+            vec![DbColumn { name: "id".into(), data_type: "uuid".into(), nullable: false, default_val: None, primary_key: true }],
+        );
+
+        let diff = diff_schemas(&left, &right);
+        assert_eq!(diff.summary_same, 0);
+        assert_eq!(diff.summary_changed, 1);
+        assert_eq!(diff.summary_only_left, 1);
+        assert_eq!(diff.summary_only_right, 1);
+        let users = diff.tables.iter().find(|t| t.table == "users").unwrap();
+        assert_eq!(users.status, "changed");
+        assert_eq!(users.columns[0].status, "same");
+        assert_eq!(users.columns[1].status, "changed");
+        assert_eq!(users.columns[2].status, "removed");
+        assert_eq!(users.columns[3].status, "added");
     }
 }

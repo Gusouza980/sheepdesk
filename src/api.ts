@@ -64,7 +64,9 @@ export type Project = {
   has_overrides: boolean;
   branch: string | null;
   port_labels: PortLabel[];
+  workspace?: string;
 };
+export type Workspace = { name: string; color: string };
 export type FileChange = {
   path: string;
   orig: string | null;
@@ -117,7 +119,14 @@ export type Task = {
 export type Editor = { id: string; name: string };
 export type Commit = { hash: string; author: string; date: string; subject: string };
 export type ProfileScript = { project_id: number; label: string; command: string; shell: string; service: string | null };
-export type Profile = { id: number; name: string; projects: number[]; scripts?: ProfileScript[] };
+export type Profile = {
+  id: number;
+  name: string;
+  projects: number[];
+  scripts?: ProfileScript[];
+  wait_health?: boolean;
+  boot_timeout_secs?: number;
+};
 export type Update = { key: string; reason: string; command: string; service: string | null; sail: string | null };
 export type Conflict = {
   service: string;
@@ -197,9 +206,20 @@ export const api = {
   allUpdates: () => invoke<Record<number, Update[]>>("all_updates"),
   acceptUpdate: (id: number, key: string) => invoke<void>("accept_update", { id, key }),
   listProfiles: () => invoke<Profile[]>("list_profiles"),
-  saveProfile: (id: number | null, name: string, projects: number[], scripts: ProfileScript[] = []) =>
-    invoke<void>("save_profile", { id, name, projects, scripts }),
+  saveProfile: (
+    id: number | null,
+    name: string,
+    projects: number[],
+    scripts: ProfileScript[] = [],
+    waitHealth = false,
+    bootTimeoutSecs = 45,
+  ) => invoke<void>("save_profile", { id, name, projects, scripts, waitHealth, bootTimeoutSecs }),
   deleteProfile: (id: number) => invoke<void>("delete_profile", { id }),
+  waitProjectReady: (id: number, timeoutSecs = 45) => invoke<boolean>("wait_project_ready", { id, timeoutSecs }),
+  listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
+  saveWorkspace: (name: string, color: string) => invoke<Workspace[]>("save_workspace", { name, color }),
+  deleteWorkspace: (name: string) => invoke<Workspace[]>("delete_workspace", { name }),
+  setProjectWorkspace: (id: number, workspace: string) => invoke<void>("set_project_workspace", { id, workspace }),
   listEditors: () => invoke<Editor[]>("list_editors"),
   openEditor: (id: number, editor: string) => invoke<void>("open_editor", { id, editor }),
   listCommands: (id: number) => invoke<SavedCommand[]>("list_commands", { id }),

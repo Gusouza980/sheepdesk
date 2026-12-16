@@ -20,30 +20,57 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
-pub const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS ai_agent_sessions (
-        id TEXT PRIMARY KEY,
-        project_id INTEGER NOT NULL,
-        agent TEXT NOT NULL,
-        model TEXT NOT NULL DEFAULT '',
-        branch TEXT NOT NULL,
-        base_branch TEXT NOT NULL,
-        worktree_path TEXT NOT NULL,
-        prompt TEXT NOT NULL DEFAULT '',
-        permission_mode TEXT NOT NULL DEFAULT 'default',
-        task_id INTEGER,
-        status TEXT NOT NULL DEFAULT 'running',
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS ai_session_reviews (
-        session_id TEXT PRIMARY KEY,
-        reviewer_provider TEXT NOT NULL,
-        reviewer_model TEXT NOT NULL DEFAULT '',
-        data TEXT NOT NULL,
-        fix_prompt TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL
-    );";
+pub fn prepare(db: &Connection) -> Result<(), String> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ai_agent_sessions (
+            id TEXT PRIMARY KEY,
+            project_id INTEGER NOT NULL,
+            agent TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '',
+            branch TEXT NOT NULL,
+            base_branch TEXT NOT NULL,
+            worktree_path TEXT NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            permission_mode TEXT NOT NULL DEFAULT 'default',
+            task_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'running',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            arena_id TEXT
+        );
+        CREATE TABLE IF NOT EXISTS ai_session_reviews (
+            session_id TEXT PRIMARY KEY,
+            reviewer_provider TEXT NOT NULL,
+            reviewer_model TEXT NOT NULL DEFAULT '',
+            data TEXT NOT NULL,
+            fix_prompt TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ai_playbooks (
+            project_id INTEGER PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            run_tests INTEGER NOT NULL DEFAULT 1,
+            custom_command TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL
+        );",
+    )
+    .map_err(err)?;
+
+    let cols: Vec<String> = {
+        let mut stmt = db.prepare("PRAGMA table_info(ai_agent_sessions)").map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        rows
+    };
+    if !cols.iter().any(|c| c == "arena_id") {
+        db.execute("ALTER TABLE ai_agent_sessions ADD COLUMN arena_id TEXT", [])
+            .map_err(err)?;
+    }
+    Ok(())
+}
 
 const MAX_DIFF_BYTES: usize = 200 * 1024;
 const MAX_SESSIONS_LIST: usize = 60;
@@ -84,6 +111,34 @@ pub struct AiSessionRecord {
     pub status: String,
     pub created_at: i64,
     pub updated_at: i64,
+    pub arena_id: Option<String>,
+}
+
+/// Resultado do lançamento paralelo em Modo Arena (2 agentes/worktrees competindo).
+#[derive(Debug, Clone, Serialize)]
+pub struct ArenaLaunchResult {
+    pub arena_id: String,
+    pub session_a: LaunchSessionResult,
+    pub session_b: LaunchSessionResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectPlaybook {
+    pub project_id: i64,
+    pub enabled: bool,
+    pub run_tests: bool,
+    pub custom_command: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaybookRunResult {
+    pub ok: bool,
+    pub summary: String,
+    pub tests_ok: Option<bool>,
+    pub command_ok: Option<bool>,
+    pub output: String,
+    pub duration_ms: u64,
 }
 
 /// Resposta da criação de sessão: registro salvo e comando pronto para abrir no terminal PTY.
@@ -115,6 +170,7 @@ pub struct AiSessionView {
     pub deletions: u32,
     pub worktree_exists: bool,
     pub ahead_commits: usize,
+    pub arena_id: Option<String>,
 }
 
 /// Resultado da revisão cruzada (Cross-AI Review) de um worktree por outro provedor.
@@ -156,13 +212,15 @@ fn next_session_id() -> String {
     format!("ai-{now_ms}-{seq}")
 }
 
-/// Remove sessões vinculadas quando um projeto é excluído do SheepDesk.
+/// Remove sessões e playbooks vinculados quando um projeto é excluído do SheepDesk.
 pub fn forget_project(db: &Connection, project_id: i64) -> Result<(), String> {
     db.execute(
         "DELETE FROM ai_session_reviews WHERE session_id IN (SELECT id FROM ai_agent_sessions WHERE project_id = ?1)",
         [project_id],
     )
     .map_err(err)?;
+    db.execute("DELETE FROM ai_playbooks WHERE project_id = ?1", [project_id])
+        .map_err(err)?;
     db.execute("DELETE FROM ai_agent_sessions WHERE project_id = ?1", [project_id])
         .map(|_| ())
         .map_err(err)
@@ -506,20 +564,21 @@ fn session_from_row(r: &rusqlite::Row) -> rusqlite::Result<AiSessionRecord> {
         status: r.get(10)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
+        arena_id: r.get(13)?,
     })
 }
 
 const SELECT_SESSION: &str = "
     SELECT id, project_id, agent, model, branch, base_branch, worktree_path,
-           prompt, permission_mode, task_id, status, created_at, updated_at
+           prompt, permission_mode, task_id, status, created_at, updated_at, arena_id
     FROM ai_agent_sessions";
 
 fn insert_session(db: &Connection, record: &AiSessionRecord) -> Result<(), String> {
     db.execute(
         "INSERT INTO ai_agent_sessions (
             id, project_id, agent, model, branch, base_branch, worktree_path,
-            prompt, permission_mode, task_id, status, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            prompt, permission_mode, task_id, status, created_at, updated_at, arena_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             record.id,
             record.project_id,
@@ -534,6 +593,7 @@ fn insert_session(db: &Connection, record: &AiSessionRecord) -> Result<(), Strin
             record.status,
             record.created_at,
             record.updated_at,
+            record.arena_id,
         ],
     )
     .map(|_| ())
@@ -824,6 +884,81 @@ pub async fn ai_cli_tools(app: State<'_, App>) -> Result<Vec<AiCliInfo>, String>
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
+fn create_session_sync(
+    a: &App,
+    project_id: i64,
+    agent: &str,
+    model: &str,
+    branch: &str,
+    base_branch: &str,
+    prompt: &str,
+    permission_mode: &str,
+    task_id: Option<i64>,
+    arena_id: Option<String>,
+) -> Result<LaunchSessionResult, String> {
+    let agent = agent.trim().to_string();
+    let permission_mode = permission_mode.trim().to_string();
+    let model = validate_model(model)?;
+    let branch = validate_branch_name(branch, "Branch")?;
+    let base_branch = validate_branch_name(base_branch, "Branch base")?;
+    let prompt_clean = sanitize_prompt(prompt);
+    let launch_command = build_launch_command(&agent, &model, &permission_mode, &prompt_clean)?;
+
+    let repo = a.repo(project_id)?;
+    let wt_path = safe_worktree_path(repo.dir(), &branch)?;
+
+    let existing_worktrees = repo.worktree_list().unwrap_or_default();
+    let already_exists = existing_worktrees
+        .iter()
+        .any(|wt| paths_match(&wt.path, &wt_path))
+        || worktree_exists_on_disk(repo.runner(), &wt_path);
+
+    if !already_exists {
+        ensure_worktree_parent(repo.runner(), &wt_path);
+        let branch_exists = repo.rev(&branch).is_ok();
+        if branch_exists {
+            repo.worktree_add(&wt_path, &branch, false, None)?;
+        } else if let Err(first_err) =
+            repo.worktree_add(&wt_path, &branch, true, Some(&base_branch))
+        {
+            if first_err.contains("already exists") {
+                repo.worktree_add(&wt_path, &branch, false, None)?;
+            } else {
+                return Err(first_err);
+            }
+        }
+    }
+
+    let now = now_unix();
+    let session = AiSessionRecord {
+        id: next_session_id(),
+        project_id,
+        agent,
+        model,
+        branch,
+        base_branch,
+        worktree_path: wt_path,
+        prompt: prompt_clean,
+        permission_mode,
+        task_id,
+        status: "running".into(),
+        created_at: now,
+        updated_at: now,
+        arena_id,
+    };
+
+    {
+        let db = a.db.lock().unwrap();
+        insert_session(&db, &session)?;
+    }
+
+    Ok(LaunchSessionResult {
+        session,
+        launch_command,
+    })
+}
+
 /// Cria um worktree isolado para a tarefa/branch e registra a sessão de IA no SQLite.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -838,65 +973,81 @@ pub async fn ai_worktree_create_session(
     permission_mode: String,
     task_id: Option<i64>,
 ) -> Result<LaunchSessionResult, String> {
-    let agent = agent.trim().to_string();
-    let permission_mode = permission_mode.trim().to_string();
-    let model = validate_model(&model)?;
-    let branch = validate_branch_name(&branch, "Branch")?;
-    let base_branch = validate_branch_name(&base_branch, "Branch base")?;
-    let prompt_clean = sanitize_prompt(&prompt);
-    let launch_command = build_launch_command(&agent, &model, &permission_mode, &prompt_clean)?;
-
     blocking(app, move |a| {
-        let repo = a.repo(project_id)?;
-        let wt_path = safe_worktree_path(repo.dir(), &branch)?;
-
-        let existing_worktrees = repo.worktree_list().unwrap_or_default();
-        let already_exists = existing_worktrees
-            .iter()
-            .any(|wt| paths_match(&wt.path, &wt_path))
-            || worktree_exists_on_disk(repo.runner(), &wt_path);
-
-        if !already_exists {
-            ensure_worktree_parent(repo.runner(), &wt_path);
-            let branch_exists = repo.rev(&branch).is_ok();
-            if branch_exists {
-                repo.worktree_add(&wt_path, &branch, false, None)?;
-            } else if let Err(first_err) =
-                repo.worktree_add(&wt_path, &branch, true, Some(&base_branch))
-            {
-                if first_err.contains("already exists") {
-                    repo.worktree_add(&wt_path, &branch, false, None)?;
-                } else {
-                    return Err(first_err);
-                }
-            }
-        }
-
-        let now = now_unix();
-        let session = AiSessionRecord {
-            id: next_session_id(),
+        create_session_sync(
+            &a,
             project_id,
-            agent,
-            model,
-            branch,
-            base_branch,
-            worktree_path: wt_path,
-            prompt: prompt_clean,
-            permission_mode,
+            &agent,
+            &model,
+            &branch,
+            &base_branch,
+            &prompt,
+            &permission_mode,
             task_id,
-            status: "running".into(),
-            created_at: now,
-            updated_at: now,
+            None,
+        )
+    })
+    .await
+}
+
+/// Lança dois agentes em worktrees isolados paralelos (Modo Arena) com o mesmo prompt.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_arena_launch(
+    app: State<'_, App>,
+    project_id: i64,
+    base_branch: String,
+    prompt: String,
+    permission_mode: String,
+    agent_a: String,
+    model_a: String,
+    agent_b: String,
+    model_b: String,
+) -> Result<ArenaLaunchResult, String> {
+    blocking(app, move |a| {
+        if prompt.trim().is_empty() {
+            return Err("Informe a tarefa/prompt para os dois agentes da Arena.".into());
+        }
+        let tag = now_unix() % 100_000;
+        let arena_id = format!("arena-{}-{}", now_unix(), ID_SEQ.fetch_add(1, Ordering::Relaxed));
+        let branch_a = format!("arena/{tag}-a-{}", agent_a.trim().to_ascii_lowercase());
+        let branch_b = format!("arena/{tag}-b-{}", agent_b.trim().to_ascii_lowercase());
+
+        let session_a = create_session_sync(
+            &a,
+            project_id,
+            &agent_a,
+            &model_a,
+            &branch_a,
+            &base_branch,
+            &prompt,
+            &permission_mode,
+            None,
+            Some(arena_id.clone()),
+        )?;
+        let session_b = match create_session_sync(
+            &a,
+            project_id,
+            &agent_b,
+            &model_b,
+            &branch_b,
+            &base_branch,
+            &prompt,
+            &permission_mode,
+            None,
+            Some(arena_id.clone()),
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = cleanup_session_sync(&a, &session_a.session.id, true, true);
+                return Err(err);
+            }
         };
 
-        {
-            let db = a.db.lock().unwrap();
-            insert_session(&db, &session)?;
-        }
-
-        Ok(LaunchSessionResult {
-            session,
-            launch_command,
+        Ok(ArenaLaunchResult {
+            arena_id,
+            session_a,
+            session_b,
         })
     })
     .await
@@ -968,6 +1119,7 @@ pub async fn ai_sessions_list(app: State<'_, App>) -> Result<Vec<AiSessionView>,
                 deletions,
                 worktree_exists,
                 ahead_commits,
+                arena_id: s.arena_id,
             });
         }
 
@@ -1062,6 +1214,74 @@ pub async fn ai_session_diff(app: State<'_, App>, id: String) -> Result<Worktree
     .await
 }
 
+fn merge_session_sync(a: &App, id: &str, remove_worktree: bool) -> Result<String, String> {
+    let session = {
+        let db = a.db.lock().unwrap();
+        get_session(&db, id)?
+    };
+    let branch = validate_branch_name(&session.branch, "Branch")?;
+    let base_branch = validate_branch_name(&session.base_branch, "Branch base")?;
+
+    let repo = a.repo(session.project_id)?;
+    if worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
+        let wt_repo = open_worktree_repo(repo.runner(), &session.worktree_path)?;
+        let dirty = wt_repo.status()?.head.files;
+        if !dirty.is_empty() {
+            return Err(
+                "O worktree tem alterações não commitadas. Faça commit ou descarte antes de fazer o merge."
+                    .into(),
+            );
+        }
+    }
+
+    repo.switch(&base_branch, false)?;
+    let out = repo
+        .runner()
+        .run(Some(repo.dir()), "git", &["merge", "--no-edit", &branch])?;
+
+    {
+        let db = a.db.lock().unwrap();
+        update_session_status_db(&db, &session.id, "merged", now_unix())?;
+    }
+
+    if remove_worktree {
+        let _ = repo.worktree_remove(&session.worktree_path, false);
+    }
+
+    Ok(out)
+}
+
+fn cleanup_session_sync(
+    a: &App,
+    id: &str,
+    remove_worktree: bool,
+    delete_branch: bool,
+) -> Result<(), String> {
+    let session = {
+        let db = a.db.lock().unwrap();
+        get_session(&db, id)?
+    };
+
+    if remove_worktree || delete_branch {
+        if let Ok(repo) = a.repo(session.project_id) {
+            if remove_worktree {
+                let _ = repo.worktree_remove(&session.worktree_path, true);
+            }
+            if delete_branch {
+                let current_branch = repo.status().ok().map(|s| s.head.branch);
+                if current_branch.as_deref() != Some(session.branch.as_str())
+                    && repo.rev(&session.branch).is_ok()
+                {
+                    repo.delete_branch(&session.branch, false, true)?;
+                }
+            }
+        }
+    }
+
+    let db = a.db.lock().unwrap();
+    delete_session_db(&db, &session.id)
+}
+
 /// Faz merge da branch do worktree na branch base no repositório principal e atualiza o status.
 #[tauri::command]
 pub async fn ai_session_merge(
@@ -1069,43 +1289,7 @@ pub async fn ai_session_merge(
     id: String,
     remove_worktree: bool,
 ) -> Result<String, String> {
-    blocking(app, move |a| {
-        let session = {
-            let db = a.db.lock().unwrap();
-            get_session(&db, &id)?
-        };
-        let branch = validate_branch_name(&session.branch, "Branch")?;
-        let base_branch = validate_branch_name(&session.base_branch, "Branch base")?;
-
-        let repo = a.repo(session.project_id)?;
-        if worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
-            let wt_repo = open_worktree_repo(repo.runner(), &session.worktree_path)?;
-            let dirty = wt_repo.status()?.head.files;
-            if !dirty.is_empty() {
-                return Err(
-                    "O worktree tem alterações não commitadas. Faça commit ou descarte antes de fazer o merge."
-                        .into(),
-                );
-            }
-        }
-
-        repo.switch(&base_branch, false)?;
-        let out = repo
-            .runner()
-            .run(Some(repo.dir()), "git", &["merge", "--no-edit", &branch])?;
-
-        {
-            let db = a.db.lock().unwrap();
-            update_session_status_db(&db, &session.id, "merged", now_unix())?;
-        }
-
-        if remove_worktree {
-            repo.worktree_remove(&session.worktree_path, false)?;
-        }
-
-        Ok(out)
-    })
-    .await
+    blocking(app, move |a| merge_session_sync(&a, &id, remove_worktree)).await
 }
 
 /// Remove worktree e/ou branch associados (se solicitado) e exclui o registro da sessão.
@@ -1116,30 +1300,177 @@ pub async fn ai_session_cleanup(
     remove_worktree: bool,
     delete_branch: bool,
 ) -> Result<(), String> {
-    blocking(app, move |a| {
-        let session = {
-            let db = a.db.lock().unwrap();
-            get_session(&db, &id)?
-        };
+    blocking(app, move |a| cleanup_session_sync(&a, &id, remove_worktree, delete_branch)).await
+}
 
-        if remove_worktree || delete_branch {
-            if let Ok(repo) = a.repo(session.project_id) {
-                if remove_worktree {
-                    let _ = repo.worktree_remove(&session.worktree_path, true);
-                }
-                if delete_branch {
-                    let current_branch = repo.status().ok().map(|s| s.head.branch);
-                    if current_branch.as_deref() != Some(session.branch.as_str())
-                        && repo.rev(&session.branch).is_ok()
-                    {
-                        repo.delete_branch(&session.branch, false, true)?;
+/// Declara uma sessão vencedora da Arena (merge + remoção do worktree) e descarta a perdedora.
+#[tauri::command]
+pub async fn ai_arena_pick_winner(
+    app: State<'_, App>,
+    winner_id: String,
+    loser_id: String,
+    delete_loser_branch: bool,
+) -> Result<String, String> {
+    blocking(app, move |a| {
+        let out = merge_session_sync(&a, &winner_id, true)?;
+        let _ = cleanup_session_sync(&a, &loser_id, true, delete_loser_branch);
+        Ok(out)
+    })
+    .await
+}
+
+pub(crate) fn get_playbook_db(db: &Connection, project_id: i64) -> Result<ProjectPlaybook, String> {
+    db.query_row(
+        "SELECT project_id, enabled, run_tests, custom_command, updated_at FROM ai_playbooks WHERE project_id = ?1",
+        [project_id],
+        |r| {
+            Ok(ProjectPlaybook {
+                project_id: r.get(0)?,
+                enabled: r.get::<_, i64>(1)? != 0,
+                run_tests: r.get::<_, i64>(2)? != 0,
+                custom_command: r.get(3)?,
+                updated_at: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(err)?
+    .map_or_else(
+        || {
+            Ok(ProjectPlaybook {
+                project_id,
+                enabled: false,
+                run_tests: true,
+                custom_command: String::new(),
+                updated_at: 0,
+            })
+        },
+        Ok,
+    )
+}
+
+pub(crate) fn save_playbook_db(
+    db: &Connection,
+    project_id: i64,
+    enabled: bool,
+    run_tests: bool,
+    custom_command: &str,
+    ts: i64,
+) -> Result<ProjectPlaybook, String> {
+    let clean_cmd = custom_command.trim().to_string();
+    db.execute(
+        "INSERT OR REPLACE INTO ai_playbooks (project_id, enabled, run_tests, custom_command, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![project_id, i64::from(enabled), i64::from(run_tests), clean_cmd, ts],
+    )
+    .map_err(err)?;
+    Ok(ProjectPlaybook {
+        project_id,
+        enabled,
+        run_tests,
+        custom_command: clean_cmd,
+        updated_at: ts,
+    })
+}
+
+#[tauri::command]
+pub async fn ai_playbook_get(app: State<'_, App>, project_id: i64) -> Result<ProjectPlaybook, String> {
+    blocking(app, move |a| get_playbook_db(&a.db.lock().unwrap(), project_id)).await
+}
+
+#[tauri::command]
+pub async fn ai_playbook_save(
+    app: State<'_, App>,
+    project_id: i64,
+    enabled: bool,
+    run_tests: bool,
+    custom_command: String,
+) -> Result<ProjectPlaybook, String> {
+    blocking(app, move |a| {
+        save_playbook_db(&a.db.lock().unwrap(), project_id, enabled, run_tests, &custom_command, now_unix())
+    })
+    .await
+}
+
+/// Executa as verificações do Playbook pós-sessão dentro do worktree da sessão.
+#[tauri::command]
+pub async fn ai_session_run_playbook(
+    app: State<'_, App>,
+    id: String,
+) -> Result<PlaybookRunResult, String> {
+    blocking(app, move |a| {
+        let started = Instant::now();
+        let (session, location) = resolve_session_worktree(&a, &id)?;
+        let playbook = get_playbook_db(&a.db.lock().unwrap(), session.project_id)?;
+
+        let mut logs = Vec::new();
+        let mut tests_ok = None;
+        let mut command_ok = None;
+        let mut all_ok = true;
+
+        if playbook.run_tests {
+            let fws = crate::tests_runner::detect_frameworks_in_location(&location);
+            if let Some(fw) = fws.first() {
+                match crate::tests_runner::run_tests_in_location(&location, &fw.id, false, &[], None) {
+                    Ok(res) => {
+                        tests_ok = Some(res.ok);
+                        if !res.ok {
+                            all_ok = false;
+                        }
+                        logs.push(format!(
+                            "## Testes ({}) -> {} ({} passou, {} falhou)\n{}",
+                            fw.label,
+                            if res.ok { "OK" } else { "FALHOU" },
+                            res.passed,
+                            res.failed,
+                            res.output
+                        ));
                     }
+                    Err(e) => {
+                        tests_ok = Some(false);
+                        all_ok = false;
+                        logs.push(format!("## Testes ({}) -> ERRO\n{e}", fw.label));
+                    }
+                }
+            } else {
+                logs.push("## Testes -> Nenhum framework detectado no worktree".into());
+            }
+        }
+
+        let cmd = playbook.custom_command.trim();
+        if !cmd.is_empty() {
+            let (program, flag) = match location.runner {
+                Runner::Native if cfg!(windows) => ("cmd", "/C"),
+                _ => ("sh", "-lc"),
+            };
+            match location.runner.run_combined(Some(&location.exec_dir), program, &[flag, cmd]) {
+                Ok(out) => {
+                    command_ok = Some(true);
+                    logs.push(format!("## Comando (`{cmd}`) -> OK\n{out}"));
+                }
+                Err(e) => {
+                    command_ok = Some(false);
+                    all_ok = false;
+                    logs.push(format!("## Comando (`{cmd}`) -> FALHOU\n{e}"));
                 }
             }
         }
 
-        let db = a.db.lock().unwrap();
-        delete_session_db(&db, &session.id)
+        let summary = if all_ok {
+            "Playbook concluído sem falhas."
+        } else {
+            "Playbook encontrou falhas nas verificações."
+        }
+        .to_string();
+
+        Ok(PlaybookRunResult {
+            ok: all_ok,
+            summary,
+            tests_ok,
+            command_ok,
+            output: logs.join("\n\n"),
+            duration_ms: started.elapsed().as_millis() as u64,
+        })
     })
     .await
 }
@@ -1361,7 +1692,8 @@ mod tests {
 
     fn test_db() -> Connection {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(SCHEMA).unwrap();
+        prepare(&db).unwrap();
+        prepare(&db).unwrap();
         db
     }
 
@@ -1380,7 +1712,29 @@ mod tests {
             status: "running".into(),
             created_at: 1000,
             updated_at,
+            arena_id: None,
         }
+    }
+
+    #[test]
+    fn persiste_playbooks_e_arena_id() {
+        let db = test_db();
+        let default_pb = get_playbook_db(&db, 5).unwrap();
+        assert!(!default_pb.enabled);
+        assert!(default_pb.run_tests);
+
+        save_playbook_db(&db, 5, true, true, "npm run lint", 500).unwrap();
+        let saved_pb = get_playbook_db(&db, 5).unwrap();
+        assert!(saved_pb.enabled);
+        assert_eq!(saved_pb.custom_command, "npm run lint");
+
+        let mut s = sample_session("arena-1", 5, 600);
+        s.arena_id = Some("arena-xyz".into());
+        insert_session(&db, &s).unwrap();
+        assert_eq!(get_session(&db, "arena-1").unwrap().arena_id.as_deref(), Some("arena-xyz"));
+
+        forget_project(&db, 5).unwrap();
+        assert!(!get_playbook_db(&db, 5).unwrap().enabled);
     }
 
     #[test]

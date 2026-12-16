@@ -275,6 +275,17 @@ impl Repo {
         Ok(LogPage { commits, has_more })
     }
 
+    pub fn commits_since(&self, since_epoch: i64, limit: usize) -> Result<Vec<Commit>, String> {
+        let since_arg = format!("--since=@{since_epoch}");
+        let count_arg = limit.clamp(1, 500).to_string();
+        let raw = match self.git(&["log", &since_arg, "-n", &count_arg, "--date=short", "--format=%h%x09%an%x09%ad%x09%s"]) {
+            Ok(out) => out,
+            Err(e) if e.contains("does not have any commits yet") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(parse_log(&raw))
+    }
+
     /// Os caminhos vão pela entrada padrão: aguentam espaços, acentos e listas enormes.
     fn with_paths(&self, args: &[&str], paths: &[String]) -> Result<(), String> {
         if paths.is_empty() {

@@ -76,6 +76,7 @@ pub struct QueryBackup {
 pub struct ProjectBackup {
     pub name: String,
     pub path: String,
+    pub workspace: String,
     pub overrides: Overrides,
     pub port_labels: Vec<PortLabel>,
     pub locked_branches: Vec<String>,
@@ -96,12 +97,65 @@ pub struct ProfileScriptBackup {
     pub service: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProfileBackup {
     pub name: String,
     pub project_paths: Vec<String>,
     pub scripts: Vec<ProfileScriptBackup>,
+    pub wait_health: bool,
+    pub boot_timeout_secs: u32,
+}
+
+impl Default for ProfileBackup {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            project_paths: Vec::new(),
+            scripts: Vec::new(),
+            wait_health: false,
+            boot_timeout_secs: 45,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct SkillBackup {
+    pub name: String,
+    pub description: String,
+    pub prompt: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct SnippetBackup {
+    pub title: String,
+    pub category: String,
+    pub command: String,
+    pub target: String,
+    pub project_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PlaybookBackup {
+    pub project_path: String,
+    pub enabled: bool,
+    pub run_tests: bool,
+    pub custom_command: String,
+}
+
+impl Default for PlaybookBackup {
+    fn default() -> Self {
+        Self {
+            project_path: String::new(),
+            enabled: false,
+            run_tests: true,
+            custom_command: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -112,6 +166,18 @@ pub struct ConfigBackup {
     pub projects: Vec<ProjectBackup>,
     pub profiles: Vec<ProfileBackup>,
     pub ai_settings: Option<serde_json::Value>,
+    pub workspaces: Vec<crate::db::Workspace>,
+    pub ai_skills: Vec<SkillBackup>,
+    pub snippets: Vec<SnippetBackup>,
+    pub playbooks: Vec<PlaybookBackup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SyncStatus {
+    pub gist_id: Option<String>,
+    pub gist_url: Option<String>,
+    pub last_sync_at: Option<i64>,
+    pub has_github_token: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -226,23 +292,39 @@ fn in_savepoint<T>(db: &Connection, work: impl FnOnce() -> Result<T, String>) ->
     }
 }
 
-fn list_projects_raw(db: &Connection) -> Result<Vec<(i64, String, String, Overrides)>, String> {
+fn list_projects_raw(db: &Connection) -> Result<Vec<(i64, String, String, Overrides, String)>, String> {
     let cols = table_columns(db, "projects")?;
     if cols.is_empty() {
         return Ok(Vec::new());
     }
-    if cols.contains("port_overrides") {
+    if cols.contains("port_overrides") && cols.contains("workspace") {
         let projects = crate::db::list(db)?;
         Ok(projects
             .into_iter()
-            .map(|p| (p.id, p.name, p.path, p.overrides))
+            .map(|p| (p.id, p.name, p.path, p.overrides, p.workspace))
             .collect())
+    } else if cols.contains("port_overrides") {
+        let mut stmt = db
+            .prepare("SELECT id, name, path, port_overrides FROM projects ORDER BY name COLLATE NOCASE")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                    "Pessoal".to_string(),
+                ))
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
     } else {
         let mut stmt = db
             .prepare("SELECT id, name, path FROM projects ORDER BY name COLLATE NOCASE")
             .map_err(err)?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, Overrides::default())))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, Overrides::default(), "Pessoal".to_string())))
             .map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
     }
@@ -413,8 +495,25 @@ fn export_profiles(db: &Connection, id_to_path: &HashMap<i64, String>) -> Result
     if cols.is_empty() {
         return Ok(Vec::new());
     }
-    let raw_profiles = if cols.contains("scripts") {
+    let raw_profiles = if cols.contains("scripts") && cols.contains("wait_health") {
         crate::profiles::list(db)?
+    } else if cols.contains("scripts") {
+        let mut stmt = db
+            .prepare("SELECT id, name, projects, scripts FROM profiles ORDER BY name COLLATE NOCASE")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(crate::profiles::Profile {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    projects: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                    scripts: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                    wait_health: false,
+                    boot_timeout_secs: 45,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)?
     } else {
         let mut stmt = db
             .prepare("SELECT id, name, projects FROM profiles ORDER BY name COLLATE NOCASE")
@@ -426,6 +525,8 @@ fn export_profiles(db: &Connection, id_to_path: &HashMap<i64, String>) -> Result
                     name: r.get(1)?,
                     projects: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                     scripts: Vec::new(),
+                    wait_health: false,
+                    boot_timeout_secs: 45,
                 })
             })
             .map_err(err)?;
@@ -464,6 +565,106 @@ fn export_profiles(db: &Connection, id_to_path: &HashMap<i64, String>) -> Result
             name: p.name,
             project_paths,
             scripts,
+            wait_health: p.wait_health,
+            boot_timeout_secs: p.boot_timeout_secs,
+        });
+    }
+    Ok(out)
+}
+
+fn export_workspaces(db: &Connection) -> Result<Vec<crate::db::Workspace>, String> {
+    let cols = table_columns(db, "workspaces")?;
+    if cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::db::list_workspaces(db)
+}
+
+fn export_skills(db: &Connection) -> Result<Vec<SkillBackup>, String> {
+    let cols = table_columns(db, "ai_skills")?;
+    if cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = db
+        .prepare("SELECT name, description, content, kind FROM ai_skills WHERE project_id IS NULL ORDER BY kind, name COLLATE NOCASE")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(SkillBackup {
+                name: r.get(0)?,
+                description: r.get(1)?,
+                prompt: r.get(2)?,
+                kind: r.get(3)?,
+            })
+        })
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+fn export_snippets(db: &Connection, id_to_path: &HashMap<i64, String>) -> Result<Vec<SnippetBackup>, String> {
+    let cols = table_columns(db, "runbook_snippets")?;
+    if cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = db
+        .prepare("SELECT project_id, title, category, command, target FROM runbook_snippets ORDER BY title COLLATE NOCASE")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            let pid: Option<i64> = r.get(0)?;
+            Ok((
+                pid,
+                SnippetBackup {
+                    title: r.get(1)?,
+                    category: r.get(2)?,
+                    command: r.get(3)?,
+                    target: r.get(4)?,
+                    project_path: None,
+                },
+            ))
+        })
+        .map_err(err)?;
+    let mut out = Vec::new();
+    for item in rows {
+        let (pid, mut s) = item.map_err(err)?;
+        if let Some(pid) = pid {
+            let Some(path) = id_to_path.get(&pid) else { continue };
+            s.project_path = Some(path.clone());
+        }
+        out.push(s);
+    }
+    Ok(out)
+}
+
+fn export_playbooks(db: &Connection, id_to_path: &HashMap<i64, String>) -> Result<Vec<PlaybookBackup>, String> {
+    let cols = table_columns(db, "ai_playbooks")?;
+    if cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = db
+        .prepare("SELECT project_id, enabled, run_tests, custom_command FROM ai_playbooks ORDER BY project_id")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)? != 0,
+                r.get::<_, i64>(2)? != 0,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(err)?;
+    let mut out = Vec::new();
+    for item in rows {
+        let (pid, enabled, run_tests, custom_command) = item.map_err(err)?;
+        let Some(project_path) = id_to_path.get(&pid).cloned() else {
+            continue;
+        };
+        out.push(PlaybookBackup {
+            project_path,
+            enabled,
+            run_tests,
+            custom_command,
         });
     }
     Ok(out)
@@ -499,7 +700,7 @@ pub fn export_from_db(db: &Connection, now: i64) -> Result<String, String> {
     let mut id_to_path = HashMap::with_capacity(raw_projects.len());
     let mut projects = Vec::with_capacity(raw_projects.len());
 
-    for (id, name, path, overrides) in raw_projects {
+    for (id, name, path, overrides, workspace) in raw_projects {
         id_to_path.insert(id, path.clone());
         let port_labels = export_port_labels(db, id)?;
         let locked_branches = if has_locked {
@@ -521,6 +722,7 @@ pub fn export_from_db(db: &Connection, now: i64) -> Result<String, String> {
         projects.push(ProjectBackup {
             name,
             path,
+            workspace,
             overrides,
             port_labels,
             locked_branches,
@@ -534,6 +736,10 @@ pub fn export_from_db(db: &Connection, now: i64) -> Result<String, String> {
 
     let profiles = export_profiles(db, &id_to_path)?;
     let ai_settings = export_ai_settings(db)?;
+    let workspaces = export_workspaces(db)?;
+    let ai_skills = export_skills(db)?;
+    let snippets = export_snippets(db, &id_to_path)?;
+    let playbooks = export_playbooks(db, &id_to_path)?;
 
     let backup = ConfigBackup {
         version: 1,
@@ -541,6 +747,10 @@ pub fn export_from_db(db: &Connection, now: i64) -> Result<String, String> {
         projects,
         profiles,
         ai_settings,
+        workspaces,
+        ai_skills,
+        snippets,
+        playbooks,
     };
     serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
 }
@@ -917,8 +1127,26 @@ fn import_profiles(
         return Ok(0);
     }
     let has_scripts = cols.contains("scripts");
-    let mut existing = if has_scripts {
+    let has_wait_health = cols.contains("wait_health");
+    let mut existing = if has_scripts && has_wait_health {
         crate::profiles::list(db)?
+    } else if has_scripts {
+        let mut stmt = db
+            .prepare("SELECT id, name, projects, scripts FROM profiles ORDER BY name COLLATE NOCASE")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(crate::profiles::Profile {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    projects: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                    scripts: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                    wait_health: false,
+                    boot_timeout_secs: 45,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)?
     } else {
         let mut stmt = db
             .prepare("SELECT id, name, projects FROM profiles ORDER BY name COLLATE NOCASE")
@@ -930,6 +1158,8 @@ fn import_profiles(
                     name: r.get(1)?,
                     projects: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                     scripts: Vec::new(),
+                    wait_health: false,
+                    boot_timeout_secs: 45,
                 })
             })
             .map_err(err)?;
@@ -992,8 +1222,20 @@ fn import_profiles(
                     merged_scripts.push(script);
                 }
             }
-            if merged_projects != found.projects || (has_scripts && merged_scripts != found.scripts) {
-                if has_scripts {
+            let timeout = p.boot_timeout_secs.clamp(5, 300);
+            let meta_changed = has_wait_health && (p.wait_health != found.wait_health || timeout != found.boot_timeout_secs);
+            if merged_projects != found.projects || (has_scripts && merged_scripts != found.scripts) || meta_changed {
+                if has_wait_health {
+                    crate::profiles::save_stack(
+                        db,
+                        Some(found.id),
+                        &found.name,
+                        &merged_projects,
+                        &merged_scripts,
+                        p.wait_health || found.wait_health,
+                        if p.wait_health { timeout } else { found.boot_timeout_secs },
+                    )?;
+                } else if has_scripts {
                     crate::profiles::save(db, Some(found.id), &found.name, &merged_projects, &merged_scripts)?;
                 } else {
                     let projects_json = serde_json::to_string(&merged_projects).map_err(|e| e.to_string())?;
@@ -1005,10 +1247,17 @@ fn import_profiles(
                 }
                 found.projects = merged_projects;
                 found.scripts = merged_scripts;
+                if p.wait_health {
+                    found.wait_health = true;
+                    found.boot_timeout_secs = timeout;
+                }
                 saved += 1;
             }
         } else {
-            if has_scripts {
+            let timeout = p.boot_timeout_secs.clamp(5, 300);
+            if has_wait_health {
+                crate::profiles::save_stack(db, None, name, &project_ids, &scripts, p.wait_health, timeout)?;
+            } else if has_scripts {
                 crate::profiles::save(db, None, name, &project_ids, &scripts)?;
             } else {
                 let projects_json = serde_json::to_string(&project_ids).map_err(|e| e.to_string())?;
@@ -1023,11 +1272,135 @@ fn import_profiles(
                 name: name.to_string(),
                 projects: project_ids,
                 scripts,
+                wait_health: p.wait_health,
+                boot_timeout_secs: timeout,
             });
             saved += 1;
         }
     }
     Ok(saved)
+}
+
+fn import_workspaces(db: &Connection, workspaces: &[crate::db::Workspace]) -> Result<(), String> {
+    if workspaces.is_empty() || table_columns(db, "workspaces")?.is_empty() {
+        return Ok(());
+    }
+    for ws in workspaces {
+        if !ws.name.trim().is_empty() {
+            crate::db::save_workspace(db, &ws.name, &ws.color)?;
+        }
+    }
+    Ok(())
+}
+
+fn import_skills(db: &Connection, skills: &[SkillBackup], now: i64) -> Result<(), String> {
+    if skills.is_empty() || table_columns(db, "ai_skills")?.is_empty() {
+        return Ok(());
+    }
+    let mut existing: HashSet<(String, String)> = {
+        let mut stmt = db
+            .prepare("SELECT name, kind FROM ai_skills WHERE project_id IS NULL")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)?
+    };
+    for (idx, s) in skills.iter().enumerate() {
+        let name = s.name.trim();
+        let kind = if s.kind.trim().is_empty() { "custom" } else { s.kind.trim() };
+        if name.is_empty() || s.prompt.trim().is_empty() {
+            continue;
+        }
+        if !existing.insert((name.to_string(), kind.to_string())) {
+            continue;
+        }
+        let slug: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let id = format!("import-skill-{now}-{idx}");
+        db.execute(
+            "INSERT INTO ai_skills (id, project_id, name, slug, kind, description, content, updated_at)
+             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, name, slug, kind, s.description, s.prompt, now],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+fn import_snippets(
+    db: &Connection,
+    snippets: &[SnippetBackup],
+    path_to_id: &HashMap<String, i64>,
+    now: i64,
+) -> Result<(), String> {
+    if snippets.is_empty() || table_columns(db, "runbook_snippets")?.is_empty() {
+        return Ok(());
+    }
+    let mut existing: HashSet<(Option<i64>, String, String)> = {
+        let mut stmt = db
+            .prepare("SELECT project_id, title, command FROM runbook_snippets")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)?
+    };
+    for (idx, s) in snippets.iter().enumerate() {
+        let title = s.title.trim();
+        let command = s.command.trim();
+        if title.is_empty() || command.is_empty() {
+            continue;
+        }
+        let pid = match s.project_path.as_deref() {
+            Some(raw) => {
+                let path = valid_project_path(raw)?;
+                let Some(&id) = path_to_id.get(&path) else { continue };
+                Some(id)
+            }
+            None => None,
+        };
+        if !existing.insert((pid, title.to_string(), command.to_string())) {
+            continue;
+        }
+        let category = if s.category.trim().is_empty() { "geral" } else { s.category.trim() };
+        let target = if s.target.trim().is_empty() { "terminal" } else { s.target.trim() };
+        let id = format!("import-snippet-{now}-{idx}");
+        db.execute(
+            "INSERT INTO runbook_snippets (id, project_id, title, category, description, command, target, service, favorite, updated_at)
+             VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, NULL, 0, ?7)",
+            params![id, pid, title, category, command, target, now],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+fn import_playbooks(
+    db: &Connection,
+    playbooks: &[PlaybookBackup],
+    path_to_id: &HashMap<String, i64>,
+    now: i64,
+) -> Result<(), String> {
+    if playbooks.is_empty() || table_columns(db, "ai_playbooks")?.is_empty() {
+        return Ok(());
+    }
+    for pb in playbooks {
+        let path = valid_project_path(&pb.project_path)?;
+        let Some(&pid) = path_to_id.get(&path) else {
+            continue;
+        };
+        db.execute(
+            "INSERT OR IGNORE INTO ai_playbooks (project_id, enabled, run_tests, custom_command, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![pid, i64::from(pb.enabled), i64::from(pb.run_tests), pb.custom_command, now],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
 }
 
 fn import_ai_settings(db: &Connection, ai_settings: Option<&serde_json::Value>) -> Result<bool, String> {
@@ -1062,9 +1435,11 @@ pub fn import_into_db(db: &Connection, json: &str, now: i64) -> Result<ImportSum
 
     in_savepoint(db, || {
         let mut summary = ImportSummary::default();
+        import_workspaces(db, &backup.workspaces)?;
+        let proj_cols = table_columns(db, "projects")?;
         let mut path_to_id: HashMap<String, i64> = list_projects_raw(db)?
             .into_iter()
-            .map(|(id, _, path, _)| (path, id))
+            .map(|(id, _, path, _, _)| (path, id))
             .collect();
 
         for proj in &backup.projects {
@@ -1080,8 +1455,11 @@ pub fn import_into_db(db: &Connection, json: &str, now: i64) -> Result<ImportSum
             } else {
                 let id = crate::db::add(db, name, &path)?;
                 summary.projects_added += 1;
-                if !proj.overrides.is_empty() && table_columns(db, "projects")?.contains("port_overrides") {
+                if !proj.overrides.is_empty() && proj_cols.contains("port_overrides") {
                     crate::db::set_overrides(db, id, &proj.overrides)?;
+                }
+                if !proj.workspace.trim().is_empty() && proj_cols.contains("workspace") {
+                    let _ = crate::db::set_project_workspace(db, id, &proj.workspace);
                 }
                 path_to_id.insert(path.clone(), id);
                 id
@@ -1098,8 +1476,97 @@ pub fn import_into_db(db: &Connection, json: &str, now: i64) -> Result<ImportSum
 
         summary.profiles_saved = import_profiles(db, &backup.profiles, &path_to_id)?;
         summary.ai_settings_restored = import_ai_settings(db, backup.ai_settings.as_ref())?;
+        import_skills(db, &backup.ai_skills, now)?;
+        import_snippets(db, &backup.snippets, &path_to_id, now)?;
+        import_playbooks(db, &backup.playbooks, &path_to_id, now)?;
         Ok(summary)
     })
+}
+
+const SYNC_FILENAME: &str = "sheepdesk-config.json";
+
+fn read_sync_meta(db: &Connection, has_github_token: bool) -> SyncStatus {
+    let get = |k: &str| -> Option<String> {
+        db.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    };
+    let last_sync_at = get("sync_last_at").and_then(|s| s.parse::<i64>().ok());
+    SyncStatus {
+        gist_id: get("sync_gist_id"),
+        gist_url: get("sync_gist_url"),
+        last_sync_at,
+        has_github_token,
+    }
+}
+
+fn save_sync_meta(db: &Connection, gist_id: &str, gist_url: &str, synced_at: i64) -> Result<(), String> {
+    for (k, v) in [
+        ("sync_gist_id", gist_id.to_string()),
+        ("sync_gist_url", gist_url.to_string()),
+        ("sync_last_at", synced_at.to_string()),
+    ] {
+        db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![k, v])
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn config_sync_status(app: State<'_, App>) -> Result<SyncStatus, String> {
+    blocking(app, move |a| {
+        let has_token = a.github(None).is_ok_and(|(_, src)| src != "anonimo");
+        let db = a.db.lock().unwrap();
+        Ok(read_sync_meta(&db, has_token))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn config_sync_push(app: State<'_, App>, gist_id: Option<String>) -> Result<SyncStatus, String> {
+    blocking(app, move |a| {
+        let (gh, src) = a.github(None)?;
+        if src == "anonimo" {
+            return Err("Conecte sua conta GitHub (token ou gh CLI) em Configurações para usar o Sync via Gist.".into());
+        }
+        let ts = crate::now();
+        let json = {
+            let db = a.db.lock().unwrap();
+            export_from_db(&db, ts)?
+        };
+        let existing_id = gist_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_sync_meta(&a.db.lock().unwrap(), true).gist_id);
+        let desc = "SheepDesk — Backup de configurações (sem segredos)";
+        let info = match existing_id {
+            Some(id) => gh.update_gist(&id, desc, SYNC_FILENAME, &json)?,
+            None => gh.create_secret_gist(desc, SYNC_FILENAME, &json)?,
+        };
+        let db = a.db.lock().unwrap();
+        save_sync_meta(&db, &info.id, &info.url, ts)?;
+        Ok(read_sync_meta(&db, true))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn config_sync_pull(app: State<'_, App>, gist_id: String) -> Result<ImportSummary, String> {
+    blocking(app, move |a| {
+        let (gh, src) = a.github(None)?;
+        if src == "anonimo" {
+            return Err("Conecte sua conta GitHub (token ou gh CLI) em Configurações para usar o Sync via Gist.".into());
+        }
+        let fetched = gh.get_gist(&gist_id, SYNC_FILENAME)?;
+        let ts = crate::now();
+        let db = a.db.lock().unwrap();
+        let summary = import_into_db(&db, &fetched.content, ts)?;
+        save_sync_meta(&db, &fetched.info.id, &fetched.info.url, ts)?;
+        Ok(summary)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1313,8 +1780,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
-            profiles: Vec::new(),
-            ai_settings: None,
+            ..Default::default()
         })
         .unwrap();
         assert!(import_into_db(&db, &atomic_fail, 100).is_err());
@@ -1323,12 +1789,36 @@ mod tests {
         let bad_ai = serde_json::to_string(&ConfigBackup {
             version: 1,
             exported_at: 100,
-            projects: Vec::new(),
-            profiles: Vec::new(),
             ai_settings: Some(serde_json::json!(["nao-objeto"])),
+            ..Default::default()
         })
         .unwrap();
         assert!(import_into_db(&db, &bad_ai, 100).is_err());
+    }
+
+    #[test]
+    fn round_trip_workspaces_playbooks_e_stack_wait_health() {
+        let src = open_full_memory_db();
+        crate::db::save_workspace(&src, "Cliente X", "#ffaa00").unwrap();
+        let pid = crate::db::add(&src, "StackApp", "/work/stackapp").unwrap();
+        crate::db::set_project_workspace(&src, pid, "Cliente X").unwrap();
+        crate::profiles::save_stack(&src, None, "Orquestrada", &[pid], &[], true, 90).unwrap();
+        crate::ai_sessions::save_playbook_db(&src, pid, true, true, "npm run lint", 1000).unwrap();
+
+        let json = export_from_db(&src, 1000).unwrap();
+        let dst = open_full_memory_db();
+        import_into_db(&dst, &json, 1001).unwrap();
+
+        let ws = crate::db::list_workspaces(&dst).unwrap();
+        assert!(ws.iter().any(|w| w.name == "Cliente X" && w.color == "#ffaa00"));
+        let imported_proj = crate::db::list(&dst).unwrap().into_iter().next().unwrap();
+        assert_eq!(imported_proj.workspace, "Cliente X");
+        let prof = crate::profiles::list(&dst).unwrap().into_iter().next().unwrap();
+        assert!(prof.wait_health);
+        assert_eq!(prof.boot_timeout_secs, 90);
+        let pb = crate::ai_sessions::get_playbook_db(&dst, imported_proj.id).unwrap();
+        assert!(pb.enabled);
+        assert_eq!(pb.custom_command, "npm run lint");
     }
 
     #[test]

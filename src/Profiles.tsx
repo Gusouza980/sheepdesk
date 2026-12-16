@@ -14,12 +14,13 @@ export type ProfileScript = {
 
 export type WorkspaceProfile = Profile & { scripts?: ProfileScript[] };
 
-/** O que ativar um perfil vai fazer: o que é desligado e o que sobe. */
+/** O que ativar um perfil vai fazer: o que é desligado e o que sobe na ordem definida. */
 export function plan(profile: WorkspaceProfile, projects: Project[]) {
   const active = (p: Project) => p.services.some((s) => s.state === "running") || sessionsOf(p.id).some((s) => !s.exited);
+  const byId = new Map(projects.map((p) => [p.id, p]));
   return {
     stop: projects.filter((p) => !profile.projects.includes(p.id) && active(p)),
-    start: projects.filter((p) => profile.projects.includes(p.id)),
+    start: profile.projects.map((id) => byId.get(id)).filter((p): p is Project => Boolean(p)),
   };
 }
 
@@ -73,14 +74,15 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
               <section key={profile.id} className="card profile">
                 <div className="row">
                   <strong className="card-title grow ellipsis">{profile.name}</strong>
+                  {profile.wait_health && <span className="pill ok-pill">Stack ordenada</span>}
                   <span className="tag">{linked.length} projeto(s)</span>
                   {scriptCount > 0 && <span className="tag">{scriptCount} script(s)</span>}
                 </div>
                 <div className="row chips">
                   {linked.length > 0 ? (
-                    linked.map((n) => (
-                      <span key={n} className="chip">
-                        {n}
+                    linked.map((n, idx) => (
+                      <span key={`${n}-${idx}`} className="chip">
+                        {profile.wait_health ? `${idx + 1}. ${n}` : n}
                       </span>
                     ))
                   ) : (
@@ -159,10 +161,15 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
 
 function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile | null; projects: Project[]; close: () => void }) {
   const [name, setName] = useState(profile?.name ?? "");
-  const [chosen, setChosen] = useState(new Set(profile?.projects ?? []));
+  const [orderedIds, setOrderedIds] = useState<number[]>(() => profile?.projects ?? []);
+  const chosen = new Set(orderedIds);
+  const [waitHealth, setWaitHealth] = useState(Boolean(profile?.wait_health));
+  const [bootTimeoutSecs, setBootTimeoutSecs] = useState<number>(profile?.boot_timeout_secs ?? 45);
   const [scripts, setScripts] = useState<ProfileScript[]>(profile?.scripts ?? []);
 
-  const selectedProjects = projects.filter((p) => chosen.has(p.id));
+  const selectedProjects = orderedIds
+    .map((pid) => projects.find((p) => p.id === pid))
+    .filter((p): p is Project => Boolean(p));
   const [scriptProjectId, setScriptProjectId] = useState<number>(
     () => selectedProjects[0]?.id ?? projects[0]?.id ?? 0,
   );
@@ -216,10 +223,17 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
   }, [customShell, activeScriptProject, customService]);
 
   const toggle = (id: number) =>
-    setChosen((current) => {
-      const next = new Set(current);
-      if (!next.delete(id)) next.add(id);
-      return next;
+    setOrderedIds((current) =>
+      current.includes(id) ? current.filter((x) => x !== id) : [...current, id],
+    );
+
+  const moveOrder = (index: number, delta: -1 | 1) =>
+    setOrderedIds((current) => {
+      const nextIndex = index + delta;
+      if (nextIndex < 0 || nextIndex >= current.length) return current;
+      const copy = [...current];
+      [copy[index], copy[nextIndex]] = [copy[nextIndex], copy[index]];
+      return copy;
     });
 
   const projectNameOf = (id: number) => projects.find((p) => p.id === id)?.name ?? `#${id}`;
@@ -296,25 +310,74 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
             invoke<void>("save_profile", {
               id: profile?.id ?? null,
               name: name.trim(),
-              projects: [...chosen],
+              projects: orderedIds,
               scripts: validScripts,
+              waitHealth,
+              bootTimeoutSecs,
             }),
           );
         }}
       >
-        <h2>{profile ? "Editar perfil" : "Novo perfil"}</h2>
+        <h2>{profile ? "Editar perfil / stack" : "Novo perfil / stack"}</h2>
         <label>
           Nome
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="Cliente X" />
         </label>
         <fieldset>
-          <legend>Projetos</legend>
-          {projects.map((p) => (
-            <label key={p.id} className="check">
-              <input type="checkbox" checked={chosen.has(p.id)} onChange={() => toggle(p.id)} />
-              {p.name}
+          <legend>Projetos &amp; Ordem de boot</legend>
+          {selectedProjects.length > 0 && (
+            <div className="stack-order-list" style={{ marginBottom: 8 }}>
+              {selectedProjects.map((p, idx) => (
+                <div key={p.id} className="row stack-order-row">
+                  <span className="chip mono small">{idx + 1}</span>
+                  <strong className="grow small">{p.name}</strong>
+                  <button type="button" className="ghost small" disabled={idx === 0} onClick={() => moveOrder(idx, -1)}>
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost small"
+                    disabled={idx === selectedProjects.length - 1}
+                    onClick={() => moveOrder(idx, 1)}
+                  >
+                    ↓
+                  </button>
+                  <button type="button" className="ghost small" onClick={() => toggle(p.id)}>
+                    Remover
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="row wrap" style={{ gap: 10 }}>
+            {projects
+              .filter((p) => !chosen.has(p.id))
+              .map((p) => (
+                <label key={p.id} className="check">
+                  <input type="checkbox" checked={false} onChange={() => toggle(p.id)} />
+                  {p.name}
+                </label>
+              ))}
+          </div>
+          <div className="row wrap" style={{ gap: 12, marginTop: 10 }}>
+            <label className="check">
+              <input type="checkbox" checked={waitHealth} onChange={(e) => setWaitHealth(e.target.checked)} />
+              Aguardar containers e healthchecks entre projetos (boot ordenado)
             </label>
-          ))}
+            {waitHealth && (
+              <label className="row small" style={{ gap: 6 }}>
+                Timeout (s):
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  style={{ width: 70 }}
+                  value={bootTimeoutSecs}
+                  onChange={(e) => setBootTimeoutSecs(Number(e.target.value) || 45)}
+                />
+              </label>
+            )}
+          </div>
         </fieldset>
 
         <fieldset className="profile-scripts-box">

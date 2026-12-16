@@ -2615,8 +2615,8 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         tasks::prepare(&db).unwrap();
         let projects = vec![
-            crate::db::Project { id: 1, name: "API".into(), path: "/api".into(), overrides: Overrides::new() },
-            crate::db::Project { id: 2, name: "Web".into(), path: "/web".into(), overrides: Overrides::new() },
+            crate::db::Project { id: 1, name: "API".into(), path: "/api".into(), overrides: Overrides::new(), workspace: "Pessoal".into() },
+            crate::db::Project { id: 2, name: "Web".into(), path: "/web".into(), overrides: Overrides::new(), workspace: "Pessoal".into() },
         ];
 
         let now_ts = 100_000i64;

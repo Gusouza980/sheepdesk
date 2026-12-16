@@ -68,6 +68,30 @@ export type AiSessionView = {
   deletions: number;
   worktree_exists: boolean;
   ahead_commits: number;
+  arena_id?: string | null;
+};
+
+export type ArenaLaunchResult = {
+  arena_id: string;
+  session_a: LaunchSessionResult;
+  session_b: LaunchSessionResult;
+};
+
+export type ProjectPlaybook = {
+  project_id: number;
+  enabled: boolean;
+  run_tests: boolean;
+  custom_command: string;
+  updated_at: number;
+};
+
+export type PlaybookRunResult = {
+  ok: boolean;
+  summary: string;
+  tests_ok: boolean | null;
+  command_ok: boolean | null;
+  output: string;
+  duration_ms: number;
 };
 
 export type LaunchSessionResult = {
@@ -346,10 +370,17 @@ export default function AiSessionsTab({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [launchDraft, setLaunchDraft] = useState<InitialLaunch | null>(null);
+  const [arenaOpen, setArenaOpen] = useState(false);
+  const [arenaCompare, setArenaCompare] = useState<[AiSessionView, AiSessionView] | null>(null);
+  const [playbookModalOpen, setPlaybookModalOpen] = useState(false);
+  const [playbookRunningId, setPlaybookRunningId] = useState<string | null>(null);
+  const [playbookReport, setPlaybookReport] = useState<{ session: AiSessionView; res: PlaybookRunResult } | null>(null);
   const [reviewState, setReviewState] = useState<{ session: AiSessionView; initialTab: ReviewModalTab } | null>(null);
   const [cleanupSession, setCleanupSession] = useState<AiSessionView | null>(null);
 
   const copyTimer = useRef<number | null>(null);
+  const prevAliveRef = useRef<Set<string>>(new Set());
+  const playbookAutoRanRef = useRef<Set<string>>(new Set());
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -383,6 +414,52 @@ export default function AiSessionsTab({
       if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
     };
   }, []);
+
+  const runPlaybookForSession = useCallback(async (s: AiSessionView, showModal = true) => {
+    if (!s.worktree_exists) return;
+    setPlaybookRunningId(s.id);
+    try {
+      const res = await invoke<PlaybookRunResult>("ai_session_run_playbook", { id: s.id });
+      notify(
+        res.ok ? `Playbook OK · ${s.branch}` : `Playbook falhou · ${s.branch}`,
+        res.summary,
+        res.ok ? "success" : "danger",
+      );
+      if (showModal || !res.ok) {
+        setPlaybookReport({ session: s, res });
+      }
+    } catch (e) {
+      notify("Erro ao rodar Playbook", String(e), "danger");
+    } finally {
+      setPlaybookRunningId((cur) => (cur === s.id ? null : cur));
+    }
+  }, []);
+
+  useEffect(() => {
+    void termVersion;
+    const nextAlive = new Set<string>();
+    for (const s of sessions) {
+      const pty = aiSessionById(s.id);
+      const alive = Boolean(pty && !pty.exited);
+      if (alive) {
+        nextAlive.add(s.id);
+      } else if (
+        prevAliveRef.current.has(s.id) &&
+        s.worktree_exists &&
+        !playbookAutoRanRef.current.has(s.id)
+      ) {
+        playbookAutoRanRef.current.add(s.id);
+        invoke<ProjectPlaybook>("ai_playbook_get", { projectId: s.project_id })
+          .then((pb) => {
+            if (pb.enabled) {
+              void runPlaybookForSession(s, false);
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    prevAliveRef.current = nextAlive;
+  }, [termVersion, sessions, runPlaybookForSession]);
 
   const projectSessions = useMemo(() => {
     if (projectFilter === "all") return sessions;
@@ -516,6 +593,28 @@ export default function AiSessionsTab({
         <button type="button" className="ghost" disabled={loading} onClick={loadAll}>
           <IconRefresh size={14} />
           Atualizar
+        </button>
+
+        <button
+          type="button"
+          className="ghost"
+          disabled={projects.length === 0}
+          title="Configurar verificações automáticas após encerrar uma sessão"
+          onClick={() => setPlaybookModalOpen(true)}
+        >
+          <IconShield size={14} />
+          Playbooks
+        </button>
+
+        <button
+          type="button"
+          className="start"
+          disabled={projects.length === 0}
+          title="Executar 2 agentes em paralelo com a mesma tarefa e comparar o vencedor"
+          onClick={() => setArenaOpen(true)}
+        >
+          <IconZap size={14} />
+          Modo Arena (2x)
         </button>
 
         <button
@@ -671,6 +770,7 @@ export default function AiSessionsTab({
                     <IconSparkles size={16} />
                     <strong className="card-title ellipsis">{agentLabel(s.agent)}</strong>
                     {s.model && <span className="chip mono small">{s.model}</span>}
+                    {s.arena_id && <span className="pill badge-warn">Arena</span>}
                   </div>
                   <span className={stateClass}>
                     {ptyAlive && <span className={"dot " + (pty?.waitingInput ? "partial" : "on")} />}
@@ -777,6 +877,35 @@ export default function AiSessionsTab({
                     <button
                       type="button"
                       className="ghost"
+                      disabled={playbookRunningId === s.id}
+                      title="Executar playbook pós-sessão (testes / comando configurado)"
+                      onClick={() => void runPlaybookForSession(s, true)}
+                    >
+                      {playbookRunningId === s.id ? <span className="spinner" /> : <IconShield size={14} />}
+                      Playbook
+                    </button>
+                  )}
+
+                  {s.arena_id && (() => {
+                    const pair = sessions.find((other) => other.id !== s.id && other.arena_id === s.arena_id);
+                    if (!pair) return null;
+                    return (
+                      <button
+                        type="button"
+                        className="start"
+                        title="Comparar os dois agentes desta Arena lado a lado e escolher vencedor"
+                        onClick={() => setArenaCompare([s, pair])}
+                      >
+                        <IconZap size={14} />
+                        Comparar Arena
+                      </button>
+                    );
+                  })()}
+
+                  {s.worktree_exists && (
+                    <button
+                      type="button"
+                      className="ghost"
                       title="Revisar alterações deste worktree usando outra IA"
                       onClick={() => setReviewState({ session: s, initialTab: "cross-review" })}
                     >
@@ -857,6 +986,64 @@ export default function AiSessionsTab({
             loadAll();
           }}
         />
+      )}
+
+      {arenaOpen && (
+        <LaunchArenaModal
+          projects={projects}
+          cliTools={cliTools}
+          defaultProjectId={projectFilter !== "all" ? Number(projectFilter) : (projects[0]?.id ?? 0)}
+          close={() => setArenaOpen(false)}
+          onLaunched={(ptyKey, projectId) => {
+            setArenaOpen(false);
+            loadAll();
+            onFocusTerminal(projectId, ptyKey);
+          }}
+        />
+      )}
+
+      {arenaCompare && (
+        <ArenaCompareModal
+          pair={arenaCompare}
+          close={() => setArenaCompare(null)}
+          onPickedWinner={() => {
+            setArenaCompare(null);
+            loadAll();
+          }}
+        />
+      )}
+
+      {playbookModalOpen && (
+        <PlaybookConfigModal
+          projects={projects}
+          defaultProjectId={projectFilter !== "all" ? Number(projectFilter) : (projects[0]?.id ?? 0)}
+          close={() => setPlaybookModalOpen(false)}
+        />
+      )}
+
+      {playbookReport && (
+        <div className="overlay" onClick={() => setPlaybookReport(null)}>
+          <div className="modal wide" role="dialog" aria-label="Resultado do Playbook" onClick={(e) => e.stopPropagation()}>
+            <div className="row">
+              <IconShield size={18} className={playbookReport.res.ok ? "ok" : "error"} />
+              <div className="grow">
+                <h2 style={{ margin: 0 }}>Playbook · {playbookReport.session.branch}</h2>
+                <div className="muted small">
+                  {playbookReport.res.summary} · {formatDurationMs(playbookReport.res.duration_ms)}
+                </div>
+              </div>
+              <button type="button" className="ghost" onClick={() => setPlaybookReport(null)}>
+                <IconX size={16} />
+              </button>
+            </div>
+            <pre className="ci-log-pre mono small">{playbookReport.res.output || "(Sem saída)"}</pre>
+            <div className="row end">
+              <button type="button" className="primary" onClick={() => setPlaybookReport(null)}>
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );
@@ -2365,6 +2552,426 @@ function CleanupSessionModal({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function LaunchArenaModal({
+  projects,
+  cliTools,
+  defaultProjectId,
+  close,
+  onLaunched,
+}: {
+  projects: Project[];
+  cliTools: AiCliInfo[];
+  defaultProjectId: number;
+  close: () => void;
+  onLaunched: (ptyKey: number, projectId: number) => void;
+}) {
+  const avail = cliTools.filter((c) => c.available);
+  const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || 0);
+  const [baseBranch, setBaseBranch] = useState(() => projects.find((p) => p.id === (defaultProjectId || projects[0]?.id))?.branch || "main");
+  const [agentA, setAgentA] = useState(avail[0]?.id ?? "claude");
+  const [modelA, setModelA] = useState("");
+  const [agentB, setAgentB] = useState(avail[1]?.id ?? avail[0]?.id ?? "codex");
+  const [modelB, setModelB] = useState("");
+  const [permissionMode, setPermissionMode] = useState<"plan" | "default" | "auto">("default");
+  const [prompt, setPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!projectId || !prompt.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await invoke<ArenaLaunchResult>("ai_arena_launch", {
+        projectId,
+        baseBranch: baseBranch.trim() || "main",
+        prompt,
+        permissionMode,
+        agentA,
+        modelA,
+        agentB,
+        modelB,
+      });
+      const proj = projects.find((p) => p.id === projectId);
+      const shellKind = proj?.env === "WSL" ? "wsl" : "default";
+      const ptyA = openTerminal({
+        projectId,
+        title: `Arena A: ${agentLabel(res.session_a.session.agent)}`,
+        shell: shellKind,
+        cwd: res.session_a.session.worktree_path,
+        command: res.session_a.launch_command,
+        aiSessionId: res.session_a.session.id,
+        agent: res.session_a.session.agent,
+      });
+      openTerminal({
+        projectId,
+        title: `Arena B: ${agentLabel(res.session_b.session.agent)}`,
+        shell: shellKind,
+        cwd: res.session_b.session.worktree_path,
+        command: res.session_b.launch_command,
+        aiSessionId: res.session_b.session.id,
+        agent: res.session_b.session.agent,
+      });
+      notify("Modo Arena iniciado", `2 worktrees paralelos criados para ${proj?.name ?? "o projeto"}.`, "success");
+      onLaunched(ptyA.key, projectId);
+    } catch (err) {
+      setError(String(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="overlay" onClick={() => !busy && close()}>
+      <form className="modal wide" onSubmit={submit} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
+        <div className="row">
+          <IconZap size={18} className="ok" />
+          <h2 className="grow">Modo Arena — Comparar 2 Agentes em Paralelo</h2>
+          <button type="button" className="ghost" disabled={busy} onClick={close}>
+            <IconX size={16} />
+          </button>
+        </div>
+        <p className="muted small" style={{ margin: 0 }}>
+          Cria dois git worktrees independentes partindo da mesma branch e executa a mesma tarefa com dois agentes (ou modelos) simultaneamente.
+        </p>
+
+        {error && (
+          <div className="banner danger">
+            <IconAlert size={15} />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="row" style={{ gap: 10 }}>
+          <label className="grow">
+            Projeto
+            <select
+              value={projectId}
+              disabled={busy}
+              onChange={(e) => {
+                const pid = Number(e.target.value);
+                setProjectId(pid);
+                const next = projects.find((p) => p.id === pid);
+                if (next?.branch) setBaseBranch(next.branch);
+              }}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grow">
+            Branch base
+            <input className="mono" value={baseBranch} disabled={busy} onChange={(e) => setBaseBranch(e.target.value)} />
+          </label>
+        </div>
+
+        <div className="arena-competitors">
+          <div className="panel stack" style={{ padding: 10 }}>
+            <strong className="small ok">Competidor A</strong>
+            <select value={agentA} disabled={busy} onChange={(e) => setAgentA(e.target.value)}>
+              {AGENTS.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+            <input className="mono small" value={modelA} disabled={busy} onChange={(e) => setModelA(e.target.value)} placeholder="Modelo (opcional)" />
+          </div>
+          <div className="panel stack" style={{ padding: 10 }}>
+            <strong className="small ok">Competidor B</strong>
+            <select value={agentB} disabled={busy} onChange={(e) => setAgentB(e.target.value)}>
+              {AGENTS.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+            <input className="mono small" value={modelB} disabled={busy} onChange={(e) => setModelB(e.target.value)} placeholder="Modelo (opcional)" />
+          </div>
+        </div>
+
+        <div className="row wrap">
+          {PERMISSION_MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              disabled={busy}
+              className={"pick" + (permissionMode === m.id ? " active" : "")}
+              onClick={() => setPermissionMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+
+        <label>
+          Tarefa / Prompt compartilhado
+          <textarea
+            required
+            rows={4}
+            value={prompt}
+            disabled={busy}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="Descreva a implementação ou correção que os dois agentes vão disputar..."
+          />
+        </label>
+
+        <div className="row end">
+          <button type="button" className="ghost" disabled={busy} onClick={close}>
+            Cancelar
+          </button>
+          <button type="submit" className="primary" disabled={busy || !prompt.trim()}>
+            {busy ? <span className="spinner" /> : <IconZap size={14} />}
+            {busy ? "Criando worktrees..." : "Lançar Arena (2 worktrees)"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function ArenaCompareModal({
+  pair,
+  close,
+  onPickedWinner,
+}: {
+  pair: [AiSessionView, AiSessionView];
+  close: () => void;
+  onPickedWinner: () => void;
+}) {
+  const [a, b] = pair;
+  const [diffA, setDiffA] = useState<WorktreeReview | null>(null);
+  const [diffB, setDiffB] = useState<WorktreeReview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [picking, setPicking] = useState<string | null>(null);
+  const [deleteLoserBranch, setDeleteLoserBranch] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setLoading(true);
+    Promise.all([
+      invoke<WorktreeReview>("ai_session_diff", { id: a.id }).catch(() => null),
+      invoke<WorktreeReview>("ai_session_diff", { id: b.id }).catch(() => null),
+    ]).then(([da, db]) => {
+      setDiffA(da);
+      setDiffB(db);
+      setLoading(false);
+    });
+  }, [a.id, b.id]);
+
+  async function pick(winner: AiSessionView, loser: AiSessionView) {
+    setPicking(winner.id);
+    setError("");
+    try {
+      await invoke<string>("ai_arena_pick_winner", {
+        winnerId: winner.id,
+        loserId: loser.id,
+        deleteLoserBranch,
+      });
+      const p1 = aiSessionById(winner.id);
+      const p2 = aiSessionById(loser.id);
+      if (p1) closeSession(p1);
+      if (p2) closeSession(p2);
+      notify("Vencedor integrado", `${agentLabel(winner.agent)} (${winner.branch}) mesclado em ${winner.base_branch}.`, "success");
+      onPickedWinner();
+    } catch (e) {
+      setError(String(e));
+      setPicking(null);
+    }
+  }
+
+  return (
+    <div className="overlay" onClick={() => !picking && close()}>
+      <div className="modal wide" role="dialog" aria-label="Comparar Arena" onClick={(e) => e.stopPropagation()}>
+        <div className="row">
+          <IconZap size={18} className="ok" />
+          <div className="grow">
+            <h2 style={{ margin: 0 }}>Comparação Lado a Lado — Arena</h2>
+            <div className="muted small">{a.project_name} · Base: {a.base_branch}</div>
+          </div>
+          <button type="button" className="ghost" disabled={Boolean(picking)} onClick={close}>
+            <IconX size={16} />
+          </button>
+        </div>
+
+        {error && (
+          <div className="banner danger">
+            <IconAlert size={15} />
+            <pre className="grow">{error}</pre>
+          </div>
+        )}
+
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={deleteLoserBranch}
+            disabled={Boolean(picking)}
+            onChange={(e) => setDeleteLoserBranch(e.target.checked)}
+          />
+          Remover também a branch do competidor descartado
+        </label>
+
+        {loading ? (
+          <div className="empty">
+            <span className="spinner" />
+            <span className="muted">Carregando diffs dos dois worktrees...</span>
+          </div>
+        ) : (
+          <div className="arena-compare-grid">
+            {[
+              { s: a, other: b, d: diffA },
+              { s: b, other: a, d: diffB },
+            ].map(({ s, other, d }) => (
+              <div key={s.id} className="panel stack" style={{ padding: 12 }}>
+                <div className="row wrap">
+                  <strong className="grow">{agentLabel(s.agent)} {s.model ? `(${s.model})` : ""}</strong>
+                  <span className="chip mono small">{s.changed_files} arq · +{s.insertions} -{s.deletions}</span>
+                </div>
+                <div className="mono small muted">{s.branch}</div>
+                <div className="muted small">
+                  Commits: {d?.commits.length ?? s.ahead_commits} · Arquivos: {d?.files.map((f) => f.path).join(", ") || "—"}
+                </div>
+                <pre className="ci-log-pre mono small" style={{ maxHeight: 280 }}>
+                  {d?.diff?.trim() || "(Sem alterações commitadas ou locais ainda)"}
+                </pre>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={Boolean(picking) || !s.worktree_exists}
+                  onClick={() => void pick(s, other)}
+                >
+                  {picking === s.id ? <span className="spinner" /> : <IconCheck size={14} />}
+                  {picking === s.id ? "Mesclando..." : `Escolher ${agentLabel(s.agent)} e descartar ${agentLabel(other.agent)}`}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PlaybookConfigModal({
+  projects,
+  defaultProjectId,
+  close,
+}: {
+  projects: Project[];
+  defaultProjectId: number;
+  close: () => void;
+}) {
+  const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || 0);
+  const [enabled, setEnabled] = useState(false);
+  const [runTests, setRunTests] = useState(true);
+  const [customCommand, setCustomCommand] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!projectId) return;
+    setLoading(true);
+    invoke<ProjectPlaybook>("ai_playbook_get", { projectId })
+      .then((pb) => {
+        setEnabled(pb.enabled);
+        setRunTests(pb.run_tests);
+        setCustomCommand(pb.custom_command);
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setLoading(false));
+  }, [projectId]);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!projectId || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await invoke("ai_playbook_save", {
+        projectId,
+        enabled,
+        runTests,
+        customCommand,
+      });
+      notify("Playbook salvo", "Regra pós-sessão atualizada.", "success");
+      close();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="overlay" onClick={() => !saving && close()}>
+      <form className="modal" onSubmit={save} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === "Escape" && !saving && close()}>
+        <div className="row">
+          <IconShield size={18} className="ok" />
+          <h2 className="grow">Playbook Pós-Sessão</h2>
+          <button type="button" className="ghost" disabled={saving} onClick={close}>
+            <IconX size={16} />
+          </button>
+        </div>
+        <p className="muted small" style={{ margin: 0 }}>
+          Define verificações executadas automaticamente no worktree quando o agente encerrar o terminal (ou sob demanda pelo botão Playbook).
+        </p>
+
+        {error && <div className="banner danger small">{error}</div>}
+
+        <label>
+          Projeto
+          <select value={projectId} disabled={saving} onChange={(e) => setProjectId(Number(e.target.value))}>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {loading ? (
+          <div className="muted small">Carregando configuração...</div>
+        ) : (
+          <>
+            <label className="check">
+              <input type="checkbox" checked={enabled} disabled={saving} onChange={(e) => setEnabled(e.target.checked)} />
+              Executar automaticamente quando a sessão do agente finalizar
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={runTests} disabled={saving} onChange={(e) => setRunTests(e.target.checked)} />
+              Detectar e rodar suíte de testes no worktree
+            </label>
+            <label>
+              Comando adicional (lint, typecheck, build)
+              <input
+                className="mono"
+                value={customCommand}
+                disabled={saving}
+                onChange={(e) => setCustomCommand(e.target.value)}
+                placeholder="ex.: npm run lint && npm run build"
+              />
+            </label>
+          </>
+        )}
+
+        <div className="row end">
+          <button type="button" className="ghost" disabled={saving} onClick={close}>
+            Cancelar
+          </button>
+          <button type="submit" className="primary" disabled={saving || loading}>
+            <IconCheck size={14} />
+            Salvar Playbook
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

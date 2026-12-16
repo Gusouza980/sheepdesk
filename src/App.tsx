@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update } from "./api";
+import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, Workspace } from "./api";
 import TerminalsTab, { GeneralTerminals, runSavedCommands, shellName } from "./TerminalsTab";
 import AppVersion from "./AppVersion";
 import EditorButton from "./EditorButton";
@@ -45,6 +45,8 @@ const PrInbox = lazy(() => import("./PrInbox"));
 const UnifiedLogs = lazy(() => import("./UnifiedLogs"));
 const SnippetsScreen = lazy(() => import("./SnippetsModal"));
 const RunSnippetModal = lazy(() => import("./SnippetsModal").then((m) => ({ default: m.RunSnippetModal })));
+const CompareModal = lazy(() => import("./CompareModal"));
+const TimesheetModal = lazy(() => import("./TimesheetModal"));
 import {
   IconAlert,
   IconArchive,
@@ -52,6 +54,8 @@ import {
   IconBox,
   IconCheck,
   IconChevronRight,
+  IconClock,
+  IconColumns,
   IconCommand,
   IconCpu,
   IconDatabase,
@@ -138,6 +142,11 @@ export default function App() {
   const [tunneling, setTunneling] = useState<{ port: number; projectId: number | null } | null>(null);
   const [browsingFiles, setBrowsingFiles] = useState<{ projectId: number; service: string } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [activeWorkspace, setActiveWorkspace] = useState<string>("all");
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [timesheetOpen, setTimesheetOpen] = useState(false);
   const prevStates = useRef<Map<string, string>>(new Map());
   const alertedHealth = useRef<Set<string>>(new Set());
   const dueNotified = useRef<Set<number>>(new Set());
@@ -196,6 +205,11 @@ export default function App() {
     }, 4000);
     return () => clearInterval(timer);
   }, [reload]);
+
+  const reloadWorkspaces = useCallback(() => {
+    api.listWorkspaces().then(setWorkspaces, () => {});
+  }, []);
+  useEffect(reloadWorkspaces, [reloadWorkspaces]);
 
   const anyRunning = !!data?.projects.some((p) => running(p) > 0);
   useEffect(() => {
@@ -415,6 +429,12 @@ export default function App() {
               command: s.command,
             });
           }
+          if (profile.wait_health) {
+            const ready = await api.waitProjectReady(p.id, profile.boot_timeout_secs ?? 45).catch(() => false);
+            if (!ready) {
+              notify(`Timeout em ${p.name}`, "Containers ou healthchecks não ficaram prontos a tempo", "warn");
+            }
+          }
         }
       } catch (e) {
         problems.push(`${p.name}: ${e}`);
@@ -490,7 +510,15 @@ export default function App() {
   const waitingAiCount = activeAiList.filter((s) => s.waitingInput).length;
   const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
   const openTasksCount = store.tasks.filter((t) => t.status < 3).length;
-  const filteredProjects = data?.projects.filter((p) =>
+  const visibleProjects = useMemo(
+    () => (data?.projects ?? []).filter((p) => activeWorkspace === "all" || (p.workspace || "Pessoal") === activeWorkspace),
+    [data?.projects, activeWorkspace],
+  );
+  const visibleSnapshot = useMemo(
+    () => (data ? { ...data, projects: visibleProjects } : null),
+    [data, visibleProjects],
+  );
+  const filteredProjects = visibleProjects.filter((p) =>
     !projectQuery.trim() || `${p.name} ${p.env} ${p.branch ?? ""}`.toLowerCase().includes(projectQuery.toLowerCase()),
   );
   const conflict = pending?.conflicts[0];
@@ -507,6 +535,9 @@ export default function App() {
       { id: "nav:repos", group: "Tela", label: "Repositórios (GitHub e GitLab)", icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
       { id: "nav:terminals", group: "Tela", label: "Terminais gerais", icon: <IconTerminal size={15} />, run: () => setScreen("terminals") },
       { id: "nav:settings", group: "Tela", label: "IA e integrações", icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
+      { id: "act:compare", group: "Ferramentas", label: "Comparar Schemas (DB) & .env", icon: <IconColumns size={15} />, run: () => setCompareOpen(true) },
+      { id: "act:timesheet", group: "Produtividade", label: "Timesheet & Relatório Semanal", icon: <IconClock size={15} />, run: () => setTimesheetOpen(true) },
+      { id: "act:workspaces", group: "Organização", label: "Gerenciar Workspaces", icon: <IconLayers size={15} />, run: () => setWorkspaceModalOpen(true) },
       { id: "act:standup", group: "Produtividade", label: "Daily / Standup com IA", icon: <IconSparkles size={15} />, run: () => setStandupOpen(true) },
       { id: "act:cleanup", group: "Docker", label: "Disco e Limpeza Docker (prune)", icon: <IconArchive size={15} />, run: () => setCleanupOpen(true) },
       { id: "act:add-proj", group: "Projeto", label: "Adicionar novo projeto", icon: <IconPlus size={15} />, run: () => setAdding(true) },
@@ -716,11 +747,27 @@ export default function App() {
             <IconSparkles size={16} />
             <span className="grow">IA e integrações</span>
           </button>
+          <button className="nav" onClick={() => setCompareOpen(true)}>
+            <IconColumns size={16} />
+            <span className="grow">Comparar DB / .env</span>
+          </button>
+          <button className="nav" onClick={() => setTimesheetOpen(true)}>
+            <IconClock size={16} />
+            <span className="grow">Timesheet</span>
+          </button>
         </div>
 
         <div className="side-head">
           <span className="grow">Projetos</span>
-          {data && <span className="count">{data.projects.length}</span>}
+          {data && <span className="count">{visibleProjects.length}</span>}
+          <button
+            className="ghost icon-btn"
+            title="Gerenciar Workspaces"
+            aria-label="Gerenciar Workspaces"
+            onClick={() => setWorkspaceModalOpen(true)}
+          >
+            <IconLayers size={14} />
+          </button>
           <button
             className="ghost icon-btn"
             title="Adicionar projeto"
@@ -730,6 +777,29 @@ export default function App() {
             <IconPlus size={14} />
           </button>
         </div>
+
+        {workspaces.length > 0 && (
+          <div className="ws-bar" role="tablist" aria-label="Filtrar por workspace">
+            <button
+              type="button"
+              className={"ws-chip" + (activeWorkspace === "all" ? " active" : "")}
+              onClick={() => setActiveWorkspace("all")}
+            >
+              Todos
+            </button>
+            {workspaces.map((ws) => (
+              <button
+                key={ws.name}
+                type="button"
+                className={"ws-chip" + (activeWorkspace === ws.name ? " active" : "")}
+                onClick={() => setActiveWorkspace(ws.name)}
+              >
+                <span className="ws-dot" style={{ background: ws.color }} />
+                {ws.name}
+              </button>
+            ))}
+          </div>
+        )}
 
         {data && data.projects.length > 4 && (
           <div className="side-search">
@@ -803,6 +873,23 @@ export default function App() {
                     {project.path}
                   </span>
                   <span className="meta-pill">{project.env}</span>
+                  <select
+                    aria-label="Workspace do projeto"
+                    className="ws-select"
+                    value={project.workspace || "Pessoal"}
+                    onChange={(e) => {
+                      api
+                        .setProjectWorkspace(project.id, e.target.value)
+                        .then(() => reload(false))
+                        .catch((err) => setError(String(err)));
+                    }}
+                  >
+                    {(workspaces.length > 0 ? workspaces : [{ name: "Pessoal", color: "#39ff14" }]).map((ws) => (
+                      <option key={ws.name} value={ws.name}>
+                        {ws.name}
+                      </option>
+                    ))}
+                  </select>
                   {project.branch && (
                     <span className="meta-pill neon">
                       <IconGitBranch size={12} />
@@ -1024,15 +1111,15 @@ export default function App() {
             </div>
           )}
 
-          {data && !screen && !project && data.projects.length > 0 && (
+          {visibleSnapshot && !screen && !project && data && data.projects.length > 0 && (
             <>
               <OverviewStats
-                data={data}
+                data={visibleSnapshot}
                 openTasksCount={openTasksCount}
                 openTasks={() => setScreen("tasks")}
               />
               <OverviewCockpit
-                projects={data.projects}
+                projects={visibleProjects}
                 stats={stats}
                 statsHistory={statsHistory}
                 healthChecks={healthChecks}
@@ -1051,8 +1138,16 @@ export default function App() {
                   <div className="section-title">
                     <IconBox size={17} />
                     <h2>Projetos</h2>
-                    <span className="section-count">{data.projects.length}</span>
+                    <span className="section-count">{visibleProjects.length}</span>
                   </div>
+                  <button className="ghost" onClick={() => setCompareOpen(true)}>
+                    <IconColumns size={14} />
+                    Comparar DB/.env
+                  </button>
+                  <button className="ghost" onClick={() => setTimesheetOpen(true)}>
+                    <IconClock size={14} />
+                    Timesheet
+                  </button>
                   <button className="ghost" onClick={() => setCleanupOpen(true)}>
                     <IconArchive size={14} />
                     Limpeza Docker
@@ -1063,7 +1158,7 @@ export default function App() {
                   </button>
                 </div>
                 <Overview
-                  data={data}
+                  data={visibleSnapshot}
                   stats={stats}
                   statsHistory={statsHistory}
                   healthChecks={healthChecks}
@@ -1183,6 +1278,22 @@ export default function App() {
 
         {standupOpen && <StandupModal close={() => setStandupOpen(false)} openSettings={() => setScreen("settings")} />}
 
+        {compareOpen && (
+          <CompareModal
+            projects={data?.projects ?? []}
+            currentProjectId={project?.id ?? null}
+            onClose={() => setCompareOpen(false)}
+          />
+        )}
+
+        {timesheetOpen && (
+          <TimesheetModal
+            projects={data?.projects ?? []}
+            currentProjectId={project?.id ?? null}
+            onClose={() => setTimesheetOpen(false)}
+          />
+        )}
+
         {auditingProject && (
           <AuditModal
             projectId={auditingProject.id}
@@ -1237,6 +1348,17 @@ export default function App() {
           saved={() => {
             setEditingPort(null);
             reload(true);
+          }}
+        />
+      )}
+
+      {workspaceModalOpen && (
+        <WorkspaceManagerModal
+          workspaces={workspaces}
+          close={() => setWorkspaceModalOpen(false)}
+          changed={() => {
+            reloadWorkspaces();
+            reload(false);
           }}
         />
       )}
@@ -2107,6 +2229,108 @@ function PortLabelModal({
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+function WorkspaceManagerModal({
+  workspaces,
+  close,
+  changed,
+}: {
+  workspaces: Workspace[];
+  close: () => void;
+  changed: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [color, setColor] = useState("#39ff14");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function addWorkspace(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.saveWorkspace(name.trim(), color);
+      setName("");
+      changed();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeWorkspace(wsName: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await api.deleteWorkspace(wsName);
+      changed();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="backdrop" onClick={close}>
+      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+        <header>
+          <IconLayers size={16} className="accent" />
+          <h3>Workspaces</h3>
+          <button type="button" className="ghost icon-btn" aria-label="Fechar" onClick={close} style={{ marginLeft: "auto" }}>
+            <IconX size={15} />
+          </button>
+        </header>
+        <div className="dialog-body stack">
+          <form onSubmit={addWorkspace} className="row">
+            <input
+              type="color"
+              aria-label="Cor do workspace"
+              value={color}
+              onChange={(e) => setColor(e.target.value)}
+              style={{ width: 38, height: 32, padding: 2 }}
+            />
+            <input
+              className="grow"
+              placeholder="Novo workspace (ex.: Freelance, Cliente X)"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <button type="submit" className="primary" disabled={busy || !name.trim()}>
+              <IconPlus size={14} /> Salvar
+            </button>
+          </form>
+
+          {error && <div className="banner danger small">{error}</div>}
+
+          <div className="stack">
+            {workspaces.map((ws) => (
+              <div key={ws.name} className="row between card">
+                <div className="row">
+                  <span className="ws-dot" style={{ background: ws.color }} />
+                  <strong>{ws.name}</strong>
+                </div>
+                {ws.name !== "Pessoal" && (
+                  <button
+                    type="button"
+                    className="ghost icon-btn"
+                    title="Remover workspace"
+                    disabled={busy}
+                    onClick={() => removeWorkspace(ws.name)}
+                  >
+                    <IconTrash size={14} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

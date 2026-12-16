@@ -26,25 +26,44 @@ pub struct Profile {
     pub name: String,
     pub projects: Vec<i64>,
     pub scripts: Vec<ProfileScript>,
+    pub wait_health: bool,
+    pub boot_timeout_secs: u32,
 }
 
 fn err(e: rusqlite::Error) -> String {
     e.to_string()
 }
 
-/// Cria a tabela e acrescenta a coluna `scripts` em bancos de versões anteriores.
+/// Cria a tabela e acrescenta colunas em bancos de versões anteriores.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
-    match db.execute("ALTER TABLE profiles ADD COLUMN scripts TEXT NOT NULL DEFAULT '[]'", []) {
-        Err(e) if !e.to_string().contains("duplicate column") => return Err(err(e)),
-        _ => {}
+    let cols: Vec<String> = {
+        let mut stmt = db.prepare("PRAGMA table_info(profiles)").map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        rows
+    };
+    if !cols.iter().any(|c| c == "scripts") {
+        db.execute("ALTER TABLE profiles ADD COLUMN scripts TEXT NOT NULL DEFAULT '[]'", [])
+            .map_err(err)?;
+    }
+    if !cols.iter().any(|c| c == "wait_health") {
+        db.execute("ALTER TABLE profiles ADD COLUMN wait_health INTEGER NOT NULL DEFAULT 0", [])
+            .map_err(err)?;
+    }
+    if !cols.iter().any(|c| c == "boot_timeout_secs") {
+        db.execute("ALTER TABLE profiles ADD COLUMN boot_timeout_secs INTEGER NOT NULL DEFAULT 45", [])
+            .map_err(err)?;
     }
     Ok(())
 }
 
 pub fn list(db: &Connection) -> Result<Vec<Profile>, String> {
     let mut stmt = db
-        .prepare("SELECT id, name, projects, scripts FROM profiles ORDER BY name COLLATE NOCASE")
+        .prepare("SELECT id, name, projects, scripts, wait_health, boot_timeout_secs FROM profiles ORDER BY name COLLATE NOCASE")
         .map_err(err)?;
     let rows = stmt
         .query_map([], |r| {
@@ -53,6 +72,8 @@ pub fn list(db: &Connection) -> Result<Vec<Profile>, String> {
                 name: r.get(1)?,
                 projects: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                 scripts: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                wait_health: r.get::<_, i64>(4).unwrap_or(0) != 0,
+                boot_timeout_secs: r.get::<_, i64>(5).unwrap_or(45).clamp(5, 300) as u32,
             })
         })
         .map_err(err)?;
@@ -101,13 +122,33 @@ fn normalize_scripts(projects: &[i64], scripts: &[ProfileScript]) -> Result<Vec<
     Ok(cleaned)
 }
 
-/// Cria um perfil ou, com `id`, altera o existente.
+/// Cria um perfil ou, com `id`, altera o existente mantendo configuração de Stack atual se houver.
 pub fn save(
     db: &Connection,
     id: Option<i64>,
     name: &str,
     projects: &[i64],
     scripts: &[ProfileScript],
+) -> Result<(), String> {
+    let (wait_health, boot_timeout_secs) = match id {
+        Some(existing_id) => list(db)?
+            .into_iter()
+            .find(|p| p.id == existing_id)
+            .map_or((false, 45), |p| (p.wait_health, p.boot_timeout_secs)),
+        None => (false, 45),
+    };
+    save_stack(db, id, name, projects, scripts, wait_health, boot_timeout_secs)
+}
+
+/// Cria ou atualiza um perfil/stack com ordem dos projetos e espera por healthcheck.
+pub fn save_stack(
+    db: &Connection,
+    id: Option<i64>,
+    name: &str,
+    projects: &[i64],
+    scripts: &[ProfileScript],
+    wait_health: bool,
+    boot_timeout_secs: u32,
 ) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
@@ -119,14 +160,16 @@ pub fn save(
     let clean_scripts = normalize_scripts(projects, scripts)?;
     let projects_json = serde_json::to_string(projects).map_err(|e| e.to_string())?;
     let scripts_json = serde_json::to_string(&clean_scripts).map_err(|e| e.to_string())?;
+    let timeout = boot_timeout_secs.clamp(5, 300) as i64;
+    let wait_flag = i64::from(wait_health);
     match id {
         Some(id) => db.execute(
-            "UPDATE profiles SET name = ?2, projects = ?3, scripts = ?4 WHERE id = ?1",
-            params![id, name, projects_json, scripts_json],
+            "UPDATE profiles SET name = ?2, projects = ?3, scripts = ?4, wait_health = ?5, boot_timeout_secs = ?6 WHERE id = ?1",
+            params![id, name, projects_json, scripts_json, wait_flag, timeout],
         ),
         None => db.execute(
-            "INSERT INTO profiles (name, projects, scripts) VALUES (?1, ?2, ?3)",
-            params![name, projects_json, scripts_json],
+            "INSERT INTO profiles (name, projects, scripts, wait_health, boot_timeout_secs) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![name, projects_json, scripts_json, wait_flag, timeout],
         ),
     }
     .map(|_| ())

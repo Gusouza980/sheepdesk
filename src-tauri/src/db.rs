@@ -12,6 +12,13 @@ pub struct Project {
     pub name: String,
     pub path: String,
     pub overrides: Overrides,
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
+pub struct Workspace {
+    pub name: String,
+    pub color: String,
 }
 
 /// Comando que o "Iniciar ambiente" abre em um terminal próprio.
@@ -68,9 +75,36 @@ pub fn open(file: &Path) -> Result<Connection, String> {
             label TEXT NOT NULL,
             path TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (project_id, port)
+        );
+        CREATE TABLE IF NOT EXISTS workspaces (
+            name TEXT PRIMARY KEY,
+            color TEXT NOT NULL DEFAULT '#39ff14'
         );",
     )
     .map_err(err)?;
+
+    let cols: Vec<String> = {
+        let mut stmt = db.prepare("PRAGMA table_info(projects)").map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        rows
+    };
+    if !cols.iter().any(|c| c == "workspace") {
+        db.execute("ALTER TABLE projects ADD COLUMN workspace TEXT NOT NULL DEFAULT 'Pessoal'", [])
+            .map_err(err)?;
+    }
+    let ws_count: i64 = db
+        .query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0))
+        .unwrap_or(0);
+    if ws_count == 0 {
+        db.execute("INSERT OR IGNORE INTO workspaces (name, color) VALUES ('Pessoal', '#39ff14')", [])
+            .map_err(err)?;
+        db.execute("INSERT OR IGNORE INTO workspaces (name, color) VALUES ('Trabalho', '#4fd1c5')", [])
+            .map_err(err)?;
+    }
     crate::tasks::prepare(&db)?;
     crate::database::prepare(&db)?;
     db.execute_batch(crate::health::SCHEMA).map_err(err)?;
@@ -80,7 +114,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     db.execute_batch(crate::updates::SCHEMA).map_err(err)?;
     db.execute_batch(crate::assistant::SCHEMA).map_err(err)?;
     crate::ai_usage::prepare(&db)?;
-    db.execute_batch(crate::ai_sessions::SCHEMA).map_err(err)?;
+    crate::ai_sessions::prepare(&db)?;
     db.execute_batch(crate::skills::SCHEMA).map_err(err)?;
     db.execute_batch(crate::snippets::SCHEMA).map_err(err)?;
     Ok(db)
@@ -92,10 +126,11 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         name: r.get(1)?,
         path: r.get(2)?,
         overrides: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+        workspace: r.get::<_, String>(4).unwrap_or_else(|_| "Pessoal".into()),
     })
 }
 
-const SELECT: &str = "SELECT id, name, path, port_overrides FROM projects";
+const SELECT: &str = "SELECT id, name, path, port_overrides, workspace FROM projects";
 
 pub fn list(db: &Connection) -> Result<Vec<Project>, String> {
     let mut stmt = db.prepare(&format!("{SELECT} ORDER BY name COLLATE NOCASE")).map_err(err)?;
@@ -243,6 +278,65 @@ pub fn set_port_label(db: &Connection, project_id: i64, port: u16, label: &str, 
     port_labels(db, project_id)
 }
 
+pub fn list_workspaces(db: &Connection) -> Result<Vec<Workspace>, String> {
+    let mut stmt = db
+        .prepare("SELECT name, color FROM workspaces ORDER BY (name = 'Pessoal') DESC, name COLLATE NOCASE")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| Ok(Workspace { name: r.get(0)?, color: r.get(1)? }))
+        .map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+pub fn save_workspace(db: &Connection, name: &str, color: &str) -> Result<Vec<Workspace>, String> {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return Err("Informe o nome do workspace.".into());
+    }
+    let clean_color = {
+        let c = color.trim();
+        if c.starts_with('#') && (c.len() == 4 || c.len() == 7) {
+            c.to_string()
+        } else {
+            "#39ff14".to_string()
+        }
+    };
+    db.execute(
+        "INSERT OR REPLACE INTO workspaces (name, color) VALUES (?1, ?2)",
+        params![clean, clean_color],
+    )
+    .map_err(err)?;
+    list_workspaces(db)
+}
+
+pub fn delete_workspace(db: &Connection, name: &str) -> Result<Vec<Workspace>, String> {
+    let clean = name.trim();
+    if clean.eq_ignore_ascii_case("Pessoal") {
+        return Err("O workspace padrão 'Pessoal' não pode ser removido.".into());
+    }
+    db.execute("UPDATE projects SET workspace = 'Pessoal' WHERE workspace = ?1", [clean])
+        .map_err(err)?;
+    db.execute("DELETE FROM workspaces WHERE name = ?1", [clean])
+        .map_err(err)?;
+    list_workspaces(db)
+}
+
+pub fn set_project_workspace(db: &Connection, project_id: i64, workspace: &str) -> Result<(), String> {
+    let clean = workspace.trim();
+    let target = if clean.is_empty() { "Pessoal" } else { clean };
+    db.execute(
+        "INSERT OR IGNORE INTO workspaces (name, color) VALUES (?1, '#39ff14')",
+        [target],
+    )
+    .map_err(err)?;
+    db.execute(
+        "UPDATE projects SET workspace = ?1 WHERE id = ?2",
+        params![target, project_id],
+    )
+    .map(|_| ())
+    .map_err(err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +371,13 @@ mod tests {
         assert!(dismissed_env(&db, id).unwrap().is_empty());
         assert!(port_labels(&db, id).unwrap().is_empty());
         assert!(list(&db).unwrap().is_empty());
+
+        let ws = save_workspace(&db, "Cliente Acme", "#ff9900").unwrap();
+        assert!(ws.iter().any(|w| w.name == "Cliente Acme"));
+        let pid = add(&db, "p2", r"C:\p2").unwrap();
+        set_project_workspace(&db, pid, "Cliente Acme").unwrap();
+        assert_eq!(get(&db, pid).unwrap().workspace, "Cliente Acme");
+        delete_workspace(&db, "Cliente Acme").unwrap();
+        assert_eq!(get(&db, pid).unwrap().workspace, "Pessoal");
     }
 }
