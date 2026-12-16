@@ -95,6 +95,12 @@ impl Terminals {
         let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| text(&e))?;
         let mut cmd = CommandBuilder::new(&spec.program);
         cmd.args(&spec.args);
+        for (name, value) in crate::appimage::env_overrides() {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            }
+        }
         // Apps abertos pelo menu do Linux não herdam um TERM.
         if cfg!(unix) {
             cmd.env("TERM", "xterm-256color");

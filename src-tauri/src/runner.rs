@@ -22,6 +22,7 @@ pub struct Location {
 fn command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.stdin(Stdio::null());
+    crate::appimage::clean(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

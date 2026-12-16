@@ -60,6 +60,7 @@ pub fn open(location: &Location, id: &str) -> Result<(), String> {
     let (_, name, command, install) = EDITORS.iter().find(|e| e.0 == id).ok_or("Editor desconhecido")?;
     let program = locate(command, install).ok_or_else(|| format!("{name} não foi encontrado"))?;
     let mut cmd = Command::new(program);
+    crate::appimage::clean(&mut cmd);
     cmd.args(args(location)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {
