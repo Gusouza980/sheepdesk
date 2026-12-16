@@ -189,6 +189,6 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].title, "Arrumar o login");
         assert_eq!(got[0].messages_count, 2);
-        assert_eq!(got[0].cwd, root.join("work/meu-app").to_string_lossy());
+        assert_eq!(got[0].cwd, root.join("work").join("meu-app").to_string_lossy());
     }
 }
