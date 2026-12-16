@@ -1490,7 +1490,7 @@ mod tests {
         let now_ts = 100_000i64;
         let cutoff = now_ts - 24 * 3600;
 
-        // Tarefa 1: em andamento (status 1) com timer aberto cruzando o cutoff.
+        // Tarefa 1: em andamento (status 1); o timer cruza o cutoff e encerra em `now_ts - 3600` quando t2 inicia.
         let t1 = tasks::add(&db, 1, "Refatorar autenticação", "", None).unwrap();
         tasks::set_branch(&db, t1, "feat/auth", "main").unwrap();
         tasks::start_timer(&db, t1, cutoff - 600).unwrap();
@@ -1510,7 +1510,7 @@ mod tests {
 
         let (daily_tasks, total) = collect_daily_tasks(&db, &projects, now_ts, cutoff).unwrap();
         assert_eq!(daily_tasks.len(), 3);
-        assert_eq!(total, (now_ts - cutoff) + 1800);
+        assert_eq!(total, (now_ts - 3600 - cutoff) + 1800);
 
         let ctx = DailyContext {
             hours: 24,
