@@ -1,42 +1,114 @@
-//! Perfis de trabalho: conjuntos de projetos que sobem juntos.
+//! Perfis de trabalho: conjuntos de projetos e scripts que sobem juntos.
 
 use rusqlite::{params, Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS profiles (
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL,
-        projects TEXT NOT NULL DEFAULT '[]'
+        projects TEXT NOT NULL DEFAULT '[]',
+        scripts TEXT NOT NULL DEFAULT '[]'
     );";
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProfileScript {
+    pub project_id: i64,
+    pub label: String,
+    pub command: String,
+    pub shell: String,
+    pub service: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Profile {
     pub id: i64,
     pub name: String,
     pub projects: Vec<i64>,
+    pub scripts: Vec<ProfileScript>,
 }
 
 fn err(e: rusqlite::Error) -> String {
     e.to_string()
 }
 
+/// Cria a tabela e acrescenta a coluna `scripts` em bancos de versões anteriores.
+pub fn prepare(db: &Connection) -> Result<(), String> {
+    db.execute_batch(SCHEMA).map_err(err)?;
+    match db.execute("ALTER TABLE profiles ADD COLUMN scripts TEXT NOT NULL DEFAULT '[]'", []) {
+        Err(e) if !e.to_string().contains("duplicate column") => return Err(err(e)),
+        _ => {}
+    }
+    Ok(())
+}
+
 pub fn list(db: &Connection) -> Result<Vec<Profile>, String> {
-    let mut stmt = db.prepare("SELECT id, name, projects FROM profiles ORDER BY name COLLATE NOCASE").map_err(err)?;
+    let mut stmt = db
+        .prepare("SELECT id, name, projects, scripts FROM profiles ORDER BY name COLLATE NOCASE")
+        .map_err(err)?;
     let rows = stmt
         .query_map([], |r| {
             Ok(Profile {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 projects: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                scripts: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
             })
         })
         .map_err(err)?;
     rows.collect::<Result<_, _>>().map_err(err)
 }
 
+fn normalize_scripts(projects: &[i64], scripts: &[ProfileScript]) -> Result<Vec<ProfileScript>, String> {
+    let mut cleaned = Vec::new();
+    for script in scripts {
+        if !projects.contains(&script.project_id) {
+            continue;
+        }
+        let command = script.command.trim();
+        if command.is_empty() {
+            return Err("Informe o comando do script".into());
+        }
+        let label = script.label.trim();
+        let label = if label.is_empty() { command } else { label };
+        let shell = script.shell.trim();
+        let shell = if shell.is_empty() { "default" } else { shell };
+        if !matches!(shell, "default" | "wsl" | "container") {
+            return Err(format!("Shell inválido para o script: {shell}"));
+        }
+        let service = script
+            .service
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(ref svc) = service {
+            if svc.starts_with('-') || svc.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(format!("Serviço inválido no script: {svc}"));
+            }
+        }
+        if shell == "container" && service.is_none() {
+            return Err("Informe o serviço do container para o script".into());
+        }
+        cleaned.push(ProfileScript {
+            project_id: script.project_id,
+            label: label.to_string(),
+            command: command.to_string(),
+            shell: shell.to_string(),
+            service,
+        });
+    }
+    Ok(cleaned)
+}
+
 /// Cria um perfil ou, com `id`, altera o existente.
-pub fn save(db: &Connection, id: Option<i64>, name: &str, projects: &[i64]) -> Result<(), String> {
+pub fn save(
+    db: &Connection,
+    id: Option<i64>,
+    name: &str,
+    projects: &[i64],
+    scripts: &[ProfileScript],
+) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Informe o nome do perfil".into());
@@ -44,10 +116,18 @@ pub fn save(db: &Connection, id: Option<i64>, name: &str, projects: &[i64]) -> R
     if projects.is_empty() {
         return Err("Escolha ao menos um projeto".into());
     }
-    let json = serde_json::to_string(projects).map_err(|e| e.to_string())?;
+    let clean_scripts = normalize_scripts(projects, scripts)?;
+    let projects_json = serde_json::to_string(projects).map_err(|e| e.to_string())?;
+    let scripts_json = serde_json::to_string(&clean_scripts).map_err(|e| e.to_string())?;
     match id {
-        Some(id) => db.execute("UPDATE profiles SET name = ?2, projects = ?3 WHERE id = ?1", params![id, name, json]),
-        None => db.execute("INSERT INTO profiles (name, projects) VALUES (?1, ?2)", params![name, json]),
+        Some(id) => db.execute(
+            "UPDATE profiles SET name = ?2, projects = ?3, scripts = ?4 WHERE id = ?1",
+            params![id, name, projects_json, scripts_json],
+        ),
+        None => db.execute(
+            "INSERT INTO profiles (name, projects, scripts) VALUES (?1, ?2, ?3)",
+            params![name, projects_json, scripts_json],
+        ),
     }
     .map(|_| ())
     .map_err(err)
@@ -57,13 +137,21 @@ pub fn delete(db: &Connection, id: i64) -> Result<(), String> {
     db.execute("DELETE FROM profiles WHERE id = ?1", [id]).map(|_| ()).map_err(err)
 }
 
-/// O SQLite reaproveita ids: um projeto removido precisa sair dos perfis.
+/// O SQLite reaproveita ids: um projeto removido precisa sair dos perfis e de seus scripts.
 pub fn forget_project(db: &Connection, project_id: i64) -> Result<(), String> {
     for mut profile in list(db)? {
-        if profile.projects.contains(&project_id) {
+        let has_project = profile.projects.contains(&project_id);
+        let has_script = profile.scripts.iter().any(|s| s.project_id == project_id);
+        if has_project || has_script {
             profile.projects.retain(|p| *p != project_id);
-            let json = serde_json::to_string(&profile.projects).map_err(|e| e.to_string())?;
-            db.execute("UPDATE profiles SET projects = ?2 WHERE id = ?1", params![profile.id, json]).map_err(err)?;
+            profile.scripts.retain(|s| s.project_id != project_id);
+            let projects_json = serde_json::to_string(&profile.projects).map_err(|e| e.to_string())?;
+            let scripts_json = serde_json::to_string(&profile.scripts).map_err(|e| e.to_string())?;
+            db.execute(
+                "UPDATE profiles SET projects = ?2, scripts = ?3 WHERE id = ?1",
+                params![profile.id, projects_json, scripts_json],
+            )
+            .map_err(err)?;
         }
     }
     Ok(())
@@ -74,17 +162,119 @@ mod tests {
     use super::*;
 
     #[test]
-    fn salva_e_esquece_projetos() {
+    fn prepara_migra_salva_scripts_e_esquece_projetos() {
+        // Simula banco legado sem a coluna `scripts`.
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(SCHEMA).unwrap();
-        assert!(save(&db, None, " ", &[1]).is_err());
-        assert!(save(&db, None, "a", &[]).is_err());
-        save(&db, None, "cliente", &[1, 2]).unwrap();
+        db.execute_batch(
+            "CREATE TABLE profiles (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                projects TEXT NOT NULL DEFAULT '[]'
+            );
+            INSERT INTO profiles (name, projects) VALUES ('legado', '[1]');",
+        )
+        .unwrap();
+        prepare(&db).unwrap();
+        prepare(&db).unwrap();
+
+        let legacy = list(&db).unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert!(legacy[0].scripts.is_empty());
+        delete(&db, legacy[0].id).unwrap();
+
+        // Validações de entrada.
+        assert!(save(&db, None, " ", &[1], &[]).is_err());
+        assert!(save(&db, None, "a", &[], &[]).is_err());
+        let bad_cmd = ProfileScript {
+            project_id: 1,
+            label: "dev".into(),
+            command: "   ".into(),
+            shell: "default".into(),
+            service: None,
+        };
+        assert!(save(&db, None, "a", &[1], &[bad_cmd]).is_err());
+
+        let bad_shell = ProfileScript {
+            project_id: 1,
+            label: "dev".into(),
+            command: "npm run dev".into(),
+            shell: "-evil".into(),
+            service: None,
+        };
+        assert!(save(&db, None, "a", &[1], &[bad_shell]).is_err());
+
+        let missing_service = ProfileScript {
+            project_id: 1,
+            label: "artisan".into(),
+            command: "php artisan queue:work".into(),
+            shell: "container".into(),
+            service: None,
+        };
+        assert!(save(&db, None, "a", &[1], &[missing_service]).is_err());
+
+        // Salva perfil com scripts e ignora script de projeto não selecionado.
+        let scripts = vec![
+            ProfileScript {
+                project_id: 1,
+                label: " API ".into(),
+                command: " npm run dev ".into(),
+                shell: " ".into(),
+                service: Some(" ".into()),
+            },
+            ProfileScript {
+                project_id: 2,
+                label: "".into(),
+                command: "php artisan queue:work".into(),
+                shell: "container".into(),
+                service: Some("laravel.test".into()),
+            },
+            ProfileScript {
+                project_id: 99,
+                label: "fora".into(),
+                command: "echo x".into(),
+                shell: "default".into(),
+                service: None,
+            },
+        ];
+        save(&db, None, "cliente", &[1, 2], &scripts).unwrap();
         let id = list(&db).unwrap()[0].id;
-        save(&db, Some(id), "cliente x", &[2, 3]).unwrap();
+        assert_eq!(list(&db).unwrap()[0].scripts.len(), 2);
+
+        // Atualiza incluindo projeto 3 e script no projeto 3.
+        let updated_scripts = vec![
+            ProfileScript {
+                project_id: 2,
+                label: "queue".into(),
+                command: "php artisan queue:work".into(),
+                shell: "container".into(),
+                service: Some("app".into()),
+            },
+            ProfileScript {
+                project_id: 3,
+                label: "web".into(),
+                command: "pnpm dev".into(),
+                shell: "wsl".into(),
+                service: None,
+            },
+        ];
+        save(&db, Some(id), "cliente x", &[2, 3], &updated_scripts).unwrap();
+
+        // Esquecer o projeto 2 remove-o de `projects` e de `scripts`.
         forget_project(&db, 2).unwrap();
         let profile = &list(&db).unwrap()[0];
-        assert_eq!((profile.name.as_str(), &profile.projects[..]), ("cliente x", &[3][..]));
+        assert_eq!(profile.name, "cliente x");
+        assert_eq!(profile.projects, vec![3]);
+        assert_eq!(
+            profile.scripts,
+            vec![ProfileScript {
+                project_id: 3,
+                label: "web".into(),
+                command: "pnpm dev".into(),
+                shell: "wsl".into(),
+                service: None,
+            }]
+        );
+
         delete(&db, id).unwrap();
         assert!(list(&db).unwrap().is_empty());
     }

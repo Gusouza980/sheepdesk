@@ -3,6 +3,7 @@ import { ai } from "./ai";
 import { api, BranchTarget, Commit, FileChange, GitBranch, GitStatus, Project, StashEntry } from "./api";
 import CommitViewer from "./CommitViewer";
 import CreatePrModal from "./CreatePrModal";
+import WorktreesModal from "./WorktreesModal";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
 import DiffViewer from "./DiffViewer";
@@ -11,6 +12,7 @@ import {
   IconArchive,
   IconCheck,
   IconGitBranch,
+  IconLayers,
   IconLock,
   IconPlay,
   IconPlus,
@@ -39,6 +41,7 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
   const [stashOpen, setStashOpen] = useState(false);
   const [stashCount, setStashCount] = useState<number | null>(null);
   const [creatingPr, setCreatingPr] = useState(false);
+  const [worktreesOpen, setWorktreesOpen] = useState(false);
   const [name, setName] = useState("");
   const [base, setBase] = useState("");
   const [selectedBranches, setSelectedBranches] = useState<Map<string, BranchTarget>>(new Map());
@@ -295,6 +298,10 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
         <button type="button" disabled={!!busy} onClick={() => setStashOpen(true)}>
           <IconArchive size={14} />
           Stashes{stashCount ? ` (${stashCount})` : ""}
+        </button>
+        <button type="button" disabled={!!busy} onClick={() => setWorktreesOpen(true)}>
+          <IconLayers size={14} />
+          Worktrees
         </button>
         <button type="button" disabled={!!busy || !status.branch} onClick={() => setCreatingPr(true)}>
           <IconPullRequest size={14} />
@@ -576,6 +583,19 @@ export default function GitTab({ project, openTerminal }: { project: Project; op
               setSelectedBranches(new Map());
               return res;
             });
+          }}
+        />
+      )}
+
+      {worktreesOpen && (
+        <WorktreesModal
+          projectId={id}
+          projectPath={project.path}
+          currentBranch={status.branch}
+          branches={branches}
+          close={() => setWorktreesOpen(false)}
+          changed={() => {
+            reload();
           }}
         />
       )}

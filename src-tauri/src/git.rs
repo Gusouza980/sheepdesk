@@ -101,6 +101,15 @@ pub struct CommitDetail {
     pub files: Vec<CommitFile>,
 }
 
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct Worktree {
+    pub path: String,
+    pub head: String,
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub main: bool,
+}
+
 /// Nome curto da branch (sem o prefixo do remoto, ex.: `origin/develop` -> `develop`).
 pub fn short_name(name: &str, remote: bool) -> &str {
     if remote { name.split_once('/').map(|x| x.1).unwrap_or(name) } else { name }
@@ -469,6 +478,52 @@ impl Repo {
         }
         Ok(out)
     }
+
+    pub fn worktree_list(&self) -> Result<Vec<Worktree>, String> {
+        let raw = self.git(&["worktree", "list", "--porcelain"])?;
+        Ok(parse_worktrees(&raw))
+    }
+
+    pub fn worktree_add(&self, path: &str, branch: &str, create_branch: bool, base: Option<&str>) -> Result<(), String> {
+        check_worktree_path(path)?;
+        check_ref(branch)?;
+        self.check_name(branch)?;
+        let base = base.filter(|b| !b.is_empty());
+        if let Some(b) = base {
+            check_ref(b)?;
+            self.check_name(b)?;
+        }
+        let mut args = vec!["worktree", "add"];
+        if create_branch {
+            args.extend(["-b", branch, path]);
+            if let Some(b) = base {
+                args.push(b);
+            }
+        } else {
+            args.extend([path, branch]);
+        }
+        self.git(&args).map(|_| ())
+    }
+
+    pub fn worktree_remove(&self, path: &str, force: bool) -> Result<(), String> {
+        check_worktree_path(path)?;
+        let mut args = vec!["worktree", "remove"];
+        if force {
+            args.push("--force");
+        }
+        args.push(path);
+        self.git(&args).map(|_| ())
+    }
+
+    pub fn recent_commits(&self, hours: u32) -> Result<Vec<Commit>, String> {
+        let since = format!("--since={hours}.hours.ago");
+        let raw = match self.git(&["log", &since, "-n", "50", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"]) {
+            Ok(out) => out,
+            Err(e) if e.contains("does not have any commits yet") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(parse_log(&raw))
+    }
 }
 
 pub fn parse_status(raw: &str) -> Head {
@@ -597,6 +652,72 @@ fn check_stash_ref(r: &str) -> Result<(), String> {
 fn check_hash(h: &str) -> Result<(), String> {
     let valid = (4..=40).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit());
     if valid { Ok(()) } else { Err(format!("Hash de commit inválido: {h}")) }
+}
+
+fn check_worktree_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() || path.trim_start().starts_with('-') || path.contains(['\n', '\r', '\0']) {
+        return Err(format!("Caminho de worktree inválido: {path}"));
+    }
+    Ok(())
+}
+
+fn check_ref(name: &str) -> Result<(), String> {
+    let invalid = name.is_empty()
+        || name == "@"
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.contains("//")
+        || name.contains("..")
+        || name.contains("@{")
+        || name.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+        || name.split('/').any(|seg| seg.is_empty() || seg.starts_with('.') || seg.ends_with(".lock"));
+    if invalid { Err(format!("Referência inválida: {name}")) } else { Ok(()) }
+}
+
+/// Interpreta a saída de `git worktree list --porcelain`.
+pub fn parse_worktrees(porcelain: &str) -> Vec<Worktree> {
+    let mut out = Vec::new();
+    let mut current: Option<Worktree> = None;
+
+    let flush = |out: &mut Vec<Worktree>, item: &mut Option<Worktree>| {
+        if let Some(mut wt) = item.take() {
+            wt.main = out.is_empty();
+            out.push(wt);
+        }
+    };
+
+    for line in porcelain.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            flush(&mut out, &mut current);
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("worktree ") {
+            flush(&mut out, &mut current);
+            current = Some(Worktree {
+                path: path.to_string(),
+                head: String::new(),
+                branch: None,
+                bare: false,
+                main: false,
+            });
+            continue;
+        }
+        let Some(wt) = current.as_mut() else { continue };
+        if let Some(sha) = line.strip_prefix("HEAD ") {
+            wt.head = sha.trim().to_string();
+        } else if let Some(refname) = line.strip_prefix("branch ") {
+            let trimmed = refname.trim();
+            let short = trimmed.strip_prefix("refs/heads/").unwrap_or(trimmed);
+            wt.branch = Some(short.to_string());
+        } else if line == "bare" {
+            wt.bare = true;
+        }
+    }
+    flush(&mut out, &mut current);
+    out
 }
 
 fn parse_stashes(text: &str) -> Vec<StashEntry> {
@@ -728,6 +849,74 @@ mod tests {
         assert_eq!(files[1], CommitFile { path: "novo.rs".into(), code: 'R', added: 5, removed: 2 });
     }
 
+    #[test]
+    fn interpreta_worktrees_porcelain_e_valida_entradas() {
+        let porcelain = "\
+worktree /repos/app
+HEAD 1111111111111111111111111111111111111111
+branch refs/heads/main
+
+worktree /repos/app-feat
+HEAD 2222222222222222222222222222222222222222
+branch refs/heads/feat/ci
+
+worktree /repos/app-detached
+HEAD 3333333333333333333333333333333333333333
+detached
+
+worktree /repos/app-bare
+bare
+";
+        let list = parse_worktrees(porcelain);
+        assert_eq!(
+            list,
+            vec![
+                Worktree {
+                    path: "/repos/app".into(),
+                    head: "1111111111111111111111111111111111111111".into(),
+                    branch: Some("main".into()),
+                    bare: false,
+                    main: true,
+                },
+                Worktree {
+                    path: "/repos/app-feat".into(),
+                    head: "2222222222222222222222222222222222222222".into(),
+                    branch: Some("feat/ci".into()),
+                    bare: false,
+                    main: false,
+                },
+                Worktree {
+                    path: "/repos/app-detached".into(),
+                    head: "3333333333333333333333333333333333333333".into(),
+                    branch: None,
+                    bare: false,
+                    main: false,
+                },
+                Worktree {
+                    path: "/repos/app-bare".into(),
+                    head: String::new(),
+                    branch: None,
+                    bare: true,
+                    main: false,
+                },
+            ]
+        );
+
+        assert!(check_worktree_path("../app-wt").is_ok());
+        assert!(check_worktree_path("").is_err());
+        assert!(check_worktree_path("   ").is_err());
+        assert!(check_worktree_path("-f").is_err());
+        assert!(check_worktree_path("pasta\nmaliciosa").is_err());
+
+        assert!(check_ref("feat/worktree").is_ok());
+        assert!(check_ref("origin/main").is_ok());
+        assert!(check_ref("").is_err());
+        assert!(check_ref("--force").is_err());
+        assert!(check_ref("feat..main").is_err());
+        assert!(check_ref("a b").is_err());
+        assert!(check_ref("branch.lock").is_err());
+    }
+
     /// Fluxo completo com o git real e um remoto local: `cargo test -- --ignored`.
     #[test]
     #[ignore]
@@ -774,7 +963,8 @@ mod tests {
         let base = repo.rev("origin/main").unwrap();
         assert_eq!(head_commit(work.to_str().unwrap()).as_deref(), Some(base.as_str()));
         repo.create_branch("feature/x", "origin/main").unwrap();
-        assert!(repo.between(&base, "feature/x").unwrap().is_empty());        let status = repo.status().unwrap();
+        assert!(repo.between(&base, "feature/x").unwrap().is_empty());
+        let status = repo.status().unwrap();
         assert_eq!((status.head.branch.as_str(), status.head.upstream), ("feature/x", None));
         assert!(status.branches.iter().any(|b| b.remote && b.name == "origin/main"));
         assert!(repo.create_branch("--force", "main").is_err());
@@ -787,7 +977,8 @@ mod tests {
         repo.commit("na branch").unwrap();
         assert_eq!(repo.between(&base, "feature/x").unwrap()[0].subject, "na branch");
         repo.switch("main", false).unwrap();
-        std::fs::write(work.join(name), "dois\n").unwrap();        assert!(repo.diff(name, None, false, false, false).unwrap().contains("+dois"));
+        std::fs::write(work.join(name), "dois\n").unwrap();
+        assert!(repo.diff(name, None, false, false, false).unwrap().contains("+dois"));
         repo.fetch().unwrap();
         repo.pull().unwrap();
         std::fs::remove_dir_all(&root).unwrap();

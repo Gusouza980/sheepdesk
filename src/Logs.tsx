@@ -1,13 +1,14 @@
-// Logs ao vivo, com busca, filtro por serviço e erros em destaque.
+// Logs ao vivo, com busca, regex, filtro por nível, exportação e explicação pontual.
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
-import { IconPause, IconPlay, IconRefresh, IconSparkles, IconTrash } from "./Icons";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { IconDownload, IconPause, IconPlay, IconRefresh, IconSparkles, IconTrash } from "./Icons";
 
 /** Linhas guardadas e linhas desenhadas: desenhar tudo travaria a tela. */
 const KEEP = 5000;
 const SHOW = 1500;
 
 export type Line = { n: number; source: string; time: string; text: string; level: "error" | "warn" | "" };
+type LevelFilter = "all" | "error" | "warn" | "error-warn";
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const PREFIX = /^(\S+)\s+\| (?:(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)) ?)?(.*)$/;
@@ -31,6 +32,18 @@ function forExplanation(lines: Line[]) {
   return [...earlier, ...tail].map((l) => `${l.source} ${l.text}`.trim()).join("\n");
 }
 
+/** Recorte contextualizado de ±radius linhas ao redor da linha clicada. */
+function forLineContext(lines: Line[], target: Line, radius = 15) {
+  const idx = lines.findIndex((l) => l.n === target.n);
+  if (idx < 0) return `${target.source} ${target.text}`.trim();
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(lines.length, idx + radius + 1);
+  return lines
+    .slice(start, end)
+    .map((l) => `${l.n === target.n ? ">>> " : ""}${l.source} ${l.text}`.trim())
+    .join("\n");
+}
+
 // Leituras abertas por uma página anterior (recarregada) não têm mais dono.
 const ready = invoke("logs_stop_all").catch(() => {});
 
@@ -49,7 +62,8 @@ export default function Logs({ projectId, services, service, select, running, ex
   const [lines, setLines] = useState<Line[]>([]);
   const [frozen, setFrozen] = useState<Line[] | null>(null);
   const [query, setQuery] = useState("");
-  const [onlyErrors, setOnlyErrors] = useState(false);
+  const [useRegex, setUseRegex] = useState(false);
+  const [level, setLevel] = useState<LevelFilter>("all");
   const [times, setTimes] = useState(false);
   const [ended, setEnded] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -87,18 +101,51 @@ export default function Logs({ projectId, services, service, select, running, ex
     };
   }, [projectId, service, running, attempt]);
 
-  const words = query.toLowerCase();
+  let regex: RegExp | null = null;
+  let regexError: string | null = null;
+  if (useRegex && query) {
+    try {
+      regex = new RegExp(query, "i");
+    } catch (err) {
+      regexError = err instanceof Error ? err.message : "Expressão regular inválida";
+    }
+  }
+
+  const words = useRegex ? "" : query.toLowerCase();
   const source = frozen ?? lines;
-  const found = source.filter(
-    (l) => (!onlyErrors || l.level === "error") && (!words || `${l.source} ${l.text}`.toLowerCase().includes(words)),
-  );
+  const found = source.filter((l) => {
+    if (level === "error" && l.level !== "error") return false;
+    if (level === "warn" && l.level !== "warn") return false;
+    if (level === "error-warn" && l.level !== "error" && l.level !== "warn") return false;
+    if (!query) return true;
+    const hay = `${l.source} ${l.text}`;
+    if (useRegex) return regex ? regex.test(hay) : true;
+    return hay.toLowerCase().includes(words);
+  });
   const shown = found.slice(-SHOW);
   const errors = source.filter((l) => l.level === "error").length;
+  const warns = source.filter((l) => l.level === "warn").length;
   const fresh = frozen ? lines.filter((l) => l.n > (frozen[frozen.length - 1]?.n ?? 0)).length : 0;
 
   useEffect(() => {
     if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
   });
+
+  function exportLogs() {
+    if (!found.length) return;
+    const content = found
+      .map((l) => [l.time, l.source ? `${l.source} |` : "", l.text].filter(Boolean).join(" "))
+      .join("\n");
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `logs-${projectId}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <>
@@ -113,29 +160,79 @@ export default function Logs({ projectId, services, service, select, running, ex
           className="grow"
           type="search"
           aria-label="Buscar nos logs"
-          placeholder="Buscar nos logs..."
+          placeholder={useRegex ? "Buscar com regex (ex: timeout|50\\d)..." : "Buscar nos logs..."}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <button className={"pick" + (onlyErrors ? " danger-active" : "")} aria-pressed={onlyErrors} onClick={() => setOnlyErrors(!onlyErrors)}>
-          Só erros ({errors})
+        <button
+          type="button"
+          className={"pick mono" + (useRegex ? " active" : "")}
+          aria-pressed={useRegex}
+          aria-label="Alternar busca por expressão regular"
+          title="Usar expressão regular (regex)"
+          onClick={() => setUseRegex((v) => !v)}
+        >
+          .*
         </button>
+        <div className="level-pills row" role="group" aria-label="Filtrar por nível">
+          <button
+            type="button"
+            className={"pick" + (level === "all" ? " active" : "")}
+            aria-pressed={level === "all"}
+            onClick={() => setLevel("all")}
+          >
+            Todos
+          </button>
+          <button
+            type="button"
+            className={"pick" + (level === "error" ? " danger-active" : "")}
+            aria-pressed={level === "error"}
+            onClick={() => setLevel("error")}
+          >
+            Erros ({errors})
+          </button>
+          <button
+            type="button"
+            className={"pick" + (level === "warn" ? " warn-active" : "")}
+            aria-pressed={level === "warn"}
+            onClick={() => setLevel("warn")}
+          >
+            Avisos ({warns})
+          </button>
+          <button
+            type="button"
+            className={"pick" + (level === "error-warn" ? " danger-active" : "")}
+            aria-pressed={level === "error-warn"}
+            onClick={() => setLevel("error-warn")}
+          >
+            Erros + Avisos
+          </button>
+        </div>
         <label className="check small">
           <input type="checkbox" checked={times} onChange={(e) => setTimes(e.target.checked)} />
           Horário
         </label>
-        <button onClick={() => setFrozen(frozen ? null : lines)}>
+        <button type="button" onClick={() => setFrozen(frozen ? null : lines)}>
           {frozen ? <IconPlay size={13} /> : <IconPause size={13} />}
           {frozen ? `Continuar${fresh ? ` (+${fresh})` : ""}` : "Pausar"}
         </button>
-        <button className="ghost" onClick={() => (setLines([]), setFrozen(null))}>
+        <button type="button" className="ghost" disabled={!found.length} onClick={exportLogs} title="Exportar linhas filtradas para .txt">
+          <IconDownload size={14} />
+          Exportar .txt
+        </button>
+        <button type="button" className="ghost" onClick={() => (setLines([]), setFrozen(null))}>
           <IconTrash size={14} />
           Limpar
         </button>
-        <button disabled={!source.length} onClick={() => explain(forExplanation(source))}>
+        <button type="button" disabled={!source.length} onClick={() => explain(forExplanation(source))}>
           <IconSparkles size={14} />
           Explicar com IA
         </button>
+        {regexError && (
+          <div className="regex-error small" role="status">
+            Regex inválida: {regexError}
+          </div>
+        )}
       </div>
 
       <div
@@ -150,9 +247,23 @@ export default function Logs({ projectId, services, service, select, running, ex
         {!shown.length && <div className="muted">{source.length ? "Nada encontrado com esse filtro." : "Sem logs."}</div>}
         {shown.map((l) => (
           <div key={l.n} className={"logline " + l.level}>
-            {times && <span className="muted">{clock(l.time)} </span>}
-            {l.source && !service && <span style={{ color: color(l.source) }}>{l.source} </span>}
-            {words ? <Marked text={l.text} query={words} /> : l.text}
+            <span className="log-text">
+              {times && <span className="muted">{clock(l.time)} </span>}
+              {l.source && !service && <span style={{ color: color(l.source) }}>{l.source} </span>}
+              {words || regex ? <Marked text={l.text} query={words} regex={regex} /> : l.text}
+            </span>
+            {l.level === "error" && (
+              <button
+                type="button"
+                className="log-explain ghost small"
+                title="Explicar este erro com IA (±15 linhas de contexto)"
+                aria-label="Explicar este erro com IA"
+                onClick={() => explain(forLineContext(source, l, 15))}
+              >
+                <IconSparkles size={11} />
+                Explicar
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -164,7 +275,7 @@ export default function Logs({ projectId, services, service, select, running, ex
           {frozen ? "Pausado." : ended ? "A leitura terminou (nenhum container no ar)." : "Atualizando ao vivo."}
         </span>
         {ended && (
-          <button onClick={() => setAttempt((a) => a + 1)}>
+          <button type="button" onClick={() => setAttempt((a) => a + 1)}>
             <IconRefresh size={13} />
             Ler de novo
           </button>
@@ -174,9 +285,33 @@ export default function Logs({ projectId, services, service, select, running, ex
   );
 }
 
-function Marked({ text, query }: { text: string; query: string }) {
+function Marked({ text, query, regex }: { text: string; query: string; regex: RegExp | null }) {
+  if (regex) {
+    try {
+      const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
+      const globalRe = new RegExp(regex.source, flags);
+      const parts: ReactNode[] = [];
+      let from = 0;
+      let safety = 0;
+      for (let m = globalRe.exec(text); m !== null && safety < 500; m = globalRe.exec(text), safety++) {
+        if (m[0].length === 0) {
+          if (globalRe.lastIndex >= text.length) break;
+          globalRe.lastIndex += 1;
+          continue;
+        }
+        if (m.index > from) parts.push(text.slice(from, m.index));
+        parts.push(<mark key={m.index}>{m[0]}</mark>);
+        from = m.index + m[0].length;
+      }
+      if (from < text.length) parts.push(text.slice(from));
+      return parts.length ? <>{parts}</> : <>{text}</>;
+    } catch {
+      return <>{text}</>;
+    }
+  }
+  if (!query) return <>{text}</>;
   const lower = text.toLowerCase();
-  const parts = [];
+  const parts: ReactNode[] = [];
   let from = 0;
   for (let at = lower.indexOf(query); at >= 0; at = lower.indexOf(query, from)) {
     parts.push(text.slice(from, at), <mark key={at}>{text.slice(at, at + query.length)}</mark>);

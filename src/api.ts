@@ -1,11 +1,50 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type Service = { name: string; image: string; state: string; ports: number[] };
+export type Service = {
+  name: string;
+  image: string;
+  state: string;
+  ports: number[];
+  restarts?: number;
+  oom_killed?: boolean;
+};
+export type HealthCheck = { id: number; project_id: number; label: string; url: string; expected_status: number };
+export type HealthResult = { id: number; ok: boolean; status: number | null; latency_ms: number; error: string | null };
+export type HeaderPair = { key: string; value: string };
+export type SavedRequest = {
+  id: number;
+  name: string;
+  method: string;
+  url: string;
+  headers: HeaderPair[];
+  body: string;
+  updated_at: number;
+};
+export type HttpResponse = {
+  status: number;
+  status_text: string;
+  headers: HeaderPair[];
+  body: string;
+  elapsed_ms: number;
+  size_bytes: number;
+  truncated: boolean;
+};
+export type ImportSummary = {
+  projects_added: number;
+  projects_matched: number;
+  profiles_saved: number;
+  commands_added: number;
+  healthchecks_added: number;
+  http_requests_added: number;
+  queries_added: number;
+  ai_settings_restored: boolean;
+};
 export type PortLabel = { port: number; label: string; path: string };
 export type ServiceStat = { cpu: string; mem: string; mem_percent: string };
 export type DiskRow = { kind: string; total: string; active: string; size: string; reclaimable: string };
 export type ProjectScript = { name: string; command: string; source: string; service: string | null };
 export type StashEntry = { index: string; date: string; message: string };
+export type Worktree = { path: string; head: string; branch: string | null; bare: boolean; main: boolean };
 export type CommitFile = { path: string; code: string; added: number; removed: number };
 export type CommitDetail = {
   hash: string;
@@ -77,7 +116,8 @@ export type Task = {
 };
 export type Editor = { id: string; name: string };
 export type Commit = { hash: string; author: string; date: string; subject: string };
-export type Profile = { id: number; name: string; projects: number[] };
+export type ProfileScript = { project_id: number; label: string; command: string; shell: string; service: string | null };
+export type Profile = { id: number; name: string; projects: number[]; scripts?: ProfileScript[] };
 export type Update = { key: string; reason: string; command: string; service: string | null; sail: string | null };
 export type Conflict = {
   service: string;
@@ -104,6 +144,11 @@ export const api = {
   setPortLabel: (id: number, port: number, label: string, path: string) =>
     invoke<PortLabel[]>("set_port_label", { id, port, label, path }),
   listProjectScripts: (id: number) => invoke<ProjectScript[]>("list_project_scripts", { id }),
+  healthList: (projectId: number | null = null) => invoke<HealthCheck[]>("health_list", { projectId }),
+  healthSave: (id: number | null, projectId: number, label: string, url: string, expectedStatus: number) =>
+    invoke<HealthCheck[]>("health_save", { id, projectId, label, url, expectedStatus }),
+  healthDelete: (id: number) => invoke<void>("health_delete", { id }),
+  healthCheckAll: (projectId: number | null = null) => invoke<HealthResult[]>("health_check_all", { projectId }),
   changePort: (id: number, service: string, from: number, to: number) =>
     invoke<void>("change_port", { id, service, from, to }),
   resetPorts: (id: number) => invoke<void>("reset_ports", { id }),
@@ -133,6 +178,10 @@ export const api = {
   gitCommitDiff: (id: number, hash: string, path: string) => invoke<string>("git_commit_diff", { id, hash, path }),
   gitCommitAction: (id: number, hash: string, action: "cherry-pick" | "revert") =>
     invoke<string>("git_commit_action", { id, hash, action }),
+  gitWorktrees: (id: number) => invoke<Worktree[]>("git_worktrees", { id }),
+  gitWorktreeAdd: (id: number, path: string, branch: string, createBranch: boolean, base: string | null) =>
+    invoke<void>("git_worktree_add", { id, path, branch, createBranch, base }),
+  gitWorktreeRemove: (id: number, path: string, force: boolean) => invoke<void>("git_worktree_remove", { id, path, force }),
   listTasks: () => invoke<Task[]>("list_tasks"),
   addTask: (projectId: number, title: string, notes = "", dueDate: string | null = null) =>
     invoke<number>("add_task", { projectId, title, notes, dueDate: dueDate || null }),
@@ -148,7 +197,8 @@ export const api = {
   allUpdates: () => invoke<Record<number, Update[]>>("all_updates"),
   acceptUpdate: (id: number, key: string) => invoke<void>("accept_update", { id, key }),
   listProfiles: () => invoke<Profile[]>("list_profiles"),
-  saveProfile: (id: number | null, name: string, projects: number[]) => invoke<void>("save_profile", { id, name, projects }),
+  saveProfile: (id: number | null, name: string, projects: number[], scripts: ProfileScript[] = []) =>
+    invoke<void>("save_profile", { id, name, projects, scripts }),
   deleteProfile: (id: number) => invoke<void>("delete_profile", { id }),
   listEditors: () => invoke<Editor[]>("list_editors"),
   openEditor: (id: number, editor: string) => invoke<void>("open_editor", { id, editor }),
@@ -156,4 +206,12 @@ export const api = {
   addCommand: (id: number, label: string, command: string, shell: string, service: string | null) =>
     invoke<void>("add_command", { id, label, command, shell, service }),
   removeCommand: (commandId: number) => invoke<void>("remove_command", { commandId }),
+  httpSend: (method: string, url: string, headers: HeaderPair[], body: string) =>
+    invoke<HttpResponse>("http_send", { method, url, headers, body }),
+  httpList: (projectId: number) => invoke<SavedRequest[]>("http_list", { projectId }),
+  httpSave: (id: number | null, projectId: number, name: string, method: string, url: string, headers: HeaderPair[], body: string) =>
+    invoke<SavedRequest[]>("http_save", { id, projectId, name, method, url, headers, body }),
+  httpDelete: (id: number) => invoke<void>("http_delete", { id }),
+  exportConfig: () => invoke<string>("export_config"),
+  importConfig: (json: string) => invoke<ImportSummary>("import_config", { json }),
 };

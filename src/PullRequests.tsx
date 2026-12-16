@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { ai, Pulls, SEVERITIES, SEVERITY_NAMES, useJobs } from "./ai";
 import { api, GitBranch, Project } from "./api";
+import CiStatus from "./CiStatus";
 import CreatePrModal from "./CreatePrModal";
-import { IconAlert, IconPullRequest, IconRefresh, IconSparkles } from "./Icons";
+import { IconAlert, IconGitHub, IconGitLab, IconPullRequest, IconRefresh, IconSparkles } from "./Icons";
+import IssuesModal from "./IssuesModal";
 import PrView from "./PrView";
 
 export function ago(iso: string) {
@@ -26,6 +28,7 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
   const [loading, setLoading] = useState(!cached);
   const [open, setOpen] = useState<number | null>(null);
   const [creating, setCreating] = useState<{ head: string; branches: GitBranch[] } | null>(null);
+  const [issuesOpen, setIssuesOpen] = useState(false);
   const [search, setSearch] = useState("");
   const jobOf = useJobs();
 
@@ -67,32 +70,47 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
 
   const shown = data?.pulls.filter((p) => `#${p.number} ${p.title} ${p.author} ${p.head}`.toLowerCase().includes(search.toLowerCase()));
   const rl = data?.rate_limit;
+  const provider = data?.provider ?? "github";
+  const isGitLab = provider === "gitlab";
+  const noun = isGitLab ? "MR" : "PR";
 
   return (
     <>
       <div className="toolbar-card">
         <IconPullRequest size={15} className="ok" />
         <span className="muted small grow">
-          {data ? `${data.repository} · ${data.pulls.length} PR(s) aberto(s)` : ""}
+          {data ? `${data.repository} · ${data.pulls.length} ${noun}(s) aberto(s)` : ""}
         </span>
         {data && (
-          <span className={"tag" + (data.source === "anonimo" ? " warn" : "")} title="Origem da autenticação GitHub">
+          <span className="tag" title="Plataforma detectada pelo remoto origin">
+            {isGitLab ? <IconGitLab size={12} /> : <IconGitHub size={12} />}
+            {isGitLab ? "GitLab" : "GitHub"}
+          </span>
+        )}
+        {data && (
+          <span className={"tag" + (data.source === "anonimo" ? " warn" : "")} title="Origem da autenticação">
             auth: {data.source}
           </span>
         )}
         {rl?.remaining != null && rl.limit != null && (
-          <span className="pill mono" title="Requisições restantes na hora atual do GitHub">
+          <span className="pill mono" title="Requisições restantes na janela atual">
             {rl.remaining}/{rl.limit} req
           </span>
         )}
         {data && data.pulls.length > 4 && (
-          <input aria-label="Filtrar PRs" placeholder="Filtrar..." value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input aria-label={`Filtrar ${noun}s`} placeholder="Filtrar..." value={search} onChange={(e) => setSearch(e.target.value)} />
         )}
         {project.branch && (
-          <button className="primary" onClick={openCreate}>
-            <IconPullRequest size={14} />
-            Criar PR
-          </button>
+          <>
+            <button type="button" onClick={() => setIssuesOpen(true)}>
+              {isGitLab ? <IconGitLab size={14} /> : <IconGitHub size={14} />}
+              Issues
+            </button>
+            <button className="primary" onClick={openCreate}>
+              <IconPullRequest size={14} />
+              Criar {noun}
+            </button>
+          </>
         )}
         <button onClick={openSettings}>
           <IconSparkles size={14} />
@@ -108,12 +126,14 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
         <div role="alert" className="banner danger">
           <IconAlert size={17} />
           <pre className="grow wrap">{error}</pre>
-          <button onClick={openSettings}>Configurar GitHub</button>
+          <button onClick={openSettings}>Configurar integrações</button>
         </div>
       )}
 
-      {!data && loading && <div className="empty muted">Buscando os pull requests...</div>}
-      {data && !data.pulls.length && !error && <div className="empty muted">Nenhum pull request aberto neste repositório.</div>}
+      {!data && loading && <div className="empty muted">Buscando os {isGitLab ? "merge requests" : "pull requests"}...</div>}
+      {data && !data.pulls.length && !error && (
+        <div className="empty muted">Nenhum {isGitLab ? "merge request" : "pull request"} aberto neste repositório.</div>
+      )}
 
       <div className="pr-list">
         {shown?.map((pr) => {
@@ -162,9 +182,12 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
         })}
       </div>
 
+      <CiStatus projectId={project.id} provider={provider} branch={project.branch} openSettings={openSettings} />
+
       {creating && (
         <CreatePrModal
           projectId={project.id}
+          provider={provider}
           headBranch={creating.head}
           branches={creating.branches}
           close={() => setCreating(null)}
@@ -176,11 +199,26 @@ export default function PullRequests({ project, openSettings, tasksChanged }: Pr
         />
       )}
 
+      {issuesOpen && (
+        <IssuesModal
+          projectId={project.id}
+          projectName={project.name}
+          provider={provider}
+          close={() => setIssuesOpen(false)}
+          openSettings={openSettings}
+          onImported={(createdBranch) => {
+            tasksChanged();
+            if (createdBranch) reload(true);
+          }}
+        />
+      )}
+
       {open !== null && (
         <PrView
           key={open}
           project={project}
           number={open}
+          provider={provider}
           close={() => {
             setOpen(null);
             reload(true);

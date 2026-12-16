@@ -1,7 +1,9 @@
 mod ai;
 mod assistant;
+mod audit;
 mod awake;
 mod clone;
+mod config_io;
 mod database;
 mod db;
 mod docker;
@@ -9,8 +11,12 @@ mod editor;
 mod envfile;
 mod git;
 mod github;
+mod gitlab;
+mod health;
 mod http;
+mod httpclient;
 mod logs;
+mod migrations;
 mod profiles;
 mod review;
 mod runner;
@@ -30,10 +36,10 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{MenuBuilder, MenuItem};
 use tauri_plugin_dialog::DialogExt;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use terminal::Terminals;
 
 /// Resultado em cache da leitura do compose de um projeto.
@@ -61,6 +67,8 @@ struct ServiceView {
     image: String,
     state: String,
     ports: Vec<u16>,
+    restarts: u32,
+    oom_killed: bool,
 }
 
 #[derive(Serialize)]
@@ -125,6 +133,7 @@ impl App {
     fn snapshot(&self, refresh: bool) -> Result<Snapshot, String> {
         let projects = db::list(&self.db.lock().unwrap())?;
         let mut engines: HashMap<Runner, Result<Vec<Container>, String>> = HashMap::new();
+        let mut health_by_engine: HashMap<Runner, HashMap<String, docker::ContainerHealth>> = HashMap::new();
         let mut views = Vec::new();
         let mut owners: HashMap<String, (String, String)> = HashMap::new();
 
@@ -154,6 +163,13 @@ impl App {
                     let containers = engines
                         .entry(location.runner.clone())
                         .or_insert_with(|| docker::list_containers(&location.runner));
+                    let healths = health_by_engine.entry(location.runner.clone()).or_insert_with(|| match containers {
+                        Ok(list) => {
+                            let ids: Vec<String> = list.iter().filter(|c| !c.id.is_empty()).map(|c| c.id.clone()).collect();
+                            docker::inspect_health(&location.runner, &ids)
+                        }
+                        Err(_) => HashMap::new(),
+                    });
                     let mine: Vec<&Container> = match containers {
                         Ok(list) => list.iter().filter(|c| docker::belongs_to(c, &location)).collect(),
                         Err(e) => {
@@ -174,7 +190,14 @@ impl App {
                                     .collect();
                                 services.insert(
                                     name.clone(),
-                                    ServiceView { name, image: s.image, state: "stopped".into(), ports },
+                                    ServiceView {
+                                        name,
+                                        image: s.image,
+                                        state: "stopped".into(),
+                                        ports,
+                                        restarts: 0,
+                                        oom_killed: false,
+                                    },
                                 );
                             }
                         }
@@ -187,7 +210,13 @@ impl App {
                             image: c.image.clone(),
                             state: "stopped".into(),
                             ports: Vec::new(),
+                            restarts: 0,
+                            oom_killed: false,
                         });
+                        if let Some(h) = healths.get(&c.name) {
+                            entry.restarts = entry.restarts.max(h.restarts);
+                            entry.oom_killed |= h.oom_killed;
+                        }
                         // Com réplicas, basta uma no ar para o serviço contar como rodando.
                         if entry.state != "running" {
                             entry.state = c.state.clone();
@@ -329,8 +358,10 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn snapshot(app: State<'_, App>, refresh: bool) -> Result<Snapshot, String> {
-    blocking(app, move |a| a.snapshot(refresh)).await
+async fn snapshot(handle: AppHandle, app: State<'_, App>, refresh: bool) -> Result<Snapshot, String> {
+    let snap = blocking(app, move |a| a.snapshot(refresh)).await?;
+    refresh_tray_menu(&handle, &snap);
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -646,6 +677,28 @@ async fn git_commit_action(app: State<'_, App>, id: i64, hash: String, action: S
 }
 
 #[tauri::command]
+async fn git_worktrees(app: State<'_, App>, id: i64) -> Result<Vec<git::Worktree>, String> {
+    blocking(app, move |a| a.repo(id)?.worktree_list()).await
+}
+
+#[tauri::command]
+async fn git_worktree_add(
+    app: State<'_, App>,
+    id: i64,
+    path: String,
+    branch: String,
+    create_branch: bool,
+    base: Option<String>,
+) -> Result<(), String> {
+    blocking(app, move |a| a.repo(id)?.worktree_add(&path, &branch, create_branch, base.as_deref())).await
+}
+
+#[tauri::command]
+async fn git_worktree_remove(app: State<'_, App>, id: i64, path: String, force: bool) -> Result<(), String> {
+    blocking(app, move |a| a.repo(id)?.worktree_remove(&path, force)).await
+}
+
+#[tauri::command]
 async fn git_stage(app: State<'_, App>, id: i64, paths: Vec<String>, staged: bool) -> Result<(), String> {
     blocking(app, move |a| {
         let repo = a.repo(id)?;
@@ -880,8 +933,15 @@ async fn list_profiles(app: State<'_, App>) -> Result<Vec<profiles::Profile>, St
 }
 
 #[tauri::command]
-async fn save_profile(app: State<'_, App>, id: Option<i64>, name: String, projects: Vec<i64>) -> Result<(), String> {
-    with_db(app, move |db| profiles::save(db, id, &name, &projects)).await
+async fn save_profile(
+    app: State<'_, App>,
+    id: Option<i64>,
+    name: String,
+    projects: Vec<i64>,
+    scripts: Option<Vec<profiles::ProfileScript>>,
+) -> Result<(), String> {
+    let scripts = scripts.unwrap_or_default();
+    with_db(app, move |db| profiles::save(db, id, &name, &projects, &scripts)).await
 }
 
 #[tauri::command]
@@ -917,16 +977,100 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+static LAST_TRAY: std::sync::LazyLock<Mutex<String>> = std::sync::LazyLock::new(Default::default);
+
+fn refresh_tray_menu(handle: &AppHandle, snap: &Snapshot) {
+    let sig = snap
+        .projects
+        .iter()
+        .map(|p| {
+            let up = p.services.iter().filter(|s| s.state == "running").count();
+            format!("{}:{}:{}/{}", p.id, p.name, up, p.services.len())
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+        + &format!("#ports:{}", snap.ports.len());
+    {
+        let mut last = LAST_TRAY.lock().unwrap();
+        if *last == sig {
+            return;
+        }
+        *last = sig;
+    }
+    let Some(tray) = handle.tray_by_id("main") else { return };
+    let mut builder = MenuBuilder::new(handle)
+        .text("open", "Abrir SheepDesk")
+        .text("palette", "Comando rápido (Ctrl+K)")
+        .separator();
+    for p in snap.projects.iter().take(8) {
+        let up = p.services.iter().filter(|s| s.state == "running").count();
+        let total = p.services.len();
+        if up > 0 {
+            builder = builder.text(format!("proj-down:{}", p.id), format!("● {} ({up}/{total}) — Parar", p.name));
+        } else {
+            builder = builder.text(format!("proj-up:{}", p.id), format!("○ {} (parado) — Subir", p.name));
+        }
+    }
+    if !snap.ports.is_empty() {
+        builder = builder.separator();
+        if let Ok(item) = MenuItem::with_id(
+            handle,
+            "ports-info",
+            format!("{} porta(s) ativa(s)", snap.ports.len()),
+            false,
+            None::<&str>,
+        ) {
+            builder = builder.item(&item);
+        }
+    }
+    let quit_label = if cfg!(windows) {
+        "Sair (para o cronômetro; containers do WSL podem parar)"
+    } else {
+        "Sair (para o cronômetro)"
+    };
+    if let Ok(menu) = builder.separator().text("quit", quit_label).build() {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
 fn create_tray(app: &tauri::App) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Abrir SheepDesk", true, None::<&str>)?;
     let quit_label = if cfg!(windows) { "Sair (para o cronômetro; containers do WSL podem parar)" } else { "Sair (para o cronômetro)" };
-    let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
-    let mut tray = TrayIconBuilder::new()
+    let menu = MenuBuilder::new(app)
+        .text("open", "Abrir SheepDesk")
+        .text("palette", "Comando rápido (Ctrl+K)")
+        .separator()
+        .text("quit", quit_label)
+        .build()?;
+    let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("SheepDesk")
-        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_window(app),
+            "palette" => {
+                show_window(app);
+                let _ = app.emit("open-command-palette", ());
+            }
+            id if id.starts_with("proj-up:") => {
+                if let Ok(pid) = id["proj-up:".len()..].parse::<i64>() {
+                    let state = app.state::<App>().inner().clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = state.up(pid, None);
+                    });
+                }
+            }
+            id if id.starts_with("proj-down:") => {
+                if let Ok(pid) = id["proj-down:".len()..].parse::<i64>() {
+                    let state = app.state::<App>().inner().clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Ok(p) = state.project(pid) {
+                            if let Ok(loaded) = state.load(&p, true) {
+                                let _ = state.compose(&p, &loaded, &["down"]);
+                            }
+                        }
+                    });
+                }
+            }
             "quit" => {
                 // Sair no meio de uma restauração deixaria o banco pela metade.
                 let restoring = app.state::<App>().jobs.lock().unwrap().keys().any(|k| k.starts_with("db:"));
@@ -1011,13 +1155,25 @@ pub fn run() {
             database::db_databases,
             database::db_backups,
             database::db_backup,
+            database::db_label_backup,
             database::db_restore,
             database::db_delete_backup,
             database::db_backup_path,
+            database::db_tables,
+            database::db_table_columns,
+            database::db_query,
+            database::db_saved_queries,
+            database::db_save_query,
+            database::db_delete_query,
+            migrations::db_migrations_status,
             logs::logs_tail,
             logs::logs_follow,
             logs::logs_stop,
             logs::logs_stop_all,
+            health::health_list,
+            health::health_save,
+            health::health_delete,
+            health::health_check_all,
             list_commands,
             add_command,
             remove_command,
@@ -1045,6 +1201,10 @@ pub fn run() {
             git_commit_detail,
             git_commit_diff,
             git_commit_action,
+            git_worktrees,
+            git_worktree_add,
+            git_worktree_remove,
+            audit::audit_dependencies,
             list_tasks,
             add_task,
             update_task,
@@ -1063,6 +1223,7 @@ pub fn run() {
             list_editors,
             open_editor,
             clone::github_repos,
+            clone::gitlab_repos,
             clone::github_clone,
             clone::github_clone_cancel,
             envfile::env_files,
@@ -1070,14 +1231,21 @@ pub fn run() {
             envfile::env_create,
             envfile::env_save,
             envfile::env_dismiss,
+            envfile::env_diff_example,
+            envfile::env_presets,
+            envfile::env_save_preset,
+            envfile::env_delete_preset,
+            envfile::env_apply_preset,
             assistant::ai_settings,
             assistant::ai_save_settings,
             assistant::ai_set_key,
             assistant::ai_set_org_token,
+            assistant::ai_set_gitlab_group_token,
             assistant::ai_cli_status,
             assistant::ai_models,
             assistant::ai_login,
             assistant::github_status,
+            assistant::gitlab_status,
             assistant::pulls,
             assistant::pull_detail,
             assistant::pr_results,
@@ -1090,7 +1258,19 @@ pub fn run() {
             assistant::publish_summary,
             assistant::ai_commit_message,
             assistant::ai_draft_pr,
-            assistant::github_create_pr
+            assistant::github_create_pr,
+            assistant::ci_runs,
+            assistant::ci_run_jobs,
+            assistant::daily_context,
+            assistant::ai_daily_standup,
+            assistant::github_issues,
+            assistant::import_github_issue,
+            httpclient::http_send,
+            httpclient::http_list,
+            httpclient::http_save,
+            httpclient::http_delete,
+            config_io::export_config,
+            config_io::import_config
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o SheepDesk")

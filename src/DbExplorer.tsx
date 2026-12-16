@@ -1,0 +1,739 @@
+// Explorador de schema, editor SQL, resultados, queries salvas e histórico.
+import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  IconAlert,
+  IconCheck,
+  IconClock,
+  IconCopy,
+  IconDatabase,
+  IconPlay,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconTrash,
+  IconX,
+} from "./Icons";
+
+export type DbTable = { name: string; rows_estimate: number; size: string };
+export type DbColumn = {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  default_val: string | null;
+  primary_key: boolean;
+};
+export type QueryResult = {
+  columns: string[];
+  rows: string[][];
+  elapsed_ms: number;
+  truncated: boolean;
+};
+export type SavedQuery = {
+  id: number;
+  name: string;
+  sql: string;
+  favorite: boolean;
+  created_at: number;
+};
+
+type HistoryEntry = {
+  id: number;
+  sql: string;
+  elapsed_ms: number;
+  rowCount: number;
+  error: string | null;
+  ranAt: number;
+};
+
+type Props = {
+  projectId: number;
+  service: string;
+  engine: string;
+  database: string;
+  ready: boolean;
+};
+
+function quoteTable(table: string, engine: string): string {
+  if (engine.includes("MySQL") || engine.toLowerCase().includes("mysql")) {
+    return `\`${table.replace(/`/g, "``")}\``;
+  }
+  return `"${table.replace(/"/g, '""')}"`;
+}
+
+function escapeCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function buildCsv(columns: string[], rows: string[][]): string {
+  const header = columns.map(escapeCsvCell).join(",");
+  const body = rows.map((row) => columns.map((_, idx) => escapeCsvCell(row[idx] ?? "")).join(","));
+  return [header, ...body].join("\r\n");
+}
+
+function formatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+export default function DbExplorer({ projectId, service, engine, database, ready }: Props) {
+  const [tables, setTables] = useState<DbTable[]>([]);
+  const [tablesLoading, setTablesLoading] = useState(false);
+  const [tablesError, setTablesError] = useState<string | null>(null);
+  const [tableFilter, setTableFilter] = useState("");
+
+  const [selectedTable, setSelectedTable] = useState("");
+  const [columns, setColumns] = useState<DbColumn[]>([]);
+  const [columnsLoading, setColumnsLoading] = useState(false);
+  const [columnsError, setColumnsError] = useState<string | null>(null);
+
+  const [sql, setSql] = useState("");
+  const [querying, setQuerying] = useState(false);
+  const [queryError, setQueryError] = useState<string | null>(null);
+  const [result, setResult] = useState<QueryResult | null>(null);
+  const [copiedCsv, setCopiedCsv] = useState(false);
+
+  const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
+  const [savedError, setSavedError] = useState<string | null>(null);
+  const [showSaveForm, setShowSaveForm] = useState(false);
+  const [saveName, setSaveName] = useState("");
+  const [saveFavorite, setSaveFavorite] = useState(false);
+  const [editingQueryId, setEditingQueryId] = useState<number | null>(null);
+  const [savingQuery, setSavingQuery] = useState(false);
+  const [deletingQueryId, setDeletingQueryId] = useState<number | null>(null);
+
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [queriesView, setQueriesView] = useState<"saved" | "history">("saved");
+  const historySeq = useRef(1);
+  const copyTimer = useRef<number | null>(null);
+
+  const loadTables = useCallback(() => {
+    if (!ready || !service || !database) return;
+    setTablesLoading(true);
+    setTablesError(null);
+    invoke<DbTable[]>("db_tables", { id: projectId, service, database })
+      .then((list) => {
+        setTables(list);
+      })
+      .catch((e) => {
+        setTables([]);
+        setTablesError(String(e));
+      })
+      .finally(() => setTablesLoading(false));
+  }, [projectId, service, database, ready]);
+
+  const loadSavedQueries = useCallback(() => {
+    invoke<SavedQuery[]>("db_saved_queries", { id: projectId })
+      .then((list) => {
+        setSavedQueries(list);
+        setSavedError(null);
+      })
+      .catch((e) => {
+        setSavedError(String(e));
+      });
+  }, [projectId]);
+
+  useEffect(() => {
+    loadSavedQueries();
+  }, [loadSavedQueries]);
+
+  useEffect(() => {
+    setSelectedTable("");
+    setColumns([]);
+    setColumnsError(null);
+    setResult(null);
+    setQueryError(null);
+    if (ready && service && database) {
+      loadTables();
+    } else {
+      setTables([]);
+      setTablesError(null);
+    }
+  }, [projectId, service, database, ready, loadTables]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  const selectTable = useCallback(
+    (tableName: string) => {
+      setSelectedTable(tableName);
+      if (!ready || !service || !database) return;
+      setColumnsLoading(true);
+      setColumnsError(null);
+      invoke<DbColumn[]>("db_table_columns", { id: projectId, service, database, table: tableName })
+        .then(setColumns)
+        .catch((e) => {
+          setColumns([]);
+          setColumnsError(String(e));
+        })
+        .finally(() => setColumnsLoading(false));
+    },
+    [projectId, service, database, ready],
+  );
+
+  const runQuery = useCallback(
+    async (queryText: string) => {
+      const trimmed = queryText.trim();
+      if (!ready || !service || !database || !trimmed) return;
+      setQuerying(true);
+      setQueryError(null);
+      const started = performance.now();
+      try {
+        const res = await invoke<QueryResult>("db_query", {
+          id: projectId,
+          service,
+          database,
+          sql: trimmed,
+        });
+        setResult(res);
+        setHistory((prev) => [
+          {
+            id: historySeq.current++,
+            sql: trimmed,
+            elapsed_ms: res.elapsed_ms,
+            rowCount: res.rows.length,
+            error: null,
+            ranAt: Date.now(),
+          },
+          ...prev.slice(0, 29),
+        ]);
+      } catch (e) {
+        const msg = String(e);
+        setQueryError(msg);
+        setHistory((prev) => [
+          {
+            id: historySeq.current++,
+            sql: trimmed,
+            elapsed_ms: Math.round(performance.now() - started),
+            rowCount: 0,
+            error: msg,
+            ranAt: Date.now(),
+          },
+          ...prev.slice(0, 29),
+        ]);
+      } finally {
+        setQuerying(false);
+      }
+    },
+    [projectId, service, database, ready],
+  );
+
+  const previewTable = useCallback(() => {
+    if (!selectedTable || !ready) return;
+    const previewSql = `SELECT * FROM ${quoteTable(selectedTable, engine)} LIMIT 50;`;
+    setSql(previewSql);
+    void runQuery(previewSql);
+  }, [selectedTable, engine, ready, runQuery]);
+
+  async function handleCopyCsv() {
+    if (!result) return;
+    const csv = buildCsv(result.columns, result.rows);
+    await navigator.clipboard.writeText(csv);
+    setCopiedCsv(true);
+    if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopiedCsv(false), 2000);
+  }
+
+  async function handleSaveQuery(e: React.FormEvent) {
+    e.preventDefault();
+    const name = saveName.trim();
+    const trimmedSql = sql.trim();
+    if (!name || !trimmedSql) return;
+    setSavingQuery(true);
+    setSavedError(null);
+    try {
+      const updated = await invoke<SavedQuery[]>("db_save_query", {
+        id: projectId,
+        queryId: editingQueryId,
+        name,
+        sql: trimmedSql,
+        favorite: saveFavorite,
+      });
+      setSavedQueries(updated);
+      setShowSaveForm(false);
+      setSaveName("");
+      setSaveFavorite(false);
+      setEditingQueryId(null);
+    } catch (err) {
+      setSavedError(String(err));
+    } finally {
+      setSavingQuery(false);
+    }
+  }
+
+  async function toggleFavorite(q: SavedQuery) {
+    try {
+      const updated = await invoke<SavedQuery[]>("db_save_query", {
+        id: projectId,
+        queryId: q.id,
+        name: q.name,
+        sql: q.sql,
+        favorite: !q.favorite,
+      });
+      setSavedQueries(updated);
+    } catch (err) {
+      setSavedError(String(err));
+    }
+  }
+
+  async function deleteSavedQuery(queryId: number) {
+    try {
+      await invoke("db_delete_query", { queryId });
+      setSavedQueries((prev) => prev.filter((q) => q.id !== queryId));
+      setDeletingQueryId(null);
+      if (editingQueryId === queryId) setEditingQueryId(null);
+    } catch (err) {
+      setSavedError(String(err));
+    }
+  }
+
+  const filteredTables = useMemo(() => {
+    const q = tableFilter.trim().toLowerCase();
+    if (!q) return tables;
+    return tables.filter((t) => t.name.toLowerCase().includes(q));
+  }, [tables, tableFilter]);
+
+  const sortedSavedQueries = useMemo(() => {
+    return [...savedQueries].sort((a, b) => {
+      if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+      return b.created_at - a.created_at;
+    });
+  }, [savedQueries]);
+
+  if (!ready) {
+    return (
+      <div className="section-block">
+        <div className="banner warning">
+          <IconAlert size={17} />
+          <span className="grow">
+            {service
+              ? <>Inicie o serviço <b className="mono">{service}</b> e selecione um banco para explorar tabelas e executar queries SQL.</>
+              : "Selecione e inicie um serviço de banco de dados para usar o Explorador & SQL."}
+          </span>
+        </div>
+        <div className="empty muted">
+          <IconDatabase size={26} />
+          <p>O Explorador SQL está aguardando o banco ficar disponível.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="db-workbench">
+      {/* Coluna esquerda: lista de tabelas */}
+      <aside className="card db-sidebar">
+        <div className="row">
+          <div className="section-title">
+            <IconDatabase size={15} />
+            <h2>Tabelas</h2>
+            <span className="section-count">{tables.length}</span>
+          </div>
+          <button
+            className="ghost icon-btn"
+            onClick={loadTables}
+            disabled={tablesLoading}
+            title="Recarregar tabelas"
+            aria-label="Recarregar tabelas"
+          >
+            <IconRefresh size={14} />
+          </button>
+        </div>
+
+        <div className="side-search">
+          <IconSearch size={13} />
+          <input
+            value={tableFilter}
+            onChange={(e) => setTableFilter(e.target.value)}
+            placeholder="Filtrar tabelas..."
+            aria-label="Filtrar tabelas"
+          />
+        </div>
+
+        {tablesError && (
+          <div className="banner danger small">
+            <IconAlert size={14} />
+            <span className="grow wrap">{tablesError}</span>
+          </div>
+        )}
+
+        {tablesLoading && <div className="muted small">Carregando tabelas...</div>}
+
+        {!tablesLoading && !tablesError && filteredTables.length === 0 && (
+          <div className="muted small">
+            {tables.length === 0 ? "Nenhuma tabela encontrada neste banco." : "Nenhuma tabela corresponde ao filtro."}
+          </div>
+        )}
+
+        <div className="db-table-list">
+          {filteredTables.map((t) => (
+            <button
+              key={t.name}
+              type="button"
+              className={"db-table-item" + (selectedTable === t.name ? " active" : "")}
+              onClick={() => selectTable(t.name)}
+            >
+              <span className="mono ellipsis grow">{t.name}</span>
+              <span className="muted small mono">
+                ~{t.rows_estimate} · {t.size}
+              </span>
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      {/* Coluna direita: schema + editor SQL + resultados + queries salvas */}
+      <div className="db-main section-block">
+        {/* Schema da tabela selecionada */}
+        {selectedTable && (
+          <section className="card db-schema">
+            <div className="row">
+              <div className="section-title">
+                <IconDatabase size={15} />
+                <h2 className="mono">{selectedTable}</h2>
+                <span className="section-count">{columns.length} colunas</span>
+              </div>
+              <button className="start" onClick={previewTable} disabled={querying}>
+                <IconPlay size={14} />
+                Ver 50 linhas
+              </button>
+            </div>
+
+            {columnsLoading && <div className="muted small">Carregando colunas...</div>}
+
+            {columnsError && (
+              <div className="banner danger small">
+                <IconAlert size={14} />
+                <span className="grow wrap">{columnsError}</span>
+              </div>
+            )}
+
+            {!columnsLoading && !columnsError && columns.length > 0 && (
+              <div className="db-grid-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Coluna</th>
+                      <th>Tipo</th>
+                      <th>Nulabilidade</th>
+                      <th>Padrão</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {columns.map((c) => (
+                      <tr key={c.name}>
+                        <td className="mono">
+                          <span className="row">
+                            <span>{c.name}</span>
+                            {c.primary_key && <span className="pill ok-pill">PK</span>}
+                          </span>
+                        </td>
+                        <td className="mono small">{c.data_type}</td>
+                        <td>
+                          <span className="tag">{c.nullable ? "NULL" : "NOT NULL"}</span>
+                        </td>
+                        <td className="mono small muted">{c.default_val ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Editor SQL */}
+        <section className="card db-editor">
+          <div className="row">
+            <div className="section-title">
+              <h2>Editor SQL</h2>
+              <span className="chip mono">
+                {service} · {database}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowSaveForm((v) => !v);
+                if (!showSaveForm && !saveName && selectedTable) {
+                  setSaveName(`Consulta ${selectedTable}`);
+                }
+              }}
+              disabled={!sql.trim()}
+            >
+              <IconPlus size={14} />
+              Salvar query
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={querying || !sql.trim()}
+              onClick={() => void runQuery(sql)}
+            >
+              <IconPlay size={14} />
+              {querying ? "Executando..." : "Executar (Ctrl+Enter)"}
+            </button>
+          </div>
+
+          <textarea
+            className="mono db-sql"
+            rows={5}
+            value={sql}
+            onChange={(e) => setSql(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                if (!querying && sql.trim()) void runQuery(sql);
+              }
+            }}
+            placeholder={`SELECT * FROM ${quoteTable(selectedTable || "tabela", engine)} LIMIT 50;`}
+            aria-label="Editor SQL"
+          />
+
+          {showSaveForm && (
+            <form
+              className="toolbar-card db-save-form"
+              onSubmit={handleSaveQuery}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setShowSaveForm(false);
+                }
+              }}
+            >
+              <input
+                className="grow"
+                autoFocus
+                value={saveName}
+                onChange={(e) => setSaveName(e.target.value)}
+                placeholder="Nome da query (ex.: Usuários ativos)"
+                aria-label="Nome da query"
+              />
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={saveFavorite}
+                  onChange={(e) => setSaveFavorite(e.target.checked)}
+                />
+                Favorita
+              </label>
+              <button type="submit" className="start" disabled={savingQuery || !saveName.trim()}>
+                <IconCheck size={14} />
+                {savingQuery ? "Salvando..." : editingQueryId ? "Atualizar" : "Salvar"}
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setShowSaveForm(false);
+                  setEditingQueryId(null);
+                }}
+              >
+                <IconX size={14} />
+                Cancelar
+              </button>
+            </form>
+          )}
+        </section>
+
+        {/* Resultados da query */}
+        {(queryError || result) && (
+          <section className="card db-results">
+            {queryError && (
+              <div className="banner danger" role="alert">
+                <IconAlert size={16} />
+                <pre className="grow">{queryError}</pre>
+              </div>
+            )}
+
+            {result && (
+              <>
+                <div className="row">
+                  <span className="pill ok-pill mono">
+                    <IconClock size={12} />
+                    {result.elapsed_ms} ms
+                  </span>
+                  <span className="tag mono">
+                    {result.rows.length} {result.rows.length === 1 ? "linha" : "linhas"}
+                  </span>
+                  {result.truncated && <span className="pill stale">Truncado em 200 linhas</span>}
+                  <span className="grow" />
+                  {result.columns.length > 0 && (
+                    <button type="button" onClick={() => void handleCopyCsv()}>
+                      {copiedCsv ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                      {copiedCsv ? "CSV copiado" : "Copiar CSV"}
+                    </button>
+                  )}
+                </div>
+
+                {result.columns.length === 0 ? (
+                  <div className="muted small">Comando executado com sucesso (nenhuma coluna retornada).</div>
+                ) : (
+                  <div className="db-grid-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          {result.columns.map((col, idx) => (
+                            <th key={`${col}-${idx}`} className="mono">
+                              {col}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.rows.length === 0 ? (
+                          <tr>
+                            <td colSpan={result.columns.length} className="muted small">
+                              Nenhuma linha retornada.
+                            </td>
+                          </tr>
+                        ) : (
+                          result.rows.map((row, rIdx) => (
+                            <tr key={rIdx}>
+                              {result.columns.map((_, cIdx) => (
+                                <td key={cIdx} className="mono small">
+                                  {row[cIdx] ?? ""}
+                                </td>
+                              ))}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {/* Queries salvas e Histórico da sessão */}
+        <section className="card db-queries">
+          <div className="row">
+            <div className="row" role="tablist" aria-label="Consultas">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={queriesView === "saved"}
+                className={"pick" + (queriesView === "saved" ? " active" : "")}
+                onClick={() => setQueriesView("saved")}
+              >
+                Queries salvas ({savedQueries.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={queriesView === "history"}
+                className={"pick" + (queriesView === "history" ? " active" : "")}
+                onClick={() => setQueriesView("history")}
+              >
+                Histórico da sessão ({history.length})
+              </button>
+            </div>
+            <span className="grow" />
+            {queriesView === "history" && history.length > 0 && (
+              <button type="button" className="ghost small" onClick={() => setHistory([])}>
+                Limpar histórico
+              </button>
+            )}
+          </div>
+
+          {savedError && (
+            <div className="banner danger small">
+              <IconAlert size={14} />
+              <span className="grow">{savedError}</span>
+            </div>
+          )}
+
+          {queriesView === "saved" ? (
+            sortedSavedQueries.length === 0 ? (
+              <div className="muted small">Nenhuma query salva ainda. Escreva no editor e clique em &quot;Salvar query&quot;.</div>
+            ) : (
+              <div className="list">
+                {sortedSavedQueries.map((q) => (
+                  <div key={q.id} className="service">
+                    <button
+                      type="button"
+                      className="ghost icon-btn"
+                      onClick={() => void toggleFavorite(q)}
+                      title={q.favorite ? "Remover dos favoritos" : "Marcar como favorita"}
+                      aria-label={q.favorite ? "Remover dos favoritos" : "Marcar como favorita"}
+                    >
+                      <span className={q.favorite ? "ok" : "muted"}>{q.favorite ? "★" : "☆"}</span>
+                    </button>
+                    <div className="grow">
+                      <div className="row">
+                        <strong>{q.name}</strong>
+                      </div>
+                      <div className="muted small mono ellipsis">{q.sql}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSql(q.sql);
+                        setEditingQueryId(q.id);
+                        setSaveName(q.name);
+                        setSaveFavorite(q.favorite);
+                      }}
+                    >
+                      Carregar
+                    </button>
+                    {deletingQueryId === q.id ? (
+                      <>
+                        <button type="button" className="stop" onClick={() => void deleteSavedQuery(q.id)}>
+                          Confirmar
+                        </button>
+                        <button type="button" onClick={() => setDeletingQueryId(null)}>
+                          Cancelar
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ghost icon-btn"
+                        aria-label={`Excluir query ${q.name}`}
+                        onClick={() => setDeletingQueryId(q.id)}
+                      >
+                        <IconTrash size={14} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )
+          ) : history.length === 0 ? (
+            <div className="muted small">Nenhuma query executada nesta sessão ainda.</div>
+          ) : (
+            <div className="list">
+              {history.map((h) => (
+                <div key={h.id} className="service">
+                  <div className="grow">
+                    <div className="row">
+                      <span className="muted small mono">{formatTime(h.ranAt)}</span>
+                      <span className={h.error ? "pill stale mono" : "pill ok-pill mono"}>
+                        {h.error ? "Erro" : `${h.rowCount} linhas · ${h.elapsed_ms} ms`}
+                      </span>
+                    </div>
+                    <div className="mono small ellipsis">{h.sql}</div>
+                    {h.error && <div className="error small ellipsis">{h.error}</div>}
+                  </div>
+                  <button type="button" onClick={() => setSql(h.sql)}>
+                    Carregar
+                  </button>
+                  <button type="button" className="start" onClick={() => void runQuery(h.sql)} disabled={querying}>
+                    <IconPlay size={13} />
+                    Executar
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

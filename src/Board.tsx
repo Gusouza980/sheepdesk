@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
-import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconPause, IconPlay, IconPlus, IconTrash } from "./Icons";
+import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconTrash } from "./Icons";
+import IssuesModal from "./IssuesModal";
 
 export const COLUMNS = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
 
@@ -84,10 +85,12 @@ type Props = {
   store: ReturnType<typeof useTasks>;
   /** Chamado quando o quadro cria ou troca de branch. */
   onGit: () => void;
+  openSettings?: () => void;
 };
 
-export default function Board({ projects, project, store, onGit }: Props) {
+export default function Board({ projects, project, store, onGit, openSettings }: Props) {
   const [branching, setBranching] = useState<number | null>(null);
+  const [issuesOpen, setIssuesOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [creating, setCreating] = useState(false);
@@ -177,6 +180,16 @@ export default function Board({ projects, project, store, onGit }: Props) {
         >
           Detalhes...
         </button>
+        {destination > 0 && (
+          <button
+            type="button"
+            title={`Importar issues abertas do GitHub em ${nameOf(destination)}`}
+            onClick={() => setIssuesOpen(true)}
+          >
+            <IconGitHub size={14} />
+            Importar Issues
+          </button>
+        )}
         <span className="pill">
           <IconClock size={12} className="ok" />
           <span className="mono">{clock(shown.reduce((sum, t) => sum + elapsed(t), 0))}</span>
@@ -306,6 +319,19 @@ export default function Board({ projects, project, store, onGit }: Props) {
       {edited && <EditTask key={edited.id} task={edited} projects={projects} store={store} close={() => setEditing(null)} />}
 
       {starting && <StartBranch key={starting.id} task={starting} store={store} onGit={onGit} close={() => setBranching(null)} />}
+
+      {issuesOpen && destination > 0 && (
+        <IssuesModal
+          projectId={destination}
+          projectName={nameOf(destination)}
+          close={() => setIssuesOpen(false)}
+          openSettings={openSettings ?? (() => {})}
+          onImported={(createdBranch) => {
+            store.reload();
+            if (createdBranch) onGit();
+          }}
+        />
+      )}
     </>
   );
 }

@@ -1,10 +1,10 @@
-// Repositórios do GitHub: buscar, clonar e já adicionar ao SheepDesk.
+// Repositórios do GitHub e GitLab: buscar, clonar e já adicionar ao SheepDesk.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { api, Profile, Project } from "./api";
-import { IconAlert, IconCheck, IconDownload, IconExternalLink, IconFolder, IconGitHub, IconRefresh, IconX } from "./Icons";
+import { IconAlert, IconCheck, IconDownload, IconExternalLink, IconFolder, IconGitHub, IconGitLab, IconRefresh, IconX } from "./Icons";
 
 type Repo = {
   owner: string;
@@ -18,6 +18,7 @@ type Repo = {
   url: string;
 };
 type Listing = { repos: Repo[]; local: Record<string, number> };
+type ForgeProvider = "github" | "gitlab";
 type Request = {
   owner: string;
   name: string;
@@ -26,6 +27,7 @@ type Request = {
   add: boolean;
   profile: number | null;
   new_profile: string | null;
+  provider?: ForgeProvider;
 };
 type Cloned = { path: string; project: number | null; warning: string | null };
 type Job = { full: string; line: string; error: string; result: Cloned | null; running: boolean };
@@ -77,6 +79,7 @@ type Props = {
 };
 
 export default function Repos(props: Props) {
+  const [provider, setProvider] = useState<ForgeProvider>("github");
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -87,36 +90,57 @@ export default function Repos(props: Props) {
   const [cloning, setCloning] = useState<Repo | null>(null);
   const current = useCloneJob();
 
+  const label = provider === "gitlab" ? "GitLab" : "GitHub";
+
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
+    setListing(null);
+    setOwner("");
+    setLimit(30);
     try {
-      setListing(await invoke<Listing>("github_repos"));
+      setListing(await invoke<Listing>(provider === "gitlab" ? "gitlab_repos" : "github_repos"));
     } catch (e) {
       setError(String(e));
     }
     setLoading(false);
-  }, []);
+  }, [provider]);
   useEffect(() => {
     load();
   }, [load, props.projects.length]);
 
+  const switcher = (
+    <div className="segmented" style={{ alignSelf: "flex-start" }}>
+      <button type="button" className={provider === "github" ? "active" : ""} onClick={() => setProvider("github")}>
+        <IconGitHub size={14} />
+        GitHub
+      </button>
+      <button type="button" className={provider === "gitlab" ? "active" : ""} onClick={() => setProvider("gitlab")}>
+        <IconGitLab size={14} />
+        GitLab
+      </button>
+    </div>
+  );
+
   if (error === "sem-login") {
     return (
-      <div className="empty">
-        <IconGitHub size={34} className="ok" />
-        <h2>Conecte sua conta do GitHub</h2>
-        <p className="muted">Conecte sua conta para ver e clonar os seus repositórios diretamente no SheepDesk.</p>
-        <div className="row center">
-          <button className="primary" onClick={props.openSettings}>
-            Conectar em IA e integrações
-          </button>
-          <button onClick={load}>
-            <IconRefresh size={14} />
-            Tentar de novo
-          </button>
+      <>
+        {switcher}
+        <div className="empty">
+          {provider === "gitlab" ? <IconGitLab size={34} className="ok" /> : <IconGitHub size={34} className="ok" />}
+          <h2>Conecte sua conta do {label}</h2>
+          <p className="muted">Conecte sua conta para ver e clonar os seus repositórios diretamente no SheepDesk.</p>
+          <div className="row center">
+            <button className="primary" onClick={props.openSettings}>
+              Conectar em IA e integrações
+            </button>
+            <button onClick={load}>
+              <IconRefresh size={14} />
+              Tentar de novo
+            </button>
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -131,6 +155,10 @@ export default function Repos(props: Props) {
 
   return (
     <>
+      <div className="row">
+        {switcher}
+        <span className="grow" />
+      </div>
       <div className="toolbar-card">
         <input
           className="grow"
@@ -165,7 +193,7 @@ export default function Repos(props: Props) {
           <button onClick={props.openSettings}>Ver o login</button>
         </div>
       )}
-      {loading && !listing && <div className="muted">Buscando seus repositórios no GitHub...</div>}
+      {loading && !listing && <div className="muted">Buscando seus repositórios no {label}...</div>}
       {listing && (
         <>
           <div className="muted small">
@@ -179,7 +207,7 @@ export default function Repos(props: Props) {
                   <div key={full(r)} className="service">
                     <div className="grow">
                       <div className="row">
-                        <button className="link" title="Abrir no GitHub" onClick={() => openUrl(r.url)}>
+                        <button className="link" title={`Abrir no ${label}`} onClick={() => openUrl(r.url)}>
                           <span className="muted">{r.owner}/</span>
                           <strong>{r.name}</strong> <IconExternalLink size={12} />
                         </button>
@@ -214,6 +242,7 @@ export default function Repos(props: Props) {
       {cloning && (
         <CloneDialog
           repo={cloning}
+          provider={provider}
           projects={props.projects}
           close={() => setCloning(null)}
           confirm={(request) => {
@@ -277,7 +306,13 @@ function Progress({ job, openProject }: { job: Job; openProject: (id: number) =>
   );
 }
 
-function CloneDialog(props: { repo: Repo; projects: Project[]; close: () => void; confirm: (request: Request) => void }) {
+function CloneDialog(props: {
+  repo: Repo;
+  provider: ForgeProvider;
+  projects: Project[];
+  close: () => void;
+  confirm: (request: Request) => void;
+}) {
   const [parent, setParent] = useState(() => suggestedParent(props.projects));
   const [folder, setFolder] = useState(props.repo.name);
   const [add, setAdd] = useState(true);
@@ -308,6 +343,7 @@ function CloneDialog(props: { repo: Repo; projects: Project[]; close: () => void
             add,
             profile: add && profile && profile !== "new" ? Number(profile) : null,
             new_profile: add && profile === "new" ? newProfile.trim() : null,
+            provider: props.provider,
           });
         }}
       >

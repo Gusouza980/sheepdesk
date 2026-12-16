@@ -29,6 +29,7 @@ type Tab = "files" | "review" | "summary";
 type Props = {
   project: Project;
   number: number;
+  provider?: string;
   close: () => void;
   openSettings: () => void;
   tasksChanged: () => Promise<unknown>;
@@ -43,7 +44,10 @@ const STATUS: Record<string, [string, string]> = {
   changed: ["M", "Alterado"],
 };
 
-export default function PrView({ project, number, close, openSettings, tasksChanged }: Props) {
+export default function PrView({ project, number, provider = "github", close, openSettings, tasksChanged }: Props) {
+  const isGitLab = provider === "gitlab";
+  const label = isGitLab ? "GitLab" : "GitHub";
+  const shortNoun = isGitLab ? "MRs" : "PRs";
   const [data, setData] = useState<{ pull: Pull; files: PullFile[] } | null>(null);
   const [error, setError] = useState("");
   const [results, setResults] = useState<{ review: Stored | null; summary: Stored | null }>({ review: null, summary: null });
@@ -105,7 +109,7 @@ export default function PrView({ project, number, close, openSettings, tasksChan
       <header>
         <button onClick={close} title="Voltar (Esc)">
           <IconArrowLeft size={14} />
-          PRs
+          {shortNoun}
         </button>
         <div className="grow">
           <div className="pr-title">
@@ -113,8 +117,9 @@ export default function PrView({ project, number, close, openSettings, tasksChan
           </div>
           {pull && (
             <div className="muted small wrap">
-              {pull.author} · <span className="mono">{pull.head}</span> → <span className="mono">{pull.base}</span> · {pull.commits} commit(s) ·{" "}
-              <b className="plus">+{pull.additions}</b> <b className="minus">−{pull.deletions}</b> · atualizado {ago(pull.updated_at)}
+              {pull.author} · <span className="mono">{pull.head}</span> → <span className="mono">{pull.base}</span>
+              {pull.commits != null && <> · {pull.commits} commit(s)</>} · <b className="plus">+{pull.additions ?? 0}</b>{" "}
+              <b className="minus">−{pull.deletions ?? 0}</b> · atualizado {ago(pull.updated_at)}
             </div>
           )}
         </div>
@@ -122,7 +127,7 @@ export default function PrView({ project, number, close, openSettings, tasksChan
           <>
             <button onClick={() => openUrl(pull.url)}>
               <IconExternalLink size={14} />
-              GitHub
+              {label}
             </button>
             <button disabled={!!summary?.running} title={using("summary")} onClick={() => run("summary")}>
               <IconSparkles size={14} />
@@ -374,7 +379,7 @@ function Files(props: { files: PullFile[]; findings: Finding[]; target: { file: 
             <div className="empty muted">
               {file.status === "renamed" && !file.additions && !file.deletions
                 ? "Arquivo renomeado, sem mudanças no conteúdo."
-                : "O GitHub não mostra o conteúdo deste arquivo (binário ou grande demais)."}
+                : "A plataforma não mostra o conteúdo deste arquivo (binário ou grande demais)."}
             </div>
           )}
         </div>

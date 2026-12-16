@@ -144,6 +144,160 @@ pub struct PullFile {
     pub patch: Option<String>,
 }
 
+#[derive(Debug, Serialize, Clone)]
+pub struct WorkflowRun {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub branch: String,
+    pub event: String,
+    pub url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub duration_secs: Option<u64>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct WorkflowJob {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub url: String,
+    pub failed_steps: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Issue {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub author: String,
+    pub assignees: Vec<String>,
+    pub labels: Vec<String>,
+    pub url: String,
+    pub body: String,
+    pub updated_at: String,
+}
+
+/// Converte data ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`) em segundos desde a época Unix.
+pub fn parse_iso_epoch_secs(iso: &str) -> Option<i64> {
+    let s = iso.trim().strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let time = time.split_once('.').map_or(time, |(t, _)| t);
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: i64 = d.next()?.parse().ok()?;
+    let day: i64 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut t = time.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec: i64 = t.next()?.parse().ok()?;
+    if t.next().is_some() || !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=59).contains(&sec) {
+        return None;
+    }
+    // Conversão civil -> dias Unix (algoritmo de Howard Hinnant).
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
+fn percent_encode(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn check_slug(value: &str, label: &str) -> Result<(), String> {
+    let valid = !value.is_empty()
+        && !value.starts_with('-')
+        && value != "."
+        && value != ".."
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if valid { Ok(()) } else { Err(format!("{label} inválido: {value}")) }
+}
+
+fn workflow_run(v: &Value) -> WorkflowRun {
+    let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let status = text("status");
+    let created_at = text("created_at");
+    let updated_at = text("updated_at");
+    let duration_secs = if status == "completed" {
+        match (parse_iso_epoch_secs(&created_at), parse_iso_epoch_secs(&updated_at)) {
+            (Some(start), Some(end)) if end >= start => Some((end - start) as u64),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    WorkflowRun {
+        id: v.get("id").and_then(Value::as_u64).unwrap_or_default(),
+        name: text("name"),
+        status,
+        conclusion: v.get("conclusion").and_then(Value::as_str).map(str::to_string),
+        branch: text("head_branch"),
+        event: text("event"),
+        url: text("html_url"),
+        created_at,
+        updated_at,
+        duration_secs,
+    }
+}
+
+fn parse_workflow_runs(value: &Value) -> Vec<WorkflowRun> {
+    value
+        .get("workflow_runs")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().map(workflow_run).collect())
+        .unwrap_or_default()
+}
+
+fn workflow_job(v: &Value) -> WorkflowJob {
+    let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let failed_steps = v
+        .get("steps")
+        .and_then(Value::as_array)
+        .map(|steps| {
+            steps
+                .iter()
+                .filter(|s| matches!(s.get("conclusion").and_then(Value::as_str), Some("failure" | "timed_out")))
+                .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    WorkflowJob {
+        id: v.get("id").and_then(Value::as_u64).unwrap_or_default(),
+        name: text("name"),
+        status: text("status"),
+        conclusion: v.get("conclusion").and_then(Value::as_str).map(str::to_string),
+        url: text("html_url"),
+        failed_steps,
+    }
+}
+
+fn parse_workflow_jobs(value: &Value) -> Vec<WorkflowJob> {
+    value
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().map(workflow_job).collect())
+        .unwrap_or_default()
+}
+
 fn pull(v: &Value) -> Pull {
     let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
     let number = |key: &str| v.get(key).and_then(Value::as_u64);
@@ -164,6 +318,48 @@ fn pull(v: &Value) -> Pull {
         changed_files: number("changed_files"),
         commits: number("commits"),
     }
+}
+
+fn issue(v: &Value) -> Issue {
+    let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
+    let assignees = v
+        .get("assignees")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|u| u.get("login").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let labels = v
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|l| l.get("name").and_then(Value::as_str).or_else(|| l.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Issue {
+        number: v.get("number").and_then(Value::as_u64).unwrap_or_default(),
+        title: text("/title"),
+        state: text("/state"),
+        author: text("/user/login"),
+        assignees,
+        labels,
+        url: text("/html_url"),
+        body: text("/body"),
+        updated_at: text("/updated_at"),
+    }
+}
+
+fn parse_issues(value: &Value) -> Vec<Issue> {
+    value
+        .as_array()
+        .map(|items| items.iter().filter(|v| v.get("pull_request").is_none()).map(issue).collect())
+        .unwrap_or_default()
 }
 
 pub struct GitHub {
@@ -345,6 +541,40 @@ impl GitHub {
         Ok(pull(&v))
     }
 
+    /// Execuções recentes do GitHub Actions, opcionalmente filtradas por branch.
+    pub fn workflow_runs(&self, owner: &str, repo: &str, branch: Option<&str>) -> Result<Vec<WorkflowRun>, String> {
+        check_slug(owner, "Dono")?;
+        check_slug(repo, "Repositório")?;
+        let mut path = format!("/repos/{owner}/{repo}/actions/runs?per_page=15");
+        if let Some(branch) = branch.map(str::trim).filter(|b| !b.is_empty()) {
+            path.push_str("&branch=");
+            path.push_str(&percent_encode(branch));
+        }
+        let value = self.call("GET", &path, None)?;
+        Ok(parse_workflow_runs(&value))
+    }
+
+    /// Jobs de uma execução do GitHub Actions, incluindo passos que falharam.
+    pub fn run_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<Vec<WorkflowJob>, String> {
+        check_slug(owner, "Dono")?;
+        check_slug(repo, "Repositório")?;
+        let value = self.call("GET", &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=50"), None)?;
+        Ok(parse_workflow_jobs(&value))
+    }
+
+    /// Issues abertas do repositório, opcionalmente filtradas por responsável.
+    pub fn open_issues(&self, owner: &str, repo: &str, assignee: Option<&str>) -> Result<Vec<Issue>, String> {
+        check_slug(owner, "Dono")?;
+        check_slug(repo, "Repositório")?;
+        let mut path = format!("/repos/{owner}/{repo}/issues?state=open&sort=updated&direction=desc&per_page=50");
+        if let Some(assignee) = assignee.map(str::trim).filter(|a| !a.is_empty()) {
+            path.push_str("&assignee=");
+            path.push_str(&percent_encode(assignee));
+        }
+        let value = self.call("GET", &path, None)?;
+        Ok(parse_issues(&value))
+    }
+
     fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
@@ -405,5 +635,150 @@ mod tests {
         let broken = format!("{START}\nresto\n\ntexto importante");
         let once = merge_body(&broken, "resumo 1");
         let twice = merge_body(&once, "resumo 2");
-        assert!(twice.contains("texto importante") && !twice.contains("resumo 1"));    }
+        assert!(twice.contains("texto importante") && !twice.contains("resumo 1"));
+    }
+
+    #[test]
+    fn interpreta_workflow_runs_e_duracao() {
+        assert_eq!(parse_iso_epoch_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso_epoch_secs("2024-02-29T12:30:45Z"), Some(1709209845));
+        assert_eq!(parse_iso_epoch_secs("invalido"), None);
+        assert_eq!(percent_encode("feat/ação 1"), "feat%2Fa%C3%A7%C3%A3o%201");
+
+        let payload = json!({
+            "workflow_runs": [
+                {
+                    "id": 101,
+                    "name": "CI",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "head_branch": "main",
+                    "event": "push",
+                    "html_url": "https://github.com/org/repo/actions/runs/101",
+                    "created_at": "2026-04-12T10:00:00Z",
+                    "updated_at": "2026-04-12T10:02:15Z"
+                },
+                {
+                    "id": 102,
+                    "name": "Deploy",
+                    "status": "in_progress",
+                    "conclusion": null,
+                    "head_branch": "feat/x",
+                    "event": "workflow_dispatch",
+                    "html_url": "https://github.com/org/repo/actions/runs/102",
+                    "created_at": "2026-04-12T10:05:00Z",
+                    "updated_at": "2026-04-12T10:06:00Z"
+                }
+            ]
+        });
+
+        let runs = parse_workflow_runs(&payload);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].id, 101);
+        assert_eq!(runs[0].name, "CI");
+        assert_eq!(runs[0].conclusion.as_deref(), Some("success"));
+        assert_eq!(runs[0].branch, "main");
+        assert_eq!(runs[0].duration_secs, Some(135));
+        assert_eq!(runs[1].id, 102);
+        assert_eq!(runs[1].conclusion, None);
+        assert_eq!(runs[1].duration_secs, None);
+    }
+
+    #[test]
+    fn interpreta_run_jobs_e_passos_que_falharam() {
+        let payload = json!({
+            "jobs": [
+                {
+                    "id": 501,
+                    "name": "test-linux",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "html_url": "https://github.com/org/repo/actions/runs/101/job/501",
+                    "steps": [
+                        { "name": "Checkout", "conclusion": "success" },
+                        { "name": "Cargo test", "conclusion": "failure" },
+                        { "name": "Upload logs", "conclusion": "skipped" },
+                        { "name": "Integration", "conclusion": "timed_out" }
+                    ]
+                },
+                {
+                    "id": 502,
+                    "name": "lint",
+                    "status": "queued",
+                    "conclusion": null,
+                    "html_url": "https://github.com/org/repo/actions/runs/101/job/502"
+                }
+            ]
+        });
+
+        let jobs = parse_workflow_jobs(&payload);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].id, 501);
+        assert_eq!(jobs[0].conclusion.as_deref(), Some("failure"));
+        assert_eq!(jobs[0].failed_steps, vec!["Cargo test", "Integration"]);
+        assert_eq!(jobs[1].id, 502);
+        assert_eq!(jobs[1].conclusion, None);
+        assert!(jobs[1].failed_steps.is_empty());
+    }
+
+    #[test]
+    fn interpreta_issues_e_filtra_prs() {
+        let payload = json!([
+            {
+                "number": 42,
+                "title": "Erro ao abrir terminal WSL",
+                "state": "open",
+                "user": { "login": "ana" },
+                "assignees": [{ "login": "bruno" }, { "login": "carla" }],
+                "labels": [{ "name": "bug" }, { "name": "wsl" }],
+                "html_url": "https://github.com/org/repo/issues/42",
+                "body": "Passos para reproduzir...",
+                "updated_at": "2026-04-12T11:00:00Z"
+            },
+            {
+                "number": 43,
+                "title": "PR retornado pelo endpoint /issues",
+                "state": "open",
+                "user": { "login": "dev" },
+                "assignees": [],
+                "labels": [],
+                "html_url": "https://github.com/org/repo/pull/43",
+                "body": null,
+                "updated_at": "2026-04-12T11:05:00Z",
+                "pull_request": { "url": "https://api.github.com/repos/org/repo/pulls/43" }
+            },
+            {
+                "number": 44,
+                "title": "Issue sem corpo nem responsáveis",
+                "state": "open",
+                "user": { "login": "joao" },
+                "assignees": null,
+                "labels": [{ "name": "enhancement" }],
+                "html_url": "https://github.com/org/repo/issues/44",
+                "body": null,
+                "updated_at": "2026-04-12T10:30:00Z"
+            }
+        ]);
+
+        let issues = parse_issues(&payload);
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].number, 42);
+        assert_eq!(issues[0].title, "Erro ao abrir terminal WSL");
+        assert_eq!(issues[0].state, "open");
+        assert_eq!(issues[0].author, "ana");
+        assert_eq!(issues[0].assignees, vec!["bruno", "carla"]);
+        assert_eq!(issues[0].labels, vec!["bug", "wsl"]);
+        assert_eq!(issues[0].url, "https://github.com/org/repo/issues/42");
+        assert_eq!(issues[0].body, "Passos para reproduzir...");
+        assert_eq!(issues[0].updated_at, "2026-04-12T11:00:00Z");
+
+        assert_eq!(issues[1].number, 44);
+        assert!(issues[1].assignees.is_empty());
+        assert_eq!(issues[1].labels, vec!["enhancement"]);
+        assert_eq!(issues[1].body, "");
+
+        let gh = GitHub::new(None);
+        assert!(gh.open_issues("-evil", "repo", None).is_err());
+        assert!(gh.open_issues("org", "../repo", Some("ana")).is_err());
+    }
 }

@@ -1,7 +1,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Action, ai, AiKind, CliStatus, GitHubStatus, Provider, Settings, SettingsView } from "./ai";
-import { IconCheck, IconCode, IconExternalLink, IconGitHub, IconRefresh, IconSparkles, IconTerminal, IconX } from "./Icons";
+import ConfigBackup from "./ConfigBackup";
+import { IconCheck, IconCode, IconExternalLink, IconGitHub, IconGitLab, IconRefresh, IconSparkles, IconTerminal, IconX } from "./Icons";
 import { closeSession, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import { Screen } from "./TerminalsTab";
 
@@ -24,7 +25,7 @@ const ACTIONS: { kind: AiKind | "explain" | "commit"; title: string; hint: strin
 /** A explicação de erros e a mensagem de commit não têm skill editável. */
 const SKILLS = ACTIONS.filter((a): a is { kind: AiKind; title: string; hint: string } => a.kind === "review" || a.kind === "summary");
 
-export default function AiSettings() {
+export default function AiSettings({ onImported }: { onImported?: () => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
@@ -154,12 +155,37 @@ export default function AiSettings() {
       <section className="settings-section">
         <div className="section-head">
           <div className="section-title">
+            <IconGitLab size={17} />
+            <h2>GitLab</h2>
+          </div>
+        </div>
+        <GitLabCard
+          view={view}
+          setUrl={(gitlab_url) => save({ gitlab_url }, "Instância GitLab salva")}
+          setAuth={(gitlab_auth) => save({ gitlab_auth }, "Modo de autenticação salvo")}
+          useGit={(use_gitlab_git_login) => save({ use_gitlab_git_login })}
+          changed={reload}
+        />
+      </section>
+
+      <section className="settings-section">
+        <div className="section-head">
+          <div className="section-title">
             <IconSparkles size={17} />
             <h2>Skills</h2>
           </div>
         </div>
         <p className="muted small flat">As instruções que o modelo segue. Edite à vontade; dá para voltar ao original quando quiser.</p>
         <Skills view={view} save={save} />
+      </section>
+
+      <section className="settings-section">
+        <ConfigBackup
+          onImported={() => {
+            reload();
+            onImported?.();
+          }}
+        />
       </section>
     </>
   );
@@ -580,6 +606,196 @@ function GitHubCard({
             onChange={(e) => setOrgToken(e.target.value)}
           />
           <button disabled={!orgName.trim() || !orgToken.trim()}>Salvar org</button>
+        </form>
+      </div>
+
+      {error && <div className="error small">{error}</div>}
+    </section>
+  );
+}
+
+const GITLAB_SOURCES = {
+  token: "token guardado no SheepDesk",
+  glab: "login do GitLab CLI (glab)",
+  git: "credencial do Git",
+  anonimo: "sem login",
+};
+
+function GitLabCard({
+  view,
+  setUrl,
+  setAuth,
+  useGit,
+  changed,
+}: {
+  view: SettingsView;
+  setUrl: (url: string) => void;
+  setAuth: (mode: string) => void;
+  useGit: (use: boolean) => void;
+  changed: () => void;
+}) {
+  const [status, setStatus] = useState<GitHubStatus | null>(null);
+  const [instanceUrl, setInstanceUrl] = useState(view.settings.gitlab_url || "https://gitlab.com");
+  const [token, setToken] = useState("");
+  const [groupName, setGroupName] = useState("");
+  const [groupToken, setGroupToken] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setInstanceUrl(view.settings.gitlab_url || "https://gitlab.com");
+  }, [view.settings.gitlab_url]);
+
+  const check = useCallback(() => {
+    setStatus(null);
+    ai.gitlabStatus().then(setStatus, (e) => setError(String(e)));
+  }, []);
+  useEffect(
+    check,
+    [check, view.has_gitlab_token, view.settings.use_gitlab_git_login, view.settings.gitlab_auth, view.settings.gitlab_url],
+  );
+
+  async function store(value: string) {
+    setError("");
+    try {
+      await ai.setKey("gitlab", value);
+      setToken("");
+      changed();
+      check();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function saveGroup(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      await ai.setGitLabGroupToken(groupName, groupToken);
+      setGroupName("");
+      setGroupToken("");
+      changed();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  const baseUrl = (view.settings.gitlab_url || "https://gitlab.com").replace(/\/+$/, "");
+  const sourceLabel = status ? (GITLAB_SOURCES[status.source as keyof typeof GITLAB_SOURCES] ?? status.source) : "";
+
+  return (
+    <section className="card">
+      <div className="row">
+        <span className={"dot " + (!status ? "wait" : status.login ? "on" : "partial")} />
+        <strong className="grow">
+          {!status ? "Verificando..." : status.login ? `Conectado como ${status.login}` : "Sem login: só projetos públicos"}
+        </strong>
+        {status?.rate_limit?.remaining != null && status.rate_limit.limit != null && (
+          <span className="pill mono">
+            {status.rate_limit.remaining}/{status.rate_limit.limit} req
+          </span>
+        )}
+        {status && <span className={status.login ? "pill ok-pill" : "tag"}>{sourceLabel}</span>}
+      </div>
+      {status?.error && <div className="error small wrap">{status.error}</div>}
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setUrl(instanceUrl);
+        }}
+      >
+        <input
+          className="grow mono"
+          aria-label="Endereço da instância GitLab"
+          placeholder="https://gitlab.com ou https://gitlab.suaempresa.com"
+          value={instanceUrl}
+          onChange={(e) => setInstanceUrl(e.target.value)}
+        />
+        <button disabled={instanceUrl.trim() === (view.settings.gitlab_url || "https://gitlab.com")}>Salvar endereço</button>
+      </form>
+      <label>
+        Origem da autenticação padrão
+        <select value={view.settings.gitlab_auth} onChange={(e) => setAuth(e.target.value)}>
+          <option value="auto">Automático (token salvo → glab → Git)</option>
+          <option value="glab">Sempre usar GitLab CLI (glab)</option>
+          <option value="token">Sempre usar token salvo</option>
+          <option value="git">Sempre usar credencial do Git</option>
+        </select>
+      </label>
+      <label className="check small">
+        <input type="checkbox" checked={view.settings.use_gitlab_git_login} onChange={(e) => useGit(e.target.checked)} />
+        No modo automático, usar a credencial que o Git já usa para este host
+      </label>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (token.trim()) store(token);
+        }}
+      >
+        <input
+          className="grow mono"
+          type="password"
+          autoComplete="off"
+          aria-label="Token do GitLab"
+          placeholder="cole um Personal Access Token (glpat-...)"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+        />
+        <button disabled={!token.trim()}>Guardar</button>
+        {view.has_gitlab_token && (
+          <button type="button" onClick={() => store("")}>
+            Remover token
+          </button>
+        )}
+      </form>
+      <div className="muted small">
+        Crie um Personal Access Token com escopo <span className="mono">api</span> (ou <span className="mono">read_api</span> apenas para leitura).{" "}
+        <button className="link" onClick={() => openUrl(`${baseUrl}/-/user_settings/personal_access_tokens?scopes=api`)}>
+          Criar token no GitLab <IconExternalLink size={12} />
+        </button>
+      </div>
+
+      <div className="stack" style={{ borderTop: "1px solid var(--line)", paddingTop: "10px" }}>
+        <strong className="small">Tokens específicos por grupo ou subgrupo</strong>
+        <div className="muted small">
+          Útil para Group Access Tokens ou empresas com múltiplos grupos (ex.: <span className="mono">empresa/backend</span>).
+        </div>
+        {view.settings.gitlab_groups.length > 0 && (
+          <div className="row chips">
+            {view.settings.gitlab_groups.map((grp) => (
+              <span key={grp} className="pill ok-pill">
+                <span className="mono">{grp}</span>
+                <button
+                  type="button"
+                  className="ghost icon-btn"
+                  aria-label={`Remover token de ${grp}`}
+                  onClick={() => ai.setGitLabGroupToken(grp, "").then(changed, (err) => setError(String(err)))}
+                >
+                  <IconX size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <form className="row" onSubmit={saveGroup}>
+          <input
+            aria-label="Nome do grupo ou subgrupo GitLab"
+            className="mono"
+            placeholder="grupo ou grupo/subgrupo"
+            value={groupName}
+            onChange={(e) => setGroupName(e.target.value)}
+          />
+          <input
+            aria-label="Token do grupo GitLab"
+            className="grow mono"
+            type="password"
+            autoComplete="off"
+            placeholder="token específico deste grupo"
+            value={groupToken}
+            onChange={(e) => setGroupToken(e.target.value)}
+          />
+          <button disabled={!groupName.trim() || !groupToken.trim()}>Salvar grupo</button>
         </form>
       </div>
 

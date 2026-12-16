@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, Conflict, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Update } from "./api";
+import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Update } from "./api";
 import TerminalsTab, { runSavedCommands, shellName } from "./TerminalsTab";
 import AppVersion from "./AppVersion";
 import EditorButton from "./EditorButton";
 import GitTab from "./GitTab";
+import HealthChecks from "./HealthChecks";
+import HttpClient from "./HttpClient";
 import Profiles, { plan } from "./Profiles";
 import Updates, { useUpdates } from "./Updates";
 import AiSettings from "./AiSettings";
@@ -17,8 +20,12 @@ import Logs from "./Logs";
 import Explain, { ExplainRequest } from "./Explain";
 import DatabaseTab, { useDbServices } from "./Database";
 import Board, { clock, elapsed, useTasks } from "./Board";
+import AuditModal from "./AuditModal";
 import CommandPalette, { PaletteAction } from "./CommandPalette";
 import DockerCleanup from "./DockerCleanup";
+import OverviewCockpit from "./OverviewCockpit";
+import Sparkline from "./Sparkline";
+import StandupModal from "./StandupModal";
 import { dismissToast, notify, useToasts } from "./notifications";
 import { closeProjectSessions, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import {
@@ -35,6 +42,7 @@ import {
   IconFolder,
   IconGitBranch,
   IconGitHub,
+  IconGlobe,
   IconHammer,
   IconLogs,
   IconOverview,
@@ -46,6 +54,7 @@ import {
   IconRefresh,
   IconRotateCcw,
   IconSearch,
+  IconShield,
   IconSparkles,
   IconStop,
   IconTag,
@@ -63,7 +72,7 @@ const running = (p: Project) => p.services.filter((s) => s.state === "running").
 const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.services.length ? "on" : "partial");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
-type Tab = "containers" | "logs" | "db" | "env" | "terminals" | "git" | "prs" | "tasks";
+type Tab = "containers" | "logs" | "db" | "env" | "http" | "terminals" | "git" | "prs" | "tasks";
 
 export default function App() {
   const [data, setData] = useState<Snapshot | null>(null);
@@ -86,10 +95,16 @@ export default function App() {
   const [projectQuery, setProjectQuery] = useState("");
   const [stoppingPorts, setStoppingPorts] = useState<Set<string>>(new Set());
   const [stats, setStats] = useState<Record<string, ServiceStat>>({});
+  const [statsHistory, setStatsHistory] = useState<Record<string, { cpu: number[]; memPct: number[] }>>({});
+  const [healthChecks, setHealthChecks] = useState<HealthCheck[]>([]);
+  const [healthResults, setHealthResults] = useState<Record<number, HealthResult>>({});
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [standupOpen, setStandupOpen] = useState(false);
+  const [auditingProject, setAuditingProject] = useState<Project | null>(null);
   const [editingPort, setEditingPort] = useState<{ projectId: number; projectName: string; port: number; current?: PortLabel } | null>(null);
   const prevStates = useRef<Map<string, string>>(new Map());
+  const alertedHealth = useRef<Set<string>>(new Set());
   const dueNotified = useRef<Set<number>>(new Set());
   const store = useTasks(setError);
   const { updates, reload: reloadUpdates } = useUpdates();
@@ -111,6 +126,21 @@ export default function App() {
           const prev = prevStates.current.get(key);
           if (prev === "running" && (s.state === "exited" || s.state === "dead" || s.state === "restarting") && !busy.has(p.id)) {
             notify(`Container ${s.name} caiu`, `Projeto ${p.name} (${s.state})`, "danger");
+          }
+          if (s.oom_killed) {
+            const oomKey = `${p.id}:${s.name}:oom`;
+            if (!alertedHealth.current.has(oomKey)) {
+              alertedHealth.current.add(oomKey);
+              notify(`OOMKilled em ${s.name}`, `Projeto ${p.name} atingiu o limite de memória`, "danger");
+            }
+          }
+          const restarts = s.restarts ?? 0;
+          if (restarts >= 3 || s.state === "restarting") {
+            const crashKey = `${p.id}:${s.name}:restart:${restarts}`;
+            if (!alertedHealth.current.has(crashKey)) {
+              alertedHealth.current.add(crashKey);
+              notify(`Reinícios detectados em ${s.name}`, `${p.name} (${restarts} reinício(s))`, "warn");
+            }
           }
           nextMap.set(key, s.state);
         }
@@ -141,7 +171,27 @@ export default function App() {
     let active = true;
     const poll = () =>
       api.dockerStats().then(
-        (res) => active && setStats(res),
+        (res) => {
+          if (!active) return;
+          setStats(res);
+          setStatsHistory((prev) => {
+            const next = { ...prev };
+            for (const [key, stat] of Object.entries(res)) {
+              const cpu = parseFloat(stat.cpu) || 0;
+              const memPct = parseFloat(stat.mem_percent) || 0;
+              if (memPct >= 90 && !alertedHealth.current.has(`${key}:mem90`)) {
+                alertedHealth.current.add(`${key}:mem90`);
+                notify("Uso alto de memória", `${key} em ${stat.mem_percent}`, "warn");
+              }
+              const cur = next[key] ?? { cpu: [], memPct: [] };
+              next[key] = {
+                cpu: [...cur.cpu.slice(-19), cpu],
+                memPct: [...cur.memPct.slice(-19), memPct],
+              };
+            }
+            return next;
+          });
+        },
         () => {},
       );
     poll();
@@ -154,6 +204,37 @@ export default function App() {
     };
   }, [anyRunning]);
 
+  const refreshHealth = useCallback(async () => {
+    try {
+      const [checks, results] = await Promise.all([api.healthList(null), api.healthCheckAll(null)]);
+      setHealthChecks(checks);
+      setHealthResults((prev) => {
+        const next = { ...prev };
+        for (const r of results) next[r.id] = r;
+        return next;
+      });
+    } catch {
+      // Falhas pontuais de rede local não bloqueiam a UI.
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshHealth();
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshHealth();
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [refreshHealth]);
+
+  const onHealthRefresh = useCallback((list: HealthResult[]) => {
+    setHealthResults((prev) => {
+      const next = { ...prev };
+      for (const r of list) next[r.id] = r;
+      return next;
+    });
+    api.healthList(null).then(setHealthChecks, () => {});
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -162,7 +243,11 @@ export default function App() {
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const unlisten = listen("open-command-palette", () => setPaletteOpen(true));
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      unlisten.then((fn) => fn(), () => {});
+    };
   }, []);
 
   useEffect(() => {
@@ -255,6 +340,15 @@ export default function App() {
           problems.push(`${p.name}: porta ${conflicts[0].port} em uso por ${conflicts[0].used_by}`);
         } else {
           await runSavedCommands(p.id);
+          for (const s of (profile.scripts ?? []).filter((item) => item.project_id === p.id)) {
+            openTerminal({
+              projectId: p.id,
+              title: s.label || s.command,
+              shell: s.shell === "container" ? "container" : s.shell === "wsl" ? "wsl" : "default",
+              service: s.service ?? undefined,
+              command: s.command,
+            });
+          }
         }
       } catch (e) {
         problems.push(`${p.name}: ${e}`);
@@ -304,8 +398,9 @@ export default function App() {
     const list: PaletteAction[] = [
       { id: "nav:overview", group: "Tela", label: "Visão geral", icon: <IconOverview size={15} />, run: () => openProject(null) },
       { id: "nav:tasks", group: "Tela", label: "Todas as tarefas", icon: <IconTasks size={15} />, run: () => setScreen("tasks") },
-      { id: "nav:repos", group: "Tela", label: "Repositórios do GitHub", icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
+      { id: "nav:repos", group: "Tela", label: "Repositórios (GitHub e GitLab)", icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
       { id: "nav:settings", group: "Tela", label: "IA e integrações", icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
+      { id: "act:standup", group: "Produtividade", label: "Daily / Standup com IA", icon: <IconSparkles size={15} />, run: () => setStandupOpen(true) },
       { id: "act:cleanup", group: "Docker", label: "Disco e Limpeza Docker (prune)", icon: <IconArchive size={15} />, run: () => setCleanupOpen(true) },
       { id: "act:add-proj", group: "Projeto", label: "Adicionar novo projeto", icon: <IconPlus size={15} />, run: () => setAdding(true) },
       { id: "act:reload", group: "Sistema", label: "Atualizar status do Docker", icon: <IconRefresh size={15} />, run: () => reload(true) },
@@ -325,6 +420,7 @@ export default function App() {
         { id: "containers", label: "Containers" },
         { id: "logs", label: "Logs" },
         { id: "env", label: ".env" },
+        { id: "http", label: "HTTP" },
         { id: "terminals", label: "Terminais" },
         { id: "git", label: "Git" },
         { id: "prs", label: "Pull Requests" },
@@ -345,6 +441,13 @@ export default function App() {
         label: `Iniciar ambiente de ${project.name}`,
         icon: <IconZap size={15} />,
         run: () => act(project.id, () => start(project.id, null, true)),
+      });
+      list.push({
+        id: `proj:audit:${project.id}`,
+        group: project.name,
+        label: `Auditar dependências de ${project.name}`,
+        icon: <IconShield size={15} />,
+        run: () => setAuditingProject(project),
       });
     }
     for (const p of data?.projects ?? []) {
@@ -489,7 +592,7 @@ export default function App() {
       <main>
         <header className="topbar">
           <div className="topbar-title">
-            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : settings ? "IA e integrações" : repos ? "Repositórios do GitHub" : "Visão geral"}</h1>
+            <h1>{project ? project.name : allTasks ? "Todas as tarefas" : settings ? "IA e integrações" : repos ? "Repositórios" : "Visão geral"}</h1>
             <div className="topbar-meta">
               {project ? (
                 <>
@@ -506,9 +609,9 @@ export default function App() {
                   )}
                 </>
               ) : settings ? (
-                <span>Modelos, logins, chaves, GitHub e skills</span>
+                <span>Modelos, logins, chaves, GitHub, GitLab e skills</span>
               ) : repos ? (
-                <span>Pesquise, clone e adicione ao SheepDesk</span>
+                <span>GitHub e GitLab: pesquise, clone e adicione ao SheepDesk</span>
               ) : allTasks ? (
                 <span>Quadro consolidado de todos os projetos</span>
               ) : data ? (
@@ -611,9 +714,11 @@ export default function App() {
             </div>
           )}
 
-          {data && allTasks && <Board projects={data.projects} store={store} onGit={() => reload(true)} />}
+          {data && allTasks && (
+            <Board projects={data.projects} store={store} onGit={() => reload(true)} openSettings={() => setScreen("settings")} />
+          )}
 
-          {settings && <AiSettings />}
+          {settings && <AiSettings onImported={() => { reload(true); store.reload(); }} />}
 
           {data && repos && (
             <Repos
@@ -652,6 +757,20 @@ export default function App() {
                 openTasksCount={openTasksCount}
                 openTasks={() => setScreen("tasks")}
               />
+              <OverviewCockpit
+                projects={data.projects}
+                stats={stats}
+                statsHistory={statsHistory}
+                healthChecks={healthChecks}
+                healthResults={healthResults}
+                tasks={store.tasks}
+                onOpenTasks={() => setScreen("tasks")}
+                onOpenProject={openProject}
+                onStartTimer={(taskId) => store.change(() => api.startTimer(taskId))}
+                onOpenStandup={() => setStandupOpen(true)}
+                onOpenCleanup={() => setCleanupOpen(true)}
+                onOpenSettings={() => setScreen("settings")}
+              />
               <Profiles projects={data.projects} busy={activating} activate={activate} onError={setError} />
               <div className="section-block">
                 <div className="section-head">
@@ -672,6 +791,9 @@ export default function App() {
                 <Overview
                   data={data}
                   stats={stats}
+                  statsHistory={statsHistory}
+                  healthChecks={healthChecks}
+                  healthResults={healthResults}
                   busy={busy}
                   toggle={toggle}
                   openProject={openProject}
@@ -697,6 +819,9 @@ export default function App() {
               key={project.id}
               project={project}
               stats={stats}
+              statsHistory={statsHistory}
+              healthResults={healthResults}
+              onHealthRefresh={onHealthRefresh}
               busy={busy.has(project.id)}
               tab={tab}
               setTab={setTab}
@@ -712,6 +837,7 @@ export default function App() {
               resetPorts={() => act(project.id, () => api.resetPorts(project.id))}
               applyEnv={() => up(project.id, null)}
               explain={(what) => explain(project, what)}
+              audit={() => setAuditingProject(project)}
               remove={() =>
                 act(project.id, async () => {
                   closeProjectSessions(project.id);
@@ -743,6 +869,20 @@ export default function App() {
       {paletteOpen && <CommandPalette actions={paletteActions} close={() => setPaletteOpen(false)} />}
 
       {cleanupOpen && <DockerCleanup close={() => setCleanupOpen(false)} changed={() => reload(true)} />}
+
+      {standupOpen && <StandupModal close={() => setStandupOpen(false)} openSettings={() => setScreen("settings")} />}
+
+      {auditingProject && (
+        <AuditModal
+          projectId={auditingProject.id}
+          projectName={auditingProject.name}
+          close={() => setAuditingProject(null)}
+          onFixCommand={(command) => {
+            openTerminal({ projectId: auditingProject.id, title: command, shell: "default", command });
+            setTab("terminals");
+          }}
+        />
+      )}
 
       {editingPort && (
         <PortLabelModal
@@ -840,6 +980,9 @@ function OverviewStats({
 function Overview(props: {
   data: Snapshot;
   stats: Record<string, ServiceStat>;
+  statsHistory: Record<string, { cpu: number[]; memPct: number[] }>;
+  healthChecks: HealthCheck[];
+  healthResults: Record<number, HealthResult>;
   busy: Set<number>;
   toggle: (p: Project) => void;
   openProject: (id: number) => void;
@@ -902,6 +1045,20 @@ function Overview(props: {
                   <span className="metric-pill">{svcStats[0].mem.split(" / ")[0]} ({svcStats.length} proc)</span>
                 </div>
               )}
+              {(() => {
+                const checks = props.healthChecks.filter((c) => c.project_id === p.id);
+                if (!checks.length) return null;
+                const tested = checks.map((c) => props.healthResults[c.id]).filter(Boolean);
+                const failed = tested.filter((r) => !r.ok).length;
+                const allOk = tested.length === checks.length && failed === 0;
+                return (
+                  <div className="row">
+                    <span className={"pill " + (failed > 0 ? "err-pill" : allOk ? "ok-pill" : "")}>
+                      HTTP: {failed > 0 ? `${failed} falha(s)` : tested.length ? `${tested.length}/${checks.length} OK` : `${checks.length} rota(s)`}
+                    </span>
+                  </div>
+                );
+              })()}
 
               <div className="row chips">
                 {ports.map((port, i) => {
@@ -1042,6 +1199,9 @@ function Ports({
 function ProjectPage(props: {
   project: Project;
   stats: Record<string, ServiceStat>;
+  statsHistory: Record<string, { cpu: number[]; memPct: number[] }>;
+  healthResults: Record<number, HealthResult>;
+  onHealthRefresh: (list: HealthResult[]) => void;
   busy: boolean;
   tab: Tab;
   setTab: (tab: Tab) => void;
@@ -1058,6 +1218,7 @@ function ProjectPage(props: {
   /** Recria o que mudou depois de editar o .env. */
   applyEnv: () => void;
   explain: (what: { service?: string; error?: string; logs?: string }) => void;
+  audit: () => void;
   remove: () => void;
 }) {
   const p = props.project;
@@ -1113,6 +1274,10 @@ function ProjectPage(props: {
           <IconEnv size={15} />
           .env{hasEnvDraft(p.id) ? " •" : ""}
         </button>
+        <button className={props.tab === "http" ? "active" : ""} onClick={() => props.setTab("http")}>
+          <IconGlobe size={15} />
+          HTTP
+        </button>
         <button className={props.tab === "terminals" ? "active" : ""} onClick={() => props.setTab("terminals")}>
           <IconTerminal size={15} />
           Terminais
@@ -1154,6 +1319,10 @@ function ProjectPage(props: {
             openTerminal({ projectId: p.id, title: `banco (${service})`, shell: "container", service, command });
             props.setTab("terminals");
           }}
+          runCommand={(title, shell, service, command) => {
+            openTerminal({ projectId: p.id, title, shell, service, command });
+            props.setTab("terminals");
+          }}
         />
       )}
 
@@ -1168,9 +1337,23 @@ function ProjectPage(props: {
         />
       )}
 
+      {props.tab === "http" && (
+        <HttpClient
+          projectId={p.id}
+          suggestedPorts={p.services.flatMap((s) =>
+            s.ports.map((port) => {
+              const lbl = p.port_labels.find((l) => l.port === port);
+              return { port, label: lbl?.label || s.name, path: lbl?.path };
+            }),
+          )}
+        />
+      )}
+
       {props.tab === "terminals" && <TerminalsTab project={p} />}
 
-      {props.tab === "tasks" && <Board projects={props.projects} project={p} store={props.store} onGit={props.reload} />}
+      {props.tab === "tasks" && (
+        <Board projects={props.projects} project={p} store={props.store} onGit={props.reload} openSettings={props.openSettings} />
+      )}
 
       {props.tab === "prs" && <PullRequests project={p} openSettings={props.openSettings} tasksChanged={props.store.reload} />}
 
@@ -1185,26 +1368,38 @@ function ProjectPage(props: {
       )}
 
       {props.tab === "containers" && (
-        <div className="list">
-          {p.services.map((s) => {
-            const on = s.state === "running";
-            const restarting = s.state === "restarting";
-            const stat = props.stats[`${p.id}:${s.name}`];
-            return (
-              <div key={s.name} className="service">
-                <span className={"dot " + (on ? "on" : restarting ? "partial" : "off")} />
-                <div className="grow">
-                  <div className="row">
-                    <strong>{s.name}</strong>
-                    {stat && (
-                      <span className="metric-pill">
-                        <IconCpu size={11} className="ok" />
-                        {stat.cpu} · {stat.mem.split(" / ")[0]}
-                      </span>
-                    )}
+        <>
+          <div className="list">
+            {p.services.map((s) => {
+              const on = s.state === "running";
+              const restarting = s.state === "restarting";
+              const key = `${p.id}:${s.name}`;
+              const stat = props.stats[key];
+              const hist = props.statsHistory[key];
+              const restarts = s.restarts ?? 0;
+              return (
+                <div key={s.name} className="service">
+                  <span className={"dot " + (on ? "on" : restarting ? "partial" : "off")} />
+                  <div className="grow">
+                    <div className="row">
+                      <strong>{s.name}</strong>
+                      {stat && (
+                        <span className="metric-pill">
+                          <IconCpu size={11} className="ok" />
+                          {stat.cpu} · {stat.mem.split(" / ")[0]}
+                        </span>
+                      )}
+                      {hist && hist.cpu.length >= 2 && (
+                        <Sparkline values={hist.cpu} max={100} warnAt={75} width={68} height={20} label={`CPU ${s.name}`} />
+                      )}
+                      {hist && hist.memPct.length >= 2 && (
+                        <Sparkline values={hist.memPct} max={100} warnAt={80} width={68} height={20} label={`RAM ${s.name}`} />
+                      )}
+                      {s.oom_killed && <span className="pill err-pill">OOMKilled</span>}
+                      {restarts > 0 && <span className="pill badge-warn">Restart ×{restarts}</span>}
+                    </div>
+                    <div className="mono muted small">{s.image}</div>
                   </div>
-                  <div className="mono muted small">{s.image}</div>
-                </div>
                 <span className={"status-badge " + (on ? "on" : restarting ? "partial" : "")}>
                   {on ? "Rodando" : restarting ? "Reiniciando" : "Parado"}
                 </span>
@@ -1288,10 +1483,26 @@ function ProjectPage(props: {
               </div>
             );
           })}
-        </div>
+          </div>
+          <HealthChecks
+            projectId={p.id}
+            suggestedPorts={p.services.flatMap((s) =>
+              s.ports.map((port) => ({
+                port,
+                label: p.port_labels.find((l) => l.port === port)?.label || s.name,
+              })),
+            )}
+            results={props.healthResults}
+            onRefresh={props.onHealthRefresh}
+          />
+        </>
       )}
 
       <div className="project-footer">
+        <button type="button" onClick={props.audit}>
+          <IconShield size={14} />
+          Auditar dependências
+        </button>
         {p.has_overrides && (
           <button onClick={props.resetPorts}>
             <IconRotateCcw size={14} />

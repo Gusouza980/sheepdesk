@@ -28,7 +28,7 @@ export function redact(text: string) {
       .replace(/\b(IDENTIFIED\s+(?:WITH\s+\w+\s+)?(?:BY|AS)\s+)('[^']*'|"[^"]*")/gi, "$1***")
       // NOME=valor, "nome": "valor" e nome: valor
       .replace(new RegExp(`(${SECRET}["']?\\s*(?:=>|=|:)\\s*)("[^"]*"|'[^']*'|[^\\s,;&}]+)`, "gi"), "$1***")
-      .replace(/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})/g, "***")
+      .replace(/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})/g, "***")
   );
 }
 

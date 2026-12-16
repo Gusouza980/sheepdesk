@@ -72,7 +72,11 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     )
     .map_err(err)?;
     crate::tasks::prepare(&db)?;
-    db.execute_batch(crate::profiles::SCHEMA).map_err(err)?;
+    db.execute_batch(crate::database::SCHEMA).map_err(err)?;
+    db.execute_batch(crate::health::SCHEMA).map_err(err)?;
+    db.execute_batch(crate::envfile::SCHEMA).map_err(err)?;
+    db.execute_batch(crate::httpclient::SCHEMA).map_err(err)?;
+    crate::profiles::prepare(&db)?;
     db.execute_batch(crate::updates::SCHEMA).map_err(err)?;
     db.execute_batch(crate::assistant::SCHEMA).map_err(err)?;
     Ok(db)
@@ -112,6 +116,10 @@ pub fn remove(db: &Connection, id: i64) -> Result<(), String> {
     db.execute("DELETE FROM dismissed_env WHERE project_id = ?1", [id]).map_err(err)?;
     db.execute("DELETE FROM port_labels WHERE project_id = ?1", [id]).map_err(err)?;
     crate::tasks::delete_of_project(db, id)?;
+    crate::database::forget_project(db, id)?;
+    crate::health::forget_project(db, id)?;
+    crate::envfile::forget_project(db, id)?;
+    crate::httpclient::forget_project(db, id)?;
     crate::profiles::forget_project(db, id)?;
     crate::updates::forget(db, id)?;
     crate::assistant::forget_project(db, id)?;

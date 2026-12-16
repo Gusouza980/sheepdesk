@@ -56,6 +56,7 @@ pub struct Conflict {
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ContainerStat {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub id: String,
     pub name: String,
     pub cpu_percent: String,
@@ -70,6 +71,16 @@ pub struct DiskRow {
     pub active: String,
     pub size: String,
     pub reclaimable: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Default)]
+pub struct ContainerHealth {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub name: String,
+    pub restarts: u32,
+    pub oom_killed: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub status_detail: String,
 }
 
 pub fn parse_config(json: &str) -> Result<Config, String> {
@@ -320,6 +331,56 @@ pub fn prune(runner: &Runner, target: &str) -> Result<String, String> {
     runner.run_combined(None, "docker", args).map(|t| t.trim().to_string())
 }
 
+/// Interpreta a saída do `docker inspect` com `Nome\tRestartCount\tOOMKilled\tStatus`.
+pub fn parse_inspect_health(out: &str) -> HashMap<String, ContainerHealth> {
+    let mut map = HashMap::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 4 {
+            continue;
+        }
+        // `{{.Name}}` no docker inspect vem prefixado com `/`.
+        let name = f[0].trim().trim_start_matches('/').to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let restarts = f[1].trim().parse::<u32>().unwrap_or(0);
+        let oom_killed = f[2].trim().eq_ignore_ascii_case("true");
+        let status_detail = f[3].trim().to_string();
+        map.insert(
+            name.clone(),
+            ContainerHealth { name, restarts, oom_killed, status_detail },
+        );
+    }
+    map
+}
+
+/// Consulta restarts, OOMKilled e estado detalhado dos containers informados.
+/// Nunca falha para não interromper o snapshot em caso de container recém-removido.
+pub fn inspect_health(runner: &Runner, ids: &[String]) -> HashMap<String, ContainerHealth> {
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    let valid: Vec<&str> = ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.starts_with('-') && !s.chars().any(char::is_whitespace))
+        .collect();
+    if valid.is_empty() {
+        return HashMap::new();
+    }
+    let mut args = vec![
+        "inspect",
+        "--format",
+        "{{.Name}}\t{{.RestartCount}}\t{{.State.OOMKilled}}\t{{.State.Status}}",
+    ];
+    args.extend(valid);
+    match runner.run(None, "docker", &args) {
+        Ok(out) => parse_inspect_health(&out),
+        Err(_) => HashMap::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +451,32 @@ mod tests {
         assert_eq!(df.len(), 2);
         assert_eq!(df[0].kind, "Images");
         assert_eq!(df[1].reclaimable, "80MB (66%)");
+    }
+
+    #[test]
+    fn le_saude_do_docker_inspect() {
+        let out = "/meu-api\t3\ttrue\trunning\n/meu-db\t0\tfalse\trunning\ninvalida\n\t1\tfalse\texited\n";
+        let health = parse_inspect_health(out);
+        assert_eq!(health.len(), 2);
+        assert_eq!(
+            health.get("meu-api"),
+            Some(&ContainerHealth {
+                name: "meu-api".into(),
+                restarts: 3,
+                oom_killed: true,
+                status_detail: "running".into(),
+            })
+        );
+        assert_eq!(
+            health.get("meu-db"),
+            Some(&ContainerHealth {
+                name: "meu-db".into(),
+                restarts: 0,
+                oom_killed: false,
+                status_detail: "running".into(),
+            })
+        );
+        assert!(inspect_health(&Runner::Native, &[]).is_empty());
+        assert!(inspect_health(&Runner::Native, &["--help".into()]).is_empty());
     }
 }

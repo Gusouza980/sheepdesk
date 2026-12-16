@@ -18,6 +18,10 @@ export type Settings = {
   github_auth: string;
   github_orgs: string[];
   use_git_login: boolean;
+  gitlab_url: string;
+  gitlab_auth: string;
+  gitlab_groups: string[];
+  use_gitlab_git_login: boolean;
   review_skill: string | null;
   summary_skill: string | null;
 };
@@ -29,11 +33,53 @@ export type SettingsView = {
   default_summary_skill: string;
   review_format: string;
   has_github_token: boolean;
+  has_gitlab_token: boolean;
 };
 export type CliStatus = { installed: boolean; place: string | null; logged_in: boolean | null; detail: string };
 export type RateLimit = { remaining: number | null; limit: number | null; reset: number | null };
 export type GitHubStatus = { source: string; login: string | null; error: string | null; rate_limit: RateLimit | null };
 export type PrDraft = { title: string; body: string };
+export type CiRun = {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  branch: string;
+  event: string;
+  url: string;
+  created_at: string;
+  updated_at: string;
+  duration_secs: number | null;
+};
+export type CiJob = {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string;
+  failed_steps: string[];
+};
+export type DailyCommit = { project: string; hash: string; author: string; date: string; subject: string };
+export type DailyTask = {
+  project: string;
+  title: string;
+  status: number;
+  seconds_today: number;
+  completed_today: boolean;
+  branch: string | null;
+};
+export type DailyContext = { hours: number; commits: DailyCommit[]; tasks: DailyTask[]; total_seconds_today: number };
+export type GitHubIssue = {
+  number: number;
+  title: string;
+  state: string;
+  author: string;
+  assignees: string[];
+  labels: string[];
+  url: string;
+  body: string;
+  updated_at: string;
+};
 
 export type Pull = {
   number: number;
@@ -61,7 +107,14 @@ export type PullFile = {
   patch: string | null;
 };
 export type Badge = { review: Partial<Record<Severity, number>> | null; review_sha: string | null; summary_sha: string | null };
-export type Pulls = { repository: string; source: string; pulls: Pull[]; badges: Record<number, Badge>; rate_limit: RateLimit | null };
+export type Pulls = {
+  provider?: "github" | "gitlab" | string;
+  repository: string;
+  source: string;
+  pulls: Pull[];
+  badges: Record<number, Badge>;
+  rate_limit: RateLimit | null;
+};
 export type Finding = {
   severity: Severity;
   file: string;
@@ -92,6 +145,7 @@ export const ai = {
   login: (provider: string, cols: number, rows: number, onOutput: Channel<ArrayBuffer | null>) =>
     invoke<number>("ai_login", { provider, cols, rows, onOutput }),
   githubStatus: () => invoke<GitHubStatus>("github_status"),
+  gitlabStatus: () => invoke<GitHubStatus>("gitlab_status"),
   pulls: (id: number) => invoke<Pulls>("pulls", { id }),
   pullDetail: (id: number, number: number) => invoke<{ pull: Pull; files: PullFile[] }>("pull_detail", { id, number }),
   results: (id: number, number: number) => invoke<{ review: Stored | null; summary: Stored | null }>("pr_results", { id, number }),
@@ -101,10 +155,25 @@ export const ai = {
   publishSummary: (id: number, number: number, mode: "comment" | "description") =>
     invoke<void>("publish_summary", { id, number, mode }),
   setOrgToken: (org: string, value: string) => invoke<string[]>("ai_set_org_token", { org, value }),
+  setGitLabGroupToken: (group: string, value: string) => invoke<string[]>("ai_set_gitlab_group_token", { group, value }),
   commitMessage: (id: number) => invoke<string>("ai_commit_message", { id }),
   draftPr: (id: number, base: string) => invoke<PrDraft>("ai_draft_pr", { id, base }),
   createPr: (id: number, title: string, body: string, base: string, draft: boolean) =>
     invoke<Pull>("github_create_pr", { id, title, body, base, draft }),
+  ciRuns: (id: number, branch: string | null = null) => invoke<CiRun[]>("ci_runs", { id, branch }),
+  ciRunJobs: (id: number, runId: number) => invoke<CiJob[]>("ci_run_jobs", { id, runId }),
+  dailyContext: (hours = 24) => invoke<DailyContext>("daily_context", { hours }),
+  dailyStandup: (hours = 24, extraNotes = "") => invoke<string>("ai_daily_standup", { hours, extraNotes }),
+  githubIssues: (id: number, onlyMine = false) => invoke<GitHubIssue[]>("github_issues", { id, onlyMine }),
+  importGithubIssue: (
+    id: number,
+    number: number,
+    title: string,
+    url: string,
+    body: string,
+    createBranch: boolean,
+    base: string | null = null,
+  ) => invoke<number>("import_github_issue", { id, number, title, url, body, createBranch, base }),
 };
 
 // Os pedidos demoram: ficam aqui, fora do React, para continuarem ao trocar de tela.

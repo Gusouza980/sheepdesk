@@ -1,7 +1,7 @@
-//! Repositórios do GitHub da conta conectada e a clonagem deles para a máquina.
+//! Repositórios do GitHub e GitLab da conta conectada e a clonagem deles para a máquina.
 
 use crate::runner::{self, Location, Runner};
-use crate::{blocking, db, git, github, profiles, App};
+use crate::{blocking, db, git, github, gitlab, profiles, App};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
@@ -16,7 +16,9 @@ use tauri::State;
 const JOB: &str = "clone";
 const CANCELLED: &str = "Clonagem cancelada.";
 /// Entrega o token ao git sem pôr na linha de comando nem gravar no repositório.
-const HELPER: &str = "!f() { test \"$1\" = get && echo username=x-access-token && echo \"password=$SHEEPDESK_TOKEN\"; }; f";
+fn helper_script(git_user: &str) -> String {
+    format!("!f() {{ test \"$1\" = get && echo username={git_user} && echo \"password=$SHEEPDESK_TOKEN\"; }}; f")
+}
 
 #[derive(Serialize)]
 pub struct Repos {
@@ -26,7 +28,7 @@ pub struct Repos {
 }
 
 /// Lê o `origin` direto do arquivo, para não chamar o git uma vez por projeto.
-fn origin_of(config: &str) -> Option<String> {
+fn origin_of(config: &str, gitlab_host: &str) -> Option<(String, String)> {
     let mut inside = false;
     for line in config.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -34,13 +36,32 @@ fn origin_of(config: &str) -> Option<String> {
         } else if inside {
             if let Some((key, value)) = line.split_once('=') {
                 if key.trim() == "url" {
-                    let (owner, name) = github::parse_remote(value.trim())?;
-                    return Some(format!("{owner}/{name}").to_lowercase());
+                    let raw = value.trim();
+                    if let Some((owner, name)) = github::parse_remote(raw) {
+                        return Some(("github".into(), format!("{owner}/{name}").to_lowercase()));
+                    }
+                    if let Some((_, owner, name)) = gitlab::parse_remote(raw, gitlab_host) {
+                        return Some(("gitlab".into(), format!("{owner}/{name}").to_lowercase()));
+                    }
+                    return None;
                 }
             }
         }
     }
     None
+}
+
+fn local_projects(a: &App, provider: &str, gitlab_host: &str) -> Result<HashMap<String, i64>, String> {
+    let projects = db::list(&a.db.lock().unwrap())?;
+    Ok(projects
+        .iter()
+        .filter_map(|p| {
+            let location = a.load(p, false).ok()?.location;
+            let config = std::fs::read_to_string(Path::new(&location.host_dir).join(".git").join("config")).ok()?;
+            let (kind, slug) = origin_of(&config, gitlab_host)?;
+            (kind == provider).then_some((slug, p.id))
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -51,15 +72,21 @@ pub async fn github_repos(app: State<'_, App>) -> Result<Repos, String> {
             return Err("sem-login".into());
         }
         let repos = client.repositories()?;
-        let projects = db::list(&a.db.lock().unwrap())?;
-        let local = projects
-            .iter()
-            .filter_map(|p| {
-                let location = a.load(p, false).ok()?.location;
-                let config = std::fs::read_to_string(Path::new(&location.host_dir).join(".git").join("config")).ok()?;
-                Some((origin_of(&config)?, p.id))
-            })
-            .collect();
+        let local = local_projects(&a, "github", "gitlab.com")?;
+        Ok(Repos { repos, local })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn gitlab_repos(app: State<'_, App>) -> Result<Repos, String> {
+    blocking(app, |a| {
+        let (client, source) = a.gitlab(None)?;
+        if source == "anonimo" {
+            return Err("sem-login".into());
+        }
+        let repos = client.repositories()?;
+        let local = local_projects(&a, "gitlab", client.base_url())?;
         Ok(Repos { repos, local })
     })
     .await
@@ -77,6 +104,9 @@ pub struct CloneRequest {
     profile: Option<i64>,
     /// Nome de um perfil novo.
     new_profile: Option<String>,
+    /// `"github"` (padrão) ou `"gitlab"`.
+    #[serde(default)]
+    provider: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -102,12 +132,21 @@ fn join(parent: &str, folder: &str) -> String {
     format!("{base}{separator}{folder}")
 }
 
-fn clone_command(runner: &Runner, dir: &str, url: &str, target: &str, token: Option<&str>) -> Command {
+fn clone_command(
+    runner: &Runner,
+    dir: &str,
+    host_base: &str,
+    url: &str,
+    target: &str,
+    token: Option<&str>,
+    git_user: &str,
+) -> Command {
     let mut args: Vec<String> = Vec::new();
     if token.is_some() {
-        // A primeira entrada vazia descarta os auxiliares do usuário só para o github.com.
-        for helper in ["", HELPER] {
-            args.extend(["-c".into(), format!("credential.https://github.com.helper={helper}")]);
+        let helper = helper_script(git_user);
+        // A primeira entrada vazia descarta os auxiliares do usuário só para este host.
+        for h in [String::new(), helper] {
+            args.extend(["-c".into(), format!("credential.{host_base}.helper={h}")]);
         }
     }
     args.extend(["clone", "--progress", "--", url, target].map(String::from));
@@ -240,11 +279,26 @@ fn prepare(parent: &str) -> Result<Folder, String> {
 
 fn clone(a: &App, request: &CloneRequest, cancel: &AtomicBool, progress: &dyn Fn(&str)) -> Result<Cloned, String> {
     let CloneRequest { owner, name, parent, folder, .. } = request;
-    // Os mesmos limites de um remoto do GitHub: nada que vire opção ou outro endereço.
-    let url = format!("https://github.com/{owner}/{name}.git");
-    if github::parse_remote(&url).as_ref() != Some(&(owner.clone(), name.clone())) {
-        return Err("Repositório inválido".into());
-    }
+    let provider = request.provider.as_deref().unwrap_or("github");
+    let (url, host_base, token, git_user, connecting_msg) = if provider == "gitlab" {
+        let (client, _) = a.gitlab_for(None, None, Some(owner))?;
+        let base_url = client.base_url().to_string();
+        let url = format!("{base_url}/{owner}/{name}.git");
+        let parsed = gitlab::parse_remote(&url, client.base_url());
+        if parsed.as_ref().map(|(_, o, n)| (o, n)) != Some((owner, name)) {
+            return Err("Repositório do GitLab inválido".into());
+        }
+        let token = client.token().map(str::to_string);
+        (url, base_url, token, "oauth2", "Conectando ao GitLab...")
+    } else {
+        // Os mesmos limites de um remoto do GitHub: nada que vire opção ou outro endereço.
+        let url = format!("https://github.com/{owner}/{name}.git");
+        if github::parse_remote(&url).as_ref() != Some(&(owner.clone(), name.clone())) {
+            return Err("Repositório inválido".into());
+        }
+        let token = a.github_for(None, Some(owner))?.0.token().map(str::to_string);
+        (url, "https://github.com".to_string(), token, "x-access-token", "Conectando ao GitHub...")
+    };
     if !valid_folder(folder) {
         return Err("Nome de pasta inválido".into());
     }
@@ -258,13 +312,12 @@ fn clone(a: &App, request: &CloneRequest, cancel: &AtomicBool, progress: &dyn Fn
         return Err(format!("Já existe `{path}`. Escolha outro nome de pasta."));
     }
 
-    let token = a.github(None)?.0.token().map(str::to_string);
     let temporary = format!(".{folder}.sheepdesk-{}", std::process::id());
     if Path::new(&place.host).join(&temporary).exists() {
         place.discard(&temporary);
     }
-    progress("Conectando ao GitHub...");
-    let command = clone_command(&place.runner, &place.dir, &url, &temporary, token.as_deref());
+    progress(connecting_msg);
+    let command = clone_command(&place.runner, &place.dir, &host_base, &url, &temporary, token.as_deref(), git_user);
     let done = run(command, cancel, progress).and_then(|()| {
         if target.exists() {
             return Err(format!("`{path}` apareceu durante a clonagem; nada foi alterado."));
@@ -292,12 +345,12 @@ fn clone(a: &App, request: &CloneRequest, cancel: &AtomicBool, progress: &dyn Fn
 
 fn add_to_profile(database: &rusqlite::Connection, request: &CloneRequest, project: i64) -> Result<(), String> {
     if let Some(name) = &request.new_profile {
-        return profiles::save(database, None, name, &[project]);
+        return profiles::save(database, None, name, &[project], &[]);
     }
     let Some(id) = request.profile else { return Ok(()) };
     let mut profile = profiles::list(database)?.into_iter().find(|p| p.id == id).ok_or("o perfil não existe mais")?;
     profile.projects.push(project);
-    profiles::save(database, Some(id), &profile.name, &profile.projects)
+    profiles::save(database, Some(id), &profile.name, &profile.projects, &profile.scripts)
 }
 
 #[tauri::command]
@@ -341,7 +394,9 @@ mod tests {
         assert_eq!(join("~/projetos/", "x"), "~/projetos/x");
         assert_eq!(join(r"C:\p", "x"), r"C:\p\x");
         let config = "[core]\n\turl = https://github.com/x/errado\n[remote \"origin\"]\n\turl = git@github.com:Ana/App.git\n";
-        assert_eq!(origin_of(config).as_deref(), Some("ana/app"));
+        assert_eq!(origin_of(config, "gitlab.com"), Some(("github".into(), "ana/app".into())));
+        let gl_config = "[remote \"origin\"]\n\turl = git@gitlab.empresa.com:time/backend/Api.git\n";
+        assert_eq!(origin_of(gl_config, "gitlab.empresa.com"), Some(("gitlab".into(), "time/backend/api".into())));
     }
 
     /// O auxiliar precisa entregar o token a um git de verdade (no WSL inclusive).
@@ -354,7 +409,15 @@ mod tests {
         }
         for runner in runners {
             // Mesmo ambiente do clone, trocando o comando por uma consulta à credencial.
-            let base = clone_command(&runner, if matches!(runner, Runner::Native) { "." } else { "/" }, "u", "t", Some("segredo-de-teste"));
+            let base = clone_command(
+                &runner,
+                if matches!(runner, Runner::Native) { "." } else { "/" },
+                "https://github.com",
+                "u",
+                "t",
+                Some("segredo-de-teste"),
+                "x-access-token",
+            );
             let mut command = Command::new(base.get_program());
             let args: Vec<_> = base.get_args().collect();
             let cut = args.iter().position(|a| *a == "clone").unwrap();

@@ -9,11 +9,13 @@ type Props = {
   projectId: number;
   headBranch: string;
   branches: GitBranch[];
+  provider?: string;
   close: () => void;
   created: (prNumber: number) => void;
 };
 
-export default function CreatePrModal({ projectId, headBranch, branches, close, created }: Props) {
+export default function CreatePrModal({ projectId, headBranch, branches, provider = "github", close, created }: Props) {
+  const isGitLab = provider === "gitlab";
   const candidates = branches.filter((b) => !b.remote && b.name !== headBranch);
   const defaultBase =
     candidates.find((b) => b.name === "main" || b.name === "master" || b.name === "develop" || b.name === "homolog")?.name ??
@@ -46,7 +48,7 @@ export default function CreatePrModal({ projectId, headBranch, branches, close, 
     setError("");
     try {
       const pr = await ai.createPr(projectId, title, body, base, draft);
-      notify(`PR #${pr.number} criado`, pr.title, "success");
+      notify(isGitLab ? `MR #${pr.number} aberto` : `PR #${pr.number} criado`, pr.title, "success");
       if (pr.url) openUrl(pr.url);
       created(pr.number);
     } catch (e) {
@@ -57,11 +59,18 @@ export default function CreatePrModal({ projectId, headBranch, branches, close, 
 
   return (
     <div className="overlay">
-      <form className="modal wide" onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && !saving && close()}>
+      <form
+        className="modal wide"
+        role="dialog"
+        aria-modal="true"
+        aria-label={isGitLab ? "Criar Merge Request" : "Abrir Pull Request"}
+        onSubmit={submit}
+        onKeyDown={(e) => e.key === "Escape" && !saving && close()}
+      >
         <div className="row">
           <IconPullRequest size={18} className="ok" />
-          <h2 className="grow">Abrir Pull Request</h2>
-          <button type="button" className="ghost" onClick={close}>
+          <h2 className="grow">{isGitLab ? "Criar Merge Request" : "Abrir Pull Request"}</h2>
+          <button type="button" className="ghost" aria-label="Fechar modal" onClick={close}>
             <IconX size={15} />
           </button>
         </div>
@@ -69,7 +78,7 @@ export default function CreatePrModal({ projectId, headBranch, branches, close, 
         <div className="row">
           <span className="chip mono">{headBranch}</span>
           <span className="muted">→</span>
-          <select aria-label="Branch base do PR" value={base} onChange={(e) => setBase(e.target.value)}>
+          <select aria-label={isGitLab ? "Branch base do MR" : "Branch base do PR"} value={base} onChange={(e) => setBase(e.target.value)}>
             {candidates.map((b) => (
               <option key={b.name} value={b.name}>
                 {b.name}
@@ -96,7 +105,7 @@ export default function CreatePrModal({ projectId, headBranch, branches, close, 
 
         <label className="check small">
           <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
-          Criar como rascunho (Draft PR)
+          {isGitLab ? "Criar como rascunho (Draft MR)" : "Criar como rascunho (Draft PR)"}
         </label>
 
         {error && (
@@ -112,7 +121,7 @@ export default function CreatePrModal({ projectId, headBranch, branches, close, 
           </button>
           <button className="primary" disabled={saving || !title.trim() || headBranch === base}>
             <IconPullRequest size={14} />
-            {saving ? "Publicando..." : "Criar Pull Request"}
+            {saving ? "Publicando..." : isGitLab ? "Criar MR" : "Criar Pull Request"}
           </button>
         </div>
       </form>

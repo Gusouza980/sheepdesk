@@ -5,14 +5,42 @@
 
 use crate::runner::Location;
 use crate::{blocking, sail, App};
+use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
 use tauri::State;
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS db_backup_notes (
+        project_id INTEGER NOT NULL,
+        file TEXT NOT NULL,
+        label TEXT NOT NULL,
+        PRIMARY KEY (project_id, file)
+    );
+    CREATE TABLE IF NOT EXISTS db_queries (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        sql TEXT NOT NULL,
+        favorite INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+    );";
+
+/// O SQLite reaproveita ids: notas de backup e consultas salvas saem junto com o projeto.
+pub fn forget_project(db: &Connection, project_id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM db_backup_notes WHERE project_id = ?1", [project_id])
+        .map_err(|e| e.to_string())?;
+    db.execute("DELETE FROM db_queries WHERE project_id = ?1", [project_id])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Engine {
@@ -40,6 +68,7 @@ enum Action {
     Dump,
     Recreate,
     Load,
+    QueryCsv,
 }
 
 /// O nome do banco vai na variável `SD_DB`, nunca dentro do texto do comando.
@@ -52,6 +81,7 @@ fn script(engine: Engine, action: Action) -> String {
                 Action::Dump => r#"exec pg_dump -U "$U" "$SD_DB""#,
                 Action::Recreate => r#"q() { psql -U "$U" -d template1 -v ON_ERROR_STOP=1 -q "$@"; }; if [ "$(q -Atc "SHOW server_version_num")" -ge 130000 ]; then q -c "DROP DATABASE IF EXISTS \"$SD_DB\" WITH (FORCE)"; else q -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$SD_DB' AND pid <> pg_backend_pid()" -o /dev/null && q -c "DROP DATABASE IF EXISTS \"$SD_DB\""; fi && q -c "CREATE DATABASE \"$SD_DB\"""#,
                 Action::Load => r#"exec psql -U "$U" -d "$SD_DB" -v ON_ERROR_STOP=1 -q -o /dev/null"#,
+                Action::QueryCsv => r#"exec psql -U "$U" -d "$SD_DB" --csv -P null=NULL -v ON_ERROR_STOP=1"#,
             },
         ),
         Engine::MySql => (
@@ -61,6 +91,7 @@ fn script(engine: Engine, action: Action) -> String {
                 Action::Dump => r#"exec "$DUMP" -u"$U" --single-transaction --no-tablespaces --routines --triggers --events --hex-blob "$SD_DB""#,
                 Action::Recreate => r#"exec "$CLI" -u"$U" -e "DROP DATABASE IF EXISTS \`$SD_DB\`; CREATE DATABASE \`$SD_DB\`""#,
                 Action::Load => r#"exec "$CLI" -u"$U" "$SD_DB""#,
+                Action::QueryCsv => r#"exec "$CLI" -u"$U" --batch --raw "$SD_DB""#,
             },
         ),
     };
@@ -80,6 +111,10 @@ fn valid_database(name: &str) -> bool {
         && !name.starts_with('-')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         && !SYSTEM.contains(&name)
+}
+
+fn valid_ident(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 128 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// O banco que a linha manda criar, apagar ou usar.
@@ -142,6 +177,7 @@ pub struct Backup {
     size: u64,
     /// Feito sozinho, antes de uma restauração.
     automatic: bool,
+    pub label: Option<String>,
 }
 
 /// `serviço~banco~quando~tipo.sql`: `~` não aparece em nomes de serviço nem de banco.
@@ -155,6 +191,7 @@ fn parse_backup(file: &str, size: u64) -> Option<Backup> {
         created: created.parse().ok()?,
         size,
         automatic: kind == "auto",
+        label: None,
     })
 }
 
@@ -195,13 +232,23 @@ impl Database {
 
     /// Roda ligando a entrada ou a saída a um arquivo, sem carregar o conteúdo na memória.
     fn run(&self, action: Action, database: &str, input: Option<File>, output: Option<&mut File>) -> Result<String, String> {
+        self.run_stream(action, database, input, output)
+    }
+
+    fn run_stream<R: Read + Send + 'static>(
+        &self,
+        action: Action,
+        database: &str,
+        input: Option<R>,
+        output: Option<&mut File>,
+    ) -> Result<String, String> {
         let failed = |e: std::io::Error| format!("Não foi possível falar com o banco: {e}");
         let mut command = self.command(action, database);
         command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn().map_err(failed)?;
-        let writer = input.zip(child.stdin.take()).map(|(mut file, mut pipe)| {
-            std::thread::spawn(move || std::io::copy(&mut file, &mut pipe).map(|_| ()))
+        let writer = input.zip(child.stdin.take()).map(|(mut source, mut pipe)| {
+            std::thread::spawn(move || std::io::copy(&mut source, &mut pipe).map(|_| ()))
         });
         let mut stderr = child.stderr.take().ok_or("sem saída de erro")?;
         let errors = std::thread::spawn(move || {
@@ -230,6 +277,12 @@ impl Database {
             return Err(format!("O arquivo não foi lido até o fim: {e}"));
         }
         Ok(text)
+    }
+
+    /// Executa SQL arbitrário via stdin no cliente do banco.
+    fn run_sql(&self, database: &str, sql: &str) -> Result<String, String> {
+        let input = Cursor::new(sql.as_bytes().to_vec());
+        self.run_stream(Action::QueryCsv, database, Some(input), None)
     }
 
     fn backup(&self, folder: &Path, database: &str, automatic: bool, now: u64) -> Result<Backup, String> {
@@ -388,20 +441,314 @@ pub async fn db_databases(app: State<'_, App>, id: i64, service: String) -> Resu
     .await
 }
 
-#[tauri::command]
-pub async fn db_backups(app: State<'_, App>, id: i64) -> Result<Vec<Backup>, String> {
-    blocking(app, move |a| Ok(list_backups(&a.backups_folder(id)?))).await
+#[derive(Serialize, Debug, PartialEq)]
+pub struct DbTable {
+    pub name: String,
+    pub rows_estimate: i64,
+    pub size: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct DbColumn {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default_val: Option<String>,
+    pub primary_key: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct QueryResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub elapsed_ms: u64,
+    pub truncated: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct SavedQuery {
+    pub id: i64,
+    pub name: String,
+    pub sql: String,
+    pub favorite: bool,
+    pub created_at: i64,
+}
+
+const MAX_QUERY_ROWS: usize = 200;
+
+fn parse_csv_rows(input: &str, max_records: usize) -> (Vec<Vec<String>>, bool) {
+    let mut records: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else {
+            match c {
+                '"' if field.is_empty() => {
+                    in_quotes = true;
+                }
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut row));
+                    if records.len() > max_records {
+                        records.pop();
+                        return (records, true);
+                    }
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut row));
+                    if records.len() > max_records {
+                        records.pop();
+                        return (records, true);
+                    }
+                }
+                _ => field.push(c),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        records.push(row);
+        if records.len() > max_records {
+            records.pop();
+            return (records, true);
+        }
+    }
+    (records, false)
+}
+
+fn parse_tsv_rows(input: &str, max_records: usize) -> (Vec<Vec<String>>, bool) {
+    let mut records = Vec::new();
+    for line in input.lines() {
+        if line.is_empty() && records.is_empty() {
+            continue;
+        }
+        let row = line
+            .split('\t')
+            .map(|cell| if cell == r"\N" { "NULL".to_string() } else { cell.to_string() })
+            .collect();
+        records.push(row);
+        if records.len() > max_records {
+            records.pop();
+            return (records, true);
+        }
+    }
+    (records, false)
+}
+
+fn parse_rows(engine: Engine, output: &str, max_records: usize) -> (Vec<Vec<String>>, bool) {
+    match engine {
+        Engine::Postgres => parse_csv_rows(output, max_records),
+        Engine::MySql => parse_tsv_rows(output, max_records),
+    }
+}
+
+fn is_pg_command_tag(tag: &str) -> bool {
+    const TAGS: [&str; 18] = [
+        "INSERT ",
+        "UPDATE ",
+        "DELETE ",
+        "CREATE ",
+        "DROP ",
+        "ALTER ",
+        "TRUNCATE",
+        "BEGIN",
+        "COMMIT",
+        "ROLLBACK",
+        "SET",
+        "GRANT",
+        "REVOKE",
+        "VACUUM",
+        "ANALYZE",
+        "DO",
+        "COMMENT",
+        "COPY ",
+    ];
+    let upper = tag.trim();
+    TAGS.iter().any(|prefix| upper == prefix.trim() || upper.starts_with(prefix))
+}
+
+fn parse_query_output(engine: Engine, out: &str, elapsed_ms: u64) -> QueryResult {
+    let (records, truncated) = parse_rows(engine, out, MAX_QUERY_ROWS + 1);
+    let non_table = records.is_empty()
+        || (engine == Engine::Postgres
+            && records.iter().all(|r| r.len() == 1 && is_pg_command_tag(&r[0])));
+    if non_table {
+        let trimmed = out.trim();
+        let message = if trimmed.is_empty() { "OK".to_string() } else { trimmed.to_string() };
+        return QueryResult {
+            columns: vec!["Resultado".into()],
+            rows: vec![vec![message]],
+            elapsed_ms,
+            truncated: false,
+        };
+    }
+    let mut iter = records.into_iter();
+    let columns = iter.next().unwrap_or_default();
+    let rows: Vec<Vec<String>> = iter.collect();
+    QueryResult { columns, rows, elapsed_ms, truncated }
+}
+
+fn backup_labels(db: &Connection, project_id: i64) -> Result<HashMap<String, String>, String> {
+    let mut stmt = db
+        .prepare("SELECT file, label FROM db_backup_notes WHERE project_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<HashMap<_, _>, _>>().map_err(|e| e.to_string())
+}
+
+fn set_backup_label(db: &Connection, project_id: i64, file: &str, label: &str) -> Result<(), String> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        db.execute(
+            "DELETE FROM db_backup_notes WHERE project_id = ?1 AND file = ?2",
+            params![project_id, file],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    } else {
+        db.execute(
+            "INSERT OR REPLACE INTO db_backup_notes (project_id, file, label) VALUES (?1, ?2, ?3)",
+            params![project_id, file, trimmed],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+}
+
+fn list_queries(db: &Connection, project_id: i64) -> Result<Vec<SavedQuery>, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT id, name, sql, favorite, created_at
+             FROM db_queries
+             WHERE project_id = ?1
+             ORDER BY favorite DESC, created_at DESC, id DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([project_id], |r| {
+            Ok(SavedQuery {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                sql: r.get(2)?,
+                favorite: r.get::<_, i64>(3)? != 0,
+                created_at: r.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+fn save_query(
+    db: &Connection,
+    project_id: i64,
+    query_id: Option<i64>,
+    name: &str,
+    sql: &str,
+    favorite: bool,
+    now: i64,
+) -> Result<Vec<SavedQuery>, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Informe o nome da consulta".into());
+    }
+    if sql.trim().is_empty() {
+        return Err("Informe o SQL da consulta".into());
+    }
+    let fav: i64 = if favorite { 1 } else { 0 };
+    match query_id {
+        Some(qid) => {
+            db.execute(
+                "UPDATE db_queries SET name = ?1, sql = ?2, favorite = ?3 WHERE id = ?4 AND project_id = ?5",
+                params![name, sql, fav, qid, project_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        None => {
+            db.execute(
+                "INSERT INTO db_queries (project_id, name, sql, favorite, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![project_id, name, sql, fav, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    list_queries(db, project_id)
+}
+
+fn delete_query(db: &Connection, query_id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM db_queries WHERE id = ?1", [query_id])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn db_backup(app: State<'_, App>, id: i64, service: String, database: String) -> Result<Backup, String> {
+pub async fn db_backups(app: State<'_, App>, id: i64) -> Result<Vec<Backup>, String> {
+    blocking(app, move |a| {
+        let folder = a.backups_folder(id)?;
+        let mut backups = list_backups(&folder);
+        let labels = backup_labels(&a.db.lock().unwrap(), id)?;
+        for backup in &mut backups {
+            if let Some(label) = labels.get(&backup.file) {
+                backup.label = Some(label.clone());
+            }
+        }
+        Ok(backups)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn db_backup(
+    app: State<'_, App>,
+    id: i64,
+    service: String,
+    database: String,
+    label: Option<String>,
+) -> Result<Backup, String> {
     blocking(app, move |a| {
         if !valid_database(&database) {
             return Err("Banco inválido".into());
         }
         let target = a.database(id, &service)?;
         let folder = a.backups_folder(id)?;
-        a.exclusive(id, || target.backup(&folder, &database, false, crate::now() as u64))
+        let mut backup = a.exclusive(id, || target.backup(&folder, &database, false, crate::now() as u64))?;
+        if let Some(text) = label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            set_backup_label(&a.db.lock().unwrap(), id, &backup.file, text)?;
+            backup.label = Some(text.to_string());
+        }
+        Ok(backup)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn db_label_backup(app: State<'_, App>, id: i64, file: String, label: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let folder = a.backups_folder(id)?;
+        let _ = backup_path(&folder, &file)?;
+        set_backup_label(&a.db.lock().unwrap(), id, &file, &label)
     })
     .await
 }
@@ -435,7 +782,9 @@ fn backup_path(folder: &Path, file: &str) -> Result<PathBuf, String> {
 #[tauri::command]
 pub async fn db_delete_backup(app: State<'_, App>, id: i64, file: String) -> Result<(), String> {
     blocking(app, move |a| {
-        std::fs::remove_file(backup_path(&a.backups_folder(id)?, &file)?).map_err(|e| format!("Não foi possível excluir: {e}"))
+        let path = backup_path(&a.backups_folder(id)?, &file)?;
+        std::fs::remove_file(path).map_err(|e| format!("Não foi possível excluir: {e}"))?;
+        set_backup_label(&a.db.lock().unwrap(), id, &file, "")
     })
     .await
 }
@@ -444,6 +793,121 @@ pub async fn db_delete_backup(app: State<'_, App>, id: i64, file: String) -> Res
 #[tauri::command]
 pub async fn db_backup_path(app: State<'_, App>, id: i64, file: String) -> Result<String, String> {
     blocking(app, move |a| Ok(backup_path(&a.backups_folder(id)?, &file)?.to_string_lossy().into_owned())).await
+}
+
+#[tauri::command]
+pub async fn db_tables(app: State<'_, App>, id: i64, service: String, database: String) -> Result<Vec<DbTable>, String> {
+    blocking(app, move |a| {
+        if !valid_database(&database) {
+            return Err("Banco inválido".into());
+        }
+        let target = a.database(id, &service)?;
+        let sql = match target.engine {
+            Engine::Postgres => "SELECT c.relname, COALESCE(c.reltuples::bigint, 0), pg_size_pretty(pg_total_relation_size(c.oid)) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') ORDER BY 1;",
+            Engine::MySql => "SELECT table_name, COALESCE(table_rows, 0), CONCAT(ROUND((COALESCE(data_length,0)+COALESCE(index_length,0))/1024, 1), ' KB') FROM information_schema.TABLES WHERE table_schema = DATABASE() ORDER BY 1;",
+        };
+        let out = target.run_sql(&database, sql)?;
+        let (records, _) = parse_rows(target.engine, &out, usize::MAX);
+        Ok(records
+            .into_iter()
+            .skip(1)
+            .filter(|r| r.len() >= 3)
+            .map(|r| DbTable {
+                name: r[0].clone(),
+                rows_estimate: r[1].trim().parse::<i64>().unwrap_or(0).max(0),
+                size: r[2].clone(),
+            })
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn db_table_columns(
+    app: State<'_, App>,
+    id: i64,
+    service: String,
+    database: String,
+    table: String,
+) -> Result<Vec<DbColumn>, String> {
+    blocking(app, move |a| {
+        if !valid_database(&database) {
+            return Err("Banco inválido".into());
+        }
+        if !valid_ident(&table) {
+            return Err("Tabela inválida".into());
+        }
+        let target = a.database(id, &service)?;
+        let sql = match target.engine {
+            Engine::Postgres => format!(
+                "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, COALESCE(pg_get_expr(d.adbin, d.adrelid), ''), CASE WHEN i.indisprimary THEN 'YES' ELSE 'NO' END FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum LEFT JOIN pg_index i ON i.indrelid = c.oid AND a.attnum = ANY(i.indkey) AND i.indisprimary WHERE n.nspname = 'public' AND c.relname = '{table}' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum;"
+            ),
+            Engine::MySql => format!(
+                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COALESCE(COLUMN_DEFAULT, ''), CASE WHEN COLUMN_KEY = 'PRI' THEN 'YES' ELSE 'NO' END FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = '{table}' ORDER BY ORDINAL_POSITION;"
+            ),
+        };
+        let out = target.run_sql(&database, &sql)?;
+        let (records, _) = parse_rows(target.engine, &out, usize::MAX);
+        Ok(records
+            .into_iter()
+            .skip(1)
+            .filter(|r| r.len() >= 5)
+            .map(|r| DbColumn {
+                name: r[0].clone(),
+                data_type: r[1].clone(),
+                nullable: r[2].eq_ignore_ascii_case("YES"),
+                default_val: (!r[3].is_empty() && r[3] != "NULL").then(|| r[3].clone()),
+                primary_key: r[4].eq_ignore_ascii_case("YES"),
+            })
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn db_query(
+    app: State<'_, App>,
+    id: i64,
+    service: String,
+    database: String,
+    sql: String,
+) -> Result<QueryResult, String> {
+    blocking(app, move |a| {
+        if !valid_database(&database) {
+            return Err("Banco inválido".into());
+        }
+        if sql.trim().is_empty() {
+            return Err("Informe uma consulta SQL".into());
+        }
+        let target = a.database(id, &service)?;
+        let start = Instant::now();
+        let out = target.run_sql(&database, &sql)?;
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        Ok(parse_query_output(target.engine, &out, elapsed_ms))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn db_saved_queries(app: State<'_, App>, id: i64) -> Result<Vec<SavedQuery>, String> {
+    blocking(app, move |a| list_queries(&a.db.lock().unwrap(), id)).await
+}
+
+#[tauri::command]
+pub async fn db_save_query(
+    app: State<'_, App>,
+    id: i64,
+    query_id: Option<i64>,
+    name: String,
+    sql: String,
+    favorite: bool,
+) -> Result<Vec<SavedQuery>, String> {
+    blocking(app, move |a| save_query(&a.db.lock().unwrap(), id, query_id, &name, &sql, favorite, crate::now())).await
+}
+
+#[tauri::command]
+pub async fn db_delete_query(app: State<'_, App>, query_id: i64) -> Result<(), String> {
+    blocking(app, move |a| delete_query(&a.db.lock().unwrap(), query_id)).await
 }
 
 #[cfg(test)]
@@ -482,5 +946,94 @@ mod tests {
         assert_eq!(other_database(Engine::Postgres, &file, "loja"), Ok(None));
         std::fs::write(&file, "USE `loja`;\nDROP TABLE t;\nUSE prod;\n").unwrap();
         assert_eq!(other_database(Engine::MySql, &file, "loja"), Ok(Some("prod".into())));
-        std::fs::remove_file(&file).unwrap();    }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn valida_identificadores() {
+        assert!(valid_ident("users"));
+        assert!(valid_ident("user_roles_2024"));
+        for bad in ["", "users-1", "users;drop", "a.b", "a b", "users'", &("a".repeat(129))] {
+            assert!(!valid_ident(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn interpreta_csv_e_tsv() {
+        let csv = "id,nome,bio\n1,\"Silva, Ana\",\"linha1\nlinha2\"\n2,\"Disse \"\"oi\"\"\",\n";
+        let (rows, truncated) = parse_csv_rows(csv, 10);
+        assert!(!truncated);
+        assert_eq!(
+            rows,
+            vec![
+                vec!["id", "nome", "bio"],
+                vec!["1", "Silva, Ana", "linha1\nlinha2"],
+                vec!["2", "Disse \"oi\"", ""],
+            ]
+        );
+
+        let csv_trunc = "c\n1\n2\n3\n";
+        let (rows, truncated) = parse_csv_rows(csv_trunc, 3);
+        assert!(truncated);
+        assert_eq!(rows.len(), 3);
+
+        let tsv = "id\tname\tnote\n1\tAna\t\\N\n2\t\ttexto\n";
+        let (rows, truncated) = parse_tsv_rows(tsv, 10);
+        assert!(!truncated);
+        assert_eq!(
+            rows,
+            vec![
+                vec!["id", "name", "note"],
+                vec!["1", "Ana", "NULL"],
+                vec!["2", "", "texto"],
+            ]
+        );
+
+        let cmd_res = parse_query_output(Engine::Postgres, "UPDATE 3\n", 12);
+        assert_eq!(cmd_res.columns, vec!["Resultado"]);
+        assert_eq!(cmd_res.rows, vec![vec!["UPDATE 3"]]);
+
+        let empty_res = parse_query_output(Engine::MySql, "", 5);
+        assert_eq!(empty_res.columns, vec!["Resultado"]);
+        assert_eq!(empty_res.rows, vec![vec!["OK"]]);
+    }
+
+    #[test]
+    fn notas_de_backup_e_queries_no_sqlite() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+
+        set_backup_label(&db, 1, "db~loja~1~manual.sql", "  Antes da migração  ").unwrap();
+        set_backup_label(&db, 2, "db~outro~1~manual.sql", "Outro").unwrap();
+        let labels = backup_labels(&db, 1).unwrap();
+        assert_eq!(labels.get("db~loja~1~manual.sql").map(String::as_str), Some("Antes da migração"));
+
+        set_backup_label(&db, 1, "db~loja~1~manual.sql", "   ").unwrap();
+        assert!(backup_labels(&db, 1).unwrap().is_empty());
+
+        set_backup_label(&db, 1, "db~loja~2~manual.sql", "Para remover").unwrap();
+
+        let saved = save_query(&db, 1, None, "Usuários", "SELECT * FROM users;", false, 100).unwrap();
+        assert_eq!(saved.len(), 1);
+        let qid = saved[0].id;
+        assert_eq!(saved[0].name, "Usuários");
+        assert!(!saved[0].favorite);
+
+        let saved = save_query(&db, 1, Some(qid), "Ativos", "SELECT * FROM users WHERE active = 1;", true, 200).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "Ativos");
+        assert!(saved[0].favorite);
+
+        assert!(save_query(&db, 1, None, "   ", "SELECT 1;", false, 300).is_err());
+        assert!(save_query(&db, 1, None, "Vazia", "   ", false, 300).is_err());
+
+        delete_query(&db, qid).unwrap();
+        assert!(list_queries(&db, 1).unwrap().is_empty());
+
+        save_query(&db, 1, None, "Q1", "SELECT 1;", false, 400).unwrap();
+        forget_project(&db, 1).unwrap();
+        assert!(backup_labels(&db, 1).unwrap().is_empty());
+        assert!(list_queries(&db, 1).unwrap().is_empty());
+        assert_eq!(backup_labels(&db, 2).unwrap().len(), 1);
+    }
 }
