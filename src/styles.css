@@ -2988,14 +2988,42 @@ button.port-chip:hover:not(:disabled) {
 
 .db-workbench {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: min(var(--db-side, 260px), 60%) 8px minmax(0, 1fr);
+  column-gap: 2px;
+  row-gap: 12px;
   align-items: start;
+}
+
+.db-resizer {
+  align-self: stretch;
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: 4px;
+  outline: none;
+}
+
+.db-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  border-radius: 2px;
+  transition: background var(--ease);
+}
+
+.db-resizer:hover::after,
+.db-resizer:focus-visible::after,
+.db-resizer:active::after {
+  background: var(--accent-border);
 }
 
 @media (max-width: 960px) {
   .db-workbench {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .db-resizer {
+    display: none;
   }
 }
 
@@ -3018,6 +3046,7 @@ button.port-chip:hover:not(:disabled) {
 }
 
 .db-table-item {
+  flex-shrink: 0;
   width: 100%;
   justify-content: flex-start;
   text-align: left;
@@ -3096,6 +3125,10 @@ textarea.db-sql:not(.xterm-helper-textarea) {
   max-width: 320px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.db-migration-cards {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .db-migration-items {

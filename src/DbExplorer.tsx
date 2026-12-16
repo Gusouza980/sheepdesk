@@ -54,6 +54,10 @@ type Props = {
   ready: boolean;
 };
 
+const SIDE_KEY = "sheepdesk.db.sidebarWidth";
+const SIDE = { min: 200, max: 720, initial: 260 };
+const clampSide = (width: number) => Math.round(Math.min(SIDE.max, Math.max(SIDE.min, width)));
+
 function quoteTable(table: string, engine: string): string {
   if (engine.includes("MySQL") || engine.toLowerCase().includes("mysql")) {
     return `\`${table.replace(/`/g, "``")}\``;
@@ -83,6 +87,12 @@ export default function DbExplorer({ projectId, service, engine, database, ready
   const [tablesLoading, setTablesLoading] = useState(false);
   const [tablesError, setTablesError] = useState<string | null>(null);
   const [tableFilter, setTableFilter] = useState("");
+  const [sideWidth, setSideWidth] = useState(() => clampSide(Number(localStorage.getItem(SIDE_KEY)) || SIDE.initial));
+  const sideRef = useRef<HTMLElement>(null);
+  const drag = useRef<{ x: number; width: number } | null>(null);
+  useEffect(() => {
+    localStorage.setItem(SIDE_KEY, String(sideWidth));
+  }, [sideWidth]);
 
   const [selectedTable, setSelectedTable] = useState("");
   const [columns, setColumns] = useState<DbColumn[]>([]);
@@ -325,9 +335,9 @@ export default function DbExplorer({ projectId, service, engine, database, ready
   }
 
   return (
-    <div className="db-workbench">
+    <div className="db-workbench" style={{ "--db-side": `${sideWidth}px` } as React.CSSProperties}>
       {/* Coluna esquerda: lista de tabelas */}
-      <aside className="card db-sidebar">
+      <aside ref={sideRef} className="card db-sidebar">
         <div className="row">
           <div className="section-title">
             <IconDatabase size={15} />
@@ -386,6 +396,36 @@ export default function DbExplorer({ projectId, service, engine, database, ready
           ))}
         </div>
       </aside>
+
+      <div
+        className="db-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Redimensionar lista de tabelas"
+        aria-valuemin={SIDE.min}
+        aria-valuemax={SIDE.max}
+        aria-valuenow={sideWidth}
+        tabIndex={0}
+        title="Arraste para redimensionar. Duplo clique volta ao padrão."
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { x: e.clientX, width: sideRef.current?.offsetWidth ?? sideWidth };
+        }}
+        onPointerMove={(e) => {
+          if (drag.current) setSideWidth(clampSide(drag.current.width + e.clientX - drag.current.x));
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null;
+        }}
+        onDoubleClick={() => setSideWidth(SIDE.initial)}
+        onKeyDown={(e) => {
+          const step = e.key === "ArrowLeft" ? -20 : e.key === "ArrowRight" ? 20 : 0;
+          if (!step) return;
+          e.preventDefault();
+          setSideWidth((w) => clampSide(w + step));
+        }}
+      />
 
       {/* Coluna direita: schema + editor SQL + resultados + queries salvas */}
       <div className="db-main section-block">
