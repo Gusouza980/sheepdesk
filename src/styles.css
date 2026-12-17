@@ -5828,3 +5828,12 @@ textarea.http-body:not(.xterm-helper-textarea) {
   justify-content: space-between;
   gap: 8px;
 }
+
+.remote-form {
+  margin-top: 0;
+  gap: 12px;
+}
+
+.remote-form p {
+  margin: 0;
+}

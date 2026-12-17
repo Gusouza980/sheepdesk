@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useS
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ComposeProgress from "./ComposeProgress";
+import RemoteModal from "./RemoteModal";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, Workspace } from "./api";
@@ -146,6 +147,7 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspace, setActiveWorkspace] = useState<string>("all");
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [timesheetOpen, setTimesheetOpen] = useState(false);
   const prevStates = useRef<Map<string, string>>(new Map());
@@ -749,6 +751,10 @@ export default function App() {
             <IconSparkles size={16} />
             <span className="grow">IA e integrações</span>
           </button>
+          <button className="nav" onClick={() => setRemoteOpen(true)}>
+            <IconZap size={16} />
+            <span className="grow">Acesso remoto</span>
+          </button>
           <button className="nav" onClick={() => setCompareOpen(true)}>
             <IconColumns size={16} />
             <span className="grow">Comparar DB / .env</span>
@@ -1282,6 +1288,8 @@ export default function App() {
         {standupOpen && <StandupModal close={() => setStandupOpen(false)} openSettings={() => setScreen("settings")} />}
 
         <ComposeProgress projects={data?.projects ?? []} />
+
+        {remoteOpen && <RemoteModal projects={data?.projects ?? []} onClose={() => setRemoteOpen(false)} />}
 
         {compareOpen && (
           <CompareModal

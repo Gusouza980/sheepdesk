@@ -26,6 +26,7 @@ mod logs;
 mod migrations;
 mod profiles;
 mod redis;
+mod remote;
 mod review;
 mod runner;
 mod sail;
@@ -77,6 +78,7 @@ struct App {
     /// `compose up` em andamento, por projeto.
     composing: compose_run::Running,
     handle: AppHandle,
+    remote: remote::Remote,
 }
 
 #[derive(Serialize)]
@@ -302,7 +304,7 @@ impl App {
     }
 
     /// Como `compose`, mas emite a saída em `compose-progress` e pode ser cancelado.
-    fn compose_live(&self, project: &db::Project, loaded: &Loaded, rest: &[&str]) -> Result<(), String> {
+    fn compose_live(&self, project: &db::Project, loaded: &Loaded, rest: &[&str], observer: &dyn Fn(&[String])) -> Result<(), String> {
         let config = loaded.config.clone()?;
         let (mut args, input) = docker::compose_args(&loaded.location, &config, &project.overrides)?;
         args.extend(rest.iter().map(|s| s.to_string()));
@@ -311,6 +313,7 @@ impl App {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let cmd = loaded.location.runner.build(Some(&loaded.location.exec_dir), program, &args);
         compose_run::run(&self.composing, project.id, cmd, input.as_deref(), |progress| {
+            observer(&progress.lines);
             let _ = self.handle.emit("compose-progress", progress);
         })
     }
@@ -364,6 +367,10 @@ impl App {
 
     /// Sobe o projeto (ou um serviço). Se houver porta ocupada, não sobe e devolve os conflitos.
     fn up(&self, id: i64, service: Option<String>) -> Result<Vec<Conflict>, String> {
+        self.up_observed(id, service, &|_| {})
+    }
+
+    fn up_observed(&self, id: i64, service: Option<String>, observer: &dyn Fn(&[String])) -> Result<Vec<Conflict>, String> {
         let project = self.project(id)?;
         let loaded = self.load(&project, true)?;
         let config = loaded.config.clone()?;
@@ -376,7 +383,7 @@ impl App {
         if conflicts.is_empty() {
             let mut args = vec!["up", "-d"];
             args.extend(service.as_deref());
-            self.compose_live(&project, &loaded, &args)?;
+            self.compose_live(&project, &loaded, &args, observer)?;
         }
         Ok(conflicts)
     }
@@ -490,7 +497,7 @@ async fn rebuild_service(app: State<'_, App>, id: i64, service: String) -> Resul
     blocking(app, move |a| {
         let project = a.project(id)?;
         let loaded = a.load(&project, true)?;
-        a.compose_live(&project, &loaded, &["up", "-d", "--build", "--no-deps", &service])
+        a.compose_live(&project, &loaded, &["up", "-d", "--build", "--no-deps", &service], &|_| {})
     })
     .await
 }
@@ -1249,17 +1256,20 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let db = db::open(&data_dir.join("sheepdesk.db"))?;
-            app.manage(App {
+            let state = App {
                 db: Arc::new(Mutex::new(db)),
                 cache: Default::default(),
                 terminals: Default::default(),
                 awake: Default::default(),
                 secrets: secrets::Secrets::new(app.config().identifier.clone(), data_dir.clone()),
+                remote: remote::Remote::new(&data_dir, secrets::Secrets::new(app.config().identifier.clone(), data_dir.clone())),
                 data_dir,
                 jobs: Default::default(),
                 composing: Default::default(),
                 handle: app.handle().clone(),
-            });
+            };
+            remote::start(state.clone());
+            app.manage(state);
             create_tray(app)?;
             Ok(())
         })
@@ -1269,7 +1279,7 @@ pub fn run() {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1281,6 +1291,11 @@ pub fn run() {
             remove_project,
             up,
             compose_cancel,
+            remote::remote_status,
+            remote::remote_sign_in,
+            remote::remote_sign_out,
+            remote::remote_set_enabled,
+            remote::remote_set_project,
             down,
             stop_service,
             stop_container,
