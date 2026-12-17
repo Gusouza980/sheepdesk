@@ -1296,6 +1296,7 @@ pub fn run() {
             remote::remote_sign_out,
             remote::remote_set_enabled,
             remote::remote_set_project,
+            remote::remote_set_logs,
             down,
             stop_service,
             stop_container,

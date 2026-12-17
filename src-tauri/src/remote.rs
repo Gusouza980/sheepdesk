@@ -4,7 +4,7 @@
 use crate::{blocking, App};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,6 +25,8 @@ struct Config {
     machine_name: String,
     /// Projetos liberados: id local -> id no Supabase.
     projects: BTreeMap<i64, String>,
+    /// Entre os liberados, os que também deixam ler os logs.
+    logs: BTreeSet<i64>,
 }
 
 #[derive(Default)]
@@ -42,6 +44,8 @@ pub struct Remote {
     session: Arc<Mutex<Session>>,
     error: Arc<Mutex<Option<String>>>,
     secrets: crate::secrets::Secrets,
+    /// Projetos com um pedido em execução: um de cada vez por projeto.
+    busy: Arc<Mutex<BTreeSet<i64>>>,
 }
 
 #[derive(Deserialize)]
@@ -52,30 +56,79 @@ struct Command {
     service: Option<String>,
 }
 
-/// O que um pedido pode provocar nesta máquina.
+/// As únicas coisas que um pedido pode provocar nesta máquina.
+#[derive(Clone, Debug, PartialEq)]
+enum Action {
+    Up(Option<String>),
+    Down,
+    Restart(String),
+    Logs(String),
+}
+
+impl Action {
+    fn parse(action: &str, service: Option<String>) -> Result<Self, String> {
+        match (action, service) {
+            ("up", service) => Ok(Action::Up(service)),
+            ("down", None) => Ok(Action::Down),
+            ("restart_service", Some(s)) => Ok(Action::Restart(s)),
+            ("logs", Some(s)) => Ok(Action::Logs(s)),
+            _ => Err("Pedido inválido".into()),
+        }
+    }
+
+    fn service(&self) -> Option<&String> {
+        match self {
+            Action::Up(s) => s.as_ref(),
+            Action::Down => None,
+            Action::Restart(s) | Action::Logs(s) => Some(s),
+        }
+    }
+}
+
 trait Host: Clone + Send + 'static {
-    /// Sobe o projeto local, informando as linhas de saída conforme chegam.
-    fn up(&self, id: i64, service: Option<String>, observer: &dyn Fn(&[String])) -> Result<(), String>;
+    /// Executa a ação no projeto local, informando as linhas de saída conforme chegam.
+    /// O texto devolvido vira o resultado do pedido (hoje, só os logs devolvem algo).
+    fn run(&self, id: i64, action: &Action, observer: &dyn Fn(&[String])) -> Result<Option<String>, String>;
     fn cancel(&self, id: i64);
 }
 
 impl Host for App {
-    fn up(&self, id: i64, service: Option<String>, observer: &dyn Fn(&[String])) -> Result<(), String> {
-        if let Some(name) = &service {
-            let loaded = self.load(&self.project(id)?, true)?;
-            if !loaded.config?.services.contains_key(name) {
+    fn run(&self, id: i64, action: &Action, observer: &dyn Fn(&[String])) -> Result<Option<String>, String> {
+        let project = self.project(id)?;
+        let loaded = self.load(&project, true)?;
+        if let Some(name) = action.service() {
+            if name.starts_with('-') || !loaded.config.clone()?.services.contains_key(name) {
                 return Err("Esse serviço não existe no projeto".into());
             }
         }
-        match self.up_observed(id, service, observer)?.first() {
-            Some(c) => Err(format!("Porta {} em uso por {}", c.port, c.used_by)),
-            None => Ok(()),
+        match action {
+            Action::Up(service) => {
+                if let Some(c) = self.up_observed(id, service.clone(), observer)?.first() {
+                    return Err(format!("Porta {} em uso por {}", c.port, c.used_by));
+                }
+            }
+            Action::Down => self.compose_live(&project, &loaded, &["down"], observer)?,
+            Action::Restart(service) => self.compose_live(&project, &loaded, &["restart", service], observer)?,
+            Action::Logs(service) => {
+                let location = &loaded.location;
+                let args = ["compose", "logs", "--no-color", "--tail", "100", service.as_str()];
+                let (program, args) = crate::sail::docker(&crate::sail::env(location), &args);
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                let text = location.runner.run_combined(Some(&location.exec_dir), program, &args)?;
+                return Ok(Some(if text.trim().is_empty() { "Sem logs.".into() } else { text }));
+            }
         }
+        Ok(None)
     }
 
     fn cancel(&self, id: i64) {
         self.composing.cancel(id);
     }
+}
+
+fn tail(text: &str, max: usize) -> String {
+    let skip = text.chars().count().saturating_sub(max);
+    text.chars().skip(skip).collect()
 }
 
 impl Remote {
@@ -89,6 +142,7 @@ impl Remote {
             session: Default::default(),
             error: Default::default(),
             secrets,
+            busy: Default::default(),
         }
     }
 
@@ -193,14 +247,21 @@ impl Remote {
         let Some(local) = config.projects.iter().find(|(_, id)| **id == command.project_id).map(|(k, _)| *k) else {
             return self.finish(&command.id, "failed", Some("Este projeto não está liberado neste computador".into()));
         };
-        if command.action != "up" {
-            return self.finish(&command.id, "failed", Some("Esta ação ainda não está disponível".into()));
+        let action = match Action::parse(&command.action, command.service.clone()) {
+            Ok(action) => action,
+            Err(e) => return self.finish(&command.id, "failed", Some(e)),
+        };
+        if matches!(action, Action::Logs(_)) && !config.logs.contains(&local) {
+            return self.finish(&command.id, "failed", Some("Os logs deste projeto não estão liberados neste computador".into()));
+        }
+        if !self.busy.lock().unwrap().insert(local) {
+            return self.finish(&command.id, "failed", Some("Já existe uma ação em andamento neste projeto".into()));
         }
         let latest: Arc<Mutex<Option<String>>> = Default::default();
         let worker = {
-            let (host, latest, service) = (host.clone(), latest.clone(), command.service.clone());
+            let (host, latest) = (host.clone(), latest.clone());
             std::thread::spawn(move || {
-                host.up(local, service, &|lines| {
+                host.run(local, &action, &|lines| {
                     if let Some(line) = lines.iter().rev().find(|l| !l.trim().is_empty()) {
                         *latest.lock().unwrap() = Some(line.trim().chars().take(300).collect());
                     }
@@ -222,14 +283,13 @@ impl Remote {
                 host.cancel(local);
             }
         }
-        match worker.join().unwrap_or_else(|_| Err("Falha inesperada ao subir o projeto".into())) {
-            Ok(()) => self.finish(&command.id, "done", None),
+        let outcome = worker.join().unwrap_or_else(|_| Err("Falha inesperada ao executar o pedido".into()));
+        self.busy.lock().unwrap().remove(&local);
+        match outcome {
+            Ok(output) => self.finish(&command.id, "done", output.map(|text| tail(&text, 20_000))),
             Err(e) if e == crate::compose_run::CANCELLED => self.finish(&command.id, "cancelled", None),
-            Err(e) => {
-                // O fim da mensagem é onde o Docker diz o que deu errado.
-                let skip = e.chars().count().saturating_sub(2000);
-                self.finish(&command.id, "failed", Some(e.chars().skip(skip).collect()))
-            }
+            // O fim da mensagem é onde o Docker diz o que deu errado.
+            Err(e) => self.finish(&command.id, "failed", Some(tail(&e, 2000))),
         }
     }
 
@@ -253,7 +313,7 @@ fn publish_services(app: &App) -> Result<(), String> {
         let Some(remote_id) = config.projects.get(&project.id) else { continue };
         let services: Vec<Value> =
             project.services.iter().map(|s| json!({ "name": s.name, "state": s.state })).collect();
-        let body = json!({ "name": project.name, "services": services });
+        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id) });
         app.remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
@@ -305,6 +365,7 @@ pub struct Status {
     enabled: bool,
     machine_name: String,
     projects: Vec<i64>,
+    logs: Vec<i64>,
     error: Option<String>,
 }
 
@@ -316,6 +377,7 @@ fn status_of(remote: &Remote) -> Status {
         enabled: config.enabled,
         machine_name: config.machine_name,
         projects: config.projects.keys().copied().collect(),
+        logs: config.logs.iter().copied().collect(),
         error: remote.error.lock().unwrap().clone(),
     }
 }
@@ -338,7 +400,7 @@ pub async fn remote_sign_in(app: State<'_, App>, email: String, password: String
         let rows = remote.rest("POST", "machines", json!({ "name": name }))?;
         let id = rows[0]["id"].as_str().ok_or("O servidor não devolveu o id do computador")?.to_string();
         remote.update(|c| {
-            *c = Config { enabled: false, email: email.trim().into(), machine_id: id, machine_name: name.into(), projects: BTreeMap::new() };
+            *c = Config { enabled: false, email: email.trim().into(), machine_id: id, machine_name: name.into(), ..Default::default() };
         })?;
         Ok(status_of(remote))
     })
@@ -389,11 +451,33 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                 // Primeiro revoga aqui: mesmo se o servidor não responder, nada mais executa.
                 remote.update(|c| {
                     c.projects.remove(&id);
+                    c.logs.remove(&id);
                 })?;
                 remote.rest("DELETE", &format!("remote_projects?id=eq.{uuid}"), Value::Null)?;
             }
             _ => {}
         }
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_set_logs(app: State<'_, App>, id: i64, allowed: bool) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        let Some(uuid) = remote.config().projects.get(&id).cloned() else {
+            return Err("Libere o projeto antes de liberar os logs".into());
+        };
+        // Vale aqui na hora; o servidor só precisa saber para mostrar o botão.
+        remote.update(|c| {
+            if allowed {
+                c.logs.insert(id);
+            } else {
+                c.logs.remove(&id);
+            }
+        })?;
+        remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "logs_enabled": allowed }))?;
         Ok(status_of(remote))
     })
     .await
@@ -407,16 +491,17 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct Fake {
-        calls: Arc<Mutex<Vec<(i64, Option<String>)>>>,
+        calls: Arc<Mutex<Vec<(i64, Action)>>>,
         outcome: Arc<Mutex<Option<String>>>,
     }
 
     impl Host for Fake {
-        fn up(&self, id: i64, service: Option<String>, observer: &dyn Fn(&[String])) -> Result<(), String> {
-            self.calls.lock().unwrap().push((id, service));
+        fn run(&self, id: i64, action: &Action, observer: &dyn Fn(&[String])) -> Result<Option<String>, String> {
+            self.calls.lock().unwrap().push((id, action.clone()));
             observer(&["#6 [2/4] RUN composer install".to_string()]);
             std::thread::sleep(Duration::from_millis(400));
-            self.outcome.lock().unwrap().clone().map_or(Ok(()), Err)
+            let logs = matches!(action, Action::Logs(_)).then(|| "GET /health 200".to_string());
+            self.outcome.lock().unwrap().clone().map_or(Ok(logs), Err)
         }
         fn cancel(&self, _: i64) {}
     }
@@ -472,6 +557,7 @@ mod tests {
             })),
             error: Default::default(),
             secrets: crate::secrets::Secrets::new("dev.sheepdesk.test".into(), dir),
+            busy: Default::default(),
         }
     }
 
@@ -488,7 +574,7 @@ mod tests {
     fn pedido_de_subir_executa_e_reporta() {
         let host = Fake::default();
         let seen = run(r#"[{"id":"c1","project_id":"p1","action":"up","service":null}]"#, &host);
-        assert_eq!(*host.calls.lock().unwrap(), vec![(7, None)]);
+        assert_eq!(*host.calls.lock().unwrap(), vec![(7, Action::Up(None))]);
         assert!(seen.contains("composer install"), "{seen}");
         assert!(seen.contains(r#""status":"done""#), "{seen}");
     }
@@ -515,6 +601,48 @@ mod tests {
         let seen = run(r#"[{"id":"c1","project_id":"p1","action":"shell","service":"rm -rf ~"}]"#, &host);
         assert!(host.calls.lock().unwrap().is_empty());
         assert!(seen.contains(r#""status":"failed""#), "{seen}");
+    }
+
+    #[test]
+    fn parar_e_reiniciar_chegam_ao_docker() {
+        let host = Fake::default();
+        run(r#"[{"id":"c1","project_id":"p1","action":"down","service":null}]"#, &host);
+        run(r#"[{"id":"c2","project_id":"p1","action":"restart_service","service":"php"}]"#, &host);
+        assert_eq!(*host.calls.lock().unwrap(), vec![(7, Action::Down), (7, Action::Restart("php".into()))]);
+    }
+
+    #[test]
+    fn reiniciar_sem_servico_nao_executa() {
+        let host = Fake::default();
+        let seen = run(r#"[{"id":"c1","project_id":"p1","action":"restart_service","service":null}]"#, &host);
+        assert!(host.calls.lock().unwrap().is_empty());
+        assert!(seen.contains(r#""status":"failed""#), "{seen}");
+    }
+
+    #[test]
+    fn logs_so_com_liberacao_local() {
+        let claim = r#"[{"id":"c1","project_id":"p1","action":"logs","service":"php"}]"#;
+        let host = Fake::default();
+        let seen = run(claim, &host);
+        assert!(host.calls.lock().unwrap().is_empty());
+        assert!(seen.contains(r#""status":"failed""#), "{seen}");
+
+        let (base, seen) = server(claim);
+        let remote = remote(base);
+        remote.config.lock().unwrap().logs.insert(7);
+        remote.poll(&host).unwrap().unwrap().join().unwrap();
+        assert!(seen.lock().unwrap().join("\n").contains("GET /health 200"));
+    }
+
+    #[test]
+    fn um_pedido_por_projeto_de_cada_vez() {
+        let host = Fake::default();
+        let (base, seen) = server(r#"[{"id":"c1","project_id":"p1","action":"down","service":null}]"#);
+        let remote = remote(base);
+        remote.busy.lock().unwrap().insert(7);
+        remote.poll(&host).unwrap().unwrap().join().unwrap();
+        assert!(host.calls.lock().unwrap().is_empty());
+        assert!(seen.lock().unwrap().join("\n").contains("em andamento"));
     }
 
     #[test]

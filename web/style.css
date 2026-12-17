@@ -31,8 +31,11 @@ main { display: grid; gap: 28px; }
 .muted { color: var(--muted); font-size: 13px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px; display: grid; gap: 12px; }
 .services { display: flex; flex-wrap: wrap; gap: 6px; }
-.services span { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted);
-  border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; }
+.chip { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 400; color: var(--muted);
+  border-radius: 99px; padding: 0 12px; min-height: 38px; }
+.chip.selected { color: var(--text); border-color: var(--green); }
+.actions > button { flex: 1; min-width: 0; }
+.card > p { margin: 0; }
 .services .dot { width: 7px; height: 7px; }
 .job { font-size: 14px; border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 10px; }
 .job.failed { color: var(--red); }

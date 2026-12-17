@@ -5,7 +5,7 @@ const STORE = "sheepdesk-session";
 
 const $ = (id) => document.getElementById(id);
 let session = JSON.parse(localStorage.getItem(STORE) || "null");
-let timer, refreshing, sending = false, lastPaint = "";
+let timer, refreshing, sending = false, lastPaint = "", selected = null, latest = [];
 
 function el(tag, props = {}, children = []) {
   const node = Object.assign(document.createElement(tag), props);
@@ -70,12 +70,12 @@ async function rest(path, method = "GET", body) {
 }
 
 const LABELS = {
-  pending: "Esperando o computador pegar o pedido...",
-  running: "Subindo...",
-  done: "Concluído",
-  failed: "Não deu certo",
-  cancelled: "Cancelado",
-  expired: "O computador não respondeu em 2 minutos",
+  pending: () => "Esperando o computador pegar o pedido...",
+  running: (c) => ({ up: "Subindo...", down: "Parando...", restart_service: `Reiniciando ${c.service}...`, logs: `Lendo os logs de ${c.service}...` })[c.action],
+  done: (c) => ({ up: "No ar", down: "Projeto parado", restart_service: `${c.service} reiniciado`, logs: `Logs de ${c.service}` })[c.action],
+  failed: () => "Não deu certo",
+  cancelled: () => "Cancelado",
+  expired: () => "O computador não respondeu em 2 minutos",
 };
 
 async function act(work) {
@@ -92,8 +92,9 @@ async function act(work) {
   tick();
 }
 
-function up(project) {
-  act(() => rest("commands", "POST", { machine_id: project.machine_id, project_id: project.id, action: "up" }));
+function send(project, action, service = null) {
+  selected = null;
+  act(() => rest("commands", "POST", { machine_id: project.machine_id, project_id: project.id, action, service }));
 }
 
 function cancel(command) {
@@ -108,7 +109,7 @@ function cancel(command) {
 function jobView(command) {
   let status = command.status;
   if (status === "pending" && Date.parse(command.expires_at) < Date.now()) status = "expired";
-  const box = el("div", { className: `job ${status}` }, [el("div", { textContent: LABELS[status] })]);
+  const box = el("div", { className: `job ${status}` }, [el("div", { textContent: LABELS[status](command) })]);
   const detail = status === "running" ? command.progress : command.result;
   if (detail) box.append(el("pre", { textContent: detail }));
   if (status === "pending" || status === "running") {
@@ -118,8 +119,44 @@ function jobView(command) {
   return { box, busy: status === "pending" || status === "running" };
 }
 
+function projectView(project, on) {
+  const job = project.commands[0] && jobView(project.commands[0]);
+  const locked = !on || !!job?.busy;
+  const services = project.services || [];
+  const card = el("div", { className: "card" }, [
+    el("h2", { textContent: project.name }),
+    el("div", { className: "row actions" }, [
+      el("button", { className: "primary", textContent: "Subir", disabled: locked, onclick: () => send(project, "up") }),
+      el("button", { textContent: "Parar", disabled: locked, onclick: () => {
+        if (confirm(`Parar o ${project.name}? Os containers do projeto serão removidos; os volumes ficam.`)) send(project, "down");
+      } }),
+    ]),
+    el("div", { className: "services" }, services.map((s) => {
+      const key = `${project.id}/${s.name}`;
+      return el("button", { className: "chip" + (key === selected ? " selected" : ""), onclick: () => {
+        selected = key === selected ? null : key;
+        paint(latest);
+      } }, [el("i", { className: "dot" + (s.state === "running" ? " on" : "") }), s.name]);
+    })),
+  ]);
+  const service = services.find((s) => `${project.id}/${s.name}` === selected);
+  if (service) {
+    const row = el("div", { className: "row actions" }, [
+      el("button", { textContent: `Reiniciar ${service.name}`, disabled: locked, onclick: () => send(project, "restart_service", service.name) }),
+    ]);
+    if (project.logs_enabled)
+      row.append(el("button", { textContent: "Ver logs", disabled: locked, onclick: () => send(project, "logs", service.name) }));
+    card.append(row);
+    if (!project.logs_enabled)
+      card.append(el("p", { className: "muted", textContent: "Para ver os logs, marque “Permitir ver logs” no SheepDesk." }));
+  }
+  if (job) card.append(job.box);
+  return card;
+}
+
 function paint(machines) {
-  const snapshot = JSON.stringify(machines) + machines.map((m) => online(m)).join();
+  latest = machines;
+  const snapshot = JSON.stringify(machines) + machines.map((m) => online(m)).join() + selected;
   if (snapshot === lastPaint) return;
   lastPaint = snapshot;
   const nodes = machines.map((machine) => {
@@ -130,20 +167,8 @@ function paint(machines) {
         el("h2", { textContent: machine.name }),
         el("span", { className: "muted", textContent: on ? "online" : "offline" }),
       ]),
+      ...machine.remote_projects.map((project) => projectView(project, on)),
     ]);
-    for (const project of machine.remote_projects) {
-      const job = project.commands[0] && jobView(project.commands[0]);
-      const card = el("div", { className: "card" }, [
-        el("div", { className: "row" }, [
-          el("h2", { textContent: project.name }),
-          el("button", { className: "primary", textContent: "Subir", disabled: !on || job?.busy, onclick: () => up(project) }),
-        ]),
-        el("div", { className: "services" }, (project.services || []).map((s) =>
-          el("span", {}, [el("i", { className: "dot" + (s.state === "running" ? " on" : "") }), s.name]))),
-      ]);
-      if (job) card.append(job.box);
-      section.append(card);
-    }
     if (!machine.remote_projects.length)
       section.append(el("p", { className: "muted", textContent: "Nenhum projeto liberado neste computador." }));
     return section;
@@ -163,7 +188,7 @@ async function tick() {
   ticking = true;
   try {
     const machines = await rest(
-      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,commands(id,status,progress,result,cancel_requested,expires_at))" +
+      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
       "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1");
     if (session) paint(machines);
     if ($("error").dataset.poll) { delete $("error").dataset.poll; showError(); }

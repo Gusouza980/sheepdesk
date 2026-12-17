@@ -8,6 +8,7 @@ type Status = {
   enabled: boolean;
   machine_name: string;
   projects: number[];
+  logs: number[];
   error: string | null;
 };
 
@@ -108,17 +109,30 @@ export default function RemoteModal({ projects, onClose }: Props) {
               {status.enabled && status.error && <div className="banner warning small">{status.error}</div>}
 
               <div className="stack">
-                <strong className="small">Projetos que o celular pode ver e subir</strong>
+                <strong className="small">Projetos que o celular pode ver e controlar</strong>
                 {projects.map((p) => (
-                  <label key={p.id} className="check">
-                    <input
-                      type="checkbox"
-                      checked={status.projects.includes(p.id)}
-                      disabled={busy}
-                      onChange={(e) => void run("remote_set_project", { id: p.id, shared: e.target.checked })}
-                    />
-                    {p.name}
-                  </label>
+                  <div key={p.id} className="row between">
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={status.projects.includes(p.id)}
+                        disabled={busy}
+                        onChange={(e) => void run("remote_set_project", { id: p.id, shared: e.target.checked })}
+                      />
+                      {p.name}
+                    </label>
+                    {status.projects.includes(p.id) && (
+                      <label className="check muted small">
+                        <input
+                          type="checkbox"
+                          checked={status.logs.includes(p.id)}
+                          disabled={busy}
+                          onChange={(e) => void run("remote_set_logs", { id: p.id, allowed: e.target.checked })}
+                        />
+                        Permitir ver logs
+                      </label>
+                    )}
+                  </div>
                 ))}
                 {!projects.length && <span className="muted small">Nenhum projeto cadastrado.</span>}
               </div>
@@ -126,7 +140,8 @@ export default function RemoteModal({ projects, onClose }: Props) {
               <p className="muted small">
                 Com "Aceitar pedidos" ligado, fechar a janela mantém o SheepDesk na bandeja. São enviados ao servidor o nome do
                 projeto, o estado dos serviços e, durante um pedido, a última linha de saída do Docker e a mensagem de erro,
-                se houver.
+                se houver. Com "Permitir ver logs", as últimas 100 linhas do serviço pedido também são enviadas e apagadas
+                depois de uma hora.
               </p>
 
               <div className="row end">
