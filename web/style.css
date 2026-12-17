@@ -43,3 +43,18 @@ main { display: grid; gap: 28px; }
 .job.expired { color: var(--amber); }
 .job pre { margin: 0; font: 12px/1.4 ui-monospace, monospace; color: var(--muted);
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+.ai { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
+textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; resize: vertical; }
+.review { display: grid; gap: 10px; }
+.summary { margin: 0; font: 14px/1.45 system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); max-height: 260px; overflow-y: auto; }
+.files { list-style: none; margin: 0; padding: 0; font: 12px/1.6 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; }
+.files b { color: var(--text); }
+.files .risky { color: var(--amber); }
+.files em { font: 12px system-ui, sans-serif; }
+details summary { min-height: 40px; display: flex; align-items: center; color: var(--green); font-size: 14px; }
+.diff { margin: 0; font: 11px/1.4 ui-monospace, monospace; overflow-x: auto; max-height: 420px; overflow-y: auto; color: var(--muted); }
+.diff span { display: block; width: max-content; min-width: 100%; }
+.diff .add { color: var(--green); background: #12301c; }
+.diff .del { color: var(--red); background: #321719; }
+.diff .hunk { color: #7aa7ff; }
+.card a { color: var(--green); overflow-wrap: anywhere; font-size: 14px; }

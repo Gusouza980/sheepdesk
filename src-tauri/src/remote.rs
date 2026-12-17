@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
 
+#[path = "remote_ai.rs"]
+mod ai;
+
 const URL: &str = "https://vvdfoyalznemkhiqftjs.supabase.co";
 /// Chave pública (publishable): quem protege os dados são o login e as regras de RLS.
 const KEY: &str = "sb_publishable_vxOPHrxe3Rfl3cW2OjWczg_sfWYEVzm";
@@ -31,6 +34,8 @@ struct Config {
     logs: BTreeSet<i64>,
     /// Entre os liberados, os que também deixam ver a branch e atualizar pelo Git.
     git: BTreeSet<i64>,
+    /// Entre os liberados, os que também aceitam tarefas de IA.
+    ai: BTreeSet<i64>,
 }
 
 #[derive(Default)]
@@ -406,7 +411,7 @@ fn publish_services(app: &App) -> Result<(), String> {
         let services: Vec<Value> =
             project.services.iter().map(|s| json!({ "name": s.name, "state": s.state })).collect();
         let git = if config.git.contains(&project.id) { git_state(app, project.id) } else { Value::Null };
-        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git });
+        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git, "ai_enabled": config.ai.contains(&project.id) });
         app.remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
@@ -467,10 +472,12 @@ pub fn start(app: App) {
                         return Err("Este computador não está mais cadastrado. Saia e entre de novo.".into());
                     }
                     remote.reconcile()?;
+                    remote.reconcile_ai(&app)?;
                     publish_services(&app)?;
                     beat = Some(Instant::now());
                 }
                 remote.poll(&app)?;
+                remote.poll_ai(&app)?;
                 Ok(())
             })();
             let failed = result.is_err();
@@ -489,6 +496,7 @@ pub struct Status {
     projects: Vec<i64>,
     logs: Vec<i64>,
     git: Vec<i64>,
+    ai: Vec<i64>,
     error: Option<String>,
 }
 
@@ -502,6 +510,7 @@ fn status_of(remote: &Remote) -> Status {
         projects: config.projects.keys().copied().collect(),
         logs: config.logs.iter().copied().collect(),
         git: config.git.iter().copied().collect(),
+        ai: config.ai.iter().copied().collect(),
         error: remote.error.lock().unwrap().clone(),
     }
 }
@@ -577,6 +586,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                     c.projects.remove(&id);
                     c.logs.remove(&id);
                     c.git.remove(&id);
+                    c.ai.remove(&id);
                 })?;
                 remote.rest("DELETE", &format!("remote_projects?id=eq.{uuid}"), Value::Null)?;
             }
@@ -624,6 +634,29 @@ pub async fn remote_set_git(app: State<'_, App>, id: i64, allowed: bool) -> Resu
         })?;
         let git = if allowed { git_state(&a, id) } else { Value::Null };
         remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "git": git }))?;
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_set_ai(app: State<'_, App>, id: i64, allowed: bool) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        let Some(uuid) = remote.config().projects.get(&id).cloned() else {
+            return Err("Libere o projeto antes de liberar a IA".into());
+        };
+        if allowed {
+            ai::check_support()?;
+        }
+        remote.update(|c| {
+            if allowed {
+                c.ai.insert(id);
+            } else {
+                c.ai.remove(&id);
+            }
+        })?;
+        remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "ai_enabled": allowed }))?;
         Ok(status_of(remote))
     })
     .await
