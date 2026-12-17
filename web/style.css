@@ -1,0 +1,41 @@
+:root {
+  color-scheme: dark;
+  --bg: #0e0f12; --card: #17181c; --line: #2a2c33; --text: #f1f2f4; --muted: #8b92a0;
+  --green: #3dff7a; --red: #ff6b6b; --amber: #f5b942;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0 auto; max-width: 560px; background: var(--bg); color: var(--text);
+  font: 16px/1.45 system-ui, sans-serif;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom));
+}
+header { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
+header img { width: 34px; height: 34px; }
+h1 { font-size: 19px; margin: 0; flex: 1; }
+h2 { font-size: 15px; margin: 0; flex: 1; }
+button, input { font: inherit; color: inherit; border-radius: 12px; min-height: 46px; }
+button { background: transparent; border: 1px solid var(--line); padding: 0 16px; font-weight: 600; }
+button.primary { background: var(--green); border-color: var(--green); color: #06210f; }
+button:disabled { opacity: .4; }
+input { width: 100%; background: var(--card); border: 1px solid var(--line); padding: 0 12px; margin-top: 6px; }
+form { display: grid; gap: 16px; margin-top: 15vh; }
+label { color: var(--muted); font-size: 14px; }
+label input { color: var(--text); font-size: 16px; }
+#error { background: #3a1719; color: var(--red); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+main { display: grid; gap: 28px; }
+.machine { display: grid; gap: 12px; }
+.row { display: flex; align-items: center; gap: 10px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.on { background: var(--green); }
+.muted { color: var(--muted); font-size: 13px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px; display: grid; gap: 12px; }
+.services { display: flex; flex-wrap: wrap; gap: 6px; }
+.services span { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; }
+.services .dot { width: 7px; height: 7px; }
+.job { font-size: 14px; border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 10px; }
+.job.failed { color: var(--red); }
+.job.expired { color: var(--amber); }
+.job pre { margin: 0; font: 12px/1.4 ui-monospace, monospace; color: var(--muted);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }

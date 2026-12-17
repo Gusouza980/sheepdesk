@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://vvdfoyalznemkhiqftjs.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#0e0f12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <title>SheepDesk</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-256.png">
+  <link rel="apple-touch-icon" href="icon-256.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <img src="icon-256.png" alt="">
+    <h1>SheepDesk</h1>
+    <button id="logout" hidden>Sair</button>
+  </header>
+  <p id="error" role="alert" hidden></p>
+  <form id="login" hidden>
+    <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
+    <label>Senha<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary">Entrar</button>
+  </form>
+  <main id="machines" hidden></main>
+</body>
+</html>
