@@ -259,3 +259,12 @@ Tudo o que sai do computador por este caminho (eventos, progresso, resumo, erros
 - Não há "Desfazer" neste modo (é como se você tivesse digitado); o diff mostra o que mudou para você desfazer no computador, se quiser.
 - Uma mensagem enviada enquanto a IA trabalha espera a vez atual terminar.
 - A primeira foto em repositórios muito grandes lê todos os arquivos versionados (alguns segundos); pastas com mais de 500 MB de arquivos novos fora do Git são recusadas.
+
+## Ditado por voz no celular
+
+- Cada caixa de texto da IA ganha o botão **Ditar por voz** (pt-BR, continuo, com texto parcial na tela). O que for dito entra depois do que já estava escrito; você pode editar antes de enviar.
+- Usa o reconhecimento de voz do próprio navegador (`SpeechRecognition`). No Chrome do Android o áudio vai ao serviço de voz do Google; o SheepDesk e o Supabase só recebem o texto que você enviar. Nada de áudio é gravado ou guardado por aqui.
+- Se o navegador não oferecer o recurso, o botão nem aparece. No iPhone o suporte depende da versão do Safari e do ditado do teclado estar ligado; o microfone do próprio teclado funciona em qualquer caso.
+- Precisa de internet e de permissão de microfone para o site (o navegador pede na primeira vez).
+- A atualização automática da tela espera o ditado terminar, para não apagar o texto.
+- Verificado só com um reconhecimento de voz simulado no navegador sem tela; falta testar com voz de verdade no celular.

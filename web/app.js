@@ -656,10 +656,60 @@ function projectView(project, on) {
   return card;
 }
 
+// Ditado por voz: usa o reconhecimento do próprio navegador (em Chrome/Android o áudio vai ao
+// serviço de voz do Google; o SheepDesk e o Supabase só recebem o texto que você enviar).
+let dictating = null;
+
+function stopDictating() {
+  try { dictating?.rec.stop(); } catch { /* já parou */ }
+}
+
+function addMics(root) {
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Speech) return;
+  for (const area of root.querySelectorAll("textarea")) {
+    if (area.dataset.mic) continue;
+    area.dataset.mic = "1";
+    const btn = el("button", { type: "button", className: "mic", textContent: "Ditar por voz", title: "Usa o reconhecimento de voz do navegador, em português." });
+    btn.dataset.mic = "1";
+    btn.onclick = () => {
+      if (dictating?.btn === btn) return stopDictating();
+      stopDictating();
+      const rec = new Speech();
+      rec.lang = "pt-BR";
+      rec.continuous = true;
+      rec.interimResults = true;
+      const base = area.value && !/\s$/.test(area.value) ? area.value + " " : area.value;
+      rec.onresult = (event) => {
+        let said = "";
+        for (let i = 0; i < event.results.length; i++) said += event.results[i][0].transcript;
+        area.value = (base + said).slice(0, 4000);
+        area.dispatchEvent(new Event("input"));
+      };
+      rec.onerror = (event) => {
+        const why = { "not-allowed": "Permita o microfone para este site no navegador.", "service-not-allowed": "Permita o microfone para este site no navegador.", network: "O ditado precisa de internet.", "audio-capture": "Não encontrei o microfone." }[event.error];
+        if (why) showError(why);
+      };
+      rec.onend = () => {
+        btn.textContent = "Ditar por voz";
+        btn.classList.remove("on");
+        if (dictating?.rec === rec) dictating = null;
+      };
+      dictating = { rec, btn };
+      btn.textContent = "Parar ditado";
+      btn.classList.add("on");
+      showError("");
+      try { rec.start(); } catch { rec.onend(); }
+    };
+    area.insertAdjacentElement("afterend", btn);
+  }
+}
+
 function paint(machines) {
   latest = machines;
-  // Quem está digitando não pode perder o texto nem o foco por uma atualização.
+  // Quem está digitando (ou ditando) não pode perder o texto nem o foco por uma atualização.
   if (document.activeElement?.tagName === "TEXTAREA" && $("machines").contains(document.activeElement)) return;
+  if (dictating || document.activeElement?.dataset?.mic) return;
   const snapshot = JSON.stringify(machines) + machines.map((m) => online(m)).join() + selected + [...talks.values()].map((t) => t.last).join() + Math.floor(Date.now() / 15000);
   if (snapshot === lastPaint) return;
   lastPaint = snapshot;
@@ -680,6 +730,7 @@ function paint(machines) {
   });
   if (!nodes.length) nodes.push(el("p", { className: "muted", textContent: "Nenhum computador conectado. Entre em Acesso remoto no SheepDesk." }));
   $("machines").replaceChildren(...nodes);
+  addMics($("machines"));
 }
 
 function online(machine) {

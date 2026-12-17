@@ -104,3 +104,5 @@ details.timeline summary { color: var(--muted); }
 .ev.out { display: grid; gap: 4px; }
 .ev.out .code { font-size: 12px; color: var(--green); }
 .ev.out.bad .code { color: var(--red); }
+.mic { width: auto; min-height: 36px; margin: 6px 0 0 auto; display: block; padding: 0 14px; font-size: 14px; background: transparent; color: var(--text); border: 1px solid var(--line); }
+.mic.on { border-color: #d33; color: #d33; }
