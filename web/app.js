@@ -73,8 +73,8 @@ async function rest(path, method = "GET", body) {
 
 const LABELS = {
   pending: () => "Esperando o computador pegar o pedido...",
-  running: (c) => ({ up: "Subindo...", down: "Parando...", restart_service: `Reiniciando ${c.service}...`, logs: `Lendo os logs de ${c.service}...` })[c.action],
-  done: (c) => ({ up: "No ar", down: "Projeto parado", restart_service: `${c.service} reiniciado`, logs: `Logs de ${c.service}` })[c.action],
+  running: (c) => ({ git_pull: "Atualizando o código...", git_pull_up: "Atualizando e subindo...", up: "Subindo...", down: "Parando...", restart_service: `Reiniciando ${c.service}...`, logs: `Lendo os logs de ${c.service}...` })[c.action],
+  done: (c) => ({ git_pull: "Código atualizado", git_pull_up: "Atualizado e no ar", up: "No ar", down: "Projeto parado", restart_service: `${c.service} reiniciado`, logs: `Logs de ${c.service}` })[c.action],
   failed: () => "Não deu certo",
   cancelled: () => "Cancelado",
   expired: () => "O computador não respondeu em 2 minutos",
@@ -123,6 +123,16 @@ function jobView(command, on) {
   return { box, busy: status === "pending" || status === "running" };
 }
 
+function gitSummary(git) {
+  if (git.error) return git.error;
+  const parts = [git.branch];
+  if (git.behind) parts.push(git.behind === 1 ? "1 commit novo" : `${git.behind} commits novos`);
+  if (git.ahead) parts.push(git.ahead === 1 ? "1 commit não enviado" : `${git.ahead} commits não enviados`);
+  if (git.dirty) parts.push("alterações não commitadas");
+  if (parts.length === 1) parts.push("em dia");
+  return parts.join(" · ");
+}
+
 function projectView(project, on) {
   const job = project.commands[0] && jobView(project.commands[0], on);
   const locked = !on || !!job?.busy;
@@ -143,6 +153,15 @@ function projectView(project, on) {
       } }, [el("i", { className: "dot" + (s.state === "running" ? " on" : "") }), s.name]);
     })),
   ]);
+  if (project.git) {
+    card.append(el("div", { className: "git" }, [
+      el("div", { className: "muted", textContent: gitSummary(project.git) }),
+      el("div", { className: "row actions" }, [
+        el("button", { textContent: "Atualizar", disabled: locked, onclick: () => send(project, "git_pull") }),
+        el("button", { textContent: "Atualizar e subir", disabled: locked, onclick: () => send(project, "git_pull_up") }),
+      ]),
+    ]));
+  }
   const service = services.find((s) => `${project.id}/${s.name}` === selected);
   if (service) {
     const row = el("div", { className: "row actions" }, [
@@ -192,7 +211,7 @@ async function tick() {
   ticking = true;
   try {
     const machines = await rest(
-      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
+      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
       "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1");
     if (session) paint(machines);
     if ($("error").dataset.poll) { delete $("error").dataset.poll; showError(); }

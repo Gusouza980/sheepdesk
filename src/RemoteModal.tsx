@@ -9,6 +9,7 @@ type Status = {
   machine_name: string;
   projects: number[];
   logs: number[];
+  git: number[];
   error: string | null;
 };
 
@@ -132,6 +133,17 @@ export default function RemoteModal({ projects, onClose }: Props) {
                         Permitir ver logs
                       </label>
                     )}
+                    {status.projects.includes(p.id) && (
+                      <label className="check muted small">
+                        <input
+                          type="checkbox"
+                          checked={status.git.includes(p.id)}
+                          disabled={busy}
+                          onChange={(e) => void run("remote_set_git", { id: p.id, allowed: e.target.checked })}
+                        />
+                        Permitir Git
+                      </label>
+                    )}
                   </div>
                 ))}
                 {!projects.length && <span className="muted small">Nenhum projeto cadastrado.</span>}
@@ -141,7 +153,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 Com "Aceitar pedidos" ligado, fechar a janela mantém o SheepDesk na bandeja. São enviados ao servidor o nome do
                 projeto, o estado dos serviços e, durante um pedido, a última linha de saída do Docker e a mensagem de erro,
                 se houver. Com "Permitir ver logs", as últimas 100 linhas do serviço pedido também são enviadas e apagadas
-                depois de uma hora.
+                depois de uma hora. Com "Permitir Git", são enviados o nome da branch e quantos commits faltam.
               </p>
 
               <div className="row end">

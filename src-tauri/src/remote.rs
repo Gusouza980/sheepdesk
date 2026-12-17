@@ -29,6 +29,8 @@ struct Config {
     projects: BTreeMap<i64, String>,
     /// Entre os liberados, os que também deixam ler os logs.
     logs: BTreeSet<i64>,
+    /// Entre os liberados, os que também deixam ver a branch e atualizar pelo Git.
+    git: BTreeSet<i64>,
 }
 
 #[derive(Default)]
@@ -67,6 +69,8 @@ enum Action {
     Down,
     Restart(String),
     Logs(String),
+    Pull,
+    PullUp,
 }
 
 impl Action {
@@ -76,6 +80,8 @@ impl Action {
             ("down", None) => Ok(Action::Down),
             ("restart_service", Some(s)) => Ok(Action::Restart(s)),
             ("logs", Some(s)) => Ok(Action::Logs(s)),
+            ("git_pull", None) => Ok(Action::Pull),
+            ("git_pull_up", None) => Ok(Action::PullUp),
             _ => Err("Pedido inválido".into()),
         }
     }
@@ -83,7 +89,7 @@ impl Action {
     fn service(&self) -> Option<&String> {
         match self {
             Action::Up(s) => s.as_ref(),
-            Action::Down => None,
+            Action::Down | Action::Pull | Action::PullUp => None,
             Action::Restart(s) | Action::Logs(s) => Some(s),
         }
     }
@@ -98,6 +104,23 @@ trait Host: Clone + Send + 'static {
 
 impl Host for App {
     fn run(&self, id: i64, action: &Action, observer: &dyn Fn(&[String])) -> Result<Option<String>, String> {
+        // O Git não depende do compose: resolve antes de carregar o Docker.
+        if matches!(action, Action::Pull | Action::PullUp) {
+            observer(&["Atualizando o código...".to_string()]);
+            let summary = update_code(&self.repo(id)?)?;
+            if *action == Action::PullUp {
+                match self.up_observed(id, None, observer) {
+                    Ok(conflicts) => {
+                        if let Some(c) = conflicts.first() {
+                            return Err(format!("{summary} Mas não subiu: porta {} em uso por {}", c.port, c.used_by));
+                        }
+                    }
+                    Err(e) if e == crate::compose_run::CANCELLED => return Err(e),
+                    Err(e) => return Err(format!("{summary} Mas não subiu:\n{e}")),
+                }
+            }
+            return Ok(Some(summary));
+        }
         let project = self.project(id)?;
         let loaded = self.load(&project, true)?;
         if let Some(name) = action.service() {
@@ -111,6 +134,7 @@ impl Host for App {
                     return Err(format!("Porta {} em uso por {}", c.port, c.used_by));
                 }
             }
+            Action::Pull | Action::PullUp => unreachable!(),
             Action::Down => self.compose_live(&project, &loaded, &["down"], observer)?,
             Action::Restart(service) => self.compose_live(&project, &loaded, &["restart", service], observer)?,
             Action::Logs(service) => {
@@ -128,6 +152,44 @@ impl Host for App {
     fn cancel(&self, id: i64) {
         self.composing.cancel(id);
     }
+}
+
+/// Traz os commits novos da branch atual, e só quando dá para fazer sem decidir nada:
+/// sem alterações locais e sem divergência.
+fn update_code(repo: &crate::git::Repo) -> Result<String, String> {
+    repo.fetch().map_err(|e| without_credentials(&e))?;
+    let head = repo.status()?.head;
+    if head.upstream.is_none() {
+        return Err(format!("A branch {} não acompanha nenhuma branch remota.", head.branch));
+    }
+    if head.behind == 0 {
+        return Ok(format!("{} já está atualizada.", head.branch));
+    }
+    if head.files.iter().any(|f| !f.untracked) {
+        return Err("Há alterações não commitadas no computador. Nada foi atualizado.".into());
+    }
+    if head.ahead > 0 {
+        return Err(format!("A branch {} divergiu da remota. Resolva no computador; nada foi atualizado.", head.branch));
+    }
+    repo.pull().map_err(|e| without_credentials(&e))?;
+    let plural = if head.behind == 1 { "commit novo" } else { "commits novos" };
+    Ok(format!("{} {plural} em {}.", head.behind, head.branch))
+}
+
+/// Erros do Git citam a URL do remoto, que pode trazer usuário e token.
+fn without_credentials(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("://") {
+        let (before, after) = rest.split_at(start + 3);
+        out.push_str(before);
+        let end = after.find(|c: char| c == '/' || c.is_whitespace() || c == '\'').unwrap_or(after.len());
+        rest = match after[..end].rfind('@') {
+            Some(at) => &after[at + 1..],
+            None => after,
+        };
+    }
+    out + rest
 }
 
 fn tail(text: &str, max: usize) -> String {
@@ -276,6 +338,9 @@ impl Remote {
         if matches!(action, Action::Logs(_)) && !config.logs.contains(&local) {
             return self.finish(&command.id, "failed", Some("Os logs deste projeto não estão liberados neste computador".into()));
         }
+        if matches!(action, Action::Pull | Action::PullUp) && !config.git.contains(&local) {
+            return self.finish(&command.id, "failed", Some("O Git deste projeto não está liberado neste computador".into()));
+        }
         if !self.busy.lock().unwrap().insert(local) {
             return self.finish(&command.id, "failed", Some("Já existe uma ação em andamento neste projeto".into()));
         }
@@ -340,14 +405,51 @@ fn publish_services(app: &App) -> Result<(), String> {
         let Some(remote_id) = config.projects.get(&project.id) else { continue };
         let services: Vec<Value> =
             project.services.iter().map(|s| json!({ "name": s.name, "state": s.state })).collect();
-        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id) });
+        let git = if config.git.contains(&project.id) { git_state(app, project.id) } else { Value::Null };
+        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git });
         app.remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
 }
 
+fn git_state(app: &App, id: i64) -> Value {
+    match app.repo(id).and_then(|repo| repo.status()) {
+        Ok(status) => json!({
+            "branch": status.head.branch,
+            "behind": status.head.behind,
+            "ahead": status.head.ahead,
+            "dirty": status.head.files.iter().any(|f| !f.untracked),
+        }),
+        Err(_) => json!({ "error": "Não foi possível ler o Git deste projeto" }),
+    }
+}
+
+/// Sem um fetch de vez em quando, o celular nunca saberia que há commits novos.
+fn start_fetching(app: App) {
+    std::thread::spawn(move || {
+        let mut last: BTreeMap<i64, Instant> = BTreeMap::new();
+        loop {
+            let config = app.remote.config();
+            last.retain(|id, _| config.git.contains(id));
+            if config.enabled {
+                for id in &config.git {
+                    let due = last.get(id).is_none_or(|t| t.elapsed() > Duration::from_secs(300));
+                    if due && !app.remote.busy.lock().unwrap().contains(id) {
+                        if let Ok(repo) = app.repo(*id) {
+                            let _ = repo.fetch();
+                        }
+                        last.insert(*id, Instant::now());
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
 /// Laço em segundo plano. Parado enquanto o acesso remoto estiver desligado.
 pub fn start(app: App) {
+    start_fetching(app.clone());
     std::thread::spawn(move || {
         let mut beat: Option<Instant> = None;
         loop {
@@ -386,6 +488,7 @@ pub struct Status {
     machine_name: String,
     projects: Vec<i64>,
     logs: Vec<i64>,
+    git: Vec<i64>,
     error: Option<String>,
 }
 
@@ -398,6 +501,7 @@ fn status_of(remote: &Remote) -> Status {
         machine_name: config.machine_name,
         projects: config.projects.keys().copied().collect(),
         logs: config.logs.iter().copied().collect(),
+        git: config.git.iter().copied().collect(),
         error: remote.error.lock().unwrap().clone(),
     }
 }
@@ -472,6 +576,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                 remote.update(|c| {
                     c.projects.remove(&id);
                     c.logs.remove(&id);
+                    c.git.remove(&id);
                 })?;
                 remote.rest("DELETE", &format!("remote_projects?id=eq.{uuid}"), Value::Null)?;
             }
@@ -498,6 +603,27 @@ pub async fn remote_set_logs(app: State<'_, App>, id: i64, allowed: bool) -> Res
             }
         })?;
         remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "logs_enabled": allowed }))?;
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_set_git(app: State<'_, App>, id: i64, allowed: bool) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        let Some(uuid) = remote.config().projects.get(&id).cloned() else {
+            return Err("Libere o projeto antes de liberar o Git".into());
+        };
+        remote.update(|c| {
+            if allowed {
+                c.git.insert(id);
+            } else {
+                c.git.remove(&id);
+            }
+        })?;
+        let git = if allowed { git_state(&a, id) } else { Value::Null };
+        remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "git": git }))?;
         Ok(status_of(remote))
     })
     .await
@@ -727,6 +853,82 @@ mod tests {
         let patches: Vec<String> = seen.lock().unwrap().iter().filter(|l| l.starts_with("PATCH")).cloned().collect();
         assert_eq!(patches.len(), 1, "{patches:?}");
         assert!(patches[0].contains("id=eq.orfao"), "{patches:?}");
+    }
+
+    #[test]
+    fn git_so_com_liberacao_local() {
+        let claim = r#"[{"id":"c1","project_id":"p1","action":"git_pull_up","service":null}]"#;
+        let host = Fake::default();
+        let seen = run(claim, &host);
+        assert!(host.calls.lock().unwrap().is_empty());
+        assert!(seen.contains("não está liberado"), "{seen}");
+
+        let (base, _) = server(claim);
+        let remote = remote(base);
+        remote.config.lock().unwrap().git.insert(7);
+        remote.poll(&host).unwrap().unwrap().join().unwrap();
+        assert_eq!(*host.calls.lock().unwrap(), vec![(7, Action::PullUp)]);
+    }
+
+    #[test]
+    fn erro_do_git_nao_vaza_credencial() {
+        assert_eq!(
+            without_credentials("fatal: unable to access 'https://fulano:segredo123@github.com/a/b.git/': 403"),
+            "fatal: unable to access 'https://github.com/a/b.git/': 403"
+        );
+        assert_eq!(without_credentials("sem url nenhuma"), "sem url nenhuma");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atualiza_so_quando_e_seguro() {
+        let root = std::env::temp_dir().join(format!("sheepdesk-remote-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |dir: &str, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(root.join(dir))
+                .args(["-c", "user.name=t", "-c", "user.email=t@t.test", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let commit = |dir: &str, file: &str, text: &str| {
+            std::fs::write(root.join(dir).join(file), text).unwrap();
+            git(dir, &["add", "."]);
+            git(dir, &["commit", "-qm", text]);
+        };
+        git(".", &["init", "-q", "--bare", "origem.git"]);
+        git(".", &["clone", "-q", "origem.git", "colega"]);
+        git("colega", &["checkout", "-qb", "main"]);
+        commit("colega", "a.txt", "um");
+        git("colega", &["push", "-qu", "origin", "main"]);
+        git(".", &["clone", "-q", "-b", "main", "origem.git", "notebook"]);
+        let repo = crate::git::Repo::at(crate::runner::Runner::Native, root.join("notebook").display().to_string());
+        let read = || std::fs::read_to_string(root.join("notebook/a.txt")).unwrap();
+
+        assert_eq!(update_code(&repo).unwrap(), "main já está atualizada.");
+
+        commit("colega", "a.txt", "dois");
+        git("colega", &["push", "-q"]);
+        assert_eq!(update_code(&repo).unwrap(), "1 commit novo em main.");
+        assert_eq!(read(), "dois");
+
+        commit("colega", "a.txt", "tres");
+        git("colega", &["push", "-q"]);
+        std::fs::write(root.join("notebook/a.txt"), "trabalho pela metade").unwrap();
+        assert!(update_code(&repo).unwrap_err().contains("não commitadas"));
+        assert_eq!(read(), "trabalho pela metade");
+
+        git("notebook", &["checkout", "--", "a.txt"]);
+        commit("notebook", "b.txt", "local");
+        assert!(update_code(&repo).unwrap_err().contains("divergiu"));
+        assert_eq!(read(), "dois");
+
+        git("notebook", &["checkout", "-qb", "solta"]);
+        assert!(update_code(&repo).unwrap_err().contains("não acompanha"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
