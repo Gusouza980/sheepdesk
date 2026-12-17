@@ -411,7 +411,8 @@ fn publish_services(app: &App) -> Result<(), String> {
         let services: Vec<Value> =
             project.services.iter().map(|s| json!({ "name": s.name, "state": s.state })).collect();
         let git = if config.git.contains(&project.id) { git_state(app, project.id) } else { Value::Null };
-        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git, "ai_enabled": config.ai.contains(&project.id) });
+        let ai_info = if config.ai.contains(&project.id) { app.repo(project.id).map(|r| ai::branch_info(&r)).unwrap_or(Value::Null) } else { Value::Null };
+        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git, "ai_enabled": config.ai.contains(&project.id), "ai_info": ai_info });
         app.remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
@@ -452,9 +453,18 @@ fn start_fetching(app: App) {
     });
 }
 
+/// Mesmo com o acesso remoto desligado, cópias esquecidas por mais de um dia são apagadas.
+fn start_sweeping(app: App) {
+    std::thread::spawn(move || loop {
+        app.remote.sweep_old(&app);
+        std::thread::sleep(Duration::from_secs(600));
+    });
+}
+
 /// Laço em segundo plano. Parado enquanto o acesso remoto estiver desligado.
 pub fn start(app: App) {
     start_fetching(app.clone());
+    start_sweeping(app.clone());
     std::thread::spawn(move || {
         let mut beat: Option<Instant> = None;
         loop {
@@ -546,6 +556,7 @@ pub async fn remote_sign_out(app: State<'_, App>) -> Result<Status, String> {
         let remote = &a.remote;
         let machine = remote.config().machine_id;
         remote.update(|c| c.enabled = false)?;
+        remote.cleanup_all(&a, None);
         if !machine.is_empty() {
             // Sem internet, sai mesmo assim; a linha órfã só aparece como offline.
             let _ = remote.rest("DELETE", &format!("machines?id=eq.{machine}"), Value::Null);
@@ -588,6 +599,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                     c.git.remove(&id);
                     c.ai.remove(&id);
                 })?;
+                remote.cleanup_all(&a, Some(id));
                 remote.rest("DELETE", &format!("remote_projects?id=eq.{uuid}"), Value::Null)?;
             }
             _ => {}
@@ -656,6 +668,9 @@ pub async fn remote_set_ai(app: State<'_, App>, id: i64, allowed: bool) -> Resul
                 c.ai.remove(&id);
             }
         })?;
+        if !allowed {
+            remote.cleanup_all(&a, Some(id));
+        }
         remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "ai_enabled": allowed }))?;
         Ok(status_of(remote))
     })

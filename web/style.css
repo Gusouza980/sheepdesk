@@ -58,3 +58,4 @@ details summary { min-height: 40px; display: flex; align-items: center; color: v
 .diff .del { color: var(--red); background: #321719; }
 .diff .hunk { color: #7aa7ff; }
 .card a { color: var(--green); overflow-wrap: anywhere; font-size: 14px; }
+select { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; min-height: 46px; padding: 0 10px; margin-top: 6px; }

@@ -76,3 +76,13 @@ Para o celular mostrar o resultado, **o texto da tarefa, o resumo e o diff passa
 - O arquivo de login do Claude fica visível dentro da jaula (a IA precisa dele para falar com a Anthropic). A CLI nega a leitura fora da pasta do projeto, mas é a peça que a jaula sozinha não esconde.
 - A IA tem rede (precisa dela). Sem terminal, ela só consegue usar a rede através da própria CLI.
 - A revisão do diff no celular é a última barreira: arquivos que rodam código aparecem marcados com ⚠.
+
+## Branch de partida e espaço em disco
+
+- O celular escolhe a branch de partida (padrão: a branch atual do projeto no computador). Vale a versão do `origin` quando existe; senão, a local. Commits locais sem push e alterações não commitadas ficam de fora, de propósito.
+- A cópia é só o que o Git guarda: nada é instalado nela (sem `node_modules`).
+- Trava antes de criar: recusa com menos de 2 GB livres ou se os arquivos da branch passam de 500 MB. Depois da IA, recusa se a pasta passou de 1 GB.
+- Uma tarefa viva por projeto, então no máximo uma cópia por projeto liberado.
+- A cópia é apagada ao abrir o PR, descartar, cancelar, falhar, sair da conta ou desmarcar o projeto/IA.
+- Esquecida na revisão por 24 horas, é descartada. Isso roda a cada 10 minutos, com ou sem acesso remoto ligado e sem depender da internet.
+- A cada batida o app também remove cópias de IA que nenhuma tarefa conhece (por exemplo, depois de uma queda de energia no meio da tarefa).

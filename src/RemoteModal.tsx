@@ -165,7 +165,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 Com "Aceitar pedidos" ligado, fechar a janela mantém o SheepDesk na bandeja. São enviados ao servidor o nome do
                 projeto, o estado dos serviços e, durante um pedido, a última linha de saída do Docker e a mensagem de erro,
                 se houver. Com "Permitir ver logs", as últimas 100 linhas do serviço pedido também são enviadas e apagadas
-                depois de uma hora. Com "Permitir Git", são enviados o nome da branch e quantos commits faltam. Com "Permitir IA", o texto da tarefa, o resumo e as alterações feitas (trechos do código) passam pelo servidor e são apagados depois de um dia; a IA roda sem terminal e só enxerga uma cópia do projeto.
+                depois de uma hora. Com "Permitir Git", são enviados o nome da branch e quantos commits faltam. Com "Permitir IA", o texto da tarefa, o resumo e as alterações feitas (trechos do código) passam pelo servidor e são apagados depois de um dia; a IA roda sem terminal e só enxerga uma cópia do projeto. Com "Permitir IA", a lista de nomes de branches também vai ao servidor. A cópia ocupa o tamanho dos arquivos do projeto no Git, é apagada ao abrir o PR, descartar ou cancelar, e some sozinha depois de 24 horas.
               </p>
 
               <div className="row end">

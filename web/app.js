@@ -238,12 +238,21 @@ function aiView(project, on) {
   if (!open) {
     const area = el("textarea", { rows: 3, maxLength: 4000, placeholder: "O que a IA deve fazer neste projeto?", value: drafts.get(project.id) || "" });
     area.oninput = () => drafts.set(project.id, area.value);
-    box.append(area, el("button", { className: "primary", textContent: "Pedir para a IA", disabled: !on, onclick: () => {
-      const text = area.value.trim();
-      if (!text) return showError("Escreva a tarefa.");
-      drafts.delete(project.id);
-      act(() => rest("ai_tasks", "POST", { machine_id: project.machine_id, project_id: project.id, prompt: text }));
-    } }));
+    const info = project.ai_info || {};
+    const names = info.branches || [];
+    const wanted = drafts.get(`b${project.id}`);
+    const pick = el("select", { disabled: !names.length }, names.map((n) => el("option", { value: n, textContent: n === info.current ? `${n} (a atual no computador)` : n, selected: n === (names.includes(wanted) ? wanted : info.current || info.default) })));
+    pick.onchange = () => drafts.set(`b${project.id}`, pick.value);
+    box.append(
+      el("label", { className: "muted", textContent: "Partir da branch" }, [pick]),
+      area,
+      el("button", { className: "primary", textContent: "Pedir para a IA", disabled: !on, onclick: () => {
+        const text = area.value.trim();
+        if (!text) return showError("Escreva a tarefa.");
+        drafts.delete(project.id);
+        act(() => rest("ai_tasks", "POST", { machine_id: project.machine_id, project_id: project.id, prompt: text, base_branch: names.length ? pick.value : null }));
+      } }),
+    );
   }
   return box;
 }
@@ -329,7 +338,7 @@ async function tick() {
   ticking = true;
   try {
     const machines = await rest(
-      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
+      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
       "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1&remote_projects.ai_tasks.order=created_at.desc&remote_projects.ai_tasks.limit=1");
     if (session) paint(machines);
     if ($("error").dataset.poll) { delete $("error").dataset.poll; showError(); }

@@ -12,6 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const LIMIT: Duration = Duration::from_secs(15 * 60);
 const DIFF_MAX: usize = 250_000;
+/// Tamanho máximo da cópia do projeto (só o que o Git guarda; nada é instalado nela).
+const TREE_MAX: u64 = 500 * 1024 * 1024;
+/// A pasta da tarefa pode crescer um pouco mais que a cópia, mas não sem limite.
+const WORK_MAX: u64 = 1024 * 1024 * 1024;
+/// Espaço livre mínimo para aceitar uma tarefa.
+const FREE_MIN_KB: u64 = 2 * 1024 * 1024;
+/// Uma tarefa esquecida na revisão some sozinha depois disso.
+const KEEP: u64 = 24 * 3600;
 
 const RULES: &str = "You are working in an isolated copy of a software project, started from a task written on a phone. \
 You can read, search and edit files here; you cannot run commands or tests, and you cannot see anything outside this folder. \
@@ -28,6 +36,7 @@ struct Task {
     request: Option<String>,
     followup: Option<String>,
     turn: i64,
+    base_branch: Option<String>,
 }
 
 /// Onde a tarefa mora neste computador. O id vem do servidor: só entra em caminhos depois de validado.
@@ -197,6 +206,78 @@ pub(super) fn check_support() -> Result<(), String> {
     Ok(())
 }
 
+/// Quanto ocupa uma pasta (não segue atalhos).
+fn dir_size(path: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Espaço livre, em KB, no disco que guarda `path`.
+fn free_kb(path: &str) -> Option<u64> {
+    let out = Process::new("df").args(["-Pk", path]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()
+}
+
+/// Data e hora (UTC, ISO 8601) de `secs` segundos atrás, para filtrar no servidor.
+fn iso_ago(secs: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    iso_at(now.saturating_sub(secs))
+}
+
+fn iso_at(t: u64) -> String {
+    let (days, rest) = ((t / 86400) as i64, t % 86400);
+    // Dias desde 1970 -> data civil (algoritmo de Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// Nome de branch aceitável como ponto de partida. Quem confere de verdade é o Git.
+fn valid_branch(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with(['-', '/'])
+        && !name.ends_with(['/', '.'])
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+}
+
+/// Branches que o celular pode escolher, com a atual e a principal. Locais e do `origin`, sem repetir.
+pub(super) fn branch_info(repo: &Repo) -> Value {
+    let list = git(repo, repo.dir(), &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin"]).unwrap_or_default();
+    let mut names: BTreeSet<String> = list
+        .lines()
+        .filter_map(|r| r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/origin/")))
+        .filter(|n| *n != "HEAD" && valid_branch(n))
+        .map(str::to_string)
+        .collect();
+    let current = repo.status().ok().map(|s| s.head.branch).filter(|b| names.contains(b));
+    let default = git(repo, repo.dir(), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .ok()
+        .and_then(|s| s.trim().strip_prefix("origin/").map(str::to_string))
+        .filter(|b| names.contains(b));
+    let mut all: Vec<String> = names.iter().cloned().collect();
+    all.sort_by_key(|n| (Some(n) != current.as_ref(), Some(n) != default.as_ref(), n.clone()));
+    all.truncate(100);
+    names.clear();
+    json!({ "current": current, "default": default, "branches": all })
+}
+
 fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
@@ -278,6 +359,32 @@ impl Remote {
         let _ = std::fs::remove_dir_all(self.task_dir(id));
     }
 
+    /// Apaga as sobras das tarefas deste computador (de um projeto, ou de todos).
+    pub(super) fn cleanup_all<H: AiHost>(&self, host: &H, project: Option<i64>) {
+        let Ok(entries) = std::fs::read_dir(self.ai_dir()) else { return };
+        for entry in entries.flatten() {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if !valid_id(&id) || self.in_flight.lock().unwrap().contains(&id) {
+                continue;
+            }
+            if project.is_none_or(|p| self.meta(&id).is_ok_and(|m| m.project == p)) {
+                self.ai_cleanup(host, &id, false);
+            }
+        }
+    }
+
+    /// Apaga do disco as tarefas com mais de um dia, sem depender do servidor.
+    pub(super) fn sweep_old<H: AiHost>(&self, host: &H) {
+        let Ok(entries) = std::fs::read_dir(self.ai_dir()) else { return };
+        for entry in entries.flatten() {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let age = std::fs::metadata(entry.path().join("meta.json")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if valid_id(&id) && age.is_none_or(|a| a.as_secs() > KEEP) && !self.in_flight.lock().unwrap().contains(&id) {
+                self.ai_cleanup(host, &id, false);
+            }
+        }
+    }
+
     /// Pega uma tarefa nova, ou um pedido sobre uma tarefa pronta, e começa a tratá-la.
     pub(super) fn poll_ai<H: AiHost>(&self, host: &H) -> Result<Option<std::thread::JoinHandle<()>>, String> {
         let machine = self.config().machine_id;
@@ -354,27 +461,59 @@ impl Remote {
     fn prepare<H: AiHost>(&self, host: &H, local: i64, task: &Task) -> Result<(Meta, Repo), String> {
         check_support()?;
         let repo = host.repo(local)?;
+        let dir = self.task_dir(&task.id);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        if free_kb(&dir.to_string_lossy()).is_some_and(|kb| kb < FREE_MIN_KB) {
+            return Err("O disco do computador está quase cheio (menos de 2 GB livres). Libere espaço e tente de novo.".into());
+        }
         let _ = repo.fetch();
-        let base_ref = git(&repo, repo.dir(), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| repo.status().ok().map(|s| s.head.branch))
-            .ok_or("Não consegui descobrir a branch principal do projeto")?;
-        let base_name = base_ref.strip_prefix("origin/").unwrap_or(&base_ref).to_string();
+        // Quem escolhe a branch é o celular, mas só vale se existir aqui: a do remoto (já enviada) vence a local.
+        let (base_ref, base_name) = match task.base_branch.as_deref().filter(|b| !b.is_empty()) {
+            Some(name) => {
+                if !valid_branch(name) {
+                    return Err("Nome de branch inválido".into());
+                }
+                let remote = format!("refs/remotes/origin/{name}");
+                let local_ref = format!("refs/heads/{name}");
+                let found = [remote, local_ref]
+                    .into_iter()
+                    .find(|r| git(&repo, repo.dir(), &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_ok())
+                    .ok_or_else(|| format!("A branch {name} não existe neste computador"))?;
+                (found, name.to_string())
+            }
+            None => {
+                let base_ref = git(&repo, repo.dir(), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| repo.status().ok().map(|s| s.head.branch))
+                    .ok_or("Não consegui descobrir a branch principal do projeto")?;
+                let name = base_ref.strip_prefix("origin/").unwrap_or(&base_ref).to_string();
+                (base_ref, name)
+            }
+        };
         let base_sha = git(&repo, repo.dir(), &["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")])?.trim().to_string();
+        // Mede antes de criar a cópia: um repositório enorme não pode lotar o disco.
+        let size: u64 = git(&repo, repo.dir(), &["ls-tree", "-r", "-l", &base_sha])?
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(3)?.parse::<u64>().ok())
+            .sum();
+        if size > TREE_MAX {
+            return Err(format!("O projeto tem {} MB de arquivos nesta branch; o limite para a IA é {} MB.", size >> 20, TREE_MAX >> 20));
+        }
         let branch = branch_of(&task.id);
         let worktree = crate::ai_sessions::safe_worktree_path(repo.dir(), &branch)?;
         if let Some(parent) = std::path::Path::new(&worktree).parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        repo.worktree_add(&worktree, &branch, true, Some(&base_sha))?;
-        // A branch nasce de origin/x: sem isso um `git push` sem argumentos iria para a principal.
-        let _ = git(&repo, &worktree, &["branch", "--unset-upstream", &branch]);
-        let gitfile = std::fs::read_to_string(format!("{worktree}/.git")).map_err(|e| e.to_string())?;
-        let meta = Meta { project: local, branch, worktree, base_ref, base_name, base_sha, gitfile };
-        let dir = self.task_dir(&task.id);
+        // O registro vem antes da cópia: se o app cair no meio, a limpeza sabe o que apagar.
+        let mut meta = Meta { project: local, branch, worktree, base_ref, base_name, base_sha, gitfile: String::new() };
         std::fs::create_dir_all(dir.join("home")).map_err(|e| e.to_string())?;
+        write_atomic(&dir.join("meta.json"), &serde_json::to_string(&meta).map_err(|e| e.to_string())?)?;
+        repo.worktree_add(&meta.worktree, &meta.branch, true, Some(&meta.base_sha))?;
+        // A branch nasce de origin/x: sem isso um `git push` sem argumentos iria para a principal.
+        let _ = git(&repo, &meta.worktree, &["branch", "--unset-upstream", &meta.branch]);
+        meta.gitfile = std::fs::read_to_string(format!("{}/.git", meta.worktree)).map_err(|e| e.to_string())?;
         write_atomic(&dir.join("meta.json"), &serde_json::to_string(&meta).map_err(|e| e.to_string())?)?;
         Ok((meta, repo))
     }
@@ -395,6 +534,15 @@ impl Remote {
                 return self.back_to_review(&task.id, &if cancelled { "Ajuste cancelado.".to_string() } else { e });
             }
         };
+        if dir_size(std::path::Path::new(&meta.worktree)) > WORK_MAX {
+            let why = "A IA gerou arquivos demais (mais de 1 GB). A tarefa foi descartada.";
+            if first {
+                self.ai_cleanup(host, &task.id, false);
+                self.ai_put(&task.id, Some("running"), json!({ "status": "failed", "error": why, "progress": null }), true);
+                return Ok(());
+            }
+            return self.back_to_review(&task.id, why);
+        }
         if std::fs::read_to_string(format!("{}/.git", meta.worktree)).ok().as_deref() != Some(meta.gitfile.as_str()) {
             self.ai_cleanup(host, &task.id, false);
             self.ai_put(&task.id, Some("running"), json!({ "status": "failed", "error": "A IA mexeu no que não devia. A tarefa foi descartada.", "progress": null }), true);
@@ -578,6 +726,18 @@ impl Remote {
     pub(super) fn reconcile_ai<H: AiHost>(&self, host: &H) -> Result<(), String> {
         let machine = self.config().machine_id;
         let rows = self.rest("GET", &format!("ai_tasks?machine_id=eq.{machine}&select=id,status"), Value::Null)?;
+        // Esquecida na revisão por um dia: descarta, para a cópia não ficar ocupando disco.
+        let stale = self.rest("GET", &format!("ai_tasks?machine_id=eq.{machine}&status=eq.review&request=is.null&created_at=lt.{}&select=id", iso_ago(KEEP)), Value::Null)?;
+        for row in stale.as_array().into_iter().flatten() {
+            let Some(id) = row["id"].as_str().filter(|i| valid_id(i)) else { continue };
+            if self.in_flight.lock().unwrap().contains(id) {
+                continue;
+            }
+            if self.ai_put(id, Some("review"), json!({ "status": "finishing" }), false) {
+                self.ai_cleanup(host, id, false);
+                self.ai_put(id, Some("finishing"), json!({ "status": "discarded", "diff": null, "summary": null, "files": null, "error": "Descartada depois de 24 horas sem decisão." }), false);
+            }
+        }
         let mut known: BTreeMap<String, String> = BTreeMap::new();
         for row in rows.as_array().into_iter().flatten() {
             if let (Some(id), Some(status)) = (row["id"].as_str(), row["status"].as_str()) {
@@ -600,16 +760,39 @@ impl Remote {
                 _ => {}
             }
         }
-        let Ok(entries) = std::fs::read_dir(self.ai_dir()) else { return Ok(()) };
-        for entry in entries.flatten() {
-            let id = entry.file_name().to_string_lossy().into_owned();
-            if !valid_id(&id) || self.in_flight.lock().unwrap().contains(&id) {
-                continue;
+        // Tarefa na revisão cujos arquivos sumiram deste computador: não há o que revisar.
+        for (id, status) in &known {
+            if status == "review" && valid_id(id) && !self.in_flight.lock().unwrap().contains(id) && !self.task_dir(id).join("meta.json").exists() {
+                if self.ai_put(id, Some("review"), json!({ "status": "finishing" }), false) {
+                    self.ai_put(id, Some("finishing"), json!({ "status": "discarded", "diff": null, "summary": null, "files": null, "error": "Os arquivos desta tarefa não existem mais neste computador." }), false);
+                }
             }
-            match known.get(&id).map(String::as_str) {
-                Some("pending" | "running" | "review" | "finishing") => {}
-                Some("done") => self.ai_cleanup(host, &id, true),
-                _ => self.ai_cleanup(host, &id, false),
+        }
+        if let Ok(entries) = std::fs::read_dir(self.ai_dir()) {
+            for entry in entries.flatten() {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if !valid_id(&id) || self.in_flight.lock().unwrap().contains(&id) {
+                    continue;
+                }
+                match known.get(&id).map(String::as_str) {
+                    Some("pending" | "running" | "review" | "finishing") => {}
+                    Some("done") => self.ai_cleanup(host, &id, true),
+                    _ => self.ai_cleanup(host, &id, false),
+                }
+            }
+        }
+        // Worktrees de IA que nenhuma tarefa conhece mais (o app caiu no meio, por exemplo).
+        let projects: Vec<i64> = self.config().ai.iter().copied().collect();
+        for local in projects {
+            let Ok(repo) = host.repo(local) else { continue };
+            let _ = git(&repo, repo.dir(), &["worktree", "prune"]);
+            for tree in repo.worktree_list().unwrap_or_default() {
+                let Some(branch) = tree.branch.as_deref().and_then(|b| b.strip_prefix("refs/heads/").or(Some(b))).filter(|b| b.starts_with("sheepdesk-ia/")) else { continue };
+                let belongs = self.ai_dir().read_dir().into_iter().flatten().flatten().any(|e| branch_of(&e.file_name().to_string_lossy()) == branch);
+                if !belongs {
+                    let _ = repo.worktree_remove(&tree.path, true);
+                    let _ = repo.delete_branch(branch, false, true);
+                }
             }
         }
         Ok(())
@@ -775,7 +958,7 @@ mod tests {
         let (base, seen) = mock();
         let remote = remote_fixture(&t, base);
         let host = Local { dir: proj.to_string_lossy().into_owned(), opened: Default::default() };
-        let task = |id: &str| Task { id: id.into(), project_id: "p".into(), prompt: "corrige o botão".into(), status: "running".into(), request: None, followup: None, turn: 1 };
+        let task = |id: &str| Task { id: id.into(), project_id: "p".into(), prompt: "corrige o botão".into(), status: "running".into(), request: None, followup: None, turn: 1, base_branch: None };
 
         // Tarefa 1: roda, vira commit e depois PR.
         let one = task("11111111-1111-1111-1111-111111111111");
@@ -832,7 +1015,7 @@ mod tests {
         let (base, seen) = mock();
         let remote = remote_fixture(&t, base);
         let host = Local { dir: proj.to_string_lossy().into_owned(), opened: Default::default() };
-        let task = Task { id: "33333333-3333-3333-3333-333333333333".into(), project_id: "p".into(), prompt: "Em notes.txt, troque a palavra azul por verde. Leia o README antes.".into(), status: "running".into(), request: None, followup: None, turn: 1 };
+        let task = Task { id: "33333333-3333-3333-3333-333333333333".into(), project_id: "p".into(), prompt: "Em notes.txt, troque a palavra azul por verde. Leia o README antes.".into(), status: "running".into(), request: None, followup: None, turn: 1, base_branch: None };
         let (meta, repo) = remote.prepare(&host, 7, &task).unwrap();
         remote.work(&host, &repo, &meta, &task, &task.prompt, None).unwrap();
         let sent = seen.lock().unwrap().join("\n");
@@ -868,7 +1051,7 @@ mod tests {
         let (base, seen) = mock_with(true);
         let remote = remote_fixture(&t, base);
         let host = Local { dir: proj.to_string_lossy().into_owned(), opened: Default::default() };
-        let task = Task { id: "44444444-4444-4444-4444-444444444444".into(), project_id: "p".into(), prompt: "x".into(), status: "running".into(), request: None, followup: None, turn: 1 };
+        let task = Task { id: "44444444-4444-4444-4444-444444444444".into(), project_id: "p".into(), prompt: "x".into(), status: "running".into(), request: None, followup: None, turn: 1, base_branch: None };
         let (meta, repo) = remote.prepare(&host, 7, &task).unwrap();
         let started = Instant::now();
         remote.work(&host, &repo, &meta, &task, "x", None).unwrap();
@@ -877,6 +1060,87 @@ mod tests {
         assert!(!std::path::Path::new(&meta.worktree).exists() && !remote.task_dir(&task.id).exists());
         assert!(sh(&proj, &["branch", "--list", &meta.branch]).trim().is_empty());
         assert!(!sh_ok("pgrep", &["-f", "sleep 31337"]), "nenhum processo ficou para trás");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn datas_para_filtrar_no_servidor() {
+        assert_eq!(iso_at(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_at(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(iso_at(1_709_164_800), "2024-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn nomes_de_branch_suspeitos_sao_recusados() {
+        for ok in ["main", "Homolog", "feature/filtro-x", "release-1.2"] {
+            assert!(valid_branch(ok), "{ok}");
+        }
+        for bad in ["", "-x", "--upload-pack=x", "a..b", "a b", "a:b", "x/", "/x", "a@{1}", "a\nb"] {
+            assert!(!valid_branch(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parte_da_branch_escolhida_e_limpa_o_que_ficou_velho() {
+        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        if check_support_without_claude().is_err() {
+            return;
+        }
+        let (t, _origin, proj) = repo_fixture("branch");
+        commit_all(&proj);
+        sh(&proj, &["switch", "-c", "homolog"]);
+        std::fs::write(proj.join("filtro.txt"), "label do filtro\n").unwrap();
+        sh(&proj, &["add", "."]);
+        sh(&proj, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "filtro"]);
+        sh(&proj, &["push", "origin", "homolog"]);
+        sh(&proj, &["switch", "-c", "so-local"]);
+        let info = branch_info(&Repo::at(crate::runner::Runner::Native, proj.to_string_lossy().into_owned()));
+        assert_eq!(info["current"], "so-local");
+        assert_eq!(info["default"], "main");
+        let names: Vec<&str> = info["branches"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(names, ["so-local", "main", "homolog"]);
+
+        let fake = t.join("claude");
+        std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\nls > lista.txt\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"session_id\":\"s\"}'\n").unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("SHEEPDESK_AI_CLAUDE", &fake);
+        let (base, seen) = mock();
+        let remote = remote_fixture(&t, base);
+        let host = Local { dir: proj.to_string_lossy().into_owned(), opened: Default::default() };
+        let task = |id: &str, branch: Option<&str>| Task { id: id.into(), project_id: "p".into(), prompt: "x".into(), status: "running".into(), request: None, followup: None, turn: 1, base_branch: branch.map(String::from) };
+
+        for bad in ["nao-existe", "--upload-pack=x", "a..b"] {
+            assert!(remote.prepare(&host, 7, &task("55555555-5555-5555-5555-555555555555", Some(bad))).is_err(), "{bad}");
+        }
+        remote.ai_cleanup(&host, "55555555-5555-5555-5555-555555555555", false);
+
+        let one = task("66666666-6666-6666-6666-666666666666", Some("homolog"));
+        let (meta, repo) = remote.prepare(&host, 7, &one).unwrap();
+        assert_eq!(meta.base_name, "homolog");
+        assert!(std::path::Path::new(&meta.worktree).join("filtro.txt").exists(), "a cópia parte da branch escolhida");
+        remote.work(&host, &repo, &meta, &one, "x", None).unwrap();
+        let sent = seen.lock().unwrap().join("\n");
+        assert!(sent.contains("\"status\":\"review\""), "{sent}");
+        // O diff é só o que a IA fez, não o que a branch já tinha.
+        assert!(!sent.contains("+label do filtro"));
+
+        // Uma cópia esquecida por mais de um dia é apagada sem precisar do servidor.
+        let two = task("77777777-7777-7777-7777-777777777777", None);
+        let (meta2, _) = remote.prepare(&host, 7, &two).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(KEEP + 60);
+        std::fs::File::options().write(true).open(remote.task_dir(&two.id).join("meta.json")).unwrap().set_modified(old).unwrap();
+        remote.sweep_old(&host);
+        assert!(!std::path::Path::new(&meta2.worktree).exists() && !remote.task_dir(&two.id).exists(), "a velha sumiu");
+        assert!(std::path::Path::new(&meta.worktree).exists(), "a recente ficou");
+
+        // Uma cópia de IA que nenhuma tarefa conhece é removida pela faxina de órfãs.
+        let orphan = task("88888888-8888-8888-8888-888888888888", None);
+        let (meta3, _) = remote.prepare(&host, 7, &orphan).unwrap();
+        std::fs::remove_dir_all(remote.task_dir(&orphan.id)).unwrap();
+        remote.config.lock().unwrap().ai.insert(7);
+        remote.reconcile_ai(&host).unwrap();
+        assert!(!std::path::Path::new(&meta3.worktree).exists(), "órfã removida");
+        assert!(sh(&proj, &["branch", "--list", &meta3.branch]).trim().is_empty());
         let _ = std::fs::remove_dir_all(&t);
     }
 
