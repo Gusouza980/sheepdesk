@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://vvdfoyalznemkhiqftjs.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="theme-color" content="#0e0f12">
+  <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <title>SheepDesk</title>
@@ -12,20 +13,31 @@
   <link rel="icon" href="icon-256.png">
   <link rel="apple-touch-icon" href="icon-256.png">
   <link rel="stylesheet" href="style.css">
+  <script src="ui.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header>
-    <img src="icon-256.png" alt="">
-    <h1>SheepDesk</h1>
-    <button id="logout" hidden>Sair</button>
-  </header>
-  <p id="error" role="alert" hidden></p>
-  <form id="login" hidden>
-    <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
-    <label>Senha<input name="password" type="password" autocomplete="current-password" required></label>
-    <button class="primary">Entrar</button>
-  </form>
-  <main id="machines" hidden></main>
+  <div id="app">
+    <header>
+      <img src="icon-256.png" alt="">
+      <h1>SheepDesk</h1>
+      <button id="logout" type="button" class="ghost" hidden>Sair</button>
+    </header>
+    <form id="login" hidden>
+      <div class="login-head">
+        <h2>Entrar</h2>
+        <p class="muted">Use a mesma conta do SheepDesk no computador.</p>
+      </div>
+      <label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="username" inputmode="email" required></label>
+      <label class="field"><span>Senha</span><input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary">Entrar</button>
+    </form>
+    <main id="machines" aria-live="off" hidden></main>
+  </div>
+  <div id="notices">
+    <div id="error" role="alert" hidden><span id="error-text"></span><button id="error-close" type="button" class="icon-btn" aria-label="Fechar aviso">×</button></div>
+    <div id="toast" role="status" aria-live="polite"></div>
+  </div>
+  <div id="sheet" hidden></div>
 </body>
 </html>
