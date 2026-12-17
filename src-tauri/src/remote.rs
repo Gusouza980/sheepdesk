@@ -12,6 +12,8 @@ use tauri::State;
 
 #[path = "remote_ai.rs"]
 mod ai;
+#[path = "remote_full.rs"]
+mod full;
 
 const URL: &str = "https://vvdfoyalznemkhiqftjs.supabase.co";
 /// Chave pública (publishable): quem protege os dados são o login e as regras de RLS.
@@ -36,6 +38,14 @@ struct Config {
     git: BTreeSet<i64>,
     /// Entre os liberados, os que também aceitam tarefas de IA.
     ai: BTreeSet<i64>,
+    /// Acesso total. Só muda por comando do próprio app, nunca pelo que vem do servidor.
+    full: bool,
+    /// Até quando o Acesso total vale, em segundos desde 1970 (0 = sem prazo).
+    full_until: u64,
+    /// Prazo escolhido, em horas (0 = nunca). Vazio = 8.
+    full_hours: Option<u32>,
+    /// O que cada projeto pode fazer com o Acesso total ligado.
+    ai_full: BTreeMap<i64, full::ProjectFull>,
 }
 
 #[derive(Default)]
@@ -57,6 +67,8 @@ pub struct Remote {
     busy: Arc<Mutex<BTreeSet<i64>>>,
     /// Pedidos que este processo pegou e ainda não terminou de reportar.
     in_flight: Arc<Mutex<BTreeSet<String>>>,
+    /// Acesso total: "Parar tudo", o que está rodando e as aprovações em espera.
+    full: full::State,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +227,7 @@ impl Remote {
             secrets,
             busy: Default::default(),
             in_flight: Default::default(),
+            full: Default::default(),
         }
     }
 
@@ -412,7 +425,8 @@ fn publish_services(app: &App) -> Result<(), String> {
             project.services.iter().map(|s| json!({ "name": s.name, "state": s.state })).collect();
         let git = if config.git.contains(&project.id) { git_state(app, project.id) } else { Value::Null };
         let ai_info = if config.ai.contains(&project.id) { app.repo(project.id).map(|r| ai::branch_info(&r)).unwrap_or(Value::Null) } else { Value::Null };
-        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git, "ai_enabled": config.ai.contains(&project.id), "ai_info": ai_info });
+        let ai_modes = full::modes_json(&config, project.id);
+        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git, "ai_enabled": config.ai.contains(&project.id), "ai_info": ai_info, "ai_modes": ai_modes });
         app.remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
@@ -461,14 +475,37 @@ fn start_sweeping(app: App) {
     });
 }
 
+/// Mostra na bandeja quando o Acesso total está ligado ou a IA trabalha pelo celular.
+fn show_full_state(app: &App, shown: &mut String) {
+    let config = app.remote.config();
+    let live = app.remote.full.live.lock().unwrap().len();
+    let label = match (full::full_on(&config, full::now()), live) {
+        (false, 0) => "SheepDesk".to_string(),
+        (true, 0) => "SheepDesk — Acesso total ligado".to_string(),
+        (_, n) => format!("SheepDesk — Acesso total: {n} {} da IA em andamento", if n == 1 { "trabalho" } else { "trabalhos" }),
+    };
+    if *shown != label {
+        if let Some(tray) = app.handle.tray_by_id("main") {
+            let _ = tray.set_tooltip(Some(label.as_str()));
+        }
+        *shown = label;
+    }
+}
+
 /// Laço em segundo plano. Parado enquanto o acesso remoto estiver desligado.
 pub fn start(app: App) {
     start_fetching(app.clone());
     start_sweeping(app.clone());
     std::thread::spawn(move || {
         let mut beat: Option<Instant> = None;
+        let mut shown = String::new();
         loop {
             let remote = app.remote.clone();
+            // O prazo do Acesso total vale com ou sem internet.
+            if remote.check_expiry() {
+                beat = None;
+            }
+            show_full_state(&app, &mut shown);
             let config = remote.config();
             if !config.enabled || config.machine_id.is_empty() {
                 beat = None;
@@ -483,11 +520,15 @@ pub fn start(app: App) {
                     }
                     remote.reconcile()?;
                     remote.reconcile_ai(&app)?;
+                    remote.reconcile_approvals()?;
                     publish_services(&app)?;
                     beat = Some(Instant::now());
                 }
+                // "Parar tudo" do celular: a cada ciclo, mesmo com tarefas rodando.
+                remote.check_remote_stop()?;
                 remote.poll(&app)?;
                 remote.poll_ai(&app)?;
+                remote.poll_sessions(&app)?;
                 Ok(())
             })();
             let failed = result.is_err();
@@ -508,6 +549,16 @@ pub struct Status {
     git: Vec<i64>,
     ai: Vec<i64>,
     error: Option<String>,
+    /// Acesso total ligado e dentro do prazo.
+    full: bool,
+    /// Até quando (segundos desde 1970; 0 = sem prazo).
+    full_until: u64,
+    full_hours: u32,
+    full_choices: Vec<u32>,
+    ai_full: BTreeMap<i64, full::ProjectFull>,
+    default_allowed: Vec<String>,
+    live: Vec<full::Live>,
+    linux: bool,
 }
 
 fn status_of(remote: &Remote) -> Status {
@@ -522,6 +573,14 @@ fn status_of(remote: &Remote) -> Status {
         git: config.git.iter().copied().collect(),
         ai: config.ai.iter().copied().collect(),
         error: remote.error.lock().unwrap().clone(),
+        full: config.full && (config.full_until == 0 || full::now() < config.full_until),
+        full_until: config.full_until,
+        full_hours: config.full_hours.unwrap_or(8),
+        full_choices: full::HOURS.to_vec(),
+        ai_full: config.ai_full.clone(),
+        default_allowed: full::DEFAULT_ALLOWED.iter().map(|s| s.to_string()).collect(),
+        live: remote.full.live.lock().unwrap().values().cloned().collect(),
+        linux: cfg!(target_os = "linux"),
     }
 }
 
@@ -598,6 +657,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                     c.logs.remove(&id);
                     c.git.remove(&id);
                     c.ai.remove(&id);
+                    c.ai_full.remove(&id);
                 })?;
                 remote.cleanup_all(&a, Some(id));
                 remote.rest("DELETE", &format!("remote_projects?id=eq.{uuid}"), Value::Null)?;
@@ -666,15 +726,132 @@ pub async fn remote_set_ai(app: State<'_, App>, id: i64, allowed: bool) -> Resul
                 c.ai.insert(id);
             } else {
                 c.ai.remove(&id);
+                c.ai_full.remove(&id);
             }
         })?;
         if !allowed {
             remote.cleanup_all(&a, Some(id));
         }
-        remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "ai_enabled": allowed }))?;
+        remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "ai_enabled": allowed, "ai_modes": full::modes_json(&remote.config(), id) }))?;
         Ok(status_of(remote))
     })
     .await
+}
+
+/// Liga ou desliga o Acesso total. Só existe aqui, no app: nada do servidor chega a esta função.
+#[tauri::command]
+pub async fn remote_set_full(app: State<'_, App>, enabled: bool, hours: u32) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        if !full::HOURS.contains(&hours) {
+            return Err("Prazo inválido".into());
+        }
+        if enabled {
+            if remote.config().machine_id.is_empty() {
+                return Err("Entre na sua conta antes de ligar o Acesso total".into());
+            }
+            if !cfg!(target_os = "linux") {
+                return Err("Por enquanto o Acesso total só funciona no Linux.".into());
+            }
+        }
+        let until = if enabled && hours > 0 { full::now() + u64::from(hours) * 3600 } else { 0 };
+        remote.update(|c| {
+            c.full = enabled;
+            c.full_until = until;
+            c.full_hours = Some(hours);
+        })?;
+        let what = if enabled {
+            if hours == 0 { "ligado, sem prazo".to_string() } else { format!("ligado por {hours} h") }
+        } else {
+            "desligado".to_string()
+        };
+        remote.audit("-", "-", "Acesso total", &what, "computador");
+        // O celular fica sabendo na hora; sem internet, na próxima batida.
+        let _ = publish_services(&a);
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+/// O que um projeto pode fazer com o Acesso total. Também só pelo app.
+#[tauri::command]
+pub async fn remote_set_full_project(
+    app: State<'_, App>,
+    id: i64,
+    folder: bool,
+    commands: bool,
+    session: bool,
+    unjailed: bool,
+    allowed: Option<Vec<String>>,
+) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        let config = remote.config();
+        if !config.ai.contains(&id) {
+            return Err("Marque \"Permitir IA\" neste projeto antes".into());
+        }
+        let allowed = match allowed {
+            None => None,
+            Some(list) => {
+                if list.len() > 60 {
+                    return Err("Lista grande demais (máximo de 60 comandos)".into());
+                }
+                let mut clean = Vec::new();
+                for p in list.iter().filter(|p| !p.trim().is_empty()) {
+                    let p = full::check_pattern(p)?;
+                    if !clean.contains(&p) {
+                        clean.push(p);
+                    }
+                }
+                Some(clean)
+            }
+        };
+        let project = full::ProjectFull { folder, commands, session, unjailed: unjailed && session, allowed };
+        let before = config.ai_full.get(&id).cloned().unwrap_or_default();
+        remote.update(|c| {
+            c.ai_full.insert(id, project.clone());
+        })?;
+        if before != project {
+            let what = format!(
+                "pasta: {}, comandos: {}, conversa: {}, sem jaula: {}, lista: {}",
+                project.folder,
+                project.commands,
+                project.session,
+                project.unjailed,
+                project.allowed.as_ref().map(|l| l.join(", ")).unwrap_or_else(|| "padrão".into())
+            );
+            remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "-", &format!("Configuração: {what}"), "alterada", "computador");
+        }
+        let _ = publish_services(&a);
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+/// "Parar tudo" no app: mata a IA na hora e, se houver internet, encerra os pedidos no servidor.
+#[tauri::command]
+pub async fn remote_stop_all(app: State<'_, App>) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        remote.stop_all("computador");
+        if !remote.config().machine_id.is_empty() {
+            let _ = remote.stop_on_server();
+        }
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct AuditView {
+    path: String,
+    lines: Vec<String>,
+}
+
+/// As últimas linhas do registro de auditoria do Acesso total.
+#[tauri::command]
+pub fn remote_audit(app: State<'_, App>) -> AuditView {
+    AuditView { path: app.remote.audit_file().to_string_lossy().into_owned(), lines: app.remote.audit_tail(500) }
 }
 
 #[cfg(test)]
@@ -753,6 +930,7 @@ mod tests {
             secrets: crate::secrets::Secrets::new("dev.sheepdesk.test".into(), dir),
             busy: Default::default(),
             in_flight: Default::default(),
+            full: Default::default(),
         }
     }
 

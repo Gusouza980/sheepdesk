@@ -7,6 +7,8 @@ const $ = (id) => document.getElementById(id);
 let session = JSON.parse(localStorage.getItem(STORE) || "null");
 let timer, refreshing, sending = false, lastPaint = "", selected = null, latest = [];
 const drafts = new Map(), diffs = new Map(), opened = new Set();
+// Conversas: eventos já baixados por conversa ({ last, list }).
+const talks = new Map();
 
 function el(tag, props = {}, children = []) {
   const node = Object.assign(document.createElement(tag), props);
@@ -145,6 +147,9 @@ const AI_LABELS = {
   done: "Pull request aberto",
 };
 
+const OPEN_TASK = ["pending", "running", "review", "finishing"];
+const OPEN_SESSION = ["pending", "running", "idle"];
+
 function patchTask(task, from, body) {
   act(() => rest(`ai_tasks?id=eq.${task.id}&status=eq.${from}`, "PATCH", body));
 }
@@ -208,6 +213,17 @@ function reviewView(task, locked) {
       patchTask(task, "review", { request: "followup", followup: text });
     } }),
   ]));
+  if (task.mode === "folder") {
+    box.append(el("div", { className: "row actions" }, [
+      el("button", { className: "primary", textContent: "Manter alterações", disabled: locked, onclick: () => {
+        if (confirm("Manter na pasta do projeto o que a IA mudou?")) patchTask(task, "review", { request: "keep" });
+      } }),
+      el("button", { textContent: "Desfazer", disabled: locked || !files.length, onclick: () => {
+        if (confirm("Desfazer na pasta do projeto o que a IA mudou? Arquivos que você mexeu depois ficam como estão.")) patchTask(task, "review", { request: "discard" });
+      } }),
+    ]));
+    return box;
+  }
   box.append(el("div", { className: "row actions" }, [
     el("button", { className: "primary", textContent: "Abrir PR", disabled: locked || !files.length, onclick: () => {
       if (confirm("Enviar a branch ao GitHub e abrir um pull request como rascunho?")) patchTask(task, "review", { request: "open_pr" });
@@ -221,21 +237,34 @@ function reviewView(task, locked) {
 
 function aiView(project, on) {
   const task = project.ai_tasks?.[0];
+  const session = project.ai_sessions?.[0];
+  const modes = project.ai_modes || null;
   const box = el("div", { className: "ai" });
   const state = task && !(task.status === "pending" && Date.parse(task.expires_at) < Date.now()) ? task.status : task && "expired";
   const open = state === "pending" || state === "running" || state === "review" || state === "finishing";
-  box.append(el("div", { className: "muted", textContent: "IA" }));
-  if (task) {
-    const label = state === "review" && task.request ? "O computador está cuidando do seu pedido..." : AI_LABELS[state] || "";
+  const talking = session && OPEN_SESSION.includes(session.status) && !(session.status === "pending" && Date.parse(session.expires_at) < Date.now());
+  box.append(el("div", { className: "row" }, [
+    el("div", { className: "muted grow", textContent: "IA" }),
+    modes ? el("span", { className: "badge", textContent: "Acesso total" }) : "",
+  ]));
+  // Com uma conversa aberta, a tarefa anterior (já encerrada) sai da frente.
+  const showTask = task && (open || !talking);
+  if (showTask && task.mode === "folder") box.append(el("div", { className: "muted", textContent: task.commands ? "Na pasta do projeto, com comandos" : "Na pasta do projeto" }));
+  else if (showTask && task.commands) box.append(el("div", { className: "muted", textContent: "Numa cópia, com comandos" }));
+  if (task && (state === "running" || state === "finishing" || state === "review")) box.append(...approvalsView(project, (a) => a.task_id === task.id, on));
+  if (showTask) {
+    const done = state === "done" && task.mode === "folder" ? "Alterações mantidas na pasta" : null;
+    const label = state === "review" && task.request ? "O computador está cuidando do seu pedido..." : done || AI_LABELS[state] || "";
     if (state !== "review") box.append(el("div", { className: `job ${state}`, textContent: !on && (state === "running" || state === "finishing") ? "O computador ficou offline no meio da tarefa. Quando ele voltar, o resultado aparece aqui." : label }));
     if (task.progress && state === "running") box.append(el("pre", { className: "summary", textContent: task.progress }));
-    if (state === "failed" && task.error) box.append(el("pre", { className: "summary", textContent: task.error }));
+    if ((state === "failed" || state === "discarded" || state === "done") && task.error) box.append(el("pre", { className: "summary", textContent: task.error }));
     if (state === "done" && /^https:\/\//.test(task.pr_url || "")) box.append(el("a", { href: task.pr_url, target: "_blank", rel: "noopener noreferrer", textContent: task.pr_url }));
     if (state === "pending" || state === "running")
       box.append(el("button", { textContent: task.cancel_requested ? "Cancelando..." : "Cancelar", disabled: task.cancel_requested, onclick: () => cancelTask(task) }));
     if (state === "review") box.append(task.request ? el("div", { className: "job running", textContent: label }) : reviewView(task, !on));
   }
-  if (!open) {
+  if (session && (talking || talks.has(session.id))) box.append(sessionView(project, session, talking, on));
+  if (!open && !talking) {
     const area = el("textarea", { rows: 3, maxLength: 4000, placeholder: "O que a IA deve fazer neste projeto?", value: drafts.get(project.id) || "" });
     area.oninput = () => drafts.set(project.id, area.value);
     const info = project.ai_info || {};
@@ -243,18 +272,149 @@ function aiView(project, on) {
     const wanted = drafts.get(`b${project.id}`);
     const pick = el("select", { disabled: !names.length }, names.map((n) => el("option", { value: n, textContent: n === info.current ? `${n} (a atual no computador)` : n, selected: n === (names.includes(wanted) ? wanted : info.current || info.default) })));
     pick.onchange = () => drafts.set(`b${project.id}`, pick.value);
+    // Onde a IA trabalha: só aparecem as opções que o computador oferece agora.
+    const folder = !!modes?.folder && drafts.get(`m${project.id}`) === "folder";
+    const where = el("select", {}, [
+      el("option", { value: "copy", textContent: "Numa cópia (o resultado vira PR)", selected: !folder }),
+      ...(modes?.folder ? [el("option", { value: "folder", textContent: "Na pasta do projeto (sem PR)", selected: folder })] : []),
+    ]);
+    where.onchange = () => { drafts.set(`m${project.id}`, where.value); lastPaint = ""; paint(latest); };
+    const commands = el("input", { type: "checkbox", checked: drafts.get(`c${project.id}`) === "1" });
+    commands.onchange = () => drafts.set(`c${project.id}`, commands.checked ? "1" : "");
+    if (modes?.folder) box.append(el("label", { className: "muted", textContent: "Onde a IA trabalha" }, [where]));
+    if (!folder) box.append(el("label", { className: "muted", textContent: "Partir da branch" }, [pick]));
+    if (modes?.commands) box.append(el("label", { className: "check" }, [commands, "Pode rodar comandos (testes, lint, build). Os outros pedem a sua aprovação aqui."]));
     box.append(
-      el("label", { className: "muted", textContent: "Partir da branch" }, [pick]),
       area,
       el("button", { className: "primary", textContent: "Pedir para a IA", disabled: !on, onclick: () => {
         const text = area.value.trim();
         if (!text) return showError("Escreva a tarefa.");
         drafts.delete(project.id);
-        act(() => rest("ai_tasks", "POST", { machine_id: project.machine_id, project_id: project.id, prompt: text, base_branch: names.length ? pick.value : null }));
+        const body = { machine_id: project.machine_id, project_id: project.id, prompt: text, base_branch: !folder && names.length ? pick.value : null };
+        if (folder) body.mode = "folder";
+        if (modes?.commands && commands.checked) body.commands = true;
+        act(() => rest("ai_tasks", "POST", body));
       } }),
     );
+    if (modes?.session) {
+      const talk = el("textarea", { rows: 2, maxLength: 4000, placeholder: "Ou comece uma conversa com o Claude Code neste projeto", value: drafts.get(`t${project.id}`) || "" });
+      talk.oninput = () => drafts.set(`t${project.id}`, talk.value);
+      box.append(el("div", { className: "talk-start" }, [
+        el("div", { className: "muted", textContent: modes.jailed ? "Conversa na pasta do projeto, na jaula. Cada ação fora da lista liberada pede aprovação aqui." : "Conversa SEM jaula: a IA enxerga o computador todo. Cada ação fora da lista liberada pede aprovação aqui." }),
+        talk,
+        el("button", { textContent: "Começar conversa", disabled: !on, onclick: () => {
+          const text = talk.value.trim();
+          if (!text) return showError("Escreva a primeira mensagem.");
+          drafts.delete(`t${project.id}`);
+          act(async () => {
+            const rows = await rest("ai_sessions", "POST", { machine_id: project.machine_id, project_id: project.id, prompt: text });
+            if (rows[0]) talks.set(rows[0].id, { last: 0, list: [] });
+          });
+        } }),
+      ]));
+    }
   }
   return box;
+}
+
+const SESSION_LABELS = {
+  pending: "Esperando o computador abrir a conversa...",
+  running: "A IA está trabalhando...",
+  idle: "Sua vez",
+  ended: "Conversa encerrada",
+  failed: "A conversa parou com erro",
+  cancelled: "Conversa cancelada",
+  expired: "O computador não respondeu em 5 minutos",
+};
+
+function sessionView(project, session, talking, on) {
+  let status = session.status;
+  if (status === "pending" && Date.parse(session.expires_at) < Date.now()) status = "expired";
+  const box = el("div", { className: "talk" });
+  const head = !on && talking ? "O computador ficou offline. Quando ele voltar, a conversa continua aqui." : SESSION_LABELS[status] || "";
+  box.append(el("div", { className: `job ${status}`, textContent: head }));
+  if (session.jailed === false) box.append(el("div", { className: "warn", textContent: "Sem jaula: a IA enxerga o computador todo." }));
+  const log = talks.get(session.id) || { list: [] };
+  const items = [{ kind: "user", text: session.prompt }, ...log.list];
+  const shown = items.slice(-80);
+  if (items.length > shown.length) box.append(el("p", { className: "muted", textContent: `Mostrando as últimas ${shown.length} mensagens.` }));
+  box.append(el("div", { className: "events" }, shown.map((e) => el(e.kind === "output" ? "pre" : "div", { className: `ev ${e.kind}`, textContent: e.kind === "tool" ? `› ${e.text}` : e.text }))));
+  if (status === "running" && session.progress) box.append(el("div", { className: "muted", textContent: session.progress }));
+  if (session.error && !talking) box.append(el("pre", { className: "summary", textContent: session.error }));
+  box.append(...approvalsView(project, (a) => a.session_id === session.id, on));
+  if (talking) {
+    const key = `s${session.id}`;
+    const area = el("textarea", { rows: 2, maxLength: 4000, placeholder: status === "running" ? "Mensagem (vai quando a IA terminar esta vez)" : "Mensagem para a IA", value: drafts.get(key) || "" });
+    area.oninput = () => drafts.set(key, area.value);
+    box.append(area, el("div", { className: "row actions" }, [
+      el("button", { className: "primary", textContent: "Enviar", disabled: !on, onclick: () => {
+        const text = area.value.trim();
+        if (!text) return showError("Escreva a mensagem.");
+        drafts.delete(key);
+        act(() => rest("ai_events", "POST", { session_id: session.id, machine_id: project.machine_id, kind: "user", text }));
+      } }),
+      el("button", { textContent: session.interrupt_requested ? "Interrompendo..." : "Interromper", disabled: status !== "running" || session.interrupt_requested, onclick: () =>
+        act(() => rest(`ai_sessions?id=eq.${session.id}&status=eq.running`, "PATCH", { interrupt_requested: true })) }),
+      el("button", { textContent: session.end_requested ? "Encerrando..." : "Encerrar", disabled: session.end_requested, onclick: () => {
+        if (!confirm("Encerrar a conversa? A IA para e a conversa não pode ser retomada.")) return;
+        act(async () => {
+          const done = await rest(`ai_sessions?id=eq.${session.id}&status=eq.pending`, "PATCH", { status: "cancelled" });
+          if (!done.length) await rest(`ai_sessions?id=eq.${session.id}&status=in.(running,idle)`, "PATCH", { end_requested: true });
+        });
+      } }),
+    ]));
+  } else {
+    box.append(el("button", { textContent: "Fechar conversa", onclick: () => { talks.delete(session.id); lastPaint = ""; paint(latest); } }));
+  }
+  return box;
+}
+
+function left(approval) {
+  const s = Math.max(0, Math.round((Date.parse(approval.expires_at) - Date.now()) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function approvalsView(project, mine, on) {
+  return (project.ai_approvals || []).filter((a) => a.status === "pending" && mine(a)).map((a) => {
+    const expired = Date.parse(a.expires_at) < Date.now();
+    const verb = a.tool === "Bash" ? "A IA quer rodar:" : ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(a.tool) ? "A IA quer editar:" : a.tool === "Read" ? "A IA quer ler:" : `A IA quer usar ${a.tool}:`;
+    const remember = a.tool === "Bash" ? "Aprovar e lembrar este comando" : ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(a.tool) ? "Aprovar e liberar edições no projeto" : "Aprovar e lembrar";
+    const answer = (status, keep = false) => act(async () => {
+      const rows = await rest(`ai_approvals?id=eq.${a.id}&status=eq.pending`, "PATCH", { status, remember: keep });
+      if (!rows.length) throw new Error("Este pedido já foi respondido ou expirou.");
+    });
+    return el("div", { className: "approval" }, [
+      el("div", { className: "row" }, [el("b", { className: "grow", textContent: verb }), el("span", { className: "muted", textContent: expired ? "expirou" : `responda em ${left(a)}` })]),
+      el("pre", { textContent: a.summary }),
+      el("div", { className: "row actions" }, [
+        el("button", { className: "primary", textContent: "Aprovar", disabled: !on || expired, onclick: () => answer("approved") }),
+        el("button", { textContent: "Negar", disabled: expired, onclick: () => answer("denied") }),
+      ]),
+      el("button", { className: "subtle", textContent: `${remember} (só nesta ${a.session_id ? "conversa" : "tarefa"})`, disabled: !on || expired, onclick: () => answer("approved", true) }),
+    ]);
+  });
+}
+
+function hasLive(machine) {
+  return machine.remote_projects.some((p) => p.ai_modes || (p.ai_approvals || []).length ||
+    OPEN_TASK.includes(p.ai_tasks?.[0]?.status) || OPEN_SESSION.includes(p.ai_sessions?.[0]?.status));
+}
+
+function stopAll(machine) {
+  if (!confirm(`Parar tudo em ${machine.name}? A IA é interrompida, as conversas são encerradas e os pedidos de aprovação, negados. O Acesso total continua como está: só dá para desligá-lo no computador.`)) return;
+  act(async () => {
+    const m = machine.id, errors = [];
+    const steps = [
+      [`machines?id=eq.${m}`, { stop_requested_at: new Date().toISOString() }],
+      [`ai_approvals?machine_id=eq.${m}&status=eq.pending`, { status: "cancelled" }],
+      [`ai_sessions?machine_id=eq.${m}&status=eq.pending`, { status: "cancelled" }],
+      [`ai_sessions?machine_id=eq.${m}&status=in.(running,idle)`, { end_requested: true }],
+      [`ai_tasks?machine_id=eq.${m}&status=eq.pending`, { status: "cancelled" }],
+      [`ai_tasks?machine_id=eq.${m}&status=eq.running`, { cancel_requested: true }],
+    ];
+    for (const [path, body] of steps) await rest(path, "PATCH", body).catch((e) => errors.push(e.message));
+    if (errors.length) throw new Error(`Nem tudo foi parado: ${errors[0]}`);
+  });
 }
 
 function projectView(project, on) {
@@ -306,7 +466,7 @@ function paint(machines) {
   latest = machines;
   // Quem está digitando não pode perder o texto nem o foco por uma atualização.
   if (document.activeElement?.tagName === "TEXTAREA" && $("machines").contains(document.activeElement)) return;
-  const snapshot = JSON.stringify(machines) + machines.map((m) => online(m)).join() + selected;
+  const snapshot = JSON.stringify(machines) + machines.map((m) => online(m)).join() + selected + [...talks.values()].map((t) => t.last).join() + Math.floor(Date.now() / 15000);
   if (snapshot === lastPaint) return;
   lastPaint = snapshot;
   const nodes = machines.map((machine) => {
@@ -317,6 +477,7 @@ function paint(machines) {
         el("h2", { textContent: machine.name }),
         el("span", { className: "muted", textContent: on ? "online" : "offline" }),
       ]),
+      ...(hasLive(machine) ? [el("button", { className: "danger", textContent: "Parar tudo", onclick: () => stopAll(machine) })] : []),
       ...machine.remote_projects.map((project) => projectView(project, on)),
     ]);
     if (!machine.remote_projects.length)
@@ -331,6 +492,22 @@ function online(machine) {
   return Date.now() - Date.parse(machine.last_seen) < 40000;
 }
 
+// Baixa as mensagens novas das conversas abertas (e das que acabaram de terminar).
+async function loadTalks(machines) {
+  for (const m of machines) for (const p of m.remote_projects) {
+    const s = p.ai_sessions?.[0];
+    if (!s) continue;
+    const open = OPEN_SESSION.includes(s.status);
+    if (!open && !talks.has(s.id)) continue;
+    const log = talks.get(s.id) || { last: 0, list: [], done: false };
+    if (log.done) continue;
+    const rows = await rest(`ai_events?session_id=eq.${s.id}&id=gt.${log.last}&order=id.asc&limit=200&select=id,kind,text`);
+    for (const e of rows) { log.list.push(e); log.last = e.id; }
+    if (!open) log.done = true;
+    talks.set(s.id, log);
+  }
+}
+
 let ticking = false;
 async function tick() {
   clearTimeout(timer);
@@ -338,8 +515,10 @@ async function tick() {
   ticking = true;
   try {
     const machines = await rest(
-      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
-      "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1&remote_projects.ai_tasks.order=created_at.desc&remote_projects.ai_tasks.limit=1");
+      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_modes,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at,mode,commands),ai_sessions(id,status,prompt,progress,error,jailed,interrupt_requested,end_requested,expires_at),ai_approvals(id,tool,summary,status,expires_at,task_id,session_id),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
+      "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1&remote_projects.ai_tasks.order=created_at.desc&remote_projects.ai_tasks.limit=1" +
+      "&remote_projects.ai_sessions.order=created_at.desc&remote_projects.ai_sessions.limit=1&remote_projects.ai_approvals.status=eq.pending&remote_projects.ai_approvals.order=created_at.asc");
+    await loadTalks(machines).catch(() => {});
     if (session) paint(machines);
     if ($("error").dataset.poll) { delete $("error").dataset.poll; showError(); }
   } catch (e) {

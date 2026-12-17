@@ -1,6 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { FormEvent, useEffect, useState } from "react";
+import { remaining } from "./FullAccessBar";
 import { IconX } from "./Icons";
+
+type ProjectFull = {
+  folder: boolean;
+  commands: boolean;
+  session: boolean;
+  unjailed: boolean;
+  allowed: string[] | null;
+};
 
 type Status = {
   signed_in: boolean;
@@ -12,12 +21,26 @@ type Status = {
   git: number[];
   ai: number[];
   error: string | null;
+  full: boolean;
+  full_until: number;
+  full_hours: number;
+  full_choices: number[];
+  ai_full: Record<string, ProjectFull>;
+  default_allowed: string[];
+  live: { project: number; kind: string }[];
+  linux: boolean;
 };
 
 type Props = {
   projects: { id: number; name: string }[];
   onClose: () => void;
 };
+
+const NONE: ProjectFull = { folder: false, commands: false, session: false, unjailed: false, allowed: null };
+
+function hoursLabel(h: number) {
+  return h === 0 ? "Nunca" : h === 1 ? "1 hora" : `${h} horas`;
+}
 
 export default function RemoteModal({ projects, onClose }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
@@ -26,11 +49,18 @@ export default function RemoteModal({ projects, onClose }: Props) {
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [hours, setHours] = useState<number | null>(null);
+  const [lists, setLists] = useState<Record<number, string>>({});
+  const [audit, setAudit] = useState<{ path: string; lines: string[] } | null>(null);
+  const [, setTick] = useState(0);
 
   useEffect(() => {
     const load = () => void invoke<Status>("remote_status").then(setStatus, (e) => setError(String(e)));
     load();
-    const timer = window.setInterval(load, 4000);
+    const timer = window.setInterval(() => {
+      load();
+      setTick((t) => t + 1);
+    }, 4000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -39,8 +69,10 @@ export default function RemoteModal({ projects, onClose }: Props) {
     setError("");
     try {
       setStatus(await invoke<Status>(command, args));
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -51,6 +83,39 @@ export default function RemoteModal({ projects, onClose }: Props) {
     await run("remote_sign_in", { email, password, machineName: name });
     setPassword("");
   }
+
+  function fullOf(id: number): ProjectFull {
+    return status?.ai_full[String(id)] ?? NONE;
+  }
+
+  function setFull(id: number, change: Partial<ProjectFull>) {
+    const next = { ...fullOf(id), ...change };
+    if (!next.session) next.unjailed = false;
+    return run("remote_set_full_project", { id, ...next });
+  }
+
+  async function saveList(id: number) {
+    const text = lists[id] ?? "";
+    const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+    const same = status && lines.join("\n") === status.default_allowed.join("\n");
+    if (await setFull(id, { allowed: same ? null : lines })) {
+      setLists((l) => {
+        const copy = { ...l };
+        delete copy[id];
+        return copy;
+      });
+    }
+  }
+
+  async function openAudit() {
+    try {
+      setAudit(await invoke("remote_audit"));
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  const chosenHours = hours ?? status?.full_hours ?? 8;
 
   return (
     <div className="backdrop" onClick={onClose}>
@@ -110,54 +175,184 @@ export default function RemoteModal({ projects, onClose }: Props) {
 
               {status.enabled && status.error && <div className="banner warning small">{status.error}</div>}
 
+              <div className="full-access">
+                <div className="row between">
+                  <strong>Acesso total</strong>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={status.full}
+                      disabled={busy || !status.linux}
+                      onChange={(e) => void run("remote_set_full", { enabled: e.target.checked, hours: chosenHours })}
+                    />
+                    Ligado
+                  </label>
+                </div>
+                <p className="small">
+                  Deixa a IA pedida pelo celular trabalhar direto na pasta dos projetos marcados abaixo, rodar comandos e
+                  conversar com você. Quem tiver o seu celular desbloqueado ou a senha da sua conta do SheepDesk passa a poder
+                  executar comandos neste computador: o que não estiver na lista de comandos liberados pede a sua aprovação no
+                  celular. Só dá para ligar ou desligar aqui, no computador. Tudo fica no registro de auditoria.
+                </p>
+                {!status.linux && <p className="muted small">Por enquanto só funciona no Linux.</p>}
+                <div className="row between">
+                  <label className="full-hours small">
+                    <span>Desliga sozinho depois de</span>
+                    <select
+                      value={chosenHours}
+                      disabled={busy}
+                      onChange={(e) => {
+                        const h = Number(e.target.value);
+                        setHours(h);
+                        if (status.full) void run("remote_set_full", { enabled: true, hours: h });
+                      }}
+                    >
+                      {status.full_choices.map((h) => (
+                        <option key={h} value={h}>
+                          {hoursLabel(h)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {status.full && <span className="small">{remaining(status.full_until)}</span>}
+                </div>
+                {status.live.length > 0 && (
+                  <div className="small">
+                    Em andamento:{" "}
+                    {status.live
+                      .map((l) => `${l.kind} em ${projects.find((p) => p.id === l.project)?.name ?? "projeto"}`)
+                      .join(", ")}
+                  </div>
+                )}
+                <div className="row">
+                  <button type="button" className="stop" disabled={busy} onClick={() => void run("remote_stop_all")}>
+                    Parar tudo
+                  </button>
+                  <button type="button" className="ghost" onClick={() => (audit ? setAudit(null) : void openAudit())}>
+                    {audit ? "Esconder registro" : "Ver registro de auditoria"}
+                  </button>
+                </div>
+                {audit && (
+                  <div className="stack">
+                    <span className="muted small">{audit.path}</span>
+                    <pre className="audit-log">
+                      {audit.lines.length ? [...audit.lines].reverse().join("\n") : "Nada registrado ainda."}
+                    </pre>
+                  </div>
+                )}
+              </div>
+
               <div className="stack">
                 <strong className="small">Projetos que o celular pode ver e controlar</strong>
-                {projects.map((p) => (
-                  <div key={p.id} className="row between">
-                    <label className="check">
-                      <input
-                        type="checkbox"
-                        checked={status.projects.includes(p.id)}
-                        disabled={busy}
-                        onChange={(e) => void run("remote_set_project", { id: p.id, shared: e.target.checked })}
-                      />
-                      {p.name}
-                    </label>
-                    {status.projects.includes(p.id) && (
-                      <label className="check muted small">
-                        <input
-                          type="checkbox"
-                          checked={status.logs.includes(p.id)}
-                          disabled={busy}
-                          onChange={(e) => void run("remote_set_logs", { id: p.id, allowed: e.target.checked })}
-                        />
-                        Permitir ver logs
-                      </label>
-                    )}
-                    {status.projects.includes(p.id) && (
-                      <label className="check muted small">
-                        <input
-                          type="checkbox"
-                          checked={status.git.includes(p.id)}
-                          disabled={busy}
-                          onChange={(e) => void run("remote_set_git", { id: p.id, allowed: e.target.checked })}
-                        />
-                        Permitir Git
-                      </label>
-                    )}
-                    {status.projects.includes(p.id) && (
-                      <label className="check muted small">
-                        <input
-                          type="checkbox"
-                          checked={status.ai.includes(p.id)}
-                          disabled={busy}
-                          onChange={(e) => void run("remote_set_ai", { id: p.id, allowed: e.target.checked })}
-                        />
-                        Permitir IA
-                      </label>
-                    )}
-                  </div>
-                ))}
+                {projects.map((p) => {
+                  const shared = status.projects.includes(p.id);
+                  const ai = status.ai.includes(p.id);
+                  const f = fullOf(p.id);
+                  const listText = lists[p.id] ?? (f.allowed ?? status.default_allowed).join("\n");
+                  return (
+                    <div key={p.id}>
+                      <div className="row between">
+                        <label className="check">
+                          <input
+                            type="checkbox"
+                            checked={shared}
+                            disabled={busy}
+                            onChange={(e) => void run("remote_set_project", { id: p.id, shared: e.target.checked })}
+                          />
+                          {p.name}
+                        </label>
+                        {shared && (
+                          <label className="check muted small">
+                            <input
+                              type="checkbox"
+                              checked={status.logs.includes(p.id)}
+                              disabled={busy}
+                              onChange={(e) => void run("remote_set_logs", { id: p.id, allowed: e.target.checked })}
+                            />
+                            Permitir ver logs
+                          </label>
+                        )}
+                        {shared && (
+                          <label className="check muted small">
+                            <input
+                              type="checkbox"
+                              checked={status.git.includes(p.id)}
+                              disabled={busy}
+                              onChange={(e) => void run("remote_set_git", { id: p.id, allowed: e.target.checked })}
+                            />
+                            Permitir Git
+                          </label>
+                        )}
+                        {shared && (
+                          <label className="check muted small">
+                            <input
+                              type="checkbox"
+                              checked={ai}
+                              disabled={busy}
+                              onChange={(e) => void run("remote_set_ai", { id: p.id, allowed: e.target.checked })}
+                            />
+                            Permitir IA
+                          </label>
+                        )}
+                      </div>
+                      {shared && ai && status.linux && (
+                        <div className="full-project small">
+                          <span className="muted">
+                            Com o Acesso total {status.full ? "ligado" : "(hoje desligado)"}, neste projeto o celular também pode:
+                          </span>
+                          <label className="check">
+                            <input type="checkbox" checked={f.folder} disabled={busy} onChange={(e) => void setFull(p.id, { folder: e.target.checked })} />
+                            Pedir tarefas na pasta do projeto (vê alterações não commitadas e a branch atual; sem PR)
+                          </label>
+                          <label className="check">
+                            <input type="checkbox" checked={f.commands} disabled={busy} onChange={(e) => void setFull(p.id, { commands: e.target.checked })} />
+                            Deixar a IA rodar comandos (testes, lint, build) nas tarefas
+                          </label>
+                          <label className="check">
+                            <input type="checkbox" checked={f.session} disabled={busy} onChange={(e) => void setFull(p.id, { session: e.target.checked })} />
+                            Conversar com o Claude Code na pasta do projeto, aprovando cada ação no celular
+                          </label>
+                          {f.session && (
+                            <label className="check">
+                              <input type="checkbox" checked={f.unjailed} disabled={busy} onChange={(e) => void setFull(p.id, { unjailed: e.target.checked })} />
+                              Conversa sem jaula: enxerga o computador todo, inclusive o Docker (as pastas de senhas e chaves ficam
+                              escondidas dos comandos). Use só se precisar.
+                            </label>
+                          )}
+                          {(f.commands || f.session) && (
+                            <>
+                              <span className="muted">
+                                Comandos que rodam sem perguntar (um por linha; o começo do comando, sem ; | & &gt; ou aspas). Os
+                                demais pedem aprovação no celular. sudo, rm -rf fora do projeto, curl | sh e acesso a ~/.ssh e
+                                afins são sempre negados.
+                              </span>
+                              <textarea
+                                value={listText}
+                                spellCheck={false}
+                                onChange={(e) => setLists((l) => ({ ...l, [p.id]: e.target.value }))}
+                              />
+                              <div className="row">
+                                <button type="button" disabled={busy || lists[p.id] === undefined} onClick={() => void saveList(p.id)}>
+                                  Salvar lista
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ghost"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setLists((l) => ({ ...l, [p.id]: status.default_allowed.join("\n") }));
+                                  }}
+                                >
+                                  Voltar ao padrão
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
                 {!projects.length && <span className="muted small">Nenhum projeto cadastrado.</span>}
               </div>
 
@@ -166,6 +361,14 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 projeto, o estado dos serviços e, durante um pedido, a última linha de saída do Docker e a mensagem de erro,
                 se houver. Com "Permitir ver logs", as últimas 100 linhas do serviço pedido também são enviadas e apagadas
                 depois de uma hora. Com "Permitir Git", são enviados o nome da branch e quantos commits faltam. Com "Permitir IA", o texto da tarefa, o resumo e as alterações feitas (trechos do código) passam pelo servidor e são apagados depois de um dia; a IA roda sem terminal e só enxerga uma cópia do projeto. Com "Permitir IA", a lista de nomes de branches também vai ao servidor. A cópia ocupa o tamanho dos arquivos do projeto no Git, é apagada ao abrir o PR, descartar ou cancelar, e some sozinha depois de 24 horas.
+              </p>
+              <p className="muted small">
+                Com o Acesso total, também passam pelo servidor: as mensagens da conversa, o texto das respostas da IA, cada
+                comando ou arquivo que pede aprovação (o comando inteiro ou o trecho editado) e as últimas linhas da saída dos
+                comandos que a IA roda. Essa saída pode conter senhas ou tokens que os seus testes imprimam: ela é cortada e
+                apagada do servidor depois de uma hora; o resto, depois de um dia. Na pasta real a IA enxerga também arquivos
+                fora do Git, como o .env. O registro de auditoria fica só neste computador. Na conversa sem jaula, a IA pode
+                ler qualquer arquivo seu que você aprovar no celular.
               </p>
 
               <div className="row end">

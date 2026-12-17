@@ -5837,3 +5837,75 @@ textarea.http-body:not(.xterm-helper-textarea) {
 .remote-form p {
   margin: 0;
 }
+
+/* Acesso total: faixa no topo enquanto estiver ligado ou a IA trabalhar pelo celular */
+.full-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 18px;
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--warn-border);
+  color: #ffd089;
+  font-size: 13px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.full-bar button {
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+.full-access {
+  border: 1px solid var(--warn-border);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.full-access p {
+  margin: 0;
+}
+
+.full-project {
+  margin: 4px 0 6px 24px;
+  padding-left: 12px;
+  border-left: 2px solid var(--warn-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.full-project textarea {
+  font: 12px/1.5 var(--mono, ui-monospace, monospace);
+  min-height: 90px;
+}
+
+.audit-log {
+  max-height: 260px;
+  overflow: auto;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.full-hours {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.full-hours select {
+  width: auto;
+}
+
+.full-project .check input,
+.full-access .check input {
+  flex: none;
+}

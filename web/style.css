@@ -59,3 +59,26 @@ details summary { min-height: 40px; display: flex; align-items: center; color: v
 .diff .hunk { color: #7aa7ff; }
 .card a { color: var(--green); overflow-wrap: anywhere; font-size: 14px; }
 select { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; min-height: 46px; padding: 0 10px; margin-top: 6px; }
+.grow { flex: 1; min-width: 0; }
+.badge { font-size: 11px; font-weight: 700; color: var(--amber); border: 1px solid var(--amber); border-radius: 99px; padding: 2px 8px; }
+.check { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); font-size: 14px; }
+.check input { width: 20px; height: 20px; min-height: 0; margin: 2px 0 0; flex: none; accent-color: var(--green); }
+button.danger { border-color: var(--red); color: var(--red); }
+button.subtle { min-height: 40px; font-weight: 400; font-size: 13px; color: var(--muted); }
+.approval { display: grid; gap: 8px; border: 1px solid var(--amber); border-radius: 14px; padding: 12px; background: #2a2210; }
+.approval b { color: var(--amber); font-size: 14px; }
+.approval pre { margin: 0; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; color: var(--text); }
+.talk, .talk-start { display: grid; gap: 10px; }
+.talk-start { border-top: 1px dashed var(--line); padding-top: 12px; }
+.warn { color: var(--amber); font-size: 13px; }
+.events { display: grid; gap: 8px; }
+.ev { font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ev.user { justify-self: end; max-width: 88%; background: #12301c; border-radius: 14px 14px 4px 14px; padding: 8px 12px; }
+.ev.assistant { background: var(--bg); border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; padding: 8px 12px; }
+.ev.tool { color: var(--muted); font-size: 12px; font-family: ui-monospace, monospace; }
+.ev.output { margin: 0; font: 11px/1.4 ui-monospace, monospace; color: var(--muted); background: #0a0b0d; border-radius: 8px; padding: 8px; max-height: 160px; overflow: auto; }
+.ev.status { color: var(--muted); font-style: italic; font-size: 13px; }
+.ev.error { color: var(--red); font-size: 13px; }
+.ai, .talk, .events, .review, .approval { min-width: 0; }
+.talk .actions { flex-wrap: wrap; }
+.talk .actions > button { padding: 0 10px; min-width: 88px; }

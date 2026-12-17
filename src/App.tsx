@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ComposeProgress from "./ComposeProgress";
 import RemoteModal from "./RemoteModal";
+import FullAccessBar from "./FullAccessBar";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, Workspace } from "./api";
@@ -850,6 +851,7 @@ export default function App() {
       </nav>
 
       <main>
+        <FullAccessBar onOpen={() => setRemoteOpen(true)} />
         <header className="topbar">
           <div className="topbar-title">
             <h1>
