@@ -64,7 +64,9 @@ async function rest(path, method = "GET", body) {
   });
   if (!res.ok) {
     if (res.status === 401 && session) session.until = 0;
-    throw new Error((await res.json().catch(() => ({}))).message || `Erro ${res.status}`);
+    const data = await res.json().catch(() => ({}));
+    if (data.code === "23505") throw new Error("Já tem uma ação em andamento neste projeto. Espere ela terminar.");
+    throw new Error(data.message || `Erro ${res.status}`);
   }
   return res.json();
 }
@@ -106,10 +108,12 @@ function cancel(command) {
   });
 }
 
-function jobView(command) {
+function jobView(command, on) {
   let status = command.status;
   if (status === "pending" && Date.parse(command.expires_at) < Date.now()) status = "expired";
   const box = el("div", { className: `job ${status}` }, [el("div", { textContent: LABELS[status](command) })]);
+  if (status === "running" && !on)
+    box.firstChild.textContent = "O computador ficou offline no meio do pedido. Quando ele voltar, o resultado aparece aqui.";
   const detail = status === "running" ? command.progress : command.result;
   if (detail) box.append(el("pre", { textContent: detail }));
   if (status === "pending" || status === "running") {
@@ -120,7 +124,7 @@ function jobView(command) {
 }
 
 function projectView(project, on) {
-  const job = project.commands[0] && jobView(project.commands[0]);
+  const job = project.commands[0] && jobView(project.commands[0], on);
   const locked = !on || !!job?.busy;
   const services = project.services || [];
   const card = el("div", { className: "card" }, [

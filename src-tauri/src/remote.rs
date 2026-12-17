@@ -14,6 +14,8 @@ const URL: &str = "https://vvdfoyalznemkhiqftjs.supabase.co";
 /// Chave pública (publishable): quem protege os dados são o login e as regras de RLS.
 const KEY: &str = "sb_publishable_vxOPHrxe3Rfl3cW2OjWczg_sfWYEVzm";
 const TOKEN: &str = "remote-refresh-token";
+/// As chamadas são pequenas: se uma demora mais que isso, a conexão morreu.
+const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// O que fica em disco. O token de sessão vai para o cofre do sistema, não para cá.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -46,6 +48,8 @@ pub struct Remote {
     secrets: crate::secrets::Secrets,
     /// Projetos com um pedido em execução: um de cada vez por projeto.
     busy: Arc<Mutex<BTreeSet<i64>>>,
+    /// Pedidos que este processo pegou e ainda não terminou de reportar.
+    in_flight: Arc<Mutex<BTreeSet<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +147,7 @@ impl Remote {
             error: Default::default(),
             secrets,
             busy: Default::default(),
+            in_flight: Default::default(),
         }
     }
 
@@ -163,7 +168,7 @@ impl Remote {
     }
 
     fn token_request(&self, grant: &str, body: Value) -> Result<Value, String> {
-        let mut res = crate::http::agent()
+        let mut res = crate::http::agent_with(Some(TIMEOUT))
             .post(format!("{}/auth/v1/token?grant_type={grant}", self.base))
             .header("apikey", KEY)
             .header("content-type", "application/json")
@@ -203,7 +208,7 @@ impl Remote {
     /// Chamada à API REST do Supabase, já autenticada.
     fn rest(&self, method: &str, path: &str, body: Value) -> Result<Value, String> {
         let token = self.access()?;
-        let agent = crate::http::agent();
+        let agent = crate::http::agent_with(Some(TIMEOUT));
         let url = format!("{}/rest/v1/{path}", self.base);
         let bearer = format!("Bearer {token}");
         let sent = match method {
@@ -232,14 +237,31 @@ impl Remote {
     }
 
     fn finish(&self, command: &str, status: &str, result: Option<String>) {
-        // O resultado importa: se a internet caiu no meio, insiste por alguns minutos.
-        for _ in 0..30 {
-            let body = json!({ "status": status, "result": result });
-            if self.rest("PATCH", &format!("commands?id=eq.{command}"), body).is_ok() {
+        // O resultado importa: insiste até a conexão voltar. Só desiste se desligarem o acesso remoto.
+        let path = format!("commands?id=eq.{command}&status=eq.running");
+        let body = json!({ "status": status, "result": result });
+        while self.enabled() {
+            if self.rest("PATCH", &path, body.clone()).is_ok() {
                 return;
             }
-            std::thread::sleep(Duration::from_secs(if cfg!(test) { 0 } else { 6 }));
+            std::thread::sleep(Duration::from_millis(if cfg!(test) { 10 } else { 5000 }));
         }
+    }
+
+    /// Encerra os pedidos que constam como em execução mas que este processo não está
+    /// executando: o app reiniciou, ou a resposta se perdeu logo depois de pegar o pedido.
+    fn reconcile(&self) -> Result<(), String> {
+        let machine = self.config().machine_id;
+        let running = self.rest("GET", &format!("commands?machine_id=eq.{machine}&status=eq.running&select=id"), Value::Null)?;
+        for row in running.as_array().into_iter().flatten() {
+            let Some(id) = row["id"].as_str() else { continue };
+            if self.in_flight.lock().unwrap().contains(id) {
+                continue;
+            }
+            let body = json!({ "status": "failed", "result": "O SheepDesk reiniciou ou perdeu a conexão no meio deste pedido. Confira o projeto e tente de novo." });
+            self.rest("PATCH", &format!("commands?id=eq.{id}&status=eq.running"), body)?;
+        }
+        Ok(())
     }
 
     fn execute<H: Host>(&self, host: &H, command: Command) {
@@ -300,7 +322,12 @@ impl Remote {
         let Some(row) = claimed.get(0) else { return Ok(None) };
         let command: Command = serde_json::from_value(row.clone()).map_err(|e| e.to_string())?;
         let (remote, host) = (self.clone(), host.clone());
-        Ok(Some(std::thread::spawn(move || remote.execute(&host, command))))
+        let id = command.id.clone();
+        self.in_flight.lock().unwrap().insert(id.clone());
+        Ok(Some(std::thread::spawn(move || {
+            remote.execute(&host, command);
+            remote.in_flight.lock().unwrap().remove(&id);
+        })))
     }
 }
 
@@ -322,7 +349,6 @@ fn publish_services(app: &App) -> Result<(), String> {
 /// Laço em segundo plano. Parado enquanto o acesso remoto estiver desligado.
 pub fn start(app: App) {
     std::thread::spawn(move || {
-        let mut recovered = false;
         let mut beat: Option<Instant> = None;
         loop {
             let remote = app.remote.clone();
@@ -333,18 +359,12 @@ pub fn start(app: App) {
                 continue;
             }
             let result = (|| -> Result<(), String> {
-                if !recovered {
-                    // Pedidos que estavam rodando quando o app fechou não vão terminar.
-                    let path = format!("commands?machine_id=eq.{}&status=eq.running", config.machine_id);
-                    let body = json!({ "status": "failed", "result": "O SheepDesk foi reiniciado durante a execução" });
-                    remote.rest("PATCH", &path, body)?;
-                    recovered = true;
-                }
                 if beat.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
                     let alive = remote.rest("POST", "rpc/heartbeat", json!({ "p_machine": config.machine_id }))?;
                     if alive != true {
                         return Err("Este computador não está mais cadastrado. Saia e entre de novo.".into());
                     }
+                    remote.reconcile()?;
                     publish_services(&app)?;
                     beat = Some(Instant::now());
                 }
@@ -558,6 +578,7 @@ mod tests {
             error: Default::default(),
             secrets: crate::secrets::Secrets::new("dev.sheepdesk.test".into(), dir),
             busy: Default::default(),
+            in_flight: Default::default(),
         }
     }
 
@@ -643,6 +664,69 @@ mod tests {
         remote.poll(&host).unwrap().unwrap().join().unwrap();
         assert!(host.calls.lock().unwrap().is_empty());
         assert!(seen.lock().unwrap().join("\n").contains("em andamento"));
+    }
+
+    #[test]
+    fn conexao_travada_nao_congela_o_agente() {
+        // Wi-Fi que caiu sem fechar o socket: o servidor aceita e nunca responde.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let remote = remote(format!("http://{}", listener.local_addr().unwrap()));
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                open.push(stream);
+            }
+        });
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(remote.rest("GET", "machines", Value::Null).is_err()));
+        assert_eq!(done.recv_timeout(Duration::from_secs(25)), Ok(true), "a chamada ficou presa");
+    }
+
+    #[test]
+    fn resultado_chega_mesmo_depois_de_uma_queda_longa() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let remote = remote(format!("http://{}", listener.local_addr().unwrap()));
+        let delivered: Arc<Mutex<bool>> = Default::default();
+        let flag = delivered.clone();
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let mut buffer = [0; 4096];
+                let _ = stream.read(&mut buffer);
+                std::thread::sleep(Duration::from_millis(5));
+                let status = if n < 45 { "503 Service Unavailable" } else { "200 OK" };
+                if n >= 45 {
+                    *flag.lock().unwrap() = true;
+                }
+                let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]");
+            }
+        });
+        remote.finish("c1", "done", None);
+        assert!(*delivered.lock().unwrap(), "desistiu de gravar o resultado antes de a conexão voltar");
+    }
+
+    #[test]
+    fn pedido_orfao_e_encerrado_e_o_em_andamento_nao() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let remote = remote(format!("http://{}", listener.local_addr().unwrap()));
+        remote.in_flight.lock().unwrap().insert("vivo".into());
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buffer = [0; 4096];
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+                let reply = if request.starts_with("GET") { r#"[{"id":"vivo"},{"id":"orfao"}]"# } else { "[]" };
+                log.lock().unwrap().push(request.lines().next().unwrap_or("").to_string());
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
+            }
+        });
+        remote.reconcile().unwrap();
+        let patches: Vec<String> = seen.lock().unwrap().iter().filter(|l| l.starts_with("PATCH")).cloned().collect();
+        assert_eq!(patches.len(), 1, "{patches:?}");
+        assert!(patches[0].contains("id=eq.orfao"), "{patches:?}");
     }
 
     #[test]
