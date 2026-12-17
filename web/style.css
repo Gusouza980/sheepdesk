@@ -82,3 +82,25 @@ button.subtle { min-height: 40px; font-weight: 400; font-size: 13px; color: var(
 .ai, .talk, .events, .review, .approval { min-width: 0; }
 .talk .actions { flex-wrap: wrap; }
 .talk .actions > button { padding: 0 10px; min-width: 88px; }
+/* Pedir à IA no computador */
+.direct-start { display: grid; gap: 10px; }
+.direct-start > b { font-size: 15px; }
+details.safe { border-top: 1px dashed var(--line); padding-top: 4px; display: grid; gap: 10px; }
+details.safe[open] { padding-bottom: 4px; }
+details.safe > summary { color: var(--muted); }
+details.safe > :not(summary) { margin-top: 10px; }
+.state { font-size: 13px; font-weight: 700; border-radius: 99px; padding: 3px 10px; border: 1px solid var(--line); }
+.state.pending { color: var(--muted); }
+.state.running { color: var(--amber); border-color: var(--amber); }
+.state.done { color: var(--green); border-color: var(--green); }
+.state.failed { color: var(--red); border-color: var(--red); }
+.state.stopped, .state.expired { color: var(--amber); border-color: var(--amber); }
+.elapsed { font-variant-numeric: tabular-nums; }
+.now { font: 13px/1.4 ui-monospace, monospace; color: var(--text); background: #0a0b0d; border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
+.files .stat { color: var(--muted); }
+.summary.err { color: var(--red); font-size: 13px; }
+details.timeline summary { color: var(--muted); }
+.events.scroll { max-height: 340px; overflow-y: auto; padding-right: 2px; }
+.ev.out { display: grid; gap: 4px; }
+.ev.out .code { font-size: 12px; color: var(--green); }
+.ev.out.bad .code { color: var(--red); }

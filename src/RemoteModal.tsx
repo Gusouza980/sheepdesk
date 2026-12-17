@@ -9,6 +9,7 @@ type ProjectFull = {
   session: boolean;
   unjailed: boolean;
   allowed: string[] | null;
+  direct: boolean;
 };
 
 type Status = {
@@ -36,7 +37,7 @@ type Props = {
   onClose: () => void;
 };
 
-const NONE: ProjectFull = { folder: false, commands: false, session: false, unjailed: false, allowed: null };
+const NONE: ProjectFull = { folder: false, commands: false, session: false, unjailed: false, allowed: null, direct: false };
 
 function hoursLabel(h: number) {
   return h === 0 ? "Nunca" : h === 1 ? "1 hora" : `${h} horas`;
@@ -189,10 +190,12 @@ export default function RemoteModal({ projects, onClose }: Props) {
                   </label>
                 </div>
                 <p className="small">
-                  Deixa a IA pedida pelo celular trabalhar direto na pasta dos projetos marcados abaixo, rodar comandos e
-                  conversar com você. Quem tiver o seu celular desbloqueado ou a senha da sua conta do SheepDesk passa a poder
-                  executar comandos neste computador: o que não estiver na lista de comandos liberados pede a sua aprovação no
-                  celular. Só dá para ligar ou desligar aqui, no computador. Tudo fica no registro de auditoria.
+                  Deixa o celular mandar pedidos para a IA rodar aqui, neste computador, nos projetos marcados abaixo. Com
+                  "Pedir à IA no computador", ela trabalha na pasta real, na branch atual, com terminal e sem jaula, sem pedir
+                  aprovação a cada comando (o celular pode pedir que ela pergunte): é como se você tivesse digitado o pedido
+                  aqui. Quem tiver o seu celular desbloqueado ou a senha da sua conta do SheepDesk passa a poder executar
+                  comandos neste computador. Só sudo, curl | sh, rm -rf fora do projeto, ~/.ssh e afins ficam sempre
+                  bloqueados. Só dá para ligar ou desligar aqui, no computador. Tudo fica no registro de auditoria.
                 </p>
                 {!status.linux && <p className="muted small">Por enquanto só funciona no Linux.</p>}
                 <div className="row between">
@@ -301,6 +304,15 @@ export default function RemoteModal({ projects, onClose }: Props) {
                             Com o Acesso total {status.full ? "ligado" : "(hoje desligado)"}, neste projeto o celular também pode:
                           </span>
                           <label className="check">
+                            <input type="checkbox" checked={f.direct} disabled={busy} onChange={(e) => void setFull(p.id, { direct: e.target.checked })} />
+                            <span>
+                              <b>Pedir à IA no computador</b>: a IA roda aqui, na pasta real, na branch atual, com terminal e sem
+                              jaula (banco local, dependências e Docker de verdade), sem pedir aprovação a cada comando. Ela pode
+                              alterar e apagar arquivos do projeto e rodar o que quiser, menos o que está sempre bloqueado.
+                            </span>
+                          </label>
+                          <span className="muted">Modos mais restritos, para o "Modo seguro" do celular:</span>
+                          <label className="check">
                             <input type="checkbox" checked={f.folder} disabled={busy} onChange={(e) => void setFull(p.id, { folder: e.target.checked })} />
                             Pedir tarefas na pasta do projeto (vê alterações não commitadas e a branch atual; sem PR)
                           </label>
@@ -319,12 +331,13 @@ export default function RemoteModal({ projects, onClose }: Props) {
                               escondidas dos comandos). Use só se precisar.
                             </label>
                           )}
-                          {(f.commands || f.session) && (
+                          {(f.commands || f.session || f.direct) && (
                             <>
                               <span className="muted">
-                                Comandos que rodam sem perguntar (um por linha; o começo do comando, sem ; | & &gt; ou aspas). Os
-                                demais pedem aprovação no celular. sudo, rm -rf fora do projeto, curl | sh e acesso a ~/.ssh e
-                                afins são sempre negados.
+                                Comandos que rodam sem perguntar quando a aprovação está ligada (um por linha; o começo do
+                                comando, sem ; | & &gt; ou aspas). Os demais pedem aprovação no celular. Na IA no computador com a
+                                aprovação desligada, tudo roda sem perguntar. sudo, rm -rf fora do projeto, curl | sh e acesso a
+                                ~/.ssh e afins são sempre negados.
                               </span>
                               <textarea
                                 value={listText}
@@ -369,6 +382,16 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 apagada do servidor depois de uma hora; o resto, depois de um dia. Na pasta real a IA enxerga também arquivos
                 fora do Git, como o .env. O registro de auditoria fica só neste computador. Na conversa sem jaula, a IA pode
                 ler qualquer arquivo seu que você aprovar no celular.
+              </p>
+              <p className="muted small">
+                Com "Pedir à IA no computador", passam também pelo servidor: o nome da branch, a lista de arquivos alterados
+                (atualizada a cada poucos segundos), o resumo final e o diff do que mudou na pasta desde o pedido. Sem jaula, a
+                IA e os comandos dela usam a sua conta de usuário neste computador: podem ler e alterar qualquer arquivo que você
+                pode (menos ~/.ssh, ~/.aws, chaveiros e afins, escondidos dos comandos), acessar a rede, o banco local e o Docker
+                (que equivale a administrador). O que a IA lê, inclusive o .env, vai para a Anthropic como em qualquer uso do
+                Claude Code. Antes de sair do computador, o app esconde o que parece senha, token ou chave (Authorization,
+                Bearer, ghp_, sk-, PASSWORD=...) nos eventos, no diff e no registro de auditoria; é uma rede de segurança, não
+                uma garantia.
               </p>
 
               <div className="row end">

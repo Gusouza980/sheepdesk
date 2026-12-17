@@ -287,6 +287,11 @@ impl Remote {
 
     /// Chamada à API REST do Supabase, já autenticada.
     fn rest(&self, method: &str, path: &str, body: Value) -> Result<Value, String> {
+        self.rest_with(method, path, body, "return=representation")
+    }
+
+    /// Como `rest`, escolhendo o cabeçalho `Prefer` (ex.: ignorar duplicados ao reenviar).
+    fn rest_with(&self, method: &str, path: &str, body: Value, prefer: &str) -> Result<Value, String> {
         let token = self.access()?;
         let agent = crate::http::agent_with(Some(TIMEOUT));
         let url = format!("{}/rest/v1/{path}", self.base);
@@ -300,7 +305,7 @@ impl Remote {
                     .header("apikey", KEY)
                     .header("authorization", bearer)
                     .header("content-type", "application/json")
-                    .header("prefer", "return=representation")
+                    .header("prefer", prefer)
                     .send(body.to_string())
             }
         };
@@ -783,6 +788,7 @@ pub async fn remote_set_full_project(
     session: bool,
     unjailed: bool,
     allowed: Option<Vec<String>>,
+    direct: Option<bool>,
 ) -> Result<Status, String> {
     blocking(app, move |a| {
         let remote = &a.remote;
@@ -806,14 +812,19 @@ pub async fn remote_set_full_project(
                 Some(clean)
             }
         };
-        let project = full::ProjectFull { folder, commands, session, unjailed: unjailed && session, allowed };
+        let direct = direct.unwrap_or(false);
+        if direct && !cfg!(target_os = "linux") {
+            return Err("Por enquanto a IA no computador só funciona no Linux.".into());
+        }
+        let project = full::ProjectFull { folder, commands, session, unjailed: unjailed && session, allowed, direct };
         let before = config.ai_full.get(&id).cloned().unwrap_or_default();
         remote.update(|c| {
             c.ai_full.insert(id, project.clone());
         })?;
         if before != project {
             let what = format!(
-                "pasta: {}, comandos: {}, conversa: {}, sem jaula: {}, lista: {}",
+                "IA no computador: {}, pasta: {}, comandos: {}, conversa: {}, sem jaula: {}, lista: {}",
+                project.direct,
                 project.folder,
                 project.commands,
                 project.session,

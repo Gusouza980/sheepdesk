@@ -191,3 +191,71 @@ Fluxo de uma aprovação: o app recebe `can_use_tool` → decide localmente → 
 - Na jaula não há Docker nem as ferramentas instaladas fora de `/usr` e das pastas de linguagem listadas acima. Cargo não consegue baixar dependências novas (o cache entra só leitura).
 - "Pedir ajuste" numa tarefa na pasta mede o diff desde a foto do início: se você mexer na pasta entre uma rodada e outra, essa mudança aparece junto.
 - Uma mensagem enviada enquanto a IA trabalha espera a vez atual terminar.
+
+## Pedir à IA no computador (a função do Acesso total)
+
+Status: **implementado** em 17/12/2026 (Linux). Pedido do usuário: "o celular manda o prompt e a IA executa no meu computador", na pasta real, na branch atual, com terminal, sem jaula e sem cópia, "como se eu tivesse digitado lá", e o computador mandando feedback o tempo todo. O problema que motivou: na cópia, a IA não achou a branch certa e não conseguia rodar migrations (sem banco local, sem dependências instaladas).
+
+### Como é usar
+
+1. No computador, em **Acesso remoto**: Acesso total ligado (com prazo) e, no projeto (com "Permitir IA"), marque **Pedir à IA no computador**.
+2. No celular, a caixa do projeto passa a mostrar como padrão **Pedir à IA no computador**: um texto, a branch atual do computador (só informação; o celular não escolhe nem troca branch) e a chave **Pedir minha aprovação antes de comandos** (desligada).
+3. Os modos de antes (cópia na jaula, pasta, comandos, conversa) continuam em **Modo seguro: cópia isolada**, recolhido logo abaixo. Nada foi removido, e o padrão sem o Acesso total continua sendo a cópia na jaula.
+4. Durante o trabalho o celular mostra: estado (**Na fila → Executando → Concluída / Falhou / Parada**), o tempo decorrido da vez, "Agora: Rodando `php artisan migrate`" (ou lendo/editando um arquivo), os arquivos alterados até agora (com +linhas/−linhas, atualizados a cada 5 s) e uma linha do tempo rolável: ferramentas, comandos com código de saída e as últimas linhas da saída, o que foi bloqueado e o texto da IA. O que ela "pensa" não vai.
+5. No fim da vez: o resumo da IA, a lista de arquivos alterados e o diff (baixado só quando você abre). Dá para mandar outra mensagem na mesma conversa, **Parar** a vez atual e **Encerrar**. 30 minutos sem mensagem encerra sozinho.
+6. Aviso de fim: título da aba, vibração e notificação do navegador (se você permitir), **só com a página aberta** (com a aba em segundo plano o celular continua consultando a cada 10 s enquanto a IA trabalha). Push com a página fechada não existe.
+
+### Decisões (o que foi escolhido, sem poder perguntar)
+
+- **Liberação por projeto, no app.** Ligar o Acesso total não liga sozinho a IA no computador: cada projeto precisa da marca **Pedir à IA no computador** (desligada por padrão, também nas configurações antigas). É o padrão mais seguro dentro do pedido; o celular não muda isso.
+- **Autonomia sem abrir mão do bloqueio duro.** Testado na CLI real (Claude Code 2.1.350, haiku, 17/12/2026):
+  - `--permission-mode bypassPermissions` **nunca** chama o app (`can_use_tool` não chega): o bloqueio do app não valeria; só `--disallowedTools` (que pegou `sudo`, mas deixou `echo hi | sh` rodar). **Descartado.**
+  - `dontAsk` nega todo comando. Descartado.
+  - **Escolhido:** `--permission-mode acceptEdits` + `--permission-prompt-tool stdio`. A CLI libera sozinha leituras e comandos só de leitura dentro da pasta (`ls`, `git status`, `cat Makefile`) e edições na pasta; todo o resto (`make`, `npm`, migrations, qualquer coisa fora da pasta) chega ao app como pedido de permissão. O app aplica a lista de bloqueio e, se o comando não estiver nela, **aprova na hora, sem ir ao celular** e anota na auditoria ("automático (IA no computador)"). Testado: `make hello` rodou sem aprovação; `echo hi | sh` foi negado pelo app e a IA não insistiu.
+- **O que continua sempre negado** (nem a autonomia nem o celular liberam): a lista de bloqueio (sudo/su/doas, `curl … | sh`, `rm -r` fora do projeto, na home ou na raiz, `dd of=`, `core.hooksPath`, qualquer menção a `.ssh`, `.aws`, `.gnupg`, `.claude/`, credenciais, `remote.json`, `audit.log`…), ferramentas de arquivo nas pastas de segredo, ferramentas fora do conjunto (sem WebFetch, MCP etc.) e, sem aprovação, **editar arquivo fora do projeto** (com a aprovação ligada, isso vai ao celular). `--disallowedTools` da CLI continua como segunda camada.
+- **Lista liberada e "aprovar e lembrar" na autonomia:** com a aprovação desligada, a lista liberada não muda nada (tudo que não é bloqueado roda); ela só vale com a chave **Pedir minha aprovação antes de comandos** ligada, que volta ao comportamento de antes (lista liberada roda sozinha, o resto pergunta, "aprovar e lembrar" vale só naquela conversa). A chave só pode deixar a IA **mais** restrita: o celular não consegue liberar nada que o computador não ofereça.
+- **Branch:** a IA recebe no prompt de sistema a branch atual e a regra de não trocar, criar, apagar ou rebasear branch, nem commitar ou dar push, sem que o usuário peça na conversa. Não há trava técnica (é a pasta real); se a branch mudar no meio, o celular recebe um aviso e a auditoria registra.
+- **Instruções do projeto:** a CLI roda com `--safe-mode` (sem hooks, MCPs, plugins e CLAUDE.md automáticos, que poderiam rodar código fora do controle do app). Para não perder o "jeito do projeto" (como rodar migrations, testes), o prompt pede para a IA **ler** o CLAUDE.md/AGENTS.md se existir, ignorando o que não tiver a ver com o pedido.
+- **Uma IA viva por projeto** (tarefa + conversa + IA no computador, no app e no banco). Limites: vez de 30 min, conversa de 4 h, 30 min parada encerra, 200 mensagens, 5000 eventos e **40 conversas por dia** (era 20; a IA no computador abre uma conversa por pedido).
+
+### Pasta real sem jaula: o que muda de segurança (sem rodeios)
+
+- A IA e os comandos rodam **com o seu usuário, no seu computador**: leem e alteram qualquer arquivo que você pode, inclusive fora do projeto (o app só impede a *ferramenta de edição* fora do projeto; um comando pode escrever onde quiser), usam a rede, o banco local e o **Docker, que equivale a administrador**. Um pedido malicioso feito com o seu celular desbloqueado (ou com a sua senha) pode apagar o projeto, mexer em outros projetos, ler o `.env` e mandar dados para fora. Não há 2FA.
+- O que continua escondido dos comandos (segunda jaula, `CLAUDE_CODE_SHELL_PREFIX`): `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `~/.docker`, chaveiros, perfis de navegador, `~/.netrc`, `~/.npmrc` e afins, o arquivo de login do Claude, a pasta de dados do SheepDesk (`remote.json`, auditoria) e `/run/user/<uid>` (agentes de SSH/GPG). Efeito colateral: `npm install` de registro privado, `docker pull` de imagem privada e Docker sem root (socket em `/run/user`) não funcionam por aí.
+- Variáveis de ambiente: a CLI começa limpa (HOME, PATH com as linguagens e o seu PATH, LANG, USER, LOGNAME, DOCKER_HOST, SHELL). Variáveis exportadas no seu terminal (ex.: `JAVA_HOME`, tokens) não chegam.
+- Processos: a IA roda num espaço de processos próprio (`bwrap --unshare-pid`, também sem jaula). Ela não vê os seus outros processos, e **tudo o que ela iniciou morre junto** quando a conversa acaba, é parada ou o prazo vence (inclusive servidores deixados em segundo plano). Descoberto nos testes: sem isso, um processo filho direto da CLI sobrevivia ao "Parar tudo".
+- A lista de bloqueio é heurística (texto). Dá para escrever um comando perigoso que ela não reconheça; sem a aprovação ligada, ele roda. As barreiras reais passam a ser: o Acesso total desligado por padrão e com prazo, a marca por projeto, o registro de auditoria, o "Parar tudo" e a revisão do que mudou.
+- O que a IA lê vai para a Anthropic, como em qualquer uso do Claude Code.
+
+### Redação de segredos
+
+Tudo o que sai do computador por este caminho (eventos, progresso, resumo, erros, diffs, pedidos de aprovação) e tudo o que entra no registro de auditoria passa por `redact`: esconde `Authorization: …`, `Bearer …`/`Basic …`, senha em URL (`https://user:senha@`), `NOME_COM_PASSWORD/SECRET/TOKEN/API_KEY…=valor` (também `"password": "…"` e `--password valor`), tokens conhecidos (`sk-ant-`, `sk-`, `ghp_`/`gho_`/`github_pat_`, `glpat-`, `xox?-`, `AKIA…`, `AIza…`, `sb_secret_`, `sbp_`, `npm_`, `hf_`, `sk_live_`…), JWT e blocos de chave privada. Código não é escondido (`token = get_token()`, `password: String`). Também vale para os diffs das tarefas na cópia e na pasta. É rede de segurança: formato desconhecido passa.
+
+### Robustez
+
+- **Reinício do app no meio:** a foto do início (um índice próprio do Git em `ai-sessions/<id>/`, com `meta.json`) fica no disco. Na volta, a batida encerra a conversa como **Falhou** com "o SheepDesk reiniciou…" e manda a lista de arquivos alterados e o diff até ali.
+- **Queda de internet:** os eventos ficam guardados (até 300) e são reenviados com o mesmo número (`seq`); o banco ignora repetidos (`on_conflict=session_id,seq` + `resolution=ignore-duplicates`). O fim da conversa insiste por um minuto.
+- **Celular fechado e reaberto:** baixa as 200 mensagens mais recentes e o estado atual; o resultado do último pedido continua na tela até você tocar em **Fechar** (lembrado no aparelho).
+- **Dois toques:** o botão ignora o segundo toque enquanto o primeiro está indo, e o banco recusa uma segunda IA viva no projeto ("Já tem uma ação em andamento").
+- **Lista de arquivos barata:** `git update-index --refresh` + `diff-files --numstat` + `ls-files --others` contra o índice próprio, a cada 5 s só durante a vez da IA. Não grava nada no Git nem no índice do usuário. O diff completo (que grava a foto do fim como objetos soltos do Git, como já fazia a tarefa na pasta) só no fim de cada vez.
+
+### Banco (migração `20261217200000_ia_no_computador.sql`)
+
+- `ai_sessions`: `mode` (`chat`/`direct`) e `ask`, imutáveis; `branch`, `summary` (≤ 8000), `files` (lista, ≤ 200 itens, ≤ 128 KB), `diff` (≤ 300 000), `last_result` (`done`/`failed`/`stopped`), `turn`, `turn_started_at`, `turn_ended_at` (o relógio de cada vez é sempre o do servidor; o cliente não consegue mudá-lo). Inserir `direct` exige `ai_modes.direct` dentro do prazo.
+- `ai_events`: `seq` (único por conversa) e `code` (código de saída), imutáveis.
+- A batida também apaga diff, resumo e lista de arquivos das conversas com mais de 24 h. Saída de comandos continua sumindo em 1 h.
+
+### Como foi verificado
+
+- Rust (`cargo test`), com Git e bubblewrap de verdade e uma CLI de mentira: pedido na pasta real com trabalho não commitado e `node_modules` (comando fora da lista roda sem aprovação, `curl | sh` e `sudo` negados, nenhum pedido ao celular, comando rodou na pasta real e viu as dependências, `~/.ssh` escondida, continua na branch, eventos com código de saída e sem segredos, arquivos e diff só do que a IA fez, auditoria completa, índice do usuário intacto, nenhum processo sobrando); com a aprovação ligada (só o que está fora da lista pergunta); "Parar tudo" e prazo vencendo no meio (para, conta o que mudou, nada sobra); sem a marca no app não começa; reinício no meio; lista de arquivos sem gravar no Git; reenvio sem duplicar; redação; decisão autônoma × bloqueio.
+- CLI de verdade (haiku, teste ignorado `ia_no_computador_real`): `make hello` rodou na pasta real sem aprovação e a saída chegou; `echo hi | sh` foi negado e a IA não insistiu; o fim da vez listou o arquivo novo.
+- Banco: bloco com usuários falsos e rollback (modo não oferecido, prazo vencido, sem Acesso total, uma IA viva por projeto, `mode`/`ask`/eventos imutáveis, relógio do servidor, limites de `files`/`last_result`, reenvio com `on conflict do nothing`, outro usuário, anônimo).
+- Celular: navegador sem tela em 390 px com servidor falso (cenários "IA no computador" listados no relatório da entrega).
+
+### Limites conhecidos
+
+- Sem push com a página fechada; no Android, a notificação do navegador sem service worker pode não aparecer (ficam título e vibração).
+- A lista de arquivos mostra o que mudou na pasta desde o pedido, **seja quem for que mudou**: se você mexer na pasta enquanto a IA trabalha, aparece junto. Arquivos ignorados pelo Git (`node_modules`, `.env`, build) não aparecem.
+- Não há "Desfazer" neste modo (é como se você tivesse digitado); o diff mostra o que mudou para você desfazer no computador, se quiser.
+- Uma mensagem enviada enquanto a IA trabalha espera a vez atual terminar.
+- A primeira foto em repositórios muito grandes lê todos os arquivos versionados (alguns segundos); pastas com mais de 500 MB de arquivos novos fora do Git são recusadas.
