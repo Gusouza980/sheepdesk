@@ -5909,3 +5909,12 @@ textarea.http-body:not(.xterm-helper-textarea) {
 .full-access .check input {
   flex: none;
 }
+
+/* Prévia editável do comentário no PR */
+.comment-preview {
+  width: 100%;
+  min-height: 280px;
+  resize: vertical;
+  font-size: 12.5px;
+  line-height: 1.5;
+}

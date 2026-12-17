@@ -129,7 +129,11 @@ export type Finding = {
   description: string;
   suggestion: string | null;
   task_id: number | null;
+  /** Quando foi comentado no PR (segundos desde 1970). */
+  commented_at?: number | null;
 };
+export type CommentPreview = { body: string; target: string; already: number[]; max: number };
+export type CommentPosted = { url: string | null; commented: number[]; at: number };
 export type Stored = {
   provider: string;
   model: string;
@@ -157,6 +161,10 @@ export const ai = {
   results: (id: number, number: number) => invoke<{ review: Stored | null; summary: Stored | null }>("pr_results", { id, number }),
   createTasks: (id: number, number: number, indexes: number[], url: string) =>
     invoke<number>("review_create_tasks", { id, number, indexes, url }),
+  commentPreview: (id: number, number: number, indexes: number[]) =>
+    invoke<CommentPreview>("review_comment_preview", { id, number, indexes }),
+  postComment: (id: number, number: number, indexes: number[], body: string, repeat: boolean) =>
+    invoke<CommentPosted>("review_post_comment", { id, number, indexes, body, repeat }),
   saveSummary: (id: number, number: number, markdown: string) => invoke<void>("save_summary", { id, number, markdown }),
   publishSummary: (id: number, number: number, mode: "comment" | "description") =>
     invoke<void>("publish_summary", { id, number, mode }),

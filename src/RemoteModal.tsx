@@ -21,6 +21,7 @@ type Status = {
   logs: number[];
   git: number[];
   ai: number[];
+  pr: number[];
   error: string | null;
   full: boolean;
   full_until: number;
@@ -297,6 +298,17 @@ export default function RemoteModal({ projects, onClose }: Props) {
                             Permitir IA
                           </label>
                         )}
+                        {shared && (
+                          <label className="check muted small" title="Ver PRs, fazer code review, criar tarefas e comentar no PR pelo celular. Separado da IA e do Acesso total.">
+                            <input
+                              type="checkbox"
+                              checked={status.pr.includes(p.id)}
+                              disabled={busy}
+                              onChange={(e) => void run("remote_set_pr", { id: p.id, allowed: e.target.checked })}
+                            />
+                            PRs e code review pelo celular
+                          </label>
+                        )}
                       </div>
                       {shared && ai && status.linux && (
                         <div className="full-project small">
@@ -374,6 +386,16 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 projeto, o estado dos serviços e, durante um pedido, a última linha de saída do Docker e a mensagem de erro,
                 se houver. Com "Permitir ver logs", as últimas 100 linhas do serviço pedido também são enviadas e apagadas
                 depois de uma hora. Com "Permitir Git", são enviados o nome da branch e quantos commits faltam. Com "Permitir IA", o texto da tarefa, o resumo e as alterações feitas (trechos do código) passam pelo servidor e são apagados depois de um dia; a IA roda sem terminal e só enxerga uma cópia do projeto. Com "Permitir IA", a lista de nomes de branches também vai ao servidor. A cópia ocupa o tamanho dos arquivos do projeto no Git, é apagada ao abrir o PR, descartar ou cancelar, e some sozinha depois de 24 horas.
+              </p>
+              <p className="muted small">
+                Com "PRs e code review pelo celular", o celular vê os PRs abertos, pede o code review (que roda aqui, com o
+                provedor de IA configurado neste computador), cria tarefas a partir dos achados, posta um comentário no PR e lê
+                as tarefas do projeto. Passam pelo servidor: o título, a descrição, a lista de arquivos e o diff dos arquivos
+                que você abrir (inclusive de repositório privado), o resultado do review, o texto do comentário e as tarefas
+                do projeto com as notas. O diff é apagado do servidor depois de uma hora; o resto, depois de um dia. O token do
+                GitHub/GitLab nunca sai deste computador. O comentário sai com o seu nome, como se você o postasse daqui, e
+                fica registrado na auditoria (sem o texto). Pelo celular não dá para aprovar, pedir mudanças, mesclar nem
+                fechar PR. Desligar a opção apaga do servidor os pedidos e respostas deste projeto.
               </p>
               <p className="muted small">
                 Com o Acesso total, também passam pelo servidor: as mensagens da conversa, o texto das respostas da IA, cada

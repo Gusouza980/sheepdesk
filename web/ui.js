@@ -28,6 +28,10 @@ const ICONS = {
   list: "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
   wrap: "M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M15 16l-2 2 2 2M4 18h5",
   power: "M12 3v9M6.3 7a8 8 0 1 0 11.4 0",
+  refresh: "M20 11a8 8 0 0 0-14.5-4.6M4 5v4h4M4 13a8 8 0 0 0 14.5 4.6M20 19v-4h-4",
+  pr: "M6 3.5v11M6 20.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 7.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 7.5V12a4 4 0 0 1-4 4H8",
+  tasks: "M4 5h4v4H4zM4 15h4v4H4zM11 7h9M11 17h9M5 7l1 1 2-2",
+  spark: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7z",
 };
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -97,9 +101,13 @@ function disclosure({ key, def = false, title, meta = null, body, className = ""
 let sheet = null, sheetSeq = 0;
 
 function openSheet(build, { opener = null, tall = false, onClose = null } = {}) {
+  // Uma folha abrindo por cima de outra ("Ver no diff" num achado) reaproveita a entrada do
+  // histórico: assim o Voltar não para numa folha que já não existe.
+  const replacing = !!sheet && !!history.state?.sheet;
   if (sheet) hideSheet();
   sheet = { id: ++sheetSeq, build, view: null, depth: 1, opener, onClose, tall };
-  history.pushState({ sheet: sheet.id, view: null }, "");
+  if (replacing) history.replaceState({ sheet: sheet.id, view: null }, "");
+  else history.pushState({ sheet: sheet.id, view: null }, "");
   $("app").inert = true;
   document.documentElement.classList.add("locked");
   const root = $("sheet");
@@ -155,8 +163,14 @@ function renderSheet(keep) {
   else if (hadFocus || !keep) panel.focus({ preventScroll: true });
 }
 
+// Atualização dos dados: não redesenha a folha com alguém digitando ou ditando nela
+// (o campo perderia o foco e o teclado fecharia).
 function refreshSheet() {
-  if (sheet) renderSheet(true);
+  if (!sheet) return;
+  const a = document.activeElement;
+  if (a?.tagName === "TEXTAREA" && $("sheet").contains(a)) return;
+  if (typeof dictating !== "undefined" && dictating && $("sheet").contains(dictating.btn)) return;
+  renderSheet(true);
 }
 
 function closeSheet() {
@@ -182,8 +196,9 @@ function hideSheet() {
 }
 
 addEventListener("popstate", (event) => {
-  if (!sheet) return;
   const st = event.state;
+  // Entrada de uma folha que já fechou (sobrou no histórico): pula para a anterior.
+  if (!sheet) { if (st?.sheet) history.back(); return; }
   if (st?.sheet === sheet.id) {
     sheet.view = st.view ?? null;
     sheet.depth = sheet.view == null ? 1 : 2;

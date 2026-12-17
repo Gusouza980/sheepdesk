@@ -1937,6 +1937,7 @@ mod tests {
                     description: "Pode entrar em pânico quando header faltar.".into(),
                     suggestion: Some("Usar ok_or_else".into()),
                     task_id: None,
+                    commented_at: None,
                 },
                 review::Finding {
                     severity: "baixo".into(),
@@ -1946,6 +1947,7 @@ mod tests {
                     description: "Ajuste cosmético.".into(),
                     suggestion: None,
                     task_id: None,
+                    commented_at: None,
                 },
             ],
             unparsed: Vec::new(),

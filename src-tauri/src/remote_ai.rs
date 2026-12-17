@@ -2483,6 +2483,7 @@ mod tests {
             busy: Default::default(),
             in_flight: Default::default(),
             full: Default::default(),
+            pr: Default::default(),
         }
     }
 

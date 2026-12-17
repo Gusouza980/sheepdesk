@@ -904,14 +904,23 @@ impl GitLab {
     }
 
     pub fn comment(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {
+        self.post_comment(owner, repo, number, body).map(|_| ())
+    }
+
+    /// Posta uma nota geral no MR e devolve o endereço dela (só se for https).
+    pub fn post_comment(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<Option<String>, String> {
         self.require_token()?;
         let proj = project_id(owner, repo)?;
-        self.call(
+        let value = self.call(
             "POST",
             &format!("/projects/{proj}/merge_requests/{number}/notes"),
             Some(&json!({ "body": body })),
-        )
-        .map(|_| ())
+        )?;
+        let url = value["id"]
+            .as_u64()
+            .map(|note| format!("{}/{owner}/{repo}/-/merge_requests/{number}#note_{note}", self.base_url))
+            .filter(|u| u.starts_with("https://"));
+        Ok(url)
     }
 
     pub fn set_body(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {

@@ -204,6 +204,12 @@ export default function PrView({ project, number, provider = "github", close, op
             await Promise.all([loadResults(), tasksChanged()]);
             return created;
           }}
+          commentPreview={(indexes) => ai.commentPreview(project.id, number, indexes)}
+          postComment={async (indexes, body, repeat) => {
+            const posted = await ai.postComment(project.id, number, indexes, body, repeat);
+            await loadResults();
+            return posted;
+          }}
         />
       )}
 

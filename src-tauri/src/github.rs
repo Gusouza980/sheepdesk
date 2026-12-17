@@ -406,6 +406,12 @@ impl GitHub {
         GitHub { agent: http::agent(), base: http::base("SHEEPDESK_GITHUB_API", "https://api.github.com"), token }
     }
 
+    /// Cliente apontado para outro endereço (testes com um servidor falso).
+    #[cfg(test)]
+    pub fn with_base(base: &str, token: Option<String>) -> Self {
+        GitHub { agent: http::agent(), base: base.trim_end_matches('/').to_string(), token }
+    }
+
     fn auth_key(&self) -> String {
         hash_token(self.token.as_deref())
     }
@@ -581,8 +587,14 @@ impl GitHub {
     }
 
     pub fn comment(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {
+        self.post_comment(owner, repo, number, body).map(|_| ())
+    }
+
+    /// Posta um comentário geral no PR e devolve o endereço dele (só se for https).
+    pub fn post_comment(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<Option<String>, String> {
         self.require_token()?;
-        self.call("POST", &format!("/repos/{owner}/{repo}/issues/{number}/comments"), Some(&json!({ "body": body }))).map(|_| ())
+        let value = self.call("POST", &format!("/repos/{owner}/{repo}/issues/{number}/comments"), Some(&json!({ "body": body })))?;
+        Ok(value["html_url"].as_str().filter(|u| u.starts_with("https://")).map(str::to_string))
     }
 
     pub fn set_body(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {

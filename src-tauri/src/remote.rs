@@ -14,6 +14,8 @@ use tauri::State;
 mod ai;
 #[path = "remote_full.rs"]
 mod full;
+#[path = "remote_pr.rs"]
+mod pr;
 
 const URL: &str = "https://vvdfoyalznemkhiqftjs.supabase.co";
 /// Chave pública (publishable): quem protege os dados são o login e as regras de RLS.
@@ -46,6 +48,9 @@ struct Config {
     full_hours: Option<u32>,
     /// O que cada projeto pode fazer com o Acesso total ligado.
     ai_full: BTreeMap<i64, full::ProjectFull>,
+    /// Entre os liberados, os que deixam ver PRs, fazer code review, comentar no PR e ler as
+    /// tarefas pelo celular. Separado da IA e do Acesso total.
+    pr: BTreeSet<i64>,
 }
 
 #[derive(Default)]
@@ -69,6 +74,8 @@ pub struct Remote {
     in_flight: Arc<Mutex<BTreeSet<String>>>,
     /// Acesso total: "Parar tudo", o que está rodando e as aprovações em espera.
     full: full::State,
+    /// PRs e code review pelo celular: pedidos em execução e contagens do cartão.
+    pr: pr::State,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +235,7 @@ impl Remote {
             busy: Default::default(),
             in_flight: Default::default(),
             full: Default::default(),
+            pr: Default::default(),
         }
     }
 
@@ -431,7 +439,12 @@ fn publish_services(app: &App) -> Result<(), String> {
         let git = if config.git.contains(&project.id) { git_state(app, project.id) } else { Value::Null };
         let ai_info = if config.ai.contains(&project.id) { app.repo(project.id).map(|r| ai::branch_info(&r)).unwrap_or(Value::Null) } else { Value::Null };
         let ai_modes = full::modes_json(&config, project.id);
-        let body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git, "ai_enabled": config.ai.contains(&project.id), "ai_info": ai_info, "ai_modes": ai_modes });
+        let mut body = json!({ "name": project.name, "services": services, "logs_enabled": config.logs.contains(&project.id), "git": git, "ai_enabled": config.ai.contains(&project.id), "ai_info": ai_info, "ai_modes": ai_modes });
+        // Só vai quando a chave está ligada: assim um servidor sem a coluna nova continua funcionando.
+        if config.pr.contains(&project.id) {
+            body["pr_enabled"] = json!(true);
+            body["pr_info"] = app.remote.pr_info(project.id, app.remote_task_counts(project.id).ok());
+        }
         app.remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
@@ -472,6 +485,21 @@ fn start_fetching(app: App) {
     });
 }
 
+/// O cartão do projeto no celular mostra quantos PRs estão abertos: renova de tempos em tempos,
+/// fora do laço principal (uma API lenta não pode atrasar a batida).
+fn start_counting_prs(app: App) {
+    std::thread::spawn(move || loop {
+        for id in app.remote.pr_counts_due() {
+            if let Ok((total, requested)) = app.remote_pr_counts(id) {
+                if app.remote.config().pr.contains(&id) {
+                    app.remote.set_pr_counts(id, total, requested);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(30));
+    });
+}
+
 /// Mesmo com o acesso remoto desligado, cópias esquecidas por mais de um dia são apagadas.
 fn start_sweeping(app: App) {
     std::thread::spawn(move || loop {
@@ -501,6 +529,7 @@ fn show_full_state(app: &App, shown: &mut String) {
 pub fn start(app: App) {
     start_fetching(app.clone());
     start_sweeping(app.clone());
+    start_counting_prs(app.clone());
     std::thread::spawn(move || {
         let mut beat: Option<Instant> = None;
         let mut shown = String::new();
@@ -526,6 +555,9 @@ pub fn start(app: App) {
                     remote.reconcile()?;
                     remote.reconcile_ai(&app)?;
                     remote.reconcile_approvals()?;
+                    if !config.pr.is_empty() {
+                        remote.reconcile_pr()?;
+                    }
                     publish_services(&app)?;
                     beat = Some(Instant::now());
                 }
@@ -534,6 +566,7 @@ pub fn start(app: App) {
                 remote.poll(&app)?;
                 remote.poll_ai(&app)?;
                 remote.poll_sessions(&app)?;
+                remote.poll_pr(&app)?;
                 Ok(())
             })();
             let failed = result.is_err();
@@ -553,6 +586,7 @@ pub struct Status {
     logs: Vec<i64>,
     git: Vec<i64>,
     ai: Vec<i64>,
+    pr: Vec<i64>,
     error: Option<String>,
     /// Acesso total ligado e dentro do prazo.
     full: bool,
@@ -577,6 +611,7 @@ fn status_of(remote: &Remote) -> Status {
         logs: config.logs.iter().copied().collect(),
         git: config.git.iter().copied().collect(),
         ai: config.ai.iter().copied().collect(),
+        pr: config.pr.iter().copied().collect(),
         error: remote.error.lock().unwrap().clone(),
         full: config.full && (config.full_until == 0 || full::now() < config.full_until),
         full_until: config.full_until,
@@ -620,6 +655,7 @@ pub async fn remote_sign_out(app: State<'_, App>) -> Result<Status, String> {
         let remote = &a.remote;
         let machine = remote.config().machine_id;
         remote.update(|c| c.enabled = false)?;
+        remote.cancel_pr(None);
         remote.cleanup_all(&a, None);
         if !machine.is_empty() {
             // Sem internet, sai mesmo assim; a linha órfã só aparece como offline.
@@ -663,8 +699,11 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                     c.git.remove(&id);
                     c.ai.remove(&id);
                     c.ai_full.remove(&id);
+                    c.pr.remove(&id);
                 })?;
+                remote.cancel_pr(Some(id));
                 remote.cleanup_all(&a, Some(id));
+                // Apaga também os pedidos de PR do projeto (em cascata no banco).
                 remote.rest("DELETE", &format!("remote_projects?id=eq.{uuid}"), Value::Null)?;
             }
             _ => {}
@@ -738,6 +777,37 @@ pub async fn remote_set_ai(app: State<'_, App>, id: i64, allowed: bool) -> Resul
             remote.cleanup_all(&a, Some(id));
         }
         remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "ai_enabled": allowed, "ai_modes": full::modes_json(&remote.config(), id) }))?;
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+/// PRs e code review pelo celular, por projeto. Desligar vale na hora aqui, cancela o que estiver
+/// rodando e apaga do servidor os pedidos e respostas do projeto (com o diff e o review).
+#[tauri::command]
+pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        let Some(uuid) = remote.config().projects.get(&id).cloned() else {
+            return Err("Libere o projeto antes de liberar os PRs".into());
+        };
+        remote.update(|c| {
+            if allowed {
+                c.pr.insert(id);
+            } else {
+                c.pr.remove(&id);
+            }
+        })?;
+        if allowed {
+            let info = remote.pr_info(id, a.remote_task_counts(id).ok());
+            remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "pr_enabled": true, "pr_info": info }))?;
+        } else {
+            remote.cancel_pr(Some(id));
+            remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "pr_enabled": false, "pr_info": null }))?;
+            remote.rest("DELETE", &format!("pr_requests?project_id=eq.{uuid}"), Value::Null)?;
+        }
+        let what = if allowed { "ligado" } else { "desligado" };
+        remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "PR pelo celular", "PRs e code review pelo celular", what, "computador");
         Ok(status_of(remote))
     })
     .await
@@ -942,6 +1012,7 @@ mod tests {
             busy: Default::default(),
             in_flight: Default::default(),
             full: Default::default(),
+            pr: Default::default(),
         }
     }
 

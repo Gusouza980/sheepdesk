@@ -283,3 +283,12 @@ Redesenho da PWA (17/12/2026) para uso com uma mão em 390 px. Antes, tocar em "
 - **Retorno das ações:** o botão mostra que está carregando; no fim, um aviso curto ("Aprovado", "Pedido enviado ao computador"); erros num aviso fixo embaixo, com X para fechar, e o foco volta ao campo vazio.
 - **Base:** toques ≥ 44 px, corpo de 16 px (campos de 16 px para o iOS não dar zoom), escala de 4/8 px, `env(safe-area-inset-*)`, `100dvh`, `prefers-reduced-motion`, tema só escuro (os tokens de `style.css` já permitiriam um claro). Ícones em SVG no próprio DOM (a CSP não precisou mudar); sem gradientes nem emoji. O JS foi dividido em `ui.js` (peças de interface) e `app.js` (telas), os dois scripts clássicos com `defer`; o `Dockerfile` copia o `ui.js`.
 - **Verificado** só em navegador sem tela (Chrome, 390/360/768 px) com servidor falso: 177 verificações, incluindo abrir e fechar a folha por botão, toque fora, Esc e Voltar, diff de um arquivo, fundo destravado depois de fechar, confirmações, rascunho e ditado durante a atualização, e nenhum erro de CSP. Falta testar em celular de verdade (principalmente iOS: `inert`, `sticky` com a barra do Safari e o histórico com gesto de voltar).
+
+### Mudanças por causa de "PRs, code review e tarefas pelo celular" (18/12/2026)
+
+Detalhes em `plano-pr-codereview.md`. O que mudou no que já existia:
+
+- **Batida (`heartbeat`)**: além do que fazia, apaga a resposta dos pedidos de diff de PR com mais de 1 hora e todos os pedidos de PR (`pr_requests`) com mais de 24 horas.
+- **Folhas (`ui.js`)**: uma folha aberta por cima de outra reaproveita a entrada do histórico (antes sobrava uma entrada e o Voltar parava "no nada"); uma entrada de folha que sobrou é pulada. A atualização automática não redesenha uma folha com alguém digitando ou ditando nela.
+- **Ditado**: o limite do texto ditado passa a ser o do campo (60 mil caracteres na prévia do comentário; 4 mil nos campos da IA, como antes).
+- **Celular**: os arquivos são `ui.js`, `app.js` e `prs.js` (telas de PRs e tarefas); o `Dockerfile` copia o novo.

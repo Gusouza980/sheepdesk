@@ -41,6 +41,7 @@ function signOut() {
   clearTimeout(timer);
   lastPaint = "";
   if (sheet) hideSheet();
+  PR.signedOut();
   $("machines").replaceChildren();
   render();
 }
@@ -161,7 +162,7 @@ function micButton(area) {
     rec.onresult = (event) => {
       let said = "";
       for (let i = 0; i < event.results.length; i++) said += event.results[i][0].transcript;
-      area.value = (base + said).slice(0, 4000);
+      area.value = (base + said).slice(0, area.maxLength > 0 ? area.maxLength : 4000);
       area.dispatchEvent(new Event("input"));
     };
     rec.onerror = (event) => {
@@ -849,6 +850,8 @@ function projectView(project, on, single) {
   // Decisões urgentes primeiro, fora das seções recolhíveis.
   card.append(...approvalsView(project, on));
   if (job) card.append(job.box);
+  // PRs e tarefas: telas próprias, abertas por estas duas linhas.
+  if (project.pr_enabled) card.append(PR.links(project));
 
   if (project.ai_enabled) {
     const m = aiModel(project);
@@ -897,6 +900,8 @@ function empty(title, text) {
 
 function paint(machines) {
   latest = machines;
+  // Numa tela de PRs ou de tarefas, quem desenha é prs.js.
+  if (PR.tick()) return;
   // Quem está digitando (ou ditando) não pode perder o texto nem o foco por uma atualização.
   if (document.activeElement?.tagName === "TEXTAREA" && $("machines").contains(document.activeElement)) return;
   if (dictating || document.activeElement?.dataset?.mic) return;
@@ -992,7 +997,7 @@ async function tick() {
   ticking = true;
   try {
     const machines = await rest(
-      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_modes,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at,mode,commands),ai_sessions(id,status,prompt,progress,error,jailed,interrupt_requested,end_requested,expires_at,mode,ask,branch,files,summary,last_result,turn,turn_started_at,turn_ended_at,updated_at),ai_approvals(id,tool,summary,status,expires_at,task_id,session_id),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
+      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_modes,pr_enabled,pr_info,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at,mode,commands),ai_sessions(id,status,prompt,progress,error,jailed,interrupt_requested,end_requested,expires_at,mode,ask,branch,files,summary,last_result,turn,turn_started_at,turn_ended_at,updated_at),ai_approvals(id,tool,summary,status,expires_at,task_id,session_id),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
       "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1&remote_projects.ai_tasks.order=created_at.desc&remote_projects.ai_tasks.limit=1" +
       "&remote_projects.ai_sessions.order=created_at.desc&remote_projects.ai_sessions.limit=1&remote_projects.ai_approvals.status=eq.pending&remote_projects.ai_approvals.order=created_at.asc");
     await loadTalks(machines).catch(() => {});
@@ -1009,6 +1014,8 @@ async function tick() {
 function render() {
   $("login").hidden = !!session;
   $("machines").hidden = $("logout").hidden = !session;
+  // prs.js carrega depois deste arquivo: na primeira chamada ele ainda não existe.
+  if (session && typeof PR !== "undefined" && PR.route.name !== "home") PR.show();
   if (session && !$("machines").children.length) $("machines").replaceChildren(el("p", { className: "muted loading", textContent: "Carregando os computadores…" }));
   if (session) tick();
 }

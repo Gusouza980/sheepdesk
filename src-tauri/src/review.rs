@@ -145,6 +145,9 @@ pub struct Finding {
     /// Tarefa criada a partir deste achado.
     #[serde(default)]
     pub task_id: Option<i64>,
+    /// Quando este achado foi comentado no PR (segundos desde 1970). Dados antigos não têm.
+    #[serde(default)]
+    pub commented_at: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -190,6 +193,7 @@ pub fn parse(answer: &str) -> Option<Review> {
             description: text(f, "description"),
             suggestion: Some(text(f, "suggestion")).filter(|s| !s.is_empty()),
             task_id: None,
+            commented_at: None,
         })
         .filter(|f| !f.title.is_empty() || !f.description.is_empty())
         .collect();
@@ -216,9 +220,197 @@ pub fn combine(answers: &[String]) -> Review {
     all
 }
 
+// ---------------------------------------------------------------- comentário no PR
+
+/// Maior comentário aceito (o GitHub recusa acima de 65.536 caracteres).
+pub const COMMENT_MAX: usize = 60_000;
+/// Quantos achados cabem num comentário só.
+pub const COMMENT_FINDINGS_MAX: usize = 200;
+
+pub const SEVERITY_LABELS: [(&str, &str); 4] = [("urgente", "Urgente"), ("alto", "Alto"), ("medio", "Médio"), ("baixo", "Baixo")];
+
+/// `@fulano` escrito pela IA não pode notificar ninguém: um "word joiner" invisível depois do
+/// `@` desfaz a menção. Dentro de código (cercas e crases) nada muda, ali não há menção.
+pub fn quiet_mentions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fence = false;
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = !fence;
+            out.push_str(line);
+            continue;
+        }
+        if fence {
+            out.push_str(line);
+            continue;
+        }
+        let mut inline = false;
+        let mut prev: Option<char> = None;
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            if c == '`' {
+                inline = !inline;
+            } else if c == '@' && !inline && prev.is_none_or(|p| !p.is_alphanumeric() && p != '_' && p != '`')
+                && chars.peek().is_some_and(|n| n.is_ascii_alphanumeric())
+            {
+                out.push('\u{2060}');
+            }
+            prev = Some(c);
+        }
+    }
+    out
+}
+
+/// Uma linha só, sem crases nem quebras (vai entre crases ou em negrito).
+fn one_line(text: &str, max: usize) -> String {
+    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
+/// O trecho de um achado no comentário (sem o título do grupo).
+pub fn finding_markdown(f: &Finding) -> String {
+    let title = if f.title.trim().is_empty() { "Apontamento" } else { f.title.trim() };
+    let title = quiet_mentions(&one_line(title, 300).replace("**", ""));
+    let file = one_line(&f.file, 300).replace('`', "");
+    let place = match (file.as_str(), f.line) {
+        ("", _) => String::new(),
+        (file, Some(line)) => format!(" · `{file}:{line}`"),
+        (file, None) => format!(" · `{file}`"),
+    };
+    let mut out = format!("**{title}**{place}\n");
+    if !f.description.trim().is_empty() {
+        out.push_str(&format!("\n{}\n", quiet_mentions(f.description.trim())));
+    }
+    if let Some(s) = f.suggestion.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("\n**Sugestão:**\n\n{}\n", quiet_mentions(s)));
+    }
+    out
+}
+
+pub const COMMENT_FOOT: &str = "_Comentário gerado a partir do code review feito com IA no SheepDesk. Confira antes de aplicar._";
+
+/// O comentário geral com os achados escolhidos, agrupados por severidade (mais graves primeiro).
+pub fn comment_markdown(selected: &[&Finding]) -> String {
+    let n = selected.len();
+    let mut out = format!("### Code review: {n} {}\n", if n == 1 { "apontamento" } else { "apontamentos" });
+    for (severity, label) in SEVERITY_LABELS {
+        let group: Vec<&&Finding> = selected.iter().filter(|f| f.severity == severity).collect();
+        if group.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\n#### {label} ({})\n", group.len()));
+        for f in group {
+            out.push('\n');
+            out.push_str(&finding_markdown(f));
+        }
+    }
+    // Nível fora da lista (dados antigos ou editados): vai no fim, para não sumir.
+    let others: Vec<&&Finding> = selected.iter().filter(|f| !SEVERITIES.contains(&f.severity.as_str())).collect();
+    if !others.is_empty() {
+        out.push_str(&format!("\n#### Outros ({})\n", others.len()));
+        for f in others {
+            out.push('\n');
+            out.push_str(&finding_markdown(f));
+        }
+    }
+    out.push_str(&format!("\n---\n{COMMENT_FOOT}\n"));
+    out
+}
+
+/// Confere a escolha de achados: não vazia, sem repetição e só índices que existem.
+pub fn check_indexes(review: &Review, indexes: &[usize]) -> Result<Vec<usize>, String> {
+    if indexes.is_empty() {
+        return Err("Escolha pelo menos um achado.".into());
+    }
+    if indexes.len() > COMMENT_FINDINGS_MAX {
+        return Err(format!("Escolha no máximo {COMMENT_FINDINGS_MAX} achados."));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for &i in indexes {
+        if i >= review.findings.len() {
+            return Err("Um dos achados escolhidos não existe mais. Abra o review de novo.".into());
+        }
+        if !seen.insert(i) {
+            return Err("Achado repetido na escolha.".into());
+        }
+    }
+    Ok(indexes.to_vec())
+}
+
+/// Texto final do comentário: sem ser vazio e dentro do limite.
+pub fn check_comment(body: &str) -> Result<String, String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("O comentário está vazio.".into());
+    }
+    let chars = body.chars().count();
+    if chars > COMMENT_MAX {
+        return Err(format!("O comentário tem {chars} caracteres; o limite é {COMMENT_MAX}."));
+    }
+    if body.contains('\0') {
+        return Err("O comentário tem caracteres inválidos.".into());
+    }
+    Ok(body.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn finding(severity: &str, title: &str) -> Finding {
+        Finding {
+            severity: severity.into(),
+            file: "src/a.rs".into(),
+            line: Some(7),
+            title: title.into(),
+            description: "faz @fulano errar; e-mail a@b.com fica; `@Override` também".into(),
+            suggestion: Some("```java\n@Override\nvoid x() {}\n```".into()),
+            task_id: None,
+            commented_at: None,
+        }
+    }
+
+    #[test]
+    fn comentario_agrupa_por_severidade_e_nao_menciona_ninguem() {
+        let (a, b, c) = (finding("baixo", "Nome ruim"), finding("urgente", "SQL injection\nno login"), finding("baixo", "Outro"));
+        let text = comment_markdown(&[&a, &b, &c]);
+        assert!(text.starts_with("### Code review: 3 apontamentos\n"), "{text}");
+        let urgent = text.find("#### Urgente (1)").unwrap();
+        let low = text.find("#### Baixo (2)").unwrap();
+        assert!(urgent < low, "mais graves primeiro");
+        assert!(!text.contains("#### Alto"), "grupo vazio não aparece");
+        assert!(text.contains("**SQL injection no login** · `src/a.rs:7`"), "título numa linha só: {text}");
+        assert!(text.contains("faz @\u{2060}fulano"), "menção desfeita");
+        assert!(text.contains("a@b.com") && text.contains("`@Override`") && text.contains("\n@Override\n"), "código e e-mail intactos");
+        assert!(text.trim_end().ends_with(COMMENT_FOOT));
+        assert_eq!(comment_markdown(&[&a]).lines().next(), Some("### Code review: 1 apontamento"));
+    }
+
+    #[test]
+    fn indices_e_texto_sao_conferidos() {
+        let review = Review { summary: String::new(), findings: vec![finding("alto", "x"), finding("baixo", "y")], unparsed: vec![] };
+        assert!(check_indexes(&review, &[]).is_err());
+        assert!(check_indexes(&review, &[2]).is_err());
+        assert!(check_indexes(&review, &[1, 1]).is_err());
+        assert_eq!(check_indexes(&review, &[1, 0]).unwrap(), vec![1, 0]);
+        assert!(check_indexes(&review, &vec![0; 201]).is_err());
+        assert!(check_comment("   \n").is_err());
+        assert!(check_comment(&"x".repeat(COMMENT_MAX + 1)).is_err());
+        assert!(check_comment(&"é".repeat(COMMENT_MAX)).is_ok(), "conta caracteres, não bytes");
+        assert_eq!(check_comment("  oi  ").unwrap(), "oi");
+    }
+
+    #[test]
+    fn achado_antigo_sem_marca_de_comentario_ainda_carrega() {
+        let old = r#"{"severity":"alto","file":"a","line":1,"title":"t","description":"d","task_id":3}"#;
+        let f: Finding = serde_json::from_str(old).unwrap();
+        assert_eq!((f.task_id, f.commented_at), (Some(3), None));
+    }
 
     fn file(name: &str, patch: Option<&str>) -> PullFile {
         PullFile {
