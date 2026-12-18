@@ -1,0 +1,1277 @@
+//! Servidores (projetos online), etapa 1: cadastro, conexão segura, logs e status, só leitura.
+//!
+//! Nada aqui escreve no servidor, nada é comando livre e nada vai para a IA. Toda operação
+//! remota é uma das fixas abaixo, montada com argumentos validados (veja `ssh.rs`), e fica
+//! anotada no registro de auditoria (tipo, servidor, resultado e tamanho; nunca o conteúdo).
+
+use crate::ssh::{self, Captured, Limits, Ssh, Target};
+use crate::{blocking, now, App};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::time::Duration;
+use tauri::State;
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS servers (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL DEFAULT 22,
+        user TEXT NOT NULL,
+        key_path TEXT NOT NULL DEFAULT '',
+        environment TEXT NOT NULL DEFAULT 'producao',
+        config TEXT NOT NULL DEFAULT '{}',
+        ai_allowed INTEGER NOT NULL DEFAULT 0,
+        fingerprints TEXT NOT NULL DEFAULT '',
+        last_connected INTEGER,
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS server_projects (
+        server_id INTEGER NOT NULL,
+        project_id INTEGER NOT NULL,
+        PRIMARY KEY (server_id, project_id)
+    );";
+
+pub const ENVIRONMENTS: &[&str] = &["producao", "homologacao", "teste"];
+const MAX_LINES: u32 = 5000;
+const MAX_LINE_CHARS: usize = 4000;
+const MAX_CONTAINERS: usize = 20;
+
+/// Uma fonte de log liberada: container, projeto do compose, unidade do systemd ou arquivo.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LogSource {
+    pub kind: String,
+    pub value: String,
+}
+
+/// O que fica na coluna `config` (o que está liberado no servidor).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct Allowed {
+    sources: Vec<LogSource>,
+    log_dirs: Vec<String>,
+    project_dir: String,
+    docker_sudo: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Server {
+    pub id: i64,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub key_path: String,
+    pub environment: String,
+    pub sources: Vec<LogSource>,
+    pub log_dirs: Vec<String>,
+    pub project_dir: String,
+    pub docker_sudo: bool,
+    /// Ainda não usada: vale a partir da etapa de investigação por IA.
+    pub ai_allowed: bool,
+    /// "tipo SHA256:..." das chaves confirmadas.
+    pub fingerprints: Vec<String>,
+    pub last_connected: Option<i64>,
+    pub last_error: String,
+    pub project_ids: Vec<i64>,
+    /// Há uma conexão aberta (ControlMaster) agora.
+    pub connected: bool,
+}
+
+impl Server {
+    pub fn target(&self) -> Target {
+        Target { id: self.id, host: self.host.clone(), port: self.port, user: self.user.clone(), key_path: self.key_path.clone() }
+    }
+
+    fn env_label(&self) -> &'static str {
+        match self.environment.as_str() {
+            "producao" => "produção",
+            "homologacao" => "homologação",
+            _ => "teste",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ServerInput {
+    pub id: Option<i64>,
+    pub name: String,
+    pub host: String,
+    pub port: i64,
+    pub user: String,
+    pub key_path: String,
+    pub environment: String,
+    pub sources: Vec<LogSource>,
+    pub log_dirs: Vec<String>,
+    pub project_dir: String,
+    pub docker_sudo: bool,
+    pub ai_allowed: bool,
+    pub project_ids: Vec<i64>,
+}
+
+fn err(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+// ---------------------------------------------------------------------------------------
+// Validação do cadastro.
+
+/// Confere tudo e devolve a versão limpa. Fontes de arquivo precisam estar nas pastas liberadas.
+pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
+    let mut out = input.clone();
+    out.name = input.name.trim().to_string();
+    if out.name.is_empty() || out.name.chars().count() > 80 || out.name.chars().any(char::is_control) {
+        return Err("Dê um nome ao servidor (até 80 caracteres).".into());
+    }
+    out.host = input.host.trim().to_string();
+    out.user = input.user.trim().to_string();
+    out.key_path = input.key_path.trim().to_string();
+    let port = if input.port == 0 { 22 } else { input.port };
+    ssh::valid_port(port)?;
+    out.port = port;
+    ssh::valid_host(&out.host)?;
+    ssh::valid_user(&out.user)?;
+    ssh::valid_key_path(&out.key_path)?;
+    if !ENVIRONMENTS.contains(&input.environment.as_str()) {
+        return Err("Escolha o ambiente: produção, homologação ou teste.".into());
+    }
+    out.project_dir = match input.project_dir.trim() {
+        "" => String::new(),
+        dir => ssh::valid_allowed_dir(dir)?,
+    };
+    if input.log_dirs.len() > 20 {
+        return Err("No máximo 20 pastas de log.".into());
+    }
+    out.log_dirs = Vec::new();
+    for dir in input.log_dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+        let dir = ssh::valid_allowed_dir(dir)?;
+        if !out.log_dirs.contains(&dir) {
+            out.log_dirs.push(dir);
+        }
+    }
+    if input.sources.len() > 30 {
+        return Err("No máximo 30 fontes de log.".into());
+    }
+    out.sources = Vec::new();
+    for s in &input.sources {
+        let value = s.value.trim().to_string();
+        let value = match s.kind.as_str() {
+            "container" => ssh::valid_container(&value).map(|_| value)?,
+            "compose" => ssh::valid_compose_project(&value).map(|_| value)?,
+            "unit" => ssh::valid_unit(&value).map(|_| value)?,
+            "file" => {
+                let path = ssh::clean_remote_path(&value)?;
+                if ssh::secret_path(&path) {
+                    return Err(format!("\"{path}\" parece um arquivo de segredo e não pode ser lido."));
+                }
+                if allowed_dir_for(&path, &out.log_dirs, &out.project_dir).is_none() {
+                    return Err(format!("O arquivo \"{path}\" precisa estar dentro de uma pasta liberada."));
+                }
+                path
+            }
+            _ => return Err("Tipo de fonte de log inválido.".into()),
+        };
+        let source = LogSource { kind: s.kind.clone(), value };
+        if !out.sources.contains(&source) {
+            out.sources.push(source);
+        }
+    }
+    Ok(out)
+}
+
+fn allowed_dir_for(path: &str, log_dirs: &[String], project_dir: &str) -> Option<String> {
+    log_dirs
+        .iter()
+        .map(String::as_str)
+        .chain((!project_dir.is_empty()).then_some(project_dir))
+        .find(|d| ssh::inside(path, d) && path != *d)
+        .map(str::to_string)
+}
+
+// ---------------------------------------------------------------------------------------
+// Banco local.
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Server> {
+    let allowed: Allowed = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default();
+    let fingerprints: String = r.get(9)?;
+    Ok(Server {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        host: r.get(2)?,
+        port: u16::try_from(r.get::<_, i64>(3)?).unwrap_or(22),
+        user: r.get(4)?,
+        key_path: r.get(5)?,
+        environment: r.get(6)?,
+        sources: allowed.sources,
+        log_dirs: allowed.log_dirs,
+        project_dir: allowed.project_dir,
+        docker_sudo: allowed.docker_sudo,
+        ai_allowed: r.get::<_, i64>(8)? != 0,
+        fingerprints: fingerprints.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
+        last_connected: r.get(10)?,
+        last_error: r.get(11)?,
+        project_ids: Vec::new(),
+        connected: false,
+    })
+}
+
+const SELECT: &str = "SELECT id, name, host, port, user, key_path, environment, config, ai_allowed, fingerprints, last_connected, last_error FROM servers";
+
+fn with_projects(db: &Connection, mut s: Server) -> Result<Server, String> {
+    let mut stmt = db.prepare("SELECT project_id FROM server_projects WHERE server_id = ?1 ORDER BY project_id").map_err(err)?;
+    s.project_ids = stmt.query_map([s.id], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    Ok(s)
+}
+
+pub fn list(db: &Connection) -> Result<Vec<Server>, String> {
+    let mut stmt = db.prepare(&format!("{SELECT} ORDER BY name COLLATE NOCASE")).map_err(err)?;
+    let rows: Vec<Server> = stmt.query_map([], row).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    rows.into_iter().map(|s| with_projects(db, s)).collect()
+}
+
+pub fn get(db: &Connection, id: i64) -> Result<Server, String> {
+    let s = db.query_row(&format!("{SELECT} WHERE id = ?1"), [id], row).map_err(|_| "Servidor não encontrado.".to_string())?;
+    with_projects(db, s)
+}
+
+/// Cria ou atualiza. Devolve o servidor salvo e se o destino (host/porta) mudou.
+pub fn save(db: &Connection, input: &ServerInput) -> Result<(Server, bool), String> {
+    let clean = validate(input)?;
+    let allowed = Allowed {
+        sources: clean.sources.clone(),
+        log_dirs: clean.log_dirs.clone(),
+        project_dir: clean.project_dir.clone(),
+        docker_sudo: clean.docker_sudo,
+    };
+    let config = serde_json::to_string(&allowed).map_err(|e| e.to_string())?;
+    let (id, moved) = match clean.id {
+        Some(id) => {
+            let old = get(db, id)?;
+            let moved = old.host != clean.host || i64::from(old.port) != clean.port;
+            db.execute(
+                "UPDATE servers SET name = ?1, host = ?2, port = ?3, user = ?4, key_path = ?5, environment = ?6, config = ?7, ai_allowed = ?8 WHERE id = ?9",
+                params![clean.name, clean.host, clean.port, clean.user, clean.key_path, clean.environment, config, clean.ai_allowed, id],
+            )
+            .map_err(err)?;
+            if moved {
+                // Outro destino: a impressão digital confirmada não vale mais.
+                db.execute("UPDATE servers SET fingerprints = '', last_connected = NULL, last_error = '' WHERE id = ?1", [id]).map_err(err)?;
+            }
+            (id, moved)
+        }
+        None => {
+            db.execute(
+                "INSERT INTO servers (name, host, port, user, key_path, environment, config, ai_allowed, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![clean.name, clean.host, clean.port, clean.user, clean.key_path, clean.environment, config, clean.ai_allowed, now()],
+            )
+            .map_err(err)?;
+            (db.last_insert_rowid(), false)
+        }
+    };
+    db.execute("DELETE FROM server_projects WHERE server_id = ?1", [id]).map_err(err)?;
+    for pid in &clean.project_ids {
+        // Só projetos que existem.
+        db.execute("INSERT OR IGNORE INTO server_projects (server_id, project_id) SELECT ?1, id FROM projects WHERE id = ?2", params![id, pid])
+            .map_err(err)?;
+    }
+    Ok((get(db, id)?, moved))
+}
+
+pub fn delete(db: &Connection, id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM server_projects WHERE server_id = ?1", [id]).map_err(err)?;
+    db.execute("DELETE FROM servers WHERE id = ?1", [id]).map(|_| ()).map_err(err)
+}
+
+pub fn forget_project(db: &Connection, project_id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM server_projects WHERE project_id = ?1", [project_id]).map(|_| ()).map_err(err)
+}
+
+fn set_fingerprints(db: &Connection, id: i64, keys: &[ssh::HostKey]) -> Result<(), String> {
+    let text: Vec<String> = keys.iter().map(|k| format!("{} {}", k.kind, k.fingerprint)).collect();
+    db.execute("UPDATE servers SET fingerprints = ?1 WHERE id = ?2", params![text.join("\n"), id]).map(|_| ()).map_err(err)
+}
+
+fn set_result(db: &Connection, id: i64, result: &Result<(), String>) {
+    let _ = match result {
+        Ok(()) => db.execute("UPDATE servers SET last_connected = ?1, last_error = '' WHERE id = ?2", params![now(), id]),
+        Err(e) => db.execute("UPDATE servers SET last_error = ?1 WHERE id = ?2", params![ssh::cut(e, 600), id]),
+    };
+}
+
+// ---------------------------------------------------------------------------------------
+// Leitura da saída (sempre dado não confiável).
+
+/// Junta, limpa e esconde segredos; corta linhas longas demais.
+fn clean_lines(lines: Vec<String>) -> Vec<String> {
+    let joined = lines.iter().map(|l| ssh::cut(&ssh::sanitize(l), MAX_LINE_CHARS)).collect::<Vec<_>>().join("\n");
+    crate::remote::redact(&joined).lines().map(str::to_string).collect()
+}
+
+/// `2024-01-15T10:00:00+0000` (journalctl) vira `2024-01-15T10:00:00+00:00`.
+fn iso_offset(token: &str) -> String {
+    let b = token.as_bytes();
+    let n = b.len();
+    let looks = n >= 24 && token.get(..4).is_some_and(|y| y.bytes().all(|c| c.is_ascii_digit())) && b.get(10) == Some(&b'T');
+    if looks && (b[n - 5] == b'+' || b[n - 5] == b'-') && b[n - 4..].iter().all(u8::is_ascii_digit) {
+        return format!("{}:{}", &token[..n - 2], &token[n - 2..]);
+    }
+    token.to_string()
+}
+
+fn timestamp_key(line: &str) -> &str {
+    let first = line.split(' ').next().unwrap_or("");
+    if first.len() >= 20 && first.as_bytes().get(10) == Some(&b'T') { first } else { "" }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ContainerRow {
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+}
+
+fn field(v: &Value, key: &str, max: usize) -> String {
+    ssh::cut(&ssh::sanitize(v.get(key).and_then(Value::as_str).unwrap_or("")), max)
+}
+
+/// `docker ps --format '{{json .}}'`: uma linha JSON por container.
+pub fn parse_docker_ps(text: &str) -> Vec<ContainerRow> {
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .map(|v| ContainerRow { name: field(&v, "Names", 128), image: field(&v, "Image", 200), state: field(&v, "State", 40), status: field(&v, "Status", 120) })
+        .take(300)
+        .collect()
+}
+
+/// Containers de um projeto do compose: (nome, serviço). Nomes fora do padrão são ignorados.
+pub fn parse_compose_containers(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter_map(|v| {
+            let name = v.get("Names")?.as_str()?.to_string();
+            ssh::valid_container(&name).ok()?;
+            let labels = v.get("Labels").and_then(Value::as_str).unwrap_or("");
+            let service = labels
+                .split(',')
+                .find_map(|kv| kv.strip_prefix("com.docker.compose.service="))
+                .map(|s| ssh::cut(&ssh::sanitize(s), 60))
+                .unwrap_or_else(|| name.clone());
+            Some((name, service))
+        })
+        .take(MAX_CONTAINERS)
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DiskRow {
+    pub mount: String,
+    pub size_kb: u64,
+    pub used_kb: u64,
+    pub avail_kb: u64,
+    pub percent: u8,
+}
+
+/// `df -P -k`, sem os sistemas de arquivos de mentira (tmpfs, overlay...).
+pub fn parse_df(text: &str) -> Vec<DiskRow> {
+    const PSEUDO: &[&str] = &["tmpfs", "devtmpfs", "overlay", "shm", "udev", "none", "efivarfs", "squashfs"];
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let fs = f.next()?;
+            let (size, used, avail, pct) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?);
+            let mount = ssh::sanitize(&f.collect::<Vec<_>>().join(" "));
+            let pseudo = PSEUDO.contains(&fs) || ["/dev", "/run", "/sys", "/proc", "/snap/"].iter().any(|p| mount.starts_with(p));
+            if pseudo || !mount.starts_with('/') {
+                return None;
+            }
+            Some(DiskRow { mount: ssh::cut(&mount, 200), size_kb: size, used_kb: used, avail_kb: avail, percent: pct.trim_end_matches('%').parse().unwrap_or(0) })
+        })
+        .take(30)
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Memory {
+    pub total_kb: u64,
+    pub available_kb: u64,
+    pub swap_total_kb: u64,
+    pub swap_free_kb: u64,
+}
+
+pub fn parse_meminfo(text: &str) -> Option<Memory> {
+    let get = |key: &str| {
+        text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.split_whitespace().next()?.parse::<u64>().ok())
+    };
+    Some(Memory { total_kb: get("MemTotal")?, available_kb: get("MemAvailable")?, swap_total_kb: get("SwapTotal").unwrap_or(0), swap_free_kb: get("SwapFree").unwrap_or(0) })
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UnitRow {
+    pub name: String,
+    pub state: String,
+}
+
+pub fn parse_is_active(units: &[String], text: &str) -> Result<Vec<UnitRow>, String> {
+    let states: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if states.len() != units.len() {
+        return Err("Resposta inesperada do systemctl.".into());
+    }
+    Ok(units.iter().zip(states).map(|(u, s)| UnitRow { name: u.clone(), state: ssh::cut(&ssh::sanitize(s), 30) }).collect())
+}
+
+/// Hash de commit (SHA-1 ou SHA-256), e nada mais.
+pub fn valid_sha(text: &str) -> bool {
+    (text.len() == 40 || text.len() == 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Identity {
+    pub user: String,
+    pub uid: Option<u32>,
+    pub groups: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Saída do `id`: quem é o usuário e se ele tem poder demais.
+pub fn parse_id(text: &str) -> Identity {
+    let text = ssh::sanitize(text);
+    let mut id = Identity::default();
+    for part in text.split_whitespace() {
+        if let Some(rest) = part.strip_prefix("uid=") {
+            id.uid = rest.split('(').next().and_then(|n| n.parse().ok());
+            id.user = rest.split_once('(').map(|(_, n)| n.trim_end_matches(')').to_string()).unwrap_or_default();
+        } else if let Some(rest) = part.strip_prefix("groups=") {
+            id.groups = rest.split(',').filter_map(|g| Some(g.split_once('(')?.1.trim_end_matches(')').to_string())).take(100).collect();
+        }
+    }
+    if id.uid == Some(0) {
+        id.warnings.push("Você está conectando como root. Use um usuário dedicado só leitura (veja o roteiro).".into());
+    }
+    if id.groups.iter().any(|g| g == "docker") {
+        id.warnings.push("O usuário está no grupo docker, que equivale a root no servidor. Tire-o do grupo e use a regra do sudoers do roteiro.".into());
+    }
+    if let Some(g) = id.groups.iter().find(|g| ["sudo", "wheel", "admin"].contains(&g.as_str())) {
+        id.warnings.push(format!("O usuário tem sudo geral (grupo {g}). Use um usuário sem sudo geral."));
+    }
+    id
+}
+
+// ---------------------------------------------------------------------------------------
+// Operações fixas.
+
+const LOGS: Limits = Limits { timeout: Duration::from_secs(30), max_bytes: 4 * 1024 * 1024 };
+const SMALL: Limits = Limits { timeout: Duration::from_secs(20), max_bytes: 512 * 1024 };
+
+fn docker<'a>(s: &Server, args: &[&'a str]) -> Vec<&'a str> {
+    let mut all: Vec<&str> = if s.docker_sudo { vec!["sudo", "-n", "docker"] } else { vec!["docker"] };
+    all.extend_from_slice(args);
+    all
+}
+
+/// Falha do comando remoto (o ssh conectou, o comando reclamou).
+fn remote_failed(out: &Captured, port: u16) -> Option<String> {
+    (out.code != Some(0) && out.code.is_some()).then(|| ssh::friendly(if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr }, port))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct LogsView {
+    pub source: String,
+    pub lines: Vec<String>,
+    /// Linhas antes do filtro.
+    pub total: usize,
+    pub bytes: usize,
+    pub truncated: bool,
+    pub note: Option<String>,
+}
+
+pub struct LogQuery {
+    pub source: usize,
+    pub lines: u32,
+    pub since_minutes: Option<u32>,
+    pub filter: String,
+}
+
+fn docker_logs(ssh: &Ssh, s: &Server, container: &str, label: &str, n: &str, since: &Option<String>) -> Result<(Vec<String>, usize, bool), String> {
+    ssh::valid_container(container)?;
+    let mut args = vec!["logs", "--timestamps", "--tail", n];
+    if let Some(since) = since {
+        args.extend(["--since", since.as_str()]);
+    }
+    args.extend(["--", container]);
+    let out = ssh.exec(&s.target(), &docker(s, &args), LOGS)?;
+    if let Some(e) = remote_failed(&out, s.port) {
+        return Err(e);
+    }
+    let lines = out.stdout.lines().chain(out.stderr.lines()).map(|l| format!("{label} | {l}")).collect();
+    Ok((lines, out.bytes(), out.truncated))
+}
+
+pub fn fetch_logs(ssh: &Ssh, s: &Server, q: &LogQuery) -> Result<LogsView, String> {
+    let source = s.sources.get(q.source).ok_or("Fonte de log não encontrada no cadastro do servidor.")?.clone();
+    let n_lines = q.lines.clamp(1, MAX_LINES);
+    let n = n_lines.to_string();
+    let since_epoch = q.since_minutes.map(|m| now() - i64::from(m.clamp(1, 7 * 24 * 60)) * 60);
+    let since = since_epoch.map(|e| e.to_string());
+    let mut view = LogsView { source: format!("{}: {}", source.kind, source.value), ..Default::default() };
+    let mut raw: Vec<String> = Vec::new();
+    let mut sort = false;
+    match source.kind.as_str() {
+        "container" => {
+            let (lines, bytes, cut) = docker_logs(ssh, s, &source.value, &source.value, &n, &since)?;
+            (raw, view.bytes, view.truncated, sort) = (lines, bytes, cut, true);
+        }
+        "compose" => {
+            ssh::valid_compose_project(&source.value)?;
+            let filter = format!("label=com.docker.compose.project={}", source.value);
+            let out = ssh.exec(&s.target(), &docker(s, &["ps", "-a", "--filter", &filter, "--format", "{{json .}}"]), SMALL)?;
+            if let Some(e) = remote_failed(&out, s.port) {
+                return Err(e);
+            }
+            let containers = parse_compose_containers(&out.stdout);
+            if containers.is_empty() {
+                view.note = Some(format!("Nenhum container do projeto \"{}\" no servidor.", source.value));
+            }
+            for (name, service) in containers {
+                let (lines, bytes, cut) = docker_logs(ssh, s, &name, &service, &n, &since)?;
+                raw.extend(lines);
+                view.bytes += bytes;
+                view.truncated |= cut;
+            }
+            sort = true;
+        }
+        "unit" => {
+            ssh::valid_unit(&source.value)?;
+            let unit = format!("--unit={}", source.value);
+            let lines = format!("--lines={n}");
+            let mut args = vec!["journalctl", unit.as_str(), lines.as_str(), "--no-pager", "--quiet", "--output=short-iso"];
+            let since_arg = since_epoch.map(|e| format!("--since=@{e}"));
+            if let Some(a) = &since_arg {
+                args.push(a);
+            }
+            let out = ssh.exec(&s.target(), &args, LOGS)?;
+            if let Some(e) = remote_failed(&out, s.port) {
+                return Err(e);
+            }
+            raw = out
+                .stdout
+                .lines()
+                .map(|l| match l.split_once(' ') {
+                    Some((ts, rest)) => format!("{} | {} {rest}", source.value, iso_offset(ts)),
+                    None => format!("{} | {l}", source.value),
+                })
+                .collect();
+            (view.bytes, view.truncated) = (out.bytes(), out.truncated);
+        }
+        "file" => {
+            let path = ssh::clean_remote_path(&source.value)?;
+            let dir = allowed_dir_for(&path, &s.log_dirs, &s.project_dir).ok_or("O arquivo não está mais dentro de uma pasta liberada.")?;
+            if ssh::secret_path(&path) {
+                return Err("Esse arquivo parece guardar segredos e não é lido.".into());
+            }
+            // Resolve links no servidor e confere de novo: link para fora da pasta é recusado.
+            let real = ssh.exec(&s.target(), &["realpath", "-e", "--", &path, &dir], SMALL)?;
+            if let Some(e) = remote_failed(&real, s.port) {
+                return Err(e);
+            }
+            let resolved: Vec<&str> = real.stdout.lines().map(str::trim).collect();
+            let (Some(file), Some(base)) = (resolved.first(), resolved.get(1)) else {
+                return Err("Resposta inesperada ao conferir o caminho do arquivo.".into());
+            };
+            let file = ssh::clean_remote_path(file)?;
+            let base = ssh::clean_remote_path(base)?;
+            if !ssh::inside(&file, &base) || file == base || ssh::secret_path(&file) {
+                return Err("O arquivo aponta (por link) para fora da pasta liberada ou para um arquivo de segredo. Leitura recusada.".into());
+            }
+            let out = ssh.exec(&s.target(), &["tail", "-n", &n, "--", &file], LOGS)?;
+            if let Some(e) = remote_failed(&out, s.port) {
+                return Err(e);
+            }
+            let label = path.rsplit('/').next().unwrap_or("arquivo").to_string();
+            raw = out.stdout.lines().map(|l| format!("{label} | {l}")).collect();
+            (view.bytes, view.truncated) = (out.bytes(), out.truncated);
+            if q.since_minutes.is_some() {
+                view.note = Some("Arquivos não têm filtro por horário: mostrando as últimas linhas.".into());
+            }
+        }
+        _ => return Err("Tipo de fonte de log inválido.".into()),
+    }
+    if sort {
+        // Junta stdout e stderr (e vários containers) pela data de cada linha.
+        raw.sort_by(|a, b| {
+            let key = |l: &str| l.split_once(" | ").map(|(_, rest)| timestamp_key(rest).to_string()).unwrap_or_default();
+            key(a).cmp(&key(b))
+        });
+    }
+    let skip = raw.len().saturating_sub(n_lines as usize);
+    let lines = clean_lines(raw.into_iter().skip(skip).collect());
+    view.total = lines.len();
+    let filter = q.filter.trim().to_lowercase();
+    // O filtro é aplicado aqui, no computador: nada de texto do usuário vai para o servidor.
+    view.lines = if filter.is_empty() { lines } else { lines.into_iter().filter(|l| l.to_lowercase().contains(&filter)).collect() };
+    Ok(view)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Piece<T> {
+    pub value: Option<T>,
+    pub error: Option<String>,
+}
+
+impl<T> Piece<T> {
+    fn from(result: Result<T, String>) -> Self {
+        match result {
+            Ok(v) => Piece { value: Some(v), error: None },
+            Err(e) => Piece { value: None, error: Some(e) },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CommitView {
+    pub remote: String,
+    pub local: Option<String>,
+    pub same: Option<bool>,
+    /// Commits do local que o servidor ainda não tem.
+    pub server_behind: Option<u32>,
+    /// Commits do servidor que o local não tem.
+    pub server_ahead: Option<u32>,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct StatusView {
+    pub containers: Option<Piece<Vec<ContainerRow>>>,
+    pub units: Option<Piece<Vec<UnitRow>>>,
+    pub disks: Piece<Vec<DiskRow>>,
+    pub memory: Piece<Memory>,
+    pub commit: Option<Piece<CommitView>>,
+    pub bytes: usize,
+}
+
+/// Status do servidor. `local` lê o commit local e conta a distância até o do servidor.
+pub fn fetch_status(ssh: &Ssh, s: &Server, local: &dyn Fn(&str) -> (Option<String>, Option<u32>, Option<u32>)) -> Result<StatusView, String> {
+    let t = s.target();
+    let mut view = StatusView::default();
+    // Primeiro o disco: se nem conectar, a falha vale para o status inteiro.
+    let df = ssh.exec(&t, &["env", "LC_ALL=C", "df", "-P", "-k"], SMALL)?;
+    view.bytes += df.bytes();
+    view.disks = Piece::from(match remote_failed(&df, s.port) {
+        Some(e) if df.stdout.trim().is_empty() => Err(e),
+        _ => Ok(parse_df(&df.stdout)),
+    });
+    view.memory = Piece::from(ssh.exec(&t, &["cat", "/proc/meminfo"], SMALL).and_then(|out| {
+        view.bytes += out.bytes();
+        parse_meminfo(&out.stdout).ok_or_else(|| remote_failed(&out, s.port).unwrap_or("Não foi possível ler a memória.".into()))
+    }));
+    if s.sources.iter().any(|x| x.kind == "container" || x.kind == "compose") {
+        view.containers = Some(Piece::from(ssh.exec(&t, &docker(s, &["ps", "--format", "{{json .}}"]), SMALL).and_then(|out| {
+            view.bytes += out.bytes();
+            match remote_failed(&out, s.port) {
+                Some(e) => Err(e),
+                None => Ok(parse_docker_ps(&out.stdout)),
+            }
+        })));
+    }
+    let units: Vec<String> = s.sources.iter().filter(|x| x.kind == "unit").map(|x| x.value.clone()).collect();
+    if !units.is_empty() {
+        let mut args = vec!["systemctl", "is-active", "--"];
+        for u in &units {
+            ssh::valid_unit(u)?;
+            args.push(u);
+        }
+        // "inativo" também sai com código diferente de 0: só a saída importa.
+        view.units = Some(Piece::from(ssh.exec(&t, &args, SMALL).and_then(|out| {
+            view.bytes += out.bytes();
+            parse_is_active(&units, &out.stdout).map_err(|e| if out.stderr.trim().is_empty() { e } else { ssh::friendly(&out.stderr, s.port) })
+        })));
+    }
+    if !s.project_dir.is_empty() {
+        let dir = ssh::clean_remote_path(&s.project_dir)?;
+        let safe = format!("safe.directory={dir}");
+        view.commit = Some(Piece::from(ssh.exec(&t, &["git", "-c", &safe, "-C", &dir, "rev-parse", "--verify", "HEAD"], SMALL).and_then(|out| {
+            view.bytes += out.bytes();
+            if let Some(e) = remote_failed(&out, s.port) {
+                return Err(e);
+            }
+            let remote = out.stdout.trim().to_string();
+            // Saída do servidor: só vale se for um hash de verdade (ela é usada no git local).
+            if !valid_sha(&remote) {
+                return Err("Resposta inesperada do git no servidor.".into());
+            }
+            let (local, behind, ahead) = local(&remote);
+            let same = local.as_ref().map(|l| l.eq_ignore_ascii_case(&remote));
+            let note = match (&local, same) {
+                (None, _) => Some("Associe este servidor a um projeto com Git para comparar com o commit local.".into()),
+                (Some(_), Some(false)) if behind.is_none() && ahead.is_none() => {
+                    Some("O commit do servidor não existe no seu repositório local (faça um fetch).".into())
+                }
+                _ => None,
+            };
+            Ok(CommitView { remote, local, same, server_behind: behind, server_ahead: ahead, note })
+        })));
+    }
+    Ok(view)
+}
+
+/// Commit local do projeto e a distância (em commits) até o do servidor.
+fn local_commit(app: &App, project_id: Option<i64>, remote: &str) -> (Option<String>, Option<u32>, Option<u32>) {
+    let Some(project) = project_id.and_then(|id| app.project(id).ok()) else { return (None, None, None) };
+    let Ok(location) = crate::runner::resolve(&project.path) else { return (None, None, None) };
+    let local = crate::git::head_commit(&location.host_dir).filter(|c| valid_sha(c));
+    if local.is_none() || !valid_sha(remote) || local.as_deref() == Some(remote) {
+        let zero = local.as_ref().map(|_| 0);
+        return (local, zero, zero);
+    }
+    let git = |args: &[&str]| location.runner.run(Some(&location.exec_dir), "git", args);
+    let exists = git(&["cat-file", "-e", &format!("{remote}^{{commit}}")]).is_ok();
+    if !exists {
+        return (local, None, None);
+    }
+    let count = |range: String| git(&["rev-list", "--count", &range]).ok().and_then(|t| t.trim().parse().ok());
+    (local, count(format!("{remote}..HEAD")), count(format!("HEAD..{remote}")))
+}
+
+// ---------------------------------------------------------------------------------------
+// Comandos do Tauri.
+
+fn ssh_of(app: &App) -> Ssh {
+    Ssh::for_app(&app.data_dir)
+}
+
+fn with_state(ssh: &Ssh, mut s: Server) -> Server {
+    s.connected = !ssh.blocked() && ssh.connected(&s.target());
+    s
+}
+
+fn load(app: &App, id: i64) -> Result<Server, String> {
+    get(&app.db.lock().unwrap(), id)
+}
+
+fn audit(app: &App, s: &Server, what: &str, result: &Result<String, String>) {
+    let text = match result {
+        Ok(r) => r.clone(),
+        Err(e) => format!("falhou: {}", e.split(ssh::DETAIL).next().unwrap_or(e)),
+    };
+    app.remote.audit_server(&s.name, s.env_label(), what, &ssh::cut(&text, 200));
+}
+
+fn size(bytes: usize) -> String {
+    if bytes >= 1024 * 1024 { format!("{:.1} MB", bytes as f64 / 1048576.0) } else { format!("{:.1} KB", bytes as f64 / 1024.0) }
+}
+
+#[derive(Serialize)]
+pub struct ServersView {
+    servers: Vec<Server>,
+    /// "Desconectar tudo" ativo: nenhuma operação até religar.
+    blocked: bool,
+}
+
+#[tauri::command]
+pub async fn servers_list(app: State<'_, App>) -> Result<ServersView, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let servers = list(&a.db.lock().unwrap())?;
+        Ok(ServersView { servers: servers.into_iter().map(|s| with_state(&ssh, s)).collect(), blocked: ssh.blocked() })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn server_save(app: State<'_, App>, input: ServerInput) -> Result<Server, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let old = input.id.and_then(|id| load(&a, id).ok());
+        let (saved, moved) = save(&a.db.lock().unwrap(), &input)?;
+        if let Some(old) = &old {
+            // Outro destino, usuário ou chave: a conexão antiga não é reaproveitada.
+            if old.target().host != saved.host || old.port != saved.port || old.user != saved.user || old.key_path != saved.key_path {
+                ssh.close(&old.target());
+            }
+            if moved {
+                ssh.forget(saved.id)?;
+            }
+        }
+        let what = if old.is_some() { "Servidor alterado" } else { "Servidor cadastrado" };
+        audit(&a, &saved, what, &Ok(if moved { "endereço mudou: impressão digital esquecida".into() } else { "salvo".into() }));
+        Ok(with_state(&ssh, saved))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn server_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.close(&s.target());
+        ssh.forget(id)?;
+        delete(&a.db.lock().unwrap(), id)?;
+        audit(&a, &s, "Servidor removido", &Ok("removido".into()));
+        Ok(())
+    })
+    .await
+}
+
+/// Passo 2 do assistente: mostra a impressão digital (ainda sem logar).
+#[tauri::command]
+pub async fn server_scan(app: State<'_, App>, id: i64) -> Result<ssh::Scan, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.take_rate(id)?;
+        let result = ssh.scan(&s.target());
+        audit(&a, &s, "Ler impressão digital", &result.as_ref().map(|r| format!("chave {}", r.status)).map_err(Clone::clone));
+        if let Err(e) = &result {
+            set_result(&a.db.lock().unwrap(), id, &Err(e.clone()));
+        }
+        result
+    })
+    .await
+}
+
+/// O usuário conferiu e confirmou a impressão digital: só então ela vai para o known_hosts do app.
+#[tauri::command]
+pub async fn server_trust(app: State<'_, App>, id: i64, fingerprints: Vec<String>) -> Result<Server, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        let result = ssh.trust(id, &fingerprints);
+        audit(&a, &s, "Confirmar impressão digital", &result.as_ref().map(|k| format!("{} chave(s) confirmada(s)", k.len())).map_err(Clone::clone));
+        set_fingerprints(&a.db.lock().unwrap(), id, &result?)?;
+        Ok(with_state(&ssh, load(&a, id)?))
+    })
+    .await
+}
+
+/// Esquecer a chave salva: decisão explícita do usuário (ex.: o servidor foi reinstalado).
+#[tauri::command]
+pub async fn server_forget_key(app: State<'_, App>, id: i64) -> Result<Server, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.close(&s.target());
+        ssh.forget(id)?;
+        set_fingerprints(&a.db.lock().unwrap(), id, &[])?;
+        audit(&a, &s, "Esquecer impressão digital", &Ok("esquecida pelo usuário".into()));
+        Ok(with_state(&ssh, load(&a, id)?))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct TestView {
+    identity: Identity,
+    server: Server,
+}
+
+/// Conecta de verdade (com a chave já confirmada) e confere quem é o usuário.
+#[tauri::command]
+pub async fn server_test(app: State<'_, App>, id: i64) -> Result<TestView, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.take_rate(id)?;
+        let result = ssh.exec(&s.target(), &["id"], SMALL).and_then(|out| match remote_failed(&out, s.port) {
+            Some(e) => Err(e),
+            None => Ok(parse_id(&out.stdout)),
+        });
+        audit(&a, &s, "Testar conexão", &result.as_ref().map(|i| format!("conectado como {}, {} aviso(s)", i.user, i.warnings.len())).map_err(Clone::clone));
+        set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
+        let identity = result?;
+        Ok(TestView { identity, server: with_state(&ssh, load(&a, id)?) })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn server_logs(
+    app: State<'_, App>,
+    id: i64,
+    source: usize,
+    lines: u32,
+    since_minutes: Option<u32>,
+    filter: Option<String>,
+) -> Result<LogsView, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.take_rate(id)?;
+        let q = LogQuery { source, lines, since_minutes, filter: filter.unwrap_or_default() };
+        let result = fetch_logs(&ssh, &s, &q);
+        let what = match s.sources.get(source) {
+            Some(src) => format!("Logs: {} {} ({} linhas{})", src.kind, src.value, q.lines.clamp(1, MAX_LINES), since_minutes.map(|m| format!(", últimos {m} min")).unwrap_or_default()),
+            None => "Logs".into(),
+        };
+        audit(&a, &s, &what, &result.as_ref().map(|v| format!("ok, {} linhas, {}", v.total, size(v.bytes))).map_err(Clone::clone));
+        set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
+        result
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn server_status(app: State<'_, App>, id: i64, project_id: Option<i64>) -> Result<StatusView, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.take_rate(id)?;
+        // Só compara com projeto associado a este servidor.
+        let project_id = project_id.filter(|p| s.project_ids.contains(p)).or_else(|| (s.project_ids.len() == 1).then(|| s.project_ids[0]));
+        let result = fetch_status(&ssh, &s, &|remote| local_commit(&a, project_id, remote));
+        audit(&a, &s, "Status (disco, memória, containers, serviços, commit)", &result.as_ref().map(|v| format!("ok, {}", size(v.bytes))).map_err(Clone::clone));
+        set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
+        result
+    })
+    .await
+}
+
+fn targets(app: &App) -> Vec<Target> {
+    list(&app.db.lock().unwrap()).unwrap_or_default().iter().map(Server::target).collect()
+}
+
+/// Fecha todas as conexões, interrompe o que estiver rodando e bloqueia novas até religar.
+#[tauri::command]
+pub async fn servers_disconnect_all(app: State<'_, App>) -> Result<(), String> {
+    blocking(app, move |a| {
+        ssh_of(&a).disconnect_all(&targets(&a))?;
+        a.remote.audit_server("-", "todos", "Desconectar tudo", "conexões fechadas e bloqueadas");
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn servers_reconnect(app: State<'_, App>) -> Result<(), String> {
+    blocking(app, move |a| {
+        ssh_of(&a).unblock()?;
+        a.remote.audit_server("-", "todos", "Religar conexões", "liberadas pelo usuário");
+        Ok(())
+    })
+    .await
+}
+
+/// Ao sair do app: fecha as conexões reaproveitadas que ficariam abertas em segundo plano.
+pub fn shutdown(app: &App) {
+    ssh_of(app).close_all(&targets(app));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::tests::{fake, ssh_in, temp};
+
+    fn input() -> ServerInput {
+        ServerInput {
+            id: None,
+            name: "Loja produção".into(),
+            host: "app.exemplo.com".into(),
+            port: 22,
+            user: "sheepdesk-ro".into(),
+            key_path: String::new(),
+            environment: "producao".into(),
+            sources: vec![
+                LogSource { kind: "container".into(), value: "loja-web-1".into() },
+                LogSource { kind: "unit".into(), value: "nginx.service".into() },
+                LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/laravel.log".into() },
+                LogSource { kind: "compose".into(), value: "loja".into() },
+            ],
+            log_dirs: vec!["/srv/loja/storage/logs".into()],
+            project_dir: "/srv/loja".into(),
+            docker_sudo: true,
+            ai_allowed: false,
+            project_ids: vec![],
+        }
+    }
+
+    fn server() -> Server {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        save(&db, &input()).unwrap().0
+    }
+
+    #[test]
+    fn cadastro_valida_e_persiste() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let pid = crate::db::add(&db, "loja", "/home/a/loja").unwrap();
+        let mut i = input();
+        i.project_ids = vec![pid, 999];
+        let (s, moved) = save(&db, &i).unwrap();
+        assert!(!moved);
+        assert_eq!(s.project_ids, vec![pid]);
+        assert_eq!(s.sources.len(), 4);
+        assert!(s.docker_sudo && !s.ai_allowed);
+        assert_eq!(list(&db).unwrap().len(), 1);
+        // Editar só o nome não muda o destino; mudar o host esquece a impressão digital.
+        set_fingerprints(&db, s.id, &[ssh::parse_key_line(&format!("x ssh-ed25519 {}", ssh::tests::KEY_A)).unwrap()]).unwrap();
+        let mut edit = i.clone();
+        edit.id = Some(s.id);
+        edit.name = "Loja".into();
+        let (s2, moved) = save(&db, &edit).unwrap();
+        assert!(!moved);
+        assert_eq!(s2.fingerprints.len(), 1);
+        edit.host = "novo.exemplo.com".into();
+        let (s3, moved) = save(&db, &edit).unwrap();
+        assert!(moved);
+        assert!(s3.fingerprints.is_empty());
+        // Projeto removido sai da associação.
+        crate::db::remove(&db, pid).unwrap();
+        assert!(get(&db, s.id).unwrap().project_ids.is_empty());
+        delete(&db, s.id).unwrap();
+        assert!(list(&db).unwrap().is_empty());
+        // Nenhuma coluna de senha ou chave privada.
+        let cols: Vec<String> = db.prepare("PRAGMA table_info(servers)").unwrap().query_map([], |r| r.get(1)).unwrap().map(Result::unwrap).collect();
+        assert!(!cols.iter().any(|c| c.contains("pass") || c.contains("secret") || c == "key"));
+    }
+
+    #[test]
+    fn cadastro_recusa_entradas_hostis() {
+        let bad = |f: &dyn Fn(&mut ServerInput)| {
+            let mut i = input();
+            f(&mut i);
+            validate(&i).is_err()
+        };
+        assert!(bad(&|i| i.host = "-oProxyCommand=id".into()));
+        assert!(bad(&|i| i.host = "app.exemplo.com\nProxyCommand id".into()));
+        assert!(bad(&|i| i.user = "root -o x".into()));
+        assert!(bad(&|i| i.port = 0x1_0000));
+        assert!(bad(&|i| i.key_path = "../id_rsa".into()));
+        assert!(bad(&|i| i.environment = "prod".into()));
+        assert!(bad(&|i| i.name = " ".into()));
+        assert!(bad(&|i| i.sources[0].value = "web;rm -rf /".into()));
+        assert!(bad(&|i| i.sources[0].value = "$(id)".into()));
+        assert!(bad(&|i| i.sources[1].value = "nginx service".into()));
+        assert!(bad(&|i| i.sources[2].value = "/srv/loja/storage/logs/../../.env".into()));
+        assert!(bad(&|i| i.sources[2].value = "/etc/passwd".into()));
+        assert!(bad(&|i| i.sources[2].value = "/srv/loja/.env".into()));
+        assert!(bad(&|i| i.sources[2].value = "/srv/loja".into()));
+        assert!(bad(&|i| i.sources[0].kind = "shell".into()));
+        assert!(bad(&|i| i.log_dirs = vec!["/".into()]));
+        assert!(bad(&|i| i.log_dirs = vec!["/etc".into()]));
+        assert!(bad(&|i| i.project_dir = "/root/app".into()));
+        assert!(!bad(&|_| {}));
+    }
+
+    #[test]
+    fn le_a_saida_do_servidor_como_dado() {
+        let ps = "{\"Names\":\"loja-web-1\",\"Image\":\"loja:1\",\"State\":\"running\",\"Status\":\"Up 3 hours\",\"Labels\":\"com.docker.compose.project=loja,com.docker.compose.service=web\"}\nlixo\n{\"Names\":\"x;rm\",\"Labels\":\"\"}";
+        let rows = parse_docker_ps(ps);
+        assert_eq!(rows[0], ContainerRow { name: "loja-web-1".into(), image: "loja:1".into(), state: "running".into(), status: "Up 3 hours".into() });
+        // Nome hostil vindo do servidor não vira argumento de outro comando.
+        assert_eq!(parse_compose_containers(ps), vec![("loja-web-1".to_string(), "web".to_string())]);
+
+        let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 40 60 40% /\ntmpfs 10 0 10 0% /run\noverlay 5 1 4 20% /var/lib/docker/overlay2/x\n/dev/sdb1 200 150 50 75% /mnt/dados com espaço\n";
+        let disks = parse_df(df);
+        assert_eq!(disks.len(), 2);
+        assert_eq!(disks[1].mount, "/mnt/dados com espaço");
+        assert_eq!(disks[1].percent, 75);
+
+        let mem = parse_meminfo("MemTotal:  2048 kB\nMemFree: 1 kB\nMemAvailable: 1024 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n").unwrap();
+        assert_eq!((mem.total_kb, mem.available_kb), (2048, 1024));
+        assert!(parse_meminfo("nada").is_none());
+
+        assert_eq!(parse_is_active(&["a".into(), "b".into()], "active\ninactive\n").unwrap()[1].state, "inactive");
+        assert!(parse_is_active(&["a".into()], "active\nactive\n").is_err());
+
+        let id = parse_id("uid=1001(sheepdesk-ro) gid=1001(sheepdesk-ro) groups=1001(sheepdesk-ro),999(docker),27(sudo)\n");
+        assert_eq!(id.user, "sheepdesk-ro");
+        assert_eq!(id.groups, vec!["sheepdesk-ro", "docker", "sudo"]);
+        assert_eq!(id.warnings.len(), 2);
+        assert!(parse_id("uid=0(root) gid=0(root) groups=0(root)").warnings[0].contains("root"));
+        assert!(parse_id("uid=1001(ro) gid=1001(ro) groups=1001(ro)").warnings.is_empty());
+
+        assert_eq!(iso_offset("2024-01-15T10:00:00+0000"), "2024-01-15T10:00:00+00:00");
+        assert_eq!(iso_offset("2024-01-15T10:00:00.123456-0300"), "2024-01-15T10:00:00.123456-03:00");
+        assert_eq!(iso_offset("abc"), "abc");
+        assert!(valid_sha(&"a".repeat(40)) && !valid_sha("HEAD") && !valid_sha(&format!("{};id", "a".repeat(36))));
+    }
+
+    /// Um ssh falso que responde conforme o comando remoto (o último argumento).
+    #[cfg(unix)]
+    fn fake_server(dir: &std::path::Path) -> Ssh {
+        let body = r#"
+for last; do :; done
+case "$last" in
+  *"'ps' '-a'"*) echo '{"Names":"loja-web-1","Labels":"com.docker.compose.service=web"}'; echo '{"Names":"loja-db-1","Labels":"com.docker.compose.service=db"}' ;;
+  *"'logs'"*"'loja-web-1'"*) printf '2024-01-01T10:00:02.000000000Z GET / 200\n2024-01-01T10:00:04.000000000Z \033[31mERROR\033[0m DB_PASSWORD=hunter2\n'; printf '2024-01-01T10:00:03.000000000Z aviso no stderr\n' >&2 ;;
+  *"'logs'"*"'loja-db-1'"*) printf '2024-01-01T10:00:01.000000000Z db pronto\n' ;;
+  *"'journalctl'"*) printf '2024-01-01T10:00:00+0000 srv nginx[1]: start\n' ;;
+  *"'realpath'"*) case "$last" in *link.log*) printf '/etc/shadow\n/srv/loja/storage/logs\n' ;; *) printf '/srv/loja/storage/logs/laravel.log\n/srv/loja/storage/logs\n' ;; esac ;;
+  *"'tail'"*) printf 'linha 1\nlinha 2 token=abc123456\n' ;;
+  *"'df'"*) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 40 60 40%% /\n' ;;
+  *"'/proc/meminfo'"*) printf 'MemTotal: 100 kB\nMemAvailable: 50 kB\n' ;;
+  *"'ps' '--format'"*) echo '{"Names":"loja-web-1","Image":"loja","State":"running","Status":"Up"}' ;;
+  *"'is-active'"*) printf 'active\n'; exit 3 ;;
+  *"'rev-parse'"*) echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;;
+  *) echo "comando inesperado: $last" >&2; exit 1 ;;
+esac
+"#;
+        let ssh_bin = fake(dir, "ssh", body);
+        ssh_in(dir, &ssh_bin, "ssh-keyscan", false)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logs_de_cada_fonte_com_filtro_local_e_segredos_escondidos() {
+        let dir = temp("logs");
+        let ssh = fake_server(&dir);
+        let s = server();
+        let q = |source, filter: &str| LogQuery { source, lines: 200, since_minutes: Some(30), filter: filter.into() };
+
+        let v = fetch_logs(&ssh, &s, &q(0, "")).unwrap();
+        assert_eq!(v.lines.len(), 3);
+        // Ordenado pela data (stdout e stderr juntos), sem escapes, senha escondida.
+        assert!(v.lines[1].contains("aviso no stderr"));
+        assert!(v.lines[2].contains("ERROR DB_PASSWORD=[oculto]"), "{:?}", v.lines);
+        assert!(!v.lines.iter().any(|l| l.contains('\u{1b}') || l.contains("hunter2")));
+        // Filtro local: nada do texto do usuário vai ao servidor.
+        let f = fetch_logs(&ssh, &s, &q(0, "erro")).unwrap();
+        assert_eq!((f.lines.len(), f.total), (1, 3));
+        let args = std::fs::read_to_string(dir.join("ssh.args")).unwrap();
+        assert!(!args.contains("erro"));
+        assert!(args.contains("'sudo' '-n' 'docker' 'logs' '--timestamps' '--tail' '200' '--since'"));
+
+        let c = fetch_logs(&ssh, &s, &q(3, "")).unwrap();
+        assert_eq!(c.lines.first().map(String::as_str), Some("db | 2024-01-01T10:00:01.000000000Z db pronto"));
+        assert!(c.lines.iter().any(|l| l.starts_with("web | ")));
+
+        let u = fetch_logs(&ssh, &s, &q(1, "")).unwrap();
+        assert_eq!(u.lines, vec!["nginx.service | 2024-01-01T10:00:00+00:00 srv nginx[1]: start"]);
+        assert!(std::fs::read_to_string(dir.join("ssh.args")).unwrap().contains("'--since=@"));
+
+        let file = fetch_logs(&ssh, &s, &q(2, "")).unwrap();
+        assert_eq!(file.lines, vec!["laravel.log | linha 1", "laravel.log | linha 2 token=[oculto]"]);
+        assert!(file.note.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn arquivo_com_link_para_fora_e_recusado() {
+        let dir = temp("link");
+        let ssh = fake_server(&dir);
+        let mut s = server();
+        s.sources = vec![LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/link.log".into() }];
+        let err = fetch_logs(&ssh, &s, &LogQuery { source: 0, lines: 10, since_minutes: None, filter: String::new() }).unwrap_err();
+        assert!(err.contains("fora da pasta liberada"), "{err}");
+        // Nunca chegou a pedir o tail.
+        assert!(!std::fs::read_to_string(dir.join("ssh.args")).unwrap().contains("'tail'"));
+        // Fonte que não existe no cadastro.
+        assert!(fetch_logs(&ssh, &s, &LogQuery { source: 9, lines: 10, since_minutes: None, filter: String::new() }).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_completo_e_commit_comparado() {
+        let dir = temp("status");
+        let ssh = fake_server(&dir);
+        let s = server();
+        let remote = "a".repeat(40);
+        let v = fetch_status(&ssh, &s, &|r| {
+            assert_eq!(r, remote);
+            (Some("b".repeat(40)), Some(2), Some(0))
+        })
+        .unwrap();
+        assert_eq!(v.disks.value.as_ref().unwrap()[0].percent, 40);
+        assert_eq!(v.memory.value.as_ref().unwrap().available_kb, 50);
+        assert_eq!(v.containers.as_ref().unwrap().value.as_ref().unwrap()[0].name, "loja-web-1");
+        assert_eq!(v.units.as_ref().unwrap().value.as_ref().unwrap()[0].state, "active");
+        let commit = v.commit.unwrap().value.unwrap();
+        assert_eq!(commit.same, Some(false));
+        assert_eq!(commit.server_behind, Some(2));
+        let args = std::fs::read_to_string(dir.join("ssh.args")).unwrap();
+        assert!(args.contains("'git' '-c' 'safe.directory=/srv/loja' '-C' '/srv/loja' 'rev-parse' '--verify' 'HEAD'"));
+        assert!(args.contains("'systemctl' 'is-active' '--' 'nginx.service'"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_sem_conexao_falha_inteiro_com_mensagem_clara() {
+        let dir = temp("status-off");
+        let bin = fake(&dir, "ssh", "echo 'ssh: connect to host app port 22: No route to host' >&2; exit 255");
+        let ssh = ssh_in(&dir, &bin, "", false);
+        let err = fetch_status(&ssh, &server(), &|_| (None, None, None)).unwrap_err();
+        assert!(err.starts_with("Sem rota"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Contra um sshd de verdade, isolado (container só no loopback, chave de teste):
+    /// `SHEEPDESK_SSHD_PORT=22922 SHEEPDESK_SSHD_KEY=/caminho/chave cargo test -- --ignored sshd_de_verdade`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn sshd_de_verdade() {
+        let port: u16 = std::env::var("SHEEPDESK_SSHD_PORT").expect("SHEEPDESK_SSHD_PORT").parse().unwrap();
+        let key = std::env::var("SHEEPDESK_SSHD_KEY").expect("SHEEPDESK_SSHD_KEY");
+        let dir = temp("real");
+        let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        let mut s = server();
+        (s.host, s.port, s.user, s.key_path, s.docker_sudo) = ("127.0.0.1".into(), port, "sheepdesk-ro".into(), key, false);
+        s.sources = vec![
+            LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/laravel.log".into() },
+            LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/link.log".into() },
+            LogSource { kind: "container".into(), value: "loja-web-1".into() },
+            LogSource { kind: "unit".into(), value: "nginx.service".into() },
+        ];
+        let t = s.target();
+        let limits = Limits { timeout: Duration::from_secs(20), max_bytes: 64 * 1024 };
+
+        // Sem confirmar a impressão digital, o ssh recusa.
+        let err = ssh.exec(&t, &["id"], limits).unwrap_err();
+        assert!(err.contains("ainda não foi confirmado"), "{err}");
+        let scan = ssh.scan(&t).unwrap();
+        assert_eq!(scan.status, "novo");
+        let fps: Vec<String> = scan.keys.iter().map(|k| k.fingerprint.clone()).collect();
+        ssh.trust(t.id, &fps).unwrap();
+        assert_eq!(ssh.scan(&t).unwrap().status, "igual");
+
+        let id = parse_id(&ssh.exec(&t, &["id"], limits).unwrap().stdout);
+        assert_eq!(id.user, "sheepdesk-ro");
+        assert!(id.warnings.is_empty(), "{:?}", id.warnings);
+        assert!(ssh.connected(&t), "ControlMaster deveria estar aberto");
+
+        // Argumento hostil chega literal no servidor e não executa nada.
+        let out = ssh.exec(&t, &["printf", "%s", "$(touch /tmp/pwned); `touch /tmp/pwned2` ' \" \n x"], limits).unwrap();
+        assert_eq!(out.stdout, "$(touch /tmp/pwned); `touch /tmp/pwned2` ' \" \n x");
+        let tmp = ssh.exec(&t, &["ls", "-a", "/tmp"], limits).unwrap().stdout;
+        assert!(!tmp.contains("pwned"), "{tmp}");
+
+        let q = |source| LogQuery { source, lines: 50, since_minutes: None, filter: String::new() };
+        let logs = fetch_logs(&ssh, &s, &q(0)).unwrap();
+        assert_eq!(logs.lines, vec!["laravel.log | linha 1", "laravel.log | ERRO conexao DB_PASSWORD=[oculto]", "laravel.log | vermelho"]);
+        let err = fetch_logs(&ssh, &s, &q(1)).unwrap_err();
+        assert!(err.contains("fora da pasta liberada"), "{err}");
+        let err = fetch_logs(&ssh, &s, &q(2)).unwrap_err();
+        assert!(err.contains("não está instalado") || err.contains("Não encontrado"), "{err}");
+        let err = fetch_logs(&ssh, &s, &q(3)).unwrap_err();
+        assert!(!err.is_empty());
+
+        let status = fetch_status(&ssh, &s, &|_| (None, None, None)).unwrap();
+        assert!(!status.disks.value.unwrap().is_empty());
+        assert!(status.memory.value.unwrap().total_kb > 0);
+        assert!(status.containers.unwrap().error.is_some());
+        let commit = status.commit.unwrap();
+        assert!(valid_sha(&commit.value.as_ref().expect("commit").remote), "{commit:?}");
+
+        // Desconectar tudo fecha o ControlMaster e bloqueia.
+        ssh.disconnect_all(std::slice::from_ref(&t)).unwrap();
+        assert!(!ssh.connected(&t));
+        assert!(ssh.exec(&t, &["id"], limits).unwrap_err().contains("bloqueadas"));
+        ssh.unblock().unwrap();
+
+        // A chave "muda" (o known_hosts passa a ter outra): recusado com o aviso.
+        std::fs::write(ssh.known_hosts(), format!("sheepdesk-{} ssh-ed25519 {}\n", t.id, crate::ssh::tests::KEY_A)).unwrap();
+        let err = ssh.exec(&t, &["id"], limits).unwrap_err();
+        assert!(err.contains("MUDOU"), "{err}");
+        assert_eq!(ssh.scan(&t).unwrap().status, "mudou");
+        assert!(ssh.trust(t.id, &fps).is_err());
+        ssh.close_all(std::slice::from_ref(&t));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

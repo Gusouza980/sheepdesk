@@ -285,7 +285,7 @@ export default function Logs({ projectId, services, service, select, running, ex
   );
 }
 
-function Marked({ text, query, regex }: { text: string; query: string; regex: RegExp | null }) {
+export function Marked({ text, query, regex }: { text: string; query: string; regex: RegExp | null }) {
   if (regex) {
     try {
       const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;

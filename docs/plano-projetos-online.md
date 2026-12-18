@@ -124,3 +124,162 @@ e provedores de nuvem; senha de SSH (só chave); vários saltos (bastion) na pri
 - Quem tiver o seu computador desbloqueado consulta o servidor com a sua chave (igual a abrir o `ssh`).
 - A garantia de "só leitura" é forte no banco (usuário + sessão + filtro), e nos logs e arquivos
   depende de o usuário do servidor ser de fato limitado; por isso o roteiro de endurecimento.
+
+## Como ficou (etapa 1)
+
+### Backend (`src-tauri/src`)
+- `ssh.rs` (novo): a camada de conexão segura.
+  - Sempre o `ssh` do sistema (via `runner::command`, que limpa o ambiente do AppImage e esconde a janela
+    no Windows), argumentos em argv, nunca um shell local.
+  - Opções fixas: `-F <config vazia do app>` (nada do `~/.ssh/config` nem do `/etc/ssh/ssh_config` entra,
+    então nenhum `ProxyCommand`/`LocalCommand`/`ForwardAgent` vem de fora), `-T -a -x -k`, `BatchMode=yes`,
+    `StrictHostKeyChecking=yes`, `UserKnownHostsFile`/`GlobalKnownHostsFile` = `known_hosts` do app,
+    `HostKeyAlias=sheepdesk-<id>`, `UpdateHostKeys=no`, `CheckHostIP=no`, `ConnectTimeout=10`,
+    `ServerAliveInterval=15`, `ForwardAgent=no`, `ForwardX11=no`, `ClearAllForwardings=yes`,
+    `PermitLocalCommand=no`, `ProxyCommand=none`, sem senha/teclado interativo, `RequestTTY=no`;
+    `IdentitiesOnly=yes -i <chave>` só quando o usuário informa o caminho; `-p`, `-l`, `--` e o host.
+  - `ControlMaster=auto` + `ControlPersist=120` com socket `cm-<id>-<hash do destino>` numa pasta só do
+    usuário (0700, dono conferido, sem symlink): `$XDG_RUNTIME_DIR/sheepdesk-ssh`, senão a pasta do app,
+    senão `/tmp/sheepdesk-ssh-<uid>`; se nenhuma for segura (ou no Windows), não reaproveita a conexão.
+    Editar host/porta/usuário/chave muda o socket (a conexão antiga é fechada).
+  - Validação contra injeção: host (DNS/IPv4/IPv6, nada começando com `-`, sem espaço, `@`, `:porta`,
+    quebra de linha ou caractere de shell), usuário, porta 1–65535, caminho da chave (absoluto, sem `%`,
+    `~`, aspas, espaço, `.pub`), nomes de container, projeto do compose e unidade do systemd, caminhos
+    remotos (absolutos, normalizados, sem `.`/`..`), pastas liberadas (recusa `/`, `/etc`, `/root`,
+    `/proc`, `/var` inteira etc.) e arquivos de segredo (`.env*`, chaves, `.pem`, `credentials`, `.git/`,
+    `.ssh/`, nomes com `secret`/`token`/`password`...).
+  - Comando remoto: lista fixa de argumentos, cada um entre aspas simples (o `sshd` sempre entrega o
+    comando ao shell do servidor, então tudo vai escapado; testado contra um `sh` de verdade).
+  - Impressão digital: `ssh-keyscan -T 10 -p <porta> -t ed25519,ecdsa,rsa -- <host>`; cada linha é
+    conferida (tipo conhecido, base64 válido, o tipo dentro do blob bate) e a impressão `SHA256:` é
+    calculada no app (igual à do `ssh-keygen -lf`). As chaves vistas ficam pendentes na memória; só
+    quando o usuário confirma exatamente aquelas impressões elas vão para o `known_hosts` do app
+    (0600, pasta 0700, gravação atômica). Se já havia chave e a do servidor mudou, o teste mostra
+    "mudou", confirmar é recusado e o `ssh` recusa a conexão; só um "Esquecer a chave salva" explícito
+    (com confirmação) libera um novo teste. Mudar host/porta no cadastro também esquece a chave.
+  - Execução com tempo limite (20 s; 30 s para logs), teto de bytes (512 KB; 4 MB para logs; passou,
+    mata e marca "cortado"), 30 operações por minuto por servidor, e cancelamento: "Desconectar tudo"
+    muda uma geração que mata o que estiver rodando, fecha os ControlMaster (`ssh -O exit`), apaga
+    sockets que sobraram e grava a marca `ssh/bloqueado` (vale até o usuário religar, inclusive depois
+    de reabrir o app). O código 255 é do `ssh`; os outros, do comando remoto.
+  - Saída sempre como dado: sem sequências de escape (CSI, OSC, C1), caracteres de controle e de
+    direção de texto; erros traduzidos ("recusou a conexão", "chave mudou", "sem rota", "tempo
+    esgotado", "permissão negada", "sudo pediu senha", "sem permissão para o Docker"...) com o detalhe
+    técnico separado (o front mostra recolhido), já passado pelo `redact`.
+- `servers.rs` (novo): cadastro, operações fixas e comandos do Tauri.
+  - Tabelas `servers` e `server_projects` criadas em `db::open` (mesmo padrão `SCHEMA` dos outros
+    módulos); remover um projeto tira a associação. Nada de senha ou chave: só o caminho da chave.
+    O que está liberado (fontes de log, pastas de log, pasta do projeto, "Docker via sudo") fica na
+    coluna `config` (JSON); `ai_allowed` existe e é guardado, mas não é usado nesta etapa.
+  - Logs: `docker logs --timestamps --tail N [--since <epoch>] -- <container>` (com `sudo -n` se
+    "Docker via sudo"); projeto do compose = `docker ps -a --filter label=com.docker.compose.project=<p>`
+    e depois `docker logs` de cada container (no máximo 20; nomes vindos do servidor revalidados),
+    juntando por horário; `journalctl --unit=<u> --lines=N --no-pager --quiet --output=short-iso
+    [--since=@<epoch>]`; arquivo: `realpath -e -- <arquivo> <pasta>` no servidor, confere que o
+    destino real continua dentro da pasta liberada e não é segredo, e só então `tail -n N -- <real>`.
+    Até 5000 linhas, 4000 caracteres por linha. Filtro de texto aplicado no computador (nunca vai
+    ao servidor). `redact` em tudo antes de devolver.
+  - Status: `env LC_ALL=C df -P -k`, `cat /proc/meminfo` (equivale ao `free`), `docker ps --format
+    '{{json .}}'` (se houver fonte Docker), `systemctl is-active -- <unidades>` (se houver), e
+    `git -c safe.directory=<pasta> -C <pasta> rev-parse --verify HEAD`. O hash do servidor só é usado
+    se for hex de 40/64; é comparado com o commit local do projeto associado (mesmo, quantos commits
+    atrás/à frente, ou "não existe no seu repositório local").
+  - Teste de conexão: `id`, com aviso se o usuário for root, estiver no grupo `docker` ou tiver sudo
+    geral (`sudo`/`wheel`/`admin`).
+  - Auditoria: cada operação vai para o `audit.log` existente (o mesmo do Acesso total, visto em
+    "Acesso remoto"): servidor, ambiente, tipo da operação, resultado e tamanho; nunca o conteúdo nem
+    o filtro digitado. Também "Desconectar tudo", "Religar", cadastro, edição e remoção.
+  - Ao sair do app, os ControlMaster abertos são fechados.
+- `remote.rs`: `Remote::audit_server` e `remote::redact` (reaproveitam a auditoria e o `redact` do
+  Acesso total). `runner.rs`: `command` passou a `pub(crate)`. `db.rs` e `lib.rs`: registro.
+
+### Front (`src`)
+- `servers.ts`: tipos, chamadas, textos e o roteiro de endurecimento (gerado com o usuário e as pastas
+  do cadastro): usuário dedicado sem senha e sem sudo geral, fora do grupo `docker`, chave pública com
+  `restrict`, grupo `systemd-journal`, regra de sudoers só para `/usr/bin/docker ps *` e
+  `/usr/bin/docker logs *` (com o risco explicado: lê os logs de qualquer container; nunca `docker *`,
+  `exec`, `inspect` ou `compose *`), ACL de leitura só nas pastas liberadas e no `.git`.
+- `Servers.tsx`: área "Servidores" na barra lateral (cartões com nome, `usuario@host:porta`, selo
+  PRODUÇÃO vermelho / Homologação âmbar / Teste cinza, bolinha de conexão, "última conexão", último
+  erro, projetos associados; Desconectar tudo / Religar) e o assistente de 4 passos: (1) conexão e
+  ambiente, (2) testar, ver e confirmar a impressão digital (ou o aviso de chave que mudou) e o login
+  com os avisos de grupo, (3) o que liberar + projetos associados + roteiro para copiar, (4) segurança
+  e a chave da IA (desligada, com o texto de que só será usada na etapa de investigação). Cada
+  "Próximo" salva e mostra o erro de validação ali mesmo; cancelar um cadastro novo apaga o rascunho.
+- `OnlinePanel.tsx`: faixa fixa vermelha PRODUÇÃO, cabeçalho do servidor, sub-abas Logs e Status e a
+  linha "Banco, Arquivos e Investigar com IA: em breve" (sem botões). Logs com o mesmo visual das
+  telas de logs (`.logs`, `parseLine`, `Marked` reaproveitados de `Logs.tsx`): fonte, quantidade,
+  horário, filtro local com destaque, "Erros", Ler/Atualizar, Seguir (relê a cada 10 s), Copiar.
+  Status em cartões (commit, memória, disco, containers, serviços), cada um com o próprio erro.
+  Leitura sob demanda (o app não conecta sozinho ao abrir a aba).
+- `App.tsx`: item "Servidores" (com "bloq." quando bloqueado) e a aba "Online" no projeto, que só
+  aparece com servidor associado (selo PROD se algum for produção) e independe do compose.
+- `Icons.tsx` (`IconServer`, `IconUnplug`), `Logs.tsx` (`Marked` exportado), `styles.css`.
+
+## Como foi verificado (etapa 1)
+
+- `cargo test`: 277 passando (21 novos), 8 ignorados (1 novo).
+  - `ssh.rs` (14): host/usuário/porta/chave hostis (`-oProxyCommand=…`, `-o`, espaço, `\n`, `;`, `$(id)`,
+    `` `x` ``, `user@host`, `host:22`, `%`, `~`, relativo, `.pub`); container/unidade/compose com `;`,
+    `$()`, crase, `|`, espaço, `../`; caminhos com `..`, `.`, relativos, controle; pastas proibidas;
+    arquivos de segredo; escape do comando remoto conferido num `sh` real (argumentos chegam
+    literais); argumentos do ssh (todas as opções exigidas, `-F` primeiro, `--` antes do host,
+    ControlMaster só com pasta segura); `%`/espaço nos caminhos das opções; limpeza de escapes;
+    tradução dos erros; impressão digital igual à do `ssh-keygen -lf` (chaves de teste geradas no
+    scratchpad) e recusa de linhas forjadas; fluxo novo → confirmar → igual → mudou (recusado) →
+    esquecer, com outro servidor no mesmo arquivo intacto e permissões 0600/0700; `exec` com `ssh`
+    falso (argv exato, código 255 traduzido, tempo limite, teto de bytes, chave inexistente);
+    "Desconectar tudo" interrompendo uma operação em andamento, fechando o socket, bloqueando `exec`
+    e `scan` e continuando bloqueado em outra instância até religar; limite por minuto; socket muda
+    com o destino.
+  - `servers.rs` (7): cadastro e persistência (projeto inexistente ignorado, mudar host esquece a
+    impressão digital, remover projeto tira a associação, nenhuma coluna de senha/chave); cadastro
+    hostil recusado; parsing de `docker ps`, `df` (com espaço no ponto de montagem), `/proc/meminfo`,
+    `systemctl is-active`, `id`, fuso do `journalctl`, hash; logs de cada fonte com um `ssh` falso
+    (ordem por horário, escapes removidos, `DB_PASSWORD`/`token` escondidos, filtro que não vai ao
+    servidor, `--since`); arquivo com link para fora recusado antes do `tail`; status completo e o
+    comando exato do git; status sem rota falhando inteiro com a frase traduzida.
+- **Contra um sshd de verdade** (`sshd_de_verdade`, ignorado por padrão): container `nginx:alpine` com
+  `openssh-server` instalado, publicado só em `127.0.0.1:22922`, usuário `sheepdesk-ro` sem senha com a
+  chave de teste (gerada no scratchpad) e `restrict` no `authorized_keys`. Passou: recusa antes de
+  confirmar a chave; keyscan → confirmar → "igual"; `id` sem avisos; ControlMaster aberto e
+  reaproveitado (3 autenticações no log do sshd em duas execuções completas do teste); argumento hostil
+  (`$(touch …)`, crase, aspas, quebra de linha) chega literal e nada é criado no servidor; `tail` com
+  senha escondida e escapes removidos; link para `/etc/shadow` recusado; `docker`/`journalctl`
+  ausentes com erro claro; disco, memória e commit (repositório de outro dono, via `safe.directory`);
+  "Desconectar tudo" fecha e bloqueia; chave trocada no `known_hosts` → recusado com "A CHAVE DO
+  SERVIDOR MUDOU", keyscan diz "mudou" e confirmar é recusado. Container e chaves removidos no fim.
+- `npm run build` (tsc + vite) sem erros. Instalador `.deb` gerado.
+- Front no Chrome headless com a API do Tauri simulada (capturas lidas): lista de servidores com os três
+  selos e estados (conectado, falhou, nunca conectou), assistente nos 4 passos com a faixa PRODUÇÃO,
+  erro de validação (`-oProxyCommand=id`), impressão digital nova, login com avisos de grupo docker/
+  sudo, roteiro, segurança e IA; aba Online num projeto **sem Docker** (vazio, logs, filtro com
+  destaque, status completo); "Desconectar tudo" (faixa de bloqueio, "Religar conexões", "bloq." na
+  barra lateral); erros "chave mudou" e "sem rota"; status parcial (sudo pediu senha, permissão
+  negada); chave que mudou no assistente; servidor sem fontes e sem impressão digital. Nenhum erro
+  no console.
+
+## Limites conhecidos (etapa 1)
+
+- **Windows não foi testado.** O OpenSSH do Windows não tem ControlMaster: lá cada operação abre uma
+  conexão nova e a bolinha "conectado" nunca acende (vale "última conexão"). O caminho dos arquivos
+  vai entre aspas nas opções; não foi conferido com pasta de usuário com espaço no Windows real.
+- Não foi testado contra um servidor real do usuário, com Docker de verdade via `sudo`, nem com
+  `journalctl` (o container de teste não tinha nenhum dos dois; o caminho foi testado com `ssh`
+  falso). `docker compose` não é chamado: o projeto do compose é lido pelos rótulos dos containers
+  (funciona com a regra de sudoers só de `docker ps`/`docker logs`).
+- A garantia de "só leitura" depende de o usuário do servidor ser limitado (o app só manda comandos
+  fixos, mas é o servidor quem decide o que esse usuário pode). Por isso o aviso de grupo `docker`/sudo
+  no teste e o roteiro.
+- O caminho da chave não pode ter espaço (decisão de segurança da validação); chaves nesses caminhos
+  devem ser carregadas no `ssh-agent`, que é o padrão.
+- Ignorar o `~/.ssh/config` é proposital: `ProxyJump`/bastion, `IdentityFile` e apelidos de host de lá
+  não valem. Bastion está fora do escopo desta versão.
+- Arquivos: `realpath` e `tail` são dois comandos; quem tiver escrita na pasta do servidor poderia
+  trocar o arquivo por um link entre os dois (o `tail` lê o caminho já resolvido, então a janela é
+  só a de pastas intermediárias). Arquivos não têm filtro por horário. Exigem `realpath` (coreutils
+  ou busybox) no servidor.
+- O filtro de segredos (`redact`) é uma rede de segurança, não garantia: formatos desconhecidos passam.
+- O bloqueio de "Desconectar tudo" vale para este usuário do sistema no computador (marca na pasta do
+  app); quem tem o computador desbloqueado pode religar.
+- O limite de 30 operações por minuto é por servidor e por processo do app.

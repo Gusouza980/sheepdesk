@@ -28,6 +28,7 @@ import type { InitialLaunch } from "./AiSessionsTab";
 import type { SnippetItem } from "./SnippetsModal";
 import type { ActiveTunnel } from "./TunnelModal";
 import { dismissToast, notify, useToasts } from "./notifications";
+import { serversApi, type Server } from "./servers";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
 const GitTab = lazy(() => import("./GitTab"));
@@ -50,6 +51,8 @@ const SnippetsScreen = lazy(() => import("./SnippetsModal"));
 const RunSnippetModal = lazy(() => import("./SnippetsModal").then((m) => ({ default: m.RunSnippetModal })));
 const CompareModal = lazy(() => import("./CompareModal"));
 const TimesheetModal = lazy(() => import("./TimesheetModal"));
+const ServersScreen = lazy(() => import("./Servers"));
+const OnlinePanel = lazy(() => import("./OnlinePanel"));
 import {
   IconAlert,
   IconArchive,
@@ -71,6 +74,7 @@ import {
   IconHammer,
   IconLayers,
   IconLogs,
+  IconServer,
   IconOverview,
   IconPause,
   IconPlay,
@@ -100,7 +104,7 @@ const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.servi
 const dot = (p: Project) => (usesDocker(p) ? level(p) : "none");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
-type Tab = "containers" | "logs" | "db" | "infra" | "env" | "http" | "tests" | "terminals" | "git" | "prs" | "tasks";
+type Tab = "containers" | "logs" | "db" | "infra" | "env" | "http" | "tests" | "terminals" | "git" | "prs" | "tasks" | "online";
 /** Abas que só existem com compose. */
 const DOCKER_TABS: Tab[] = ["containers", "logs", "infra"];
 
@@ -117,7 +121,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
   const [screen, setScreen] = useState<
-    "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | null
+    "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | "servers" | null
   >(null);
   const allTasks = screen === "tasks";
   const settings = screen === "settings";
@@ -127,6 +131,24 @@ export default function App() {
   const prInbox = screen === "pr-inbox";
   const unifiedLogs = screen === "unified-logs";
   const snippetsScreen = screen === "snippets";
+  const serversScreen = screen === "servers";
+  const [servers, setServers] = useState<Server[]>([]);
+  const [serversBlocked, setServersBlocked] = useState(false);
+  const reloadServers = useCallback(() => {
+    serversApi.list().then(
+      (v) => {
+        setServers(v.servers);
+        setServersBlocked(v.blocked);
+      },
+      () => {},
+    );
+  }, []);
+  useEffect(() => {
+    reloadServers();
+    // Só o estado local (banco do app e sockets): não conecta em servidor nenhum.
+    const timer = window.setInterval(reloadServers, 15000);
+    return () => window.clearInterval(timer);
+  }, [reloadServers]);
   const [aiHubTab, setAiHubTab] = useState<AiHubTab>("sessions");
   const [aiLaunch, setAiLaunch] = useState<InitialLaunch | null>(null);
   const [snippets, setSnippets] = useState<SnippetItem[]>([]);
@@ -735,6 +757,17 @@ export default function App() {
             <IconLogs size={16} />
             <span className="grow">Logs unificados</span>
           </button>
+          <button className={"nav" + (serversScreen ? " active" : "")} onClick={() => setScreen("servers")}>
+            <IconServer size={16} />
+            <span className="grow">Servidores</span>
+            {serversBlocked ? (
+              <span className="nav-badge warn" title="Conexões bloqueadas (Desconectar tudo)">
+                bloq.
+              </span>
+            ) : (
+              servers.length > 0 && <span className="nav-badge">{servers.length}</span>
+            )}
+          </button>
           <button className={"nav" + (snippetsScreen ? " active" : "")} onClick={() => setScreen("snippets")}>
             <IconCommand size={16} />
             <span className="grow">Snippets &amp; Runbooks</span>
@@ -882,6 +915,8 @@ export default function App() {
                     ? "Inbox Global de PRs"
                     : unifiedLogs
                       ? "Logs Unificados"
+                      : serversScreen
+                        ? "Servidores"
                       : snippetsScreen
                         ? "Snippets & Runbooks"
                         : aiHub
@@ -930,6 +965,8 @@ export default function App() {
                 <span>Pull Requests e Merge Requests abertos em todos os projetos conectados</span>
               ) : unifiedLogs ? (
                 <span>Linha do tempo em tempo real combinando múltiplos serviços + diagnóstico IA</span>
+              ) : serversScreen ? (
+                <span>Projetos online: logs e status por SSH, somente leitura</span>
               ) : snippetsScreen ? (
                 <span>Comandos reutilizáveis parametrizados com execução rápida no Ctrl+K</span>
               ) : aiHub ? (
@@ -1100,6 +1137,10 @@ export default function App() {
 
             {data && unifiedLogs && <UnifiedLogs projects={data.projects} />}
 
+            {data && serversScreen && (
+              <ServersScreen projects={data.projects} servers={servers} blocked={serversBlocked} changed={reloadServers} />
+            )}
+
             {data && snippetsScreen && (
               <SnippetsScreen
                 projects={data.projects}
@@ -1240,6 +1281,10 @@ export default function App() {
                 })
               }
               projects={data!.projects}
+              servers={servers.filter((s) => s.project_ids.includes(project.id))}
+              serversBlocked={serversBlocked}
+              serversChanged={reloadServers}
+              openServers={() => setScreen("servers")}
               store={store}
               reload={() => reload(true)}
               up={(service) => up(project.id, service)}
@@ -1773,6 +1818,11 @@ function ProjectPage(props: {
   onFixCiWithAi: (launch: InitialLaunch) => void;
   onStartWithAi: (task: Task) => void;
   projects: Project[];
+  /** Servidores associados a este projeto (aba Online). */
+  servers: Server[];
+  serversBlocked: boolean;
+  serversChanged: () => void;
+  openServers: () => void;
   store: ReturnType<typeof useTasks>;
   reload: () => void;
   up: (service: string) => void;
@@ -1802,7 +1852,9 @@ function ProjectPage(props: {
   const pendingTasks = props.store.tasks.filter((t) => t.project_id === p.id && t.status < 3).length;
   const docker = usesDocker(p);
   // Sem compose, as abas de container somem e a aba aberta passa a ser a primeira útil.
-  const hidden = !docker && (DOCKER_TABS.includes(props.tab) || (props.tab === "db" && databases.length === 0));
+  const hidden =
+    (!docker && (DOCKER_TABS.includes(props.tab) || (props.tab === "db" && databases.length === 0))) ||
+    (props.tab === "online" && props.servers.length === 0);
   const tab: Tab = hidden ? (p.branch ? "git" : "terminals") : props.tab;
 
   return (
@@ -1885,6 +1937,16 @@ function ProjectPage(props: {
           Tarefas
           {pendingTasks > 0 && <span className="tab-count">{pendingTasks}</span>}
         </button>
+        {props.servers.length > 0 && (
+          <button
+            className={(tab === "online" ? "active " : "") + (props.servers.some((s) => s.environment === "producao") ? "tab-prod" : "")}
+            onClick={() => props.setTab("online")}
+          >
+            <IconServer size={15} />
+            Online
+            {props.servers.some((s) => s.environment === "producao") && <span className="tab-count prod">PROD</span>}
+          </button>
+        )}
         {!docker && (
           <span
             className="tabs-note muted small"
@@ -1982,6 +2044,18 @@ function ProjectPage(props: {
       </Suspense>
 
       {tab === "terminals" && <TerminalsTab project={p} />}
+
+      {tab === "online" && props.servers.length > 0 && (
+        <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando aba...</span></div>}>
+          <OnlinePanel
+            servers={props.servers}
+            projectId={p.id}
+            blocked={props.serversBlocked}
+            changed={props.serversChanged}
+            onEdit={() => props.openServers()}
+          />
+        </Suspense>
+      )}
 
       {tab === "tasks" && (
         <Board

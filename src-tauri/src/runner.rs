@@ -19,7 +19,7 @@ pub struct Location {
     pub host_dir: String,
 }
 
-fn command(program: &str) -> Command {
+pub(crate) fn command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.stdin(Stdio::null());
     crate::appimage::clean(&mut cmd);

@@ -1068,6 +1068,18 @@ pub async fn remote_stop_all(app: State<'_, App>) -> Result<Status, String> {
     .await
 }
 
+impl Remote {
+    /// Anota uma operação feita num servidor (Projetos online): tipo, resultado e tamanho, nunca o conteúdo.
+    pub fn audit_server(&self, server: &str, environment: &str, what: &str, result: &str) {
+        self.audit(server, &format!("servidor ({environment})"), what, result, "computador");
+    }
+}
+
+/// Esconde senhas, tokens e chaves óbvios (a mesma rede de segurança do Acesso total).
+pub fn redact(text: &str) -> String {
+    full::redact(text)
+}
+
 #[derive(Serialize)]
 pub struct AuditView {
     path: String,

@@ -33,8 +33,10 @@ mod sail;
 mod scripts;
 mod search;
 mod secrets;
+mod servers;
 mod skills;
 mod snippets;
+mod ssh;
 mod tasks;
 mod terminal;
 mod tests_runner;
@@ -1348,6 +1350,17 @@ pub fn run() {
             remote::remote_set_full_project,
             remote::remote_stop_all,
             remote::remote_audit,
+            servers::servers_list,
+            servers::server_save,
+            servers::server_delete,
+            servers::server_scan,
+            servers::server_trust,
+            servers::server_forget_key,
+            servers::server_test,
+            servers::server_logs,
+            servers::server_status,
+            servers::servers_disconnect_all,
+            servers::servers_reconnect,
             down,
             stop_service,
             stop_container,
@@ -1589,6 +1602,7 @@ pub fn run() {
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 state.terminals.close_all();
                 logs::shutdown();
+                servers::shutdown(&state);
                 tunnels::shutdown_all();
                 webhooks::shutdown_all();
                 state.awake.release_all();
