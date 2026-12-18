@@ -2053,6 +2053,11 @@ function ProjectPage(props: {
             blocked={props.serversBlocked}
             changed={props.serversChanged}
             onEdit={() => props.openServers()}
+            onCreateTask={async (projectId, title, notes) => {
+              await api.addTask(projectId, title, notes);
+              await props.store.reload();
+            }}
+            onFixLocally={(projectId, prompt) => props.onFixCiWithAi({ projectId, prompt, branch: `fix/investigacao-${Date.now().toString(36)}` })}
           />
         </Suspense>
       )}

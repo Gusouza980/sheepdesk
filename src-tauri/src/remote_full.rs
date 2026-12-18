@@ -487,7 +487,7 @@ const TOKEN_PREFIXES: &[(&str, usize)] = &[
 /// Nomes de campo que guardam segredo (`PASSWORD=...`, `"token": "..."`, `--api-key ...`).
 const SECRET_NAMES: &[&str] = &[
     "password", "passwd", "secret", "token", "apikey", "api_key", "api-key", "access_key", "accesskey", "private_key",
-    "privatekey", "credential", "authorization", "client_secret", "session_key", "x-api-key", "auth_key", "passphrase",
+    "privatekey", "credential", "authorization", "client_secret", "session_key", "x-api-key", "auth_key", "passphrase", "senha",
 ];
 
 const HIDDEN: &str = "[oculto]";

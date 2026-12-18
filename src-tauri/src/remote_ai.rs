@@ -361,7 +361,7 @@ fn claude_args(session: Option<&str>) -> Vec<String> {
 
 /// Binário nativo, ou um script simples de shell (os testes usam um). Instalações que dependem
 /// de Node e de arquivos espalhados pela home não cabem na jaula.
-pub(super) fn locate_claude() -> Result<String, String> {
+pub(crate) fn locate_claude() -> Result<String, String> {
     #[cfg(debug_assertions)]
     if let Ok(path) = std::env::var("SHEEPDESK_AI_CLAUDE") {
         return Ok(path);
@@ -376,12 +376,12 @@ pub(super) fn locate_claude() -> Result<String, String> {
     Ok(real.to_string_lossy().into_owned())
 }
 
-const PROBE: &[&str] = &[
+pub(crate) const PROBE: &[&str] = &[
     "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
     "--symlink", "usr/lib64", "/lib64", "--unshare-pid", "/usr/bin/true",
 ];
 
-fn sh_ok(program: &str, args: &[&str]) -> bool {
+pub(crate) fn sh_ok(program: &str, args: &[&str]) -> bool {
     Process::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
@@ -472,11 +472,11 @@ pub(super) fn branch_info(repo: &Repo) -> Value {
     json!({ "current": current, "default": default, "branches": all })
 }
 
-pub(super) fn home() -> String {
+pub(crate) fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
-pub(super) fn login_file() -> String {
+pub(crate) fn login_file() -> String {
     format!("{}/.claude/.credentials.json", home())
 }
 

@@ -1,7 +1,8 @@
 // Servidor online: logs e status, só leitura. Usado na aba "Online" do projeto e na tela Servidores.
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { IconAlert, IconCheck, IconCopy, IconPause, IconPlay, IconRefresh, IconServer, IconShield, IconUnplug } from "./Icons";
 import { Marked, parseLine, type Line } from "./Logs";
+import { CommitDetails } from "./OnlineCommit";
 import {
   ENV_LABEL,
   KIND_LABEL,
@@ -88,7 +89,11 @@ export function DisconnectButton({ blocked, changed }: { blocked: boolean; chang
   );
 }
 
-type Sub = "logs" | "status";
+const OnlineFiles = lazy(() => import("./OnlineFiles"));
+const OnlineDb = lazy(() => import("./OnlineDb"));
+const OnlineInvestigate = lazy(() => import("./OnlineInvestigate"));
+
+type Sub = "logs" | "status" | "files" | "db" | "investigate";
 
 export default function OnlinePanel({
   servers,
@@ -96,12 +101,18 @@ export default function OnlinePanel({
   blocked,
   changed,
   onEdit,
+  onCreateTask,
+  onFixLocally,
 }: {
   servers: Server[];
   projectId: number | null;
   blocked: boolean;
   changed: () => void;
   onEdit?: (server: Server) => void;
+  /** Investigar: "Criar tarefa" com o relatório nas notas. */
+  onCreateTask?: (projectId: number, title: string, notes: string) => Promise<void>;
+  /** Investigar: "Corrigir no código local" (IA em cópia isolada + PR, fluxo que já existe). */
+  onFixLocally?: (projectId: number, prompt: string) => void;
 }) {
   const [chosen, setChosen] = useState<number | null>(null);
   const [sub, setSub] = useState<Sub>("logs");
@@ -172,13 +183,36 @@ export default function OnlinePanel({
         <button className={sub === "status" ? "active" : ""} onClick={() => setSub("status")}>
           Status
         </button>
-        <span className="tabs-note muted small" title="Próximas etapas do plano de projetos online">
-          Banco, Arquivos e Investigar com IA: em breve
-        </span>
+        <button className={sub === "files" ? "active" : ""} onClick={() => setSub("files")}>
+          Arquivos
+        </button>
+        <button className={sub === "db" ? "active" : ""} onClick={() => setSub("db")}>
+          Banco
+        </button>
+        <button className={sub === "investigate" ? "active" : ""} onClick={() => setSub("investigate")}>
+          Investigar com IA
+        </button>
       </div>
 
       {sub === "logs" && <ServerLogs key={server.id} server={server} disabled={blocked || !trusted} changed={changed} />}
       {sub === "status" && <ServerStatus key={server.id} server={server} projectId={projectId} disabled={blocked || !trusted} changed={changed} />}
+      <Suspense fallback={<div className="row muted small"><span className="spinner" /><span>Carregando...</span></div>}>
+        {sub === "files" && <OnlineFiles key={server.id} server={server} disabled={blocked || !trusted} changed={changed} />}
+        {sub === "db" && <OnlineDb key={server.id} server={server} disabled={blocked || !trusted} changed={changed} />}
+        {sub === "investigate" && (
+          <OnlineInvestigate
+            key={server.id}
+            server={server}
+            projectId={projectId}
+            blocked={blocked}
+            trusted={trusted}
+            changed={changed}
+            onEdit={onEdit}
+            onCreateTask={onCreateTask}
+            onFixLocally={onFixLocally}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }
@@ -462,8 +496,6 @@ function PieceError({ error }: { error: string | null }) {
   );
 }
 
-const short = (sha: string | null) => (sha ? sha.slice(0, 10) : "—");
-
 function ServerStatus({
   server,
   projectId,
@@ -530,34 +562,7 @@ function ServerStatus({
             {view.commit === null ? (
               <p className="muted small">Informe a pasta do projeto no servidor para comparar com o commit local.</p>
             ) : commit ? (
-              <>
-                <div className="row">
-                  {commit.same === true ? (
-                    <span className="status-badge on">mesmo commit do local</span>
-                  ) : commit.same === false ? (
-                    <span className="status-badge partial">diferente do local</span>
-                  ) : (
-                    <span className="status-badge">sem comparação</span>
-                  )}
-                </div>
-                <div className="kv small">
-                  <span className="muted">Servidor</span>
-                  <code className="mono" title={commit.remote}>
-                    {short(commit.remote)}
-                  </code>
-                  <span className="muted">Local</span>
-                  <code className="mono" title={commit.local ?? ""}>
-                    {short(commit.local)}
-                  </code>
-                </div>
-                {commit.same === false && (commit.server_behind ?? 0) > 0 && (
-                  <p className="small warn-text">O servidor está {commit.server_behind} commit(s) atrás do seu local.</p>
-                )}
-                {commit.same === false && (commit.server_ahead ?? 0) > 0 && (
-                  <p className="small warn-text">O servidor tem {commit.server_ahead} commit(s) que o seu local não tem.</p>
-                )}
-                {commit.note && <p className="small muted">{commit.note}</p>}
-              </>
+              <CommitDetails server={server} projectId={projectId} commit={commit} />
             ) : (
               <PieceError error={view.commit.error} />
             )}

@@ -118,6 +118,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     db.execute_batch(crate::skills::SCHEMA).map_err(err)?;
     db.execute_batch(crate::snippets::SCHEMA).map_err(err)?;
     db.execute_batch(crate::servers::SCHEMA).map_err(err)?;
+    db.execute_batch(crate::investigate::SCHEMA).map_err(err)?;
     Ok(db)
 }
 

@@ -21,6 +21,12 @@ export type Server = {
   log_dirs: string[];
   project_dir: string;
   docker_sudo: boolean;
+  /** Pastas de código liberadas para "Arquivos" (além da do projeto e das de log). */
+  code_dirs: string[];
+  /** Bancos liberados (somente leitura). A senha fica no cofre do sistema. */
+  databases: DbConfig[];
+  /** Ids dos bancos com senha guardada no cofre. */
+  db_passwords: string[];
   ai_allowed: boolean;
   fingerprints: string[];
   last_connected: number | null;
@@ -29,7 +35,42 @@ export type Server = {
   connected: boolean;
 };
 
-export type ServerInput = Omit<Server, "id" | "fingerprints" | "last_connected" | "last_error" | "connected"> & { id: number | null };
+export type ServerInput = Omit<Server, "id" | "fingerprints" | "last_connected" | "last_error" | "connected" | "db_passwords"> & { id: number | null };
+export type DbEngine = "postgres" | "mysql" | "mariadb";
+export type DbConfig = {
+  id: string;
+  label: string;
+  engine: DbEngine;
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  mask_columns: string[];
+  mask_emails: boolean;
+};
+export const DEFAULT_MASK = [
+  "senha", "password", "passwd", "pwd", "token", "secret", "segredo", "api_key", "apikey", "access_key", "private_key", "credential",
+  "cpf", "cnpj", "rg", "cartao", "card", "card_number", "cvv", "cvc", "hash", "salt", "otp", "pin", "iban", "ssn",
+];
+export const ENGINE_LABEL: Record<DbEngine, string> = { postgres: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB" };
+export type DbQueryResult = {
+  columns: string[];
+  rows: string[][];
+  truncated: boolean;
+  masked_columns: string[];
+  masked_cells: number;
+  row_count: number;
+  elapsed_ms: number;
+  bytes: number;
+  max_rows: number;
+  sql: string;
+};
+export type DbPrivileges = { user: string; read_only: boolean; warnings: string[] };
+export type SchemaColumn = { name: string; data_type: string; nullable: boolean; masked: boolean };
+export type SchemaTable = { schema: string; name: string; kind: "table" | "view"; rows_estimate: number | null; columns: SchemaColumn[] };
+export type DbSchema = { tables: SchemaTable[]; truncated: boolean };
+/** Marca do backend: falta a confirmação de produção nesta sessão do app. */
+export const CONFIRM_NEEDED = "CONFIRMAR_PRODUCAO";
 export type HostKey = { kind: string; fingerprint: string };
 export type Scan = { status: "novo" | "igual" | "mudou"; keys: HostKey[] };
 export type Identity = { user: string; uid: number | null; groups: string[]; warnings: string[] };
@@ -56,8 +97,44 @@ export type CommitView = {
   same: boolean | null;
   server_behind: number | null;
   server_ahead: number | null;
+  relation: CommitRelation;
   note: string | null;
 };
+export type CommitRelation = "mesmo" | "atras" | "frente" | "divergiu" | "desconhecido" | "sem_local";
+export type CommitLine = { sha: string; author: string; date: number; subject: string };
+export type CommitRange = { missing_on_server: CommitLine[]; only_on_server: CommitLine[]; truncated: boolean };
+export type FileEntry = { name: string; kind: "dir" | "file" | "link" | "other"; size: number; modified: number; blocked: string | null };
+export type FileListing = { root: string; path: string; entries: FileEntry[]; truncated: boolean; hidden: number; note: string | null };
+export type FileView = {
+  root: string;
+  path: string;
+  size: number;
+  offset: number;
+  next_offset: number | null;
+  content: string;
+  binary: boolean;
+  redacted: boolean;
+  bytes: number;
+};
+
+/** A frase da relação entre o commit do servidor e o local. */
+export function commitPhrase(c: Pick<CommitView, "relation" | "server_behind" | "server_ahead">): string {
+  const n = (x: number | null) => `${x ?? 0} commit${(x ?? 0) === 1 ? "" : "s"}`;
+  switch (c.relation) {
+    case "mesmo":
+      return "Mesmo commit do seu local.";
+    case "atras":
+      return `O servidor está ${n(c.server_behind)} atrás do seu local.`;
+    case "frente":
+      return `O servidor está ${n(c.server_ahead)} à frente do seu local.`;
+    case "divergiu":
+      return `Os dois divergiram: o servidor não tem ${n(c.server_behind)} do local e tem ${n(c.server_ahead)} que o local não tem.`;
+    case "desconhecido":
+      return "Commit desconhecido localmente: o do servidor não existe no seu repositório.";
+    default:
+      return "Sem comparação: associe o servidor a um projeto com Git.";
+  }
+}
 export type StatusView = {
   containers: Piece<ContainerRow[]> | null;
   units: Piece<UnitRow[]> | null;
@@ -80,6 +157,18 @@ export const serversApi = {
     invoke<LogsView>("server_logs", { id, source, lines, sinceMinutes, filter: null, file }),
   listDir: (id: number, dir: string, pattern: string) => invoke<DirListing>("server_list_dir", { id, dir, pattern }),
   status: (id: number, projectId: number | null) => invoke<StatusView>("server_status", { id, projectId }),
+  commit: (id: number, projectId: number | null) => invoke<CommitView>("server_commit", { id, projectId }),
+  commitLog: (id: number, projectId: number | null, remote: string) => invoke<CommitRange>("server_commit_log", { id, projectId, remote }),
+  fileRoots: (id: number) => invoke<string[]>("server_files_roots", { id }),
+  listFiles: (id: number, root: string, path: string) => invoke<FileListing>("server_files_list", { id, root, path }),
+  readFile: (id: number, root: string, path: string, offset = 0) => invoke<FileView>("server_file_read", { id, root, path, offset }),
+  dbSetPassword: (id: number, db: string, password: string) => invoke<void>("server_db_set_password", { id, db, password }),
+  dbClearPassword: (id: number, db: string) => invoke<void>("server_db_clear_password", { id, db }),
+  dbConfirm: (id: number, db: string) => invoke<void>("server_db_confirm", { id, db }),
+  dbState: (id: number, db: string) => invoke<{ confirmed: boolean; has_password: boolean }>("server_db_state", { id, db }),
+  dbPrivileges: (id: number, db: string) => invoke<DbPrivileges>("server_db_privileges", { id, db }),
+  dbSchema: (id: number, db: string) => invoke<DbSchema>("server_db_schema", { id, db }),
+  dbQuery: (id: number, db: string, sql: string, maxRows: number) => invoke<DbQueryResult>("server_db_query", { id, db, sql, maxRows }),
   disconnectAll: () => invoke<void>("servers_disconnect_all"),
   reconnect: () => invoke<void>("servers_reconnect"),
 };
@@ -135,10 +224,11 @@ export function bytes(kb: number): string {
 }
 
 /** Roteiro de endurecimento do servidor, para copiar. O app nunca executa isto. */
-export function hardeningScript(s: Pick<ServerInput, "user" | "log_dirs" | "project_dir" | "sources">): string {
+export function hardeningScript(s: Pick<ServerInput, "user" | "log_dirs" | "project_dir" | "sources"> & { code_dirs?: string[] }): string {
   const user = s.user.trim() || "sheepdesk-ro";
   const dirs = logDirs(s);
   const project = s.project_dir.trim();
+  const code = (s.code_dirs ?? []).map((d) => d.trim()).filter(Boolean);
   return `# Roteiro para o servidor (rode você mesmo, como administrador). O SheepDesk NUNCA executa isto.
 
 # 1) Usuário dedicado, só leitura, sem senha e SEM sudo geral
@@ -178,6 +268,13 @@ sudo setfacl -m u:${user}:rX ${project}
 sudo setfacl -R -m u:${user}:rX ${project}/.git
 #    Confira antes que ${project}/.git/config não tem token na URL do remoto.`
     : "# (sem pasta do projeto: o commit implantado não é comparado)"
+}
+${
+  code.length
+    ? `# Pastas de código (aba Arquivos): só leitura. Confira antes que não há .env nem chaves
+#    fora de pastas ocultas; o SheepDesk recusa .env*, chaves e credenciais mesmo assim.
+${code.map((d) => `sudo setfacl -R -m u:${user}:rX ${d}`).join("\n")}`
+    : ""
 }
 `;
 }

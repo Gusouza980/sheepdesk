@@ -59,6 +59,10 @@ struct Allowed {
     log_dirs: Vec<String>,
     project_dir: String,
     docker_sudo: bool,
+    /// Pastas de código liberadas para "Arquivos" (além da pasta do projeto e das de log).
+    code_dirs: Vec<String>,
+    /// Bancos liberados (somente leitura). As senhas ficam no cofre do sistema.
+    databases: Vec<crate::serverdb::DbConfig>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -74,7 +78,11 @@ pub struct Server {
     pub log_dirs: Vec<String>,
     pub project_dir: String,
     pub docker_sudo: bool,
-    /// Ainda não usada: vale a partir da etapa de investigação por IA.
+    pub code_dirs: Vec<String>,
+    pub databases: Vec<crate::serverdb::DbConfig>,
+    /// Bancos com senha guardada no cofre (só os ids; a senha nunca sai do cofre para o front).
+    pub db_passwords: Vec<String>,
+    /// "Permitir que a IA veja dados deste servidor": sem ela, nada deste servidor vai à IA.
     pub ai_allowed: bool,
     /// "tipo SHA256:..." das chaves confirmadas.
     pub fingerprints: Vec<String>,
@@ -90,7 +98,18 @@ impl Server {
         Target { id: self.id, host: self.host.clone(), port: self.port, user: self.user.clone(), key_path: self.key_path.clone() }
     }
 
-    fn env_label(&self) -> &'static str {
+    /// Pastas liberadas para "Arquivos": a do projeto, as de log e as de código (sem repetir).
+    pub fn roots(&self) -> Vec<String> {
+        let mut all: Vec<String> = Vec::new();
+        for d in std::iter::once(&self.project_dir).chain(&self.code_dirs).chain(&self.log_dirs) {
+            if !d.is_empty() && !all.contains(d) {
+                all.push(d.clone());
+            }
+        }
+        all
+    }
+
+    pub fn env_label(&self) -> &'static str {
         match self.environment.as_str() {
             "producao" => "produção",
             "homologacao" => "homologação",
@@ -113,6 +132,8 @@ pub struct ServerInput {
     pub log_dirs: Vec<String>,
     pub project_dir: String,
     pub docker_sudo: bool,
+    pub code_dirs: Vec<String>,
+    pub databases: Vec<crate::serverdb::DbConfig>,
     pub ai_allowed: bool,
     pub project_ids: Vec<i64>,
 }
@@ -147,6 +168,18 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
         "" => String::new(),
         dir => ssh::valid_allowed_dir(dir)?,
     };
+    out.code_dirs = Vec::new();
+    for dir in input.code_dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+        // As mesmas regras das pastas de log: nada de /, /etc, /home inteira, pastas de segredo...
+        let dir = ssh::valid_allowed_dir(dir)?;
+        if !out.code_dirs.contains(&dir) {
+            out.code_dirs.push(dir);
+        }
+    }
+    if out.code_dirs.len() > 10 {
+        return Err("No máximo 10 pastas de código.".into());
+    }
+    out.databases = crate::serverdb::validate_all(&input.databases)?;
     if input.sources.len() > 30 {
         return Err("No máximo 30 fontes de log.".into());
     }
@@ -224,6 +257,9 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Server> {
         log_dirs: allowed.log_dirs,
         project_dir: allowed.project_dir,
         docker_sudo: allowed.docker_sudo,
+        code_dirs: allowed.code_dirs,
+        databases: allowed.databases,
+        db_passwords: Vec::new(),
         ai_allowed: r.get::<_, i64>(8)? != 0,
         fingerprints: fingerprints.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
         last_connected: r.get(10)?,
@@ -260,6 +296,8 @@ pub fn save(db: &Connection, input: &ServerInput) -> Result<(Server, bool), Stri
         log_dirs: clean.log_dirs.clone(),
         project_dir: clean.project_dir.clone(),
         docker_sudo: clean.docker_sudo,
+        code_dirs: clean.code_dirs.clone(),
+        databases: clean.databases.clone(),
     };
     let config = serde_json::to_string(&allowed).map_err(|e| e.to_string())?;
     let (id, moved) = match clean.id {
@@ -309,7 +347,7 @@ fn set_fingerprints(db: &Connection, id: i64, keys: &[ssh::HostKey]) -> Result<(
     db.execute("UPDATE servers SET fingerprints = ?1 WHERE id = ?2", params![text.join("\n"), id]).map(|_| ()).map_err(err)
 }
 
-fn set_result(db: &Connection, id: i64, result: &Result<(), String>) {
+pub(crate) fn set_result(db: &Connection, id: i64, result: &Result<(), String>) {
     let _ = match result {
         Ok(()) => db.execute("UPDATE servers SET last_connected = ?1, last_error = '' WHERE id = ?2", params![now(), id]),
         Err(e) => db.execute("UPDATE servers SET last_error = ?1 WHERE id = ?2", params![ssh::cut(e, 600), id]),
@@ -479,7 +517,7 @@ pub fn parse_id(text: &str) -> Identity {
 // ---------------------------------------------------------------------------------------
 // Operações fixas.
 
-const LOGS: Limits = Limits { timeout: Duration::from_secs(30), max_bytes: 4 * 1024 * 1024 };
+pub(crate) const LOGS: Limits = Limits { timeout: Duration::from_secs(30), max_bytes: 4 * 1024 * 1024 };
 const SMALL: Limits = Limits { timeout: Duration::from_secs(20), max_bytes: 512 * 1024 };
 
 fn docker<'a>(s: &Server, args: &[&'a str]) -> Vec<&'a str> {
@@ -694,7 +732,65 @@ pub struct CommitView {
     pub server_behind: Option<u32>,
     /// Commits do servidor que o local não tem.
     pub server_ahead: Option<u32>,
+    /// "mesmo", "atras" (o servidor está atrás do local), "frente", "divergiu", "desconhecido"
+    /// (o commit do servidor não existe no repositório local) ou "sem_local" (sem projeto com Git).
+    pub relation: String,
     pub note: Option<String>,
+}
+
+/// A relação entre o commit do servidor e o local, em uma palavra (o front escreve a frase).
+pub fn relation(local: &Option<String>, remote: &str, behind: Option<u32>, ahead: Option<u32>) -> &'static str {
+    match local {
+        None => "sem_local",
+        Some(l) if l.eq_ignore_ascii_case(remote) => "mesmo",
+        Some(_) => match (behind, ahead) {
+            (Some(b), Some(a)) if b > 0 && a > 0 => "divergiu",
+            (Some(b), Some(0)) if b > 0 => "atras",
+            (Some(0), Some(a)) if a > 0 => "frente",
+            (Some(_), Some(_)) => "mesmo",
+            _ => "desconhecido",
+        },
+    }
+}
+
+/// A relação em português, para resumos (linha do tempo, auditoria).
+pub fn relation_label(rel: &str) -> &'static str {
+    match rel {
+        "mesmo" => "mesmo commit do local",
+        "atras" => "servidor atrás do local",
+        "frente" => "servidor à frente do local",
+        "divergiu" => "servidor e local divergiram",
+        "desconhecido" => "commit do servidor desconhecido no local",
+        _ => "sem comparação com o local",
+    }
+}
+
+/// `git rev-parse HEAD` na pasta do projeto do servidor, comparado com o local.
+/// Devolve também os bytes recebidos. Só leitura: nada de fetch, nada escrito.
+pub fn fetch_commit(ssh: &Ssh, s: &Server, local: &dyn Fn(&str) -> (Option<String>, Option<u32>, Option<u32>)) -> Result<(CommitView, usize), String> {
+    if s.project_dir.is_empty() {
+        return Err("Informe a pasta do projeto no servidor para comparar com o commit local.".into());
+    }
+    let dir = ssh::clean_remote_path(&s.project_dir)?;
+    let safe = format!("safe.directory={dir}");
+    let out = ssh.exec(&s.target(), &["git", "-c", &safe, "-C", &dir, "rev-parse", "--verify", "HEAD"], SMALL)?;
+    if let Some(e) = remote_failed(&out, s.port) {
+        return Err(e);
+    }
+    let remote = out.stdout.trim().to_lowercase();
+    // Saída do servidor: só vale se for um hash de verdade (ela é usada no git local).
+    if !valid_sha(&remote) {
+        return Err("Resposta inesperada do git no servidor.".into());
+    }
+    let (local, behind, ahead) = local(&remote);
+    let same = local.as_ref().map(|l| l.eq_ignore_ascii_case(&remote));
+    let rel = relation(&local, &remote, behind, ahead);
+    let note = match rel {
+        "sem_local" => Some("Associe este servidor a um projeto com Git para comparar com o commit local.".into()),
+        "desconhecido" => Some("O commit do servidor não existe no seu repositório local: ele pode ser de uma branch que você ainda não baixou (o SheepDesk não faz fetch sozinho).".into()),
+        _ => None,
+    };
+    Ok((CommitView { remote, local, same, server_behind: behind, server_ahead: ahead, relation: rel.to_string(), note }, out.bytes()))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -745,35 +841,16 @@ pub fn fetch_status(ssh: &Ssh, s: &Server, local: &dyn Fn(&str) -> (Option<Strin
         })));
     }
     if !s.project_dir.is_empty() {
-        let dir = ssh::clean_remote_path(&s.project_dir)?;
-        let safe = format!("safe.directory={dir}");
-        view.commit = Some(Piece::from(ssh.exec(&t, &["git", "-c", &safe, "-C", &dir, "rev-parse", "--verify", "HEAD"], SMALL).and_then(|out| {
-            view.bytes += out.bytes();
-            if let Some(e) = remote_failed(&out, s.port) {
-                return Err(e);
-            }
-            let remote = out.stdout.trim().to_string();
-            // Saída do servidor: só vale se for um hash de verdade (ela é usada no git local).
-            if !valid_sha(&remote) {
-                return Err("Resposta inesperada do git no servidor.".into());
-            }
-            let (local, behind, ahead) = local(&remote);
-            let same = local.as_ref().map(|l| l.eq_ignore_ascii_case(&remote));
-            let note = match (&local, same) {
-                (None, _) => Some("Associe este servidor a um projeto com Git para comparar com o commit local.".into()),
-                (Some(_), Some(false)) if behind.is_none() && ahead.is_none() => {
-                    Some("O commit do servidor não existe no seu repositório local (faça um fetch).".into())
-                }
-                _ => None,
-            };
-            Ok(CommitView { remote, local, same, server_behind: behind, server_ahead: ahead, note })
+        view.commit = Some(Piece::from(fetch_commit(ssh, s, local).map(|(c, b)| {
+            view.bytes += b;
+            c
         })));
     }
     Ok(view)
 }
 
 /// Commit local do projeto e a distância (em commits) até o do servidor.
-fn local_commit(app: &App, project_id: Option<i64>, remote: &str) -> (Option<String>, Option<u32>, Option<u32>) {
+pub(crate) fn local_commit(app: &App, project_id: Option<i64>, remote: &str) -> (Option<String>, Option<u32>, Option<u32>) {
     let Some(project) = project_id.and_then(|id| app.project(id).ok()) else { return (None, None, None) };
     let Ok(location) = crate::runner::resolve(&project.path) else { return (None, None, None) };
     let local = crate::git::head_commit(&location.host_dir).filter(|c| valid_sha(c));
@@ -790,10 +867,67 @@ fn local_commit(app: &App, project_id: Option<i64>, remote: &str) -> (Option<Str
     (local, count(format!("{remote}..HEAD")), count(format!("HEAD..{remote}")))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CommitLine {
+    pub sha: String,
+    pub author: String,
+    pub date: i64,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CommitRange {
+    /// Commits do local que o servidor não tem (`servidor..HEAD`).
+    pub missing_on_server: Vec<CommitLine>,
+    /// Commits do servidor que o local não tem (`HEAD..servidor`).
+    pub only_on_server: Vec<CommitLine>,
+    pub truncated: bool,
+}
+
+const COMMITS_MAX: usize = 200;
+
+/// `git log` LOCAL entre o commit do servidor e o HEAD. Nada de rede (sem fetch) e nada escrito.
+pub fn parse_log(text: &str) -> Vec<CommitLine> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\x1f');
+            let (sha, author, date, subject) = (f.next()?, f.next()?, f.next()?, f.next().unwrap_or(""));
+            valid_sha(sha).then(|| CommitLine {
+                sha: sha.to_string(),
+                author: ssh::cut(&ssh::sanitize(author), 80),
+                date: date.trim().parse().unwrap_or(0),
+                subject: ssh::cut(&ssh::sanitize(subject), 200),
+            })
+        })
+        .collect()
+}
+
+fn commit_range(app: &App, project_id: i64, remote: &str) -> Result<CommitRange, String> {
+    if !valid_sha(remote) {
+        return Err("Commit inválido.".into());
+    }
+    let project = app.project(project_id)?;
+    let location = crate::runner::resolve(&project.path)?;
+    let git = |args: &[&str]| location.runner.run(Some(&location.exec_dir), "git", args);
+    if git(&["cat-file", "-e", &format!("{remote}^{{commit}}")]).is_err() {
+        return Err("O commit do servidor não existe no seu repositório local (o SheepDesk não faz fetch sozinho: rode um fetch se quiser comparar).".into());
+    }
+    let max = format!("--max-count={}", COMMITS_MAX + 1);
+    let log = |range: String| -> Result<Vec<CommitLine>, String> {
+        git(&["log", "--no-color", &max, "--format=%H%x1f%an%x1f%at%x1f%s", &range, "--"]).map(|t| parse_log(&t))
+    };
+    let mut missing = log(format!("{remote}..HEAD"))?;
+    let mut only = log(format!("HEAD..{remote}"))?;
+    let truncated = missing.len() > COMMITS_MAX || only.len() > COMMITS_MAX;
+    missing.truncate(COMMITS_MAX);
+    only.truncate(COMMITS_MAX);
+    Ok(CommitRange { missing_on_server: missing, only_on_server: only, truncated })
+}
+
 // ---------------------------------------------------------------------------------------
 // Comandos do Tauri.
 
-fn ssh_of(app: &App) -> Ssh {
+pub(crate) fn ssh_of(app: &App) -> Ssh {
     Ssh::for_app(&app.data_dir)
 }
 
@@ -802,11 +936,17 @@ fn with_state(ssh: &Ssh, mut s: Server) -> Server {
     s
 }
 
-fn load(app: &App, id: i64) -> Result<Server, String> {
+/// Marca quais bancos têm senha no cofre (consulta o cofre; a senha não sai dele).
+fn with_vault(app: &App, mut s: Server) -> Server {
+    s.db_passwords = s.databases.iter().filter(|d| app.secrets.get_vault(&crate::serverdb::vault_name(s.id, &d.id)).is_some()).map(|d| d.id.clone()).collect();
+    s
+}
+
+pub(crate) fn load(app: &App, id: i64) -> Result<Server, String> {
     get(&app.db.lock().unwrap(), id)
 }
 
-fn audit(app: &App, s: &Server, what: &str, result: &Result<String, String>) {
+pub(crate) fn audit(app: &App, s: &Server, what: &str, result: &Result<String, String>) {
     let text = match result {
         Ok(r) => r.clone(),
         Err(e) => format!("falhou: {}", e.split(ssh::DETAIL).next().unwrap_or(e)),
@@ -814,7 +954,7 @@ fn audit(app: &App, s: &Server, what: &str, result: &Result<String, String>) {
     app.remote.audit_server(&s.name, s.env_label(), what, &ssh::cut(&text, 200));
 }
 
-fn size(bytes: usize) -> String {
+pub(crate) fn size(bytes: usize) -> String {
     if bytes >= 1024 * 1024 { format!("{:.1} MB", bytes as f64 / 1048576.0) } else { format!("{:.1} KB", bytes as f64 / 1024.0) }
 }
 
@@ -830,7 +970,7 @@ pub async fn servers_list(app: State<'_, App>) -> Result<ServersView, String> {
     blocking(app, move |a| {
         let ssh = ssh_of(&a);
         let servers = list(&a.db.lock().unwrap())?;
-        Ok(ServersView { servers: servers.into_iter().map(|s| with_state(&ssh, s)).collect(), blocked: ssh.blocked() })
+        Ok(ServersView { servers: servers.into_iter().map(|s| with_vault(&a, with_state(&ssh, s))).collect(), blocked: ssh.blocked() })
     })
     .await
 }
@@ -850,9 +990,15 @@ pub async fn server_save(app: State<'_, App>, input: ServerInput) -> Result<Serv
                 ssh.forget(saved.id)?;
             }
         }
+        // Banco tirado do cadastro: a senha dele sai do cofre.
+        if let Some(old) = &old {
+            for d in old.databases.iter().filter(|d| !saved.databases.iter().any(|n| n.id == d.id)) {
+                let _ = a.secrets.delete(&crate::serverdb::vault_name(saved.id, &d.id));
+            }
+        }
         let what = if old.is_some() { "Servidor alterado" } else { "Servidor cadastrado" };
         audit(&a, &saved, what, &Ok(if moved { "endereço mudou: impressão digital esquecida".into() } else { "salvo".into() }));
-        Ok(with_state(&ssh, saved))
+        Ok(with_vault(&a, with_state(&ssh, saved)))
     })
     .await
 }
@@ -864,6 +1010,9 @@ pub async fn server_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
         let s = load(&a, id)?;
         ssh.close(&s.target());
         ssh.forget(id)?;
+        for d in &s.databases {
+            let _ = a.secrets.delete(&crate::serverdb::vault_name(id, &d.id));
+        }
         delete(&a.db.lock().unwrap(), id)?;
         audit(&a, &s, "Servidor removido", &Ok("removido".into()));
         Ok(())
@@ -897,7 +1046,7 @@ pub async fn server_trust(app: State<'_, App>, id: i64, fingerprints: Vec<String
         let result = ssh.trust(id, &fingerprints);
         audit(&a, &s, "Confirmar impressão digital", &result.as_ref().map(|k| format!("{} chave(s) confirmada(s)", k.len())).map_err(Clone::clone));
         set_fingerprints(&a.db.lock().unwrap(), id, &result?)?;
-        Ok(with_state(&ssh, load(&a, id)?))
+        Ok(with_vault(&a, with_state(&ssh, load(&a, id)?)))
     })
     .await
 }
@@ -912,7 +1061,7 @@ pub async fn server_forget_key(app: State<'_, App>, id: i64) -> Result<Server, S
         ssh.forget(id)?;
         set_fingerprints(&a.db.lock().unwrap(), id, &[])?;
         audit(&a, &s, "Esquecer impressão digital", &Ok("esquecida pelo usuário".into()));
-        Ok(with_state(&ssh, load(&a, id)?))
+        Ok(with_vault(&a, with_state(&ssh, load(&a, id)?)))
     })
     .await
 }
@@ -937,7 +1086,7 @@ pub async fn server_test(app: State<'_, App>, id: i64) -> Result<TestView, Strin
         audit(&a, &s, "Testar conexão", &result.as_ref().map(|i| format!("conectado como {}, {} aviso(s)", i.user, i.warnings.len())).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         let identity = result?;
-        Ok(TestView { identity, server: with_state(&ssh, load(&a, id)?) })
+        Ok(TestView { identity, server: with_vault(&a, with_state(&ssh, load(&a, id)?)) })
     })
     .await
 }
@@ -998,9 +1147,82 @@ pub async fn server_status(app: State<'_, App>, id: i64, project_id: Option<i64>
         let s = load(&a, id)?;
         ssh.take_rate(id)?;
         // Só compara com projeto associado a este servidor.
-        let project_id = project_id.filter(|p| s.project_ids.contains(p)).or_else(|| (s.project_ids.len() == 1).then(|| s.project_ids[0]));
+        let project_id = project_for(&s, project_id);
         let result = fetch_status(&ssh, &s, &|remote| local_commit(&a, project_id, remote));
         audit(&a, &s, "Status (disco, memória, containers, serviços, commit)", &result.as_ref().map(|v| format!("ok, {}", size(v.bytes))).map_err(Clone::clone));
+        set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
+        result
+    })
+    .await
+}
+
+/// Projeto associado a este servidor (o pedido, ou o único associado).
+pub(crate) fn project_for(s: &Server, project_id: Option<i64>) -> Option<i64> {
+    project_id.filter(|p| s.project_ids.contains(p)).or_else(|| (s.project_ids.len() == 1).then(|| s.project_ids[0]))
+}
+
+/// Só o commit implantado (mais leve que o status inteiro).
+#[tauri::command]
+pub async fn server_commit(app: State<'_, App>, id: i64, project_id: Option<i64>) -> Result<CommitView, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.take_rate(id)?;
+        let project_id = project_for(&s, project_id);
+        let result = fetch_commit(&ssh, &s, &|remote| local_commit(&a, project_id, remote)).map(|(c, _)| c);
+        audit(&a, &s, "Commit implantado (git rev-parse HEAD)", &result.as_ref().map(|c| format!("ok, {}", c.relation)).map_err(Clone::clone));
+        set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
+        result
+    })
+    .await
+}
+
+/// Os commits entre o do servidor e o HEAD local, lidos só no repositório local.
+#[tauri::command]
+pub async fn server_commit_log(app: State<'_, App>, id: i64, project_id: Option<i64>, remote: String) -> Result<CommitRange, String> {
+    blocking(app, move |a| {
+        let s = load(&a, id)?;
+        let project_id = project_for(&s, project_id).ok_or("Associe este servidor a um projeto com Git.")?;
+        commit_range(&a, project_id, remote.trim())
+    })
+    .await
+}
+
+/// Pastas liberadas para "Arquivos".
+#[tauri::command]
+pub async fn server_files_roots(app: State<'_, App>, id: i64) -> Result<Vec<String>, String> {
+    blocking(app, move |a| Ok(load(&a, id)?.roots())).await
+}
+
+#[tauri::command]
+pub async fn server_files_list(app: State<'_, App>, id: i64, root: String, path: String) -> Result<crate::files::Listing, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.take_rate(id)?;
+        let result = crate::files::list(&ssh, &s.target(), &s.roots(), &root, &path);
+        let shown = format!("{}/{}", ssh::cut(&ssh::sanitize(root.trim_end_matches('/')), 120), ssh::cut(&ssh::sanitize(path.trim_matches('/')), 200));
+        audit(&a, &s, &format!("Arquivos: listar {shown}"), &result.as_ref().map(|l| format!("ok, {} itens", l.entries.len())).map_err(Clone::clone));
+        set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
+        result
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn server_file_read(app: State<'_, App>, id: i64, root: String, path: String, offset: Option<u64>) -> Result<crate::files::FileView, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.take_rate(id)?;
+        let offset = offset.unwrap_or(0);
+        let result = crate::files::read(&ssh, &s.target(), &s.roots(), &root, &path, offset);
+        let shown = format!("{}/{}", ssh::cut(&ssh::sanitize(root.trim_end_matches('/')), 120), ssh::cut(&ssh::sanitize(path.trim_matches('/')), 200));
+        // Só o nome, a posição e o tamanho: nunca o conteúdo.
+        let done = |f: &crate::files::FileView| {
+            if f.binary { "binário, não lido".to_string() } else { format!("ok, {}{}", size(f.content.len()), if f.redacted { ", segredos escondidos" } else { "" }) }
+        };
+        audit(&a, &s, &format!("Arquivos: ler {shown} (a partir do byte {offset})"), &result.as_ref().map(done).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         result
     })
@@ -1015,6 +1237,9 @@ fn targets(app: &App) -> Vec<Target> {
 #[tauri::command]
 pub async fn servers_disconnect_all(app: State<'_, App>) -> Result<(), String> {
     blocking(app, move |a| {
+        // Consultas ao banco e investigações por IA também param; a confirmação de produção zera.
+        crate::serverdb::forget_confirmations();
+        crate::investigate::stop_all(&a);
         ssh_of(&a).disconnect_all(&targets(&a))?;
         a.remote.audit_server("-", "todos", "Desconectar tudo", "conexões fechadas e bloqueadas");
         Ok(())
@@ -1060,6 +1285,8 @@ mod tests {
             log_dirs: vec!["/srv/loja/storage/logs".into()],
             project_dir: "/srv/loja".into(),
             docker_sudo: true,
+            code_dirs: vec![],
+            databases: vec![],
             ai_allowed: false,
             project_ids: vec![],
         }
@@ -1388,6 +1615,46 @@ esac
     }
 
     #[test]
+    fn pastas_de_codigo_com_as_mesmas_regras() {
+        let mut i = input();
+        i.code_dirs = vec![" /srv/loja/app/ ".into(), "/srv/loja/app".into(), "/srv/loja/config".into()];
+        let v = validate(&i).unwrap();
+        assert_eq!(v.code_dirs, vec!["/srv/loja/app", "/srv/loja/config"]);
+        for bad in ["/", "/etc", "/home", "/root/app", "/srv/loja/.git", "/srv/loja/secrets", "/srv/../etc", "relativa", "/var"] {
+            let mut i = input();
+            i.code_dirs = vec![bad.into()];
+            assert!(validate(&i).is_err(), "{bad:?}");
+        }
+        let mut many = input();
+        many.code_dirs = (0..11).map(|n| format!("/srv/app{n}")).collect();
+        assert!(validate(&many).is_err());
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut i = input();
+        i.code_dirs = vec!["/srv/loja/app".into(), "/srv/loja".into()];
+        let s = save(&db, &i).unwrap().0;
+        assert_eq!(s.code_dirs, vec!["/srv/loja/app", "/srv/loja"]);
+        // Pastas para "Arquivos": a do projeto primeiro, sem repetir.
+        assert_eq!(s.roots(), vec!["/srv/loja", "/srv/loja/app", "/srv/loja/storage/logs"]);
+    }
+
+    #[test]
+    fn relacao_entre_os_commits() {
+        let l = Some("b".repeat(40));
+        let r = "a".repeat(40);
+        assert_eq!(relation(&None, &r, None, None), "sem_local");
+        assert_eq!(relation(&Some(r.to_uppercase()), &r, Some(0), Some(0)), "mesmo");
+        assert_eq!(relation(&l, &r, Some(3), Some(0)), "atras");
+        assert_eq!(relation(&l, &r, Some(0), Some(2)), "frente");
+        assert_eq!(relation(&l, &r, Some(1), Some(2)), "divergiu");
+        assert_eq!(relation(&l, &r, None, None), "desconhecido");
+        let log = format!("{}\x1fAna\x1f1700000000\x1fCorrige frete \u{1b}[31m\n{}\x1fx\x1f1\x1fy\nlixo\n", "a".repeat(40), "HEAD;id");
+        let parsed = parse_log(&log);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].subject, "Corrige frete ");
+        assert_eq!(parsed[0].date, 1700000000);
+    }
+
+    #[test]
     fn configuracao_antiga_com_arquivo_continua_valendo() {
         let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
         // Como a etapa 1 gravava: sem "pattern", pastas liberadas separadas.
@@ -1436,6 +1703,16 @@ esac
         let commit = v.commit.unwrap().value.unwrap();
         assert_eq!(commit.same, Some(false));
         assert_eq!(commit.server_behind, Some(2));
+        assert_eq!(commit.relation, "atras");
+        // Commit desconhecido no local e sem projeto: frases próprias.
+        let (c, _) = fetch_commit(&ssh, &s, &|_| (Some("b".repeat(40)), None, None)).unwrap();
+        assert_eq!(c.relation, "desconhecido");
+        assert!(c.note.unwrap().contains("não faz fetch"));
+        let (c, _) = fetch_commit(&ssh, &s, &|_| (None, None, None)).unwrap();
+        assert_eq!(c.relation, "sem_local");
+        let mut no_dir = s.clone();
+        no_dir.project_dir = String::new();
+        assert!(fetch_commit(&ssh, &no_dir, &|_| (None, None, None)).is_err());
         let args = std::fs::read_to_string(dir.join("ssh.args")).unwrap();
         assert!(args.contains("'git' '-c' 'safe.directory=/srv/loja' '-C' '/srv/loja' 'rev-parse' '--verify' 'HEAD'"));
         assert!(args.contains("'systemctl' 'is-active' '--' 'nginx.service'"));

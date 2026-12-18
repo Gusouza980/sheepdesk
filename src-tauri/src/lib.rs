@@ -15,6 +15,7 @@ mod docker;
 mod docker_ext;
 mod editor;
 mod envfile;
+mod files;
 mod git;
 mod github;
 mod gitlab;
@@ -22,6 +23,7 @@ mod health;
 mod http;
 mod httpclient;
 mod infra;
+mod investigate;
 mod logdirs;
 mod logs;
 mod migrations;
@@ -34,9 +36,11 @@ mod sail;
 mod scripts;
 mod search;
 mod secrets;
+mod serverdb;
 mod servers;
 mod skills;
 mod snippets;
+mod sqlguard;
 mod ssh;
 mod tasks;
 mod terminal;
@@ -1361,6 +1365,27 @@ pub fn run() {
             servers::server_logs,
             servers::server_list_dir,
             servers::server_status,
+            servers::server_commit,
+            servers::server_commit_log,
+            servers::server_files_roots,
+            servers::server_files_list,
+            servers::server_file_read,
+            serverdb::server_db_set_password,
+            serverdb::server_db_clear_password,
+            serverdb::server_db_confirm,
+            serverdb::server_db_state,
+            serverdb::server_db_privileges,
+            serverdb::server_db_schema,
+            serverdb::server_db_query,
+            investigate::investigate_support,
+            investigate::investigate_start,
+            investigate::investigate_send,
+            investigate::investigate_state,
+            investigate::investigate_current,
+            investigate::investigate_stop,
+            investigate::investigate_history,
+            investigate::investigate_delete,
+            investigate::investigate_texts,
             servers::servers_disconnect_all,
             servers::servers_reconnect,
             down,
@@ -1604,6 +1629,7 @@ pub fn run() {
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 state.terminals.close_all();
                 logs::shutdown();
+                investigate::shutdown();
                 servers::shutdown(&state);
                 tunnels::shutdown_all();
                 webhooks::shutdown_all();

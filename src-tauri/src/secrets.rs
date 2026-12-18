@@ -38,6 +38,23 @@ impl Secrets {
         }
     }
 
+    /// Só o cofre do sistema, sem o arquivo de reserva: para senhas que não podem ficar em arquivo
+    /// (a do banco de um servidor). Confere lendo de volta.
+    pub fn set_vault(&self, name: &str, value: &str) -> Result<(), String> {
+        const NO_VAULT: &str = "O cofre de senhas do sistema não está disponível (Secret Service/chaveiro no Linux, Gerenciador de Credenciais no Windows). A senha do banco não é guardada fora dele: desbloqueie o chaveiro do sistema e tente de novo.";
+        let entry = self.entry(name).map_err(|_| NO_VAULT.to_string())?;
+        entry.set_password(value).map_err(|_| NO_VAULT.to_string())?;
+        match entry.get_password() {
+            Ok(v) if v == value => Ok(()),
+            _ => Err(NO_VAULT.into()),
+        }
+    }
+
+    /// Só do cofre do sistema.
+    pub fn get_vault(&self, name: &str) -> Option<String> {
+        self.entry(name).ok().and_then(|e| e.get_password().ok()).filter(|v| !v.is_empty())
+    }
+
     pub fn delete(&self, name: &str) -> Result<(), String> {
         if let Ok(entry) = self.entry(name) {
             match entry.delete_credential() {

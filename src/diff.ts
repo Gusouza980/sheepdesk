@@ -65,6 +65,11 @@ function paint(lines: string[], language: string | null): string[] {
   return splitHighlighted(hljs.highlight(code, { language, ignoreIllegals: true }).value);
 }
 
+/** Um arquivo inteiro, linha a linha, com realce pela extensão (HTML já escapado pelo highlight.js). */
+export function highlightLines(text: string, path: string): string[] {
+  return paint(text.split("\n"), languageOf(path));
+}
+
 /** Cada lado do trecho é colorido inteiro, para comentários e textos de várias linhas. */
 function highlight(hunk: Hunk, language: string | null) {
   // Sem a marca de abertura, o PHP seria colorido como HTML puro.

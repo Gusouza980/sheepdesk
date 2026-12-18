@@ -4,6 +4,8 @@ import type { Project } from "./api";
 import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconPlus, IconServer, IconShield, IconTrash, IconX } from "./Icons";
 import OnlinePanel, { DisconnectButton, EnvBadge, ErrorBox, ProdBand } from "./OnlinePanel";
 import {
+  DEFAULT_MASK,
+  ENGINE_LABEL,
   KIND_LABEL,
   ago,
   fileSize,
@@ -11,6 +13,8 @@ import {
   serversApi,
   splitError,
   type Environment,
+  type DbConfig,
+  type DbEngine,
   type DirListing,
   type Identity,
   type LogSource,
@@ -32,6 +36,8 @@ const EMPTY: ServerInput = {
   log_dirs: [],
   project_dir: "",
   docker_sudo: false,
+  code_dirs: [],
+  databases: [],
   ai_allowed: false,
   project_ids: [],
 };
@@ -55,6 +61,8 @@ const toInput = (s: Server): ServerInput => ({
   log_dirs: [],
   project_dir: s.project_dir,
   docker_sudo: s.docker_sudo,
+  code_dirs: s.code_dirs ?? [],
+  databases: s.databases ?? [],
   ai_allowed: s.ai_allowed,
   project_ids: s.project_ids,
 });
@@ -223,6 +231,8 @@ function Wizard({
   const [step, setStep] = useState(initial ? startStep : 1);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  /** Senhas digitadas (por posição do banco na lista): vão direto ao cofre depois de salvar. */
+  const [passwords, setPasswords] = useState<Record<number, string>>({});
   const createdHere = !initial;
   const set = <K extends keyof ServerInput>(key: K, value: ServerInput[K]) => setForm((f) => ({ ...f, [key]: value }));
 
@@ -230,7 +240,16 @@ function Wizard({
     setBusy(true);
     setError(null);
     try {
-      const s = await serversApi.save({ ...form, id: saved?.id ?? null });
+      let s = await serversApi.save({ ...form, id: saved?.id ?? null });
+      const pending = Object.entries(passwords).filter(([, pw]) => pw);
+      for (const [index, pw] of pending) {
+        const dbId = s.databases[Number(index)]?.id;
+        if (dbId) await serversApi.dbSetPassword(s.id, dbId, pw);
+      }
+      if (pending.length) {
+        setPasswords({});
+        s = (await serversApi.list()).servers.find((x) => x.id === s.id) ?? s;
+      }
       setSaved(s);
       setForm(toInput(s));
       changed();
@@ -280,7 +299,7 @@ function Wizard({
 
         {step === 1 && <StepConnection form={form} set={set} />}
         {step === 2 && saved && <StepTest server={saved} onServer={(s) => (setSaved(s), changed())} />}
-        {step === 3 && <StepAllow form={form} set={set} projects={projects} server={saved} />}
+        {step === 3 && <StepAllow form={form} set={set} projects={projects} server={saved} passwords={passwords} setPasswords={setPasswords} onServer={(x) => (setSaved(x), changed())} />}
         {step === 4 && <StepSecurity form={form} set={set} />}
 
         <div className="row wizard-foot">
@@ -632,7 +651,23 @@ function DirRow({
   );
 }
 
-function StepAllow({ form, set, projects, server }: { form: ServerInput; set: SetField; projects: Project[]; server: Server | null }) {
+function StepAllow({
+  form,
+  set,
+  projects,
+  server,
+  passwords,
+  setPasswords,
+  onServer,
+}: {
+  form: ServerInput;
+  set: SetField;
+  projects: Project[];
+  server: Server | null;
+  passwords: Record<number, string>;
+  setPasswords: (p: Record<number, string>) => void;
+  onServer: (s: Server) => void;
+}) {
   const [copied, setCopied] = useState(false);
   const script = hardeningScript(form);
   const usesDocker = form.sources.some((s) => s.kind === "container" || s.kind === "compose");
@@ -711,7 +746,37 @@ function StepAllow({ form, set, projects, server }: { form: ServerInput; set: Se
           Usada para ler o commit implantado (git rev-parse HEAD) e comparar com o local.
           <input className="mono" value={form.project_dir} placeholder="/srv/loja (opcional)" spellCheck={false} onChange={(e) => set("project_dir", e.target.value)} />
         </label>
+        <p className="muted small">A pasta do projeto também fica liberada para leitura na aba Arquivos (sem .env, chaves, credenciais, ocultos e links para fora).</p>
       </section>
+
+      <section className="wizard-section">
+        <h3>Pastas de código (opcional)</h3>
+        <p className="muted small">
+          Outras pastas que a aba <b>Arquivos</b> pode ler (por exemplo, a pasta de um release em <code>/srv/loja/releases/atual</code>). As mesmas regras das pastas
+          de log: nada de <code>/</code>, <code>/etc</code>, <code>/home</code> inteira nem pastas de segredo.
+        </p>
+        {form.code_dirs.map((d, i) => (
+          <div key={i} className="row">
+            <input
+              className="grow mono"
+              aria-label="Pasta de código"
+              value={d}
+              placeholder="/srv/loja/app"
+              spellCheck={false}
+              onChange={(e) => set("code_dirs", form.code_dirs.map((x, j) => (j === i ? e.target.value : x)))}
+            />
+            <button type="button" className="ghost" aria-label="Remover pasta de código" onClick={() => set("code_dirs", form.code_dirs.filter((_, j) => j !== i))}>
+              <IconTrash size={14} />
+            </button>
+          </div>
+        ))}
+        <button type="button" className="dashed" onClick={() => set("code_dirs", [...form.code_dirs, ""])}>
+          <IconPlus size={13} />
+          Adicionar pasta de código
+        </button>
+      </section>
+
+      <DbSection form={form} set={set} server={server} passwords={passwords} setPasswords={setPasswords} onServer={onServer} />
 
       <section className="wizard-section">
         <h3>Projetos associados</h3>
@@ -755,16 +820,171 @@ function StepAllow({ form, set, projects, server }: { form: ServerInput; set: Se
   );
 }
 
+const NEW_DB: DbConfig = {
+  id: "",
+  label: "",
+  engine: "postgres",
+  host: "127.0.0.1",
+  port: 5432,
+  database: "",
+  user: "sheepdesk_ro",
+  mask_columns: DEFAULT_MASK,
+  mask_emails: true,
+};
+
+/** Texto livre enquanto digita; vira lista ao sair do campo. */
+function MaskField({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const [text, setText] = useState(value.join(", "));
+  return (
+    <textarea
+      className="mono"
+      aria-label="Colunas mascaradas"
+      rows={2}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => onChange(text.split(",").map((x) => x.trim()).filter(Boolean))}
+    />
+  );
+}
+
+function DbSection({
+  form,
+  set,
+  server,
+  passwords,
+  setPasswords,
+  onServer,
+}: {
+  form: ServerInput;
+  set: SetField;
+  server: Server | null;
+  passwords: Record<number, string>;
+  setPasswords: (p: Record<number, string>) => void;
+  onServer: (s: Server) => void;
+}) {
+  const [error, setError] = useState<unknown>(null);
+  const change = (i: number, patch: Partial<DbConfig>) => set("databases", form.databases.map((d, j) => (j === i ? { ...d, ...patch } : d)));
+  async function clear(dbId: string) {
+    if (!server) return;
+    try {
+      await serversApi.dbClearPassword(server.id, dbId);
+      const fresh = (await serversApi.list()).servers.find((x) => x.id === server.id);
+      if (fresh) onServer(fresh);
+      setError(null);
+    } catch (e) {
+      setError(e);
+    }
+  }
+  return (
+    <section className="wizard-section">
+      <h3>Banco de dados (somente leitura)</h3>
+      <p className="muted small">
+        O SheepDesk roda o cliente do banco (<code>psql</code> ou <code>mysql</code>) <b>no servidor</b>, pela mesma conexão SSH: o banco não precisa ficar exposto
+        nem ganha porta no seu computador. Endereço e porta são os de <b>dentro do servidor</b> (normalmente 127.0.0.1). A sessão abre em modo somente leitura, só
+        aceita SELECT/EXPLAIN/SHOW/DESCRIBE e mascara colunas sensíveis. A senha vai para o <b>cofre do sistema</b> (nunca para o banco do app, arquivos, argumentos
+        ou logs).
+      </p>
+      <p className="small warn-text">
+        Recomendado: um usuário do banco só de leitura. Postgres: <code>CREATE ROLE sheepdesk_ro LOGIN PASSWORD '...'; GRANT CONNECT ON DATABASE loja TO sheepdesk_ro; GRANT USAGE ON SCHEMA public TO sheepdesk_ro; GRANT SELECT ON ALL TABLES IN SCHEMA public TO sheepdesk_ro;</code>{" "}
+        MySQL: <code>CREATE USER 'sheepdesk_ro'@'127.0.0.1' IDENTIFIED BY '...'; GRANT SELECT ON loja.* TO 'sheepdesk_ro'@'127.0.0.1';</code>
+      </p>
+      {error !== null && <ErrorBox error={error} />}
+      {form.databases.map((d, i) => {
+        const stored = !!d.id && !!server?.db_passwords?.includes(d.id);
+        return (
+          <div key={i} className="db-card">
+            <div className="db-row">
+              <label className="field">
+                <span className="field-label">Tipo</span>
+                <select
+                  aria-label="Tipo do banco"
+                  value={d.engine}
+                  onChange={(e) => {
+                    const engine = e.target.value as DbEngine;
+                    change(i, { engine, port: engine === "postgres" ? 5432 : 3306 });
+                  }}
+                >
+                  {(Object.keys(ENGINE_LABEL) as DbEngine[]).map((k) => (
+                    <option key={k} value={k}>
+                      {ENGINE_LABEL[k]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">Endereço no servidor</span>
+                <input className="mono" aria-label="Endereço do banco" value={d.host} spellCheck={false} onChange={(e) => change(i, { host: e.target.value })} />
+              </label>
+              <label className="field">
+                <span className="field-label">Porta</span>
+                <input className="mono" aria-label="Porta do banco" type="number" value={d.port} onChange={(e) => change(i, { port: Number(e.target.value) || 0 })} />
+              </label>
+              <label className="field">
+                <span className="field-label">Nome do banco</span>
+                <input className="mono" aria-label="Nome do banco" value={d.database} placeholder="loja" spellCheck={false} onChange={(e) => change(i, { database: e.target.value })} />
+              </label>
+              <label className="field">
+                <span className="field-label">Usuário do banco</span>
+                <input className="mono" aria-label="Usuário do banco" value={d.user} spellCheck={false} onChange={(e) => change(i, { user: e.target.value })} />
+              </label>
+              <button type="button" className="ghost" aria-label="Remover banco" onClick={() => set("databases", form.databases.filter((_, j) => j !== i))}>
+                <IconTrash size={14} />
+              </button>
+            </div>
+            <div className="row">
+              <label className="field grow">
+                <span className="field-label">Senha (vai para o cofre do sistema ao salvar)</span>
+                <input
+                  type="password"
+                  aria-label="Senha do banco"
+                  autoComplete="new-password"
+                  value={passwords[i] ?? ""}
+                  placeholder={stored ? "•••••• guardada no cofre (digite para trocar)" : "senha do usuário do banco"}
+                  onChange={(e) => setPasswords({ ...passwords, [i]: e.target.value })}
+                />
+              </label>
+              {stored && (
+                <span className="status-badge on">
+                  <IconShield size={11} /> senha no cofre
+                </span>
+              )}
+              {stored && (
+                <button type="button" className="ghost" onClick={() => void clear(d.id)}>
+                  Apagar senha
+                </button>
+              )}
+            </div>
+            <label className="field">
+              <span className="field-label">Colunas mascaradas (nomes ou pedaços de nome, separados por vírgula)</span>
+              <MaskField value={d.mask_columns} onChange={(mask_columns) => change(i, { mask_columns })} />
+            </label>
+            <label className="check small">
+              <input type="checkbox" checked={d.mask_emails} onChange={(e) => change(i, { mask_emails: e.target.checked })} />
+              Mascarar e-mails (colunas de e-mail e endereços dentro do texto)
+            </label>
+          </div>
+        );
+      })}
+      {form.databases.length < 5 && (
+        <button type="button" className="dashed" onClick={() => set("databases", [...form.databases, { ...NEW_DB }])}>
+          <IconPlus size={13} />
+          Adicionar banco
+        </button>
+      )}
+    </section>
+  );
+}
+
 function StepSecurity({ form, set }: { form: ServerInput; set: SetField }) {
   return (
     <div className="stack">
       <section className="wizard-section">
         <h3>O que o SheepDesk faz neste servidor</h3>
         <ul className="small security-list">
-          <li>Só operações fixas de leitura: logs (docker, journalctl, lista e tail nas pastas de log) e status (disco, memória, containers, serviços, commit).</li>
-          <li>Nenhum comando livre, nada escrito no servidor, nenhuma senha ou chave guardada.</li>
+          <li>Só operações fixas de leitura: logs (docker, journalctl, lista e tail nas pastas de log), status (disco, memória, containers, serviços, commit), arquivos de texto nas pastas liberadas e consultas SELECT ao banco em sessão somente leitura.</li>
+          <li>Nenhum comando livre, nada escrito no servidor, nenhuma senha ou chave de SSH guardada. A senha do banco fica no cofre do sistema.</li>
           <li>SSH sem TTY, sem encaminhar o seu agente, com a impressão digital confirmada e conexão reaproveitada por até 2 minutos.</li>
-          <li>Senhas, tokens e chaves que aparecem na saída são escondidos antes de mostrar.</li>
+          <li>Senhas, tokens e chaves que aparecem na saída são escondidos; colunas sensíveis do banco são mascaradas.</li>
           <li>Cada consulta fica no registro de auditoria (tipo, servidor, resultado e tamanho; nunca o conteúdo).</li>
           <li>"Desconectar tudo" fecha as conexões e bloqueia novas até você religar.</li>
         </ul>
@@ -775,11 +995,15 @@ function StepSecurity({ form, set }: { form: ServerInput; set: SetField }) {
           <b>Permitir que a IA veja dados deste servidor</b>
         </label>
         <p className="small">
-          Desligada por padrão. Quando a investigação por IA chegar (etapa seguinte do plano), ligar isto vai permitir enviar trechos de
-          logs e status deste servidor ao provedor de IA configurado, depois de esconder segredos.
-          {form.environment === "producao" && " Em produção, isso significa enviar dados de produção a um serviço externo."}
+          Desligada por padrão. Ligada, o botão <b>Investigar com IA</b> (aba Online) permite que a IA leia, pelas ferramentas fixas do SheepDesk, trechos de logs,
+          arquivos de texto das pastas liberadas, o status e linhas de consultas SELECT ao banco deste servidor. Esse conteúdo é <b>enviado ao provedor de IA</b>{" "}
+          (Anthropic, pelo Claude Code instalado neste computador), depois de esconder segredos e mascarar dados sensíveis.
+          {form.environment === "producao" && " Em produção, isso significa enviar dados de produção a um serviço externo (cada investigação pede uma confirmação a mais)."}
         </p>
-        <p className="small muted">Nesta versão a chave fica só guardada: nenhum dado de servidor é enviado à IA.</p>
+        <p className="small muted">
+          A IA não recebe a sua chave SSH nem a senha do banco, não tem terminal e não escreve nada; cada leitura aparece na linha do tempo e na auditoria, com
+          limite de leituras, de volume e de tempo por investigação.
+        </p>
       </section>
     </div>
   );

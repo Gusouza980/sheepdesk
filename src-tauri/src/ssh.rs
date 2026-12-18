@@ -416,6 +416,8 @@ pub struct Captured {
     pub code: Option<i32>,
     /// A saída passou do teto e foi cortada.
     pub truncated: bool,
+    /// Os bytes de `stdout` como vieram (para detectar arquivo binário: NUL e UTF-8 inválido).
+    pub raw: Vec<u8>,
 }
 
 impl Captured {
@@ -648,6 +650,13 @@ impl Ssh {
 
     /// Roda um comando remoto fixo. Nunca recebe texto livre: `args` vira argumentos escapados.
     pub fn exec(&self, t: &Target, args: &[&str], limits: Limits) -> Result<Captured, String> {
+        self.exec_input(t, args, None, limits)
+    }
+
+    /// Como `exec`, mas escreve `input` na entrada padrão do comando remoto (pelo canal cifrado do
+    /// ssh). Usado para o que não pode aparecer em argv nem no `ps`: a senha do banco e o texto da
+    /// consulta.
+    pub fn exec_input(&self, t: &Target, args: &[&str], input: Option<Vec<u8>>, limits: Limits) -> Result<Captured, String> {
         self.refuse_if_blocked()?;
         self.prepare()?;
         if !t.key_path.is_empty() && !Path::new(&t.key_path).is_file() {
@@ -657,7 +666,7 @@ impl Ssh {
         argv.push(remote_command(args));
         let mut cmd = crate::runner::command(&self.ssh);
         cmd.args(&argv);
-        let out = self.run(cmd, limits)?;
+        let out = self.run_with(cmd, limits, input)?;
         if out.ssh_failed() {
             return Err(friendly(&out.stderr, t.port));
         }
@@ -665,9 +674,14 @@ impl Ssh {
     }
 
     /// Roda com tempo limite, teto de bytes e cancelamento por "Desconectar tudo".
-    pub fn run(&self, mut cmd: Command, limits: Limits) -> Result<Captured, String> {
+    pub fn run(&self, cmd: Command, limits: Limits) -> Result<Captured, String> {
+        self.run_with(cmd, limits, None)
+    }
+
+    fn run_with(&self, mut cmd: Command, limits: Limits, input: Option<Vec<u8>>) -> Result<Captured, String> {
         let generation = self.shared.generation.load(Ordering::SeqCst);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+        cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd.spawn().map_err(|e| {
@@ -677,6 +691,14 @@ impl Ssh {
                 format!("Não foi possível iniciar o ssh: {e}")
             }
         })?;
+        if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
+            // Numa thread: se o outro lado não ler, o tempo limite ainda vale.
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = pipe.write_all(&data);
+                // Fecha a entrada (fim do arquivo) ao sair do escopo.
+            });
+        }
         let total = Arc::new(AtomicUsize::new(0));
         let over = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicUsize::new(0));
@@ -733,7 +755,8 @@ impl Ssh {
             std::thread::sleep(Duration::from_millis(10));
         }
         let take = |b: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap()).into_owned();
-        Ok(Captured { stdout: take(&out), stderr: take(&err), code, truncated: truncated || over.load(Ordering::SeqCst) })
+        let raw = out.lock().unwrap().clone();
+        Ok(Captured { stdout: take(&out), stderr: take(&err), code, truncated: truncated || over.load(Ordering::SeqCst), raw })
     }
 
     /// As chaves que o app já confirmou para este servidor.

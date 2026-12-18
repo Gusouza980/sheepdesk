@@ -12,6 +12,7 @@ use tauri::State;
 
 #[path = "remote_ai.rs"]
 mod ai;
+pub(crate) use ai::{home as ai_home, locate_claude, login_file, sh_ok, PROBE as BWRAP_PROBE};
 #[path = "remote_full.rs"]
 mod full;
 #[path = "remote_pr.rs"]
