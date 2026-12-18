@@ -22,6 +22,7 @@ mod health;
 mod http;
 mod httpclient;
 mod infra;
+mod logdirs;
 mod logs;
 mod migrations;
 mod profiles;
@@ -1358,6 +1359,7 @@ pub fn run() {
             servers::server_forget_key,
             servers::server_test,
             servers::server_logs,
+            servers::server_list_dir,
             servers::server_status,
             servers::servers_disconnect_all,
             servers::servers_reconnect,

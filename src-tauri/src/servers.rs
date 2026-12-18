@@ -4,6 +4,7 @@
 //! remota é uma das fixas abaixo, montada com argumentos validados (veja `ssh.rs`), e fica
 //! anotada no registro de auditoria (tipo, servidor, resultado e tamanho; nunca o conteúdo).
 
+use crate::logdirs::{self, LogFile};
 use crate::ssh::{self, Captured, Limits, Ssh, Target};
 use crate::{blocking, now, App};
 use rusqlite::{params, Connection};
@@ -39,12 +40,15 @@ const MAX_LINES: u32 = 5000;
 const MAX_LINE_CHARS: usize = 4000;
 const MAX_CONTAINERS: usize = 20;
 
-/// Uma fonte de log liberada: container, projeto do compose, unidade do systemd ou arquivo.
+/// Uma fonte de log liberada: container, projeto do compose, unidade do systemd, arquivo ou pasta
+/// de log (`dir`: a pasta já fica liberada e o app lista os arquivos dela).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LogSource {
     pub kind: String,
     pub value: String,
+    /// Só em `dir`: padrão de nome opcional (`laravel-*.log`), aplicado no computador.
+    pub pattern: String,
 }
 
 /// O que fica na coluna `config` (o que está liberado no servidor).
@@ -143,22 +147,25 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
         "" => String::new(),
         dir => ssh::valid_allowed_dir(dir)?,
     };
-    if input.log_dirs.len() > 20 {
-        return Err("No máximo 20 pastas de log.".into());
+    if input.sources.len() > 30 {
+        return Err("No máximo 30 fontes de log.".into());
     }
+    // Uma pasta de log cadastrada como fonte já fica liberada (sem repetir a pasta em dois lugares).
+    let dir_sources = input.sources.iter().filter(|s| s.kind == "dir").map(|s| s.value.trim());
     out.log_dirs = Vec::new();
-    for dir in input.log_dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+    for dir in input.log_dirs.iter().map(|d| d.trim()).chain(dir_sources).filter(|d| !d.is_empty()) {
         let dir = ssh::valid_allowed_dir(dir)?;
         if !out.log_dirs.contains(&dir) {
             out.log_dirs.push(dir);
         }
     }
-    if input.sources.len() > 30 {
-        return Err("No máximo 30 fontes de log.".into());
+    if out.log_dirs.len() > 20 {
+        return Err("No máximo 20 pastas de log.".into());
     }
     out.sources = Vec::new();
     for s in &input.sources {
         let value = s.value.trim().to_string();
+        let mut pattern = String::new();
         let value = match s.kind.as_str() {
             "container" => ssh::valid_container(&value).map(|_| value)?,
             "compose" => ssh::valid_compose_project(&value).map(|_| value)?,
@@ -173,9 +180,16 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
                 }
                 path
             }
+            "dir" => {
+                if value.is_empty() {
+                    return Err("Informe o caminho da pasta de log (ex.: /srv/loja/storage/logs).".into());
+                }
+                pattern = logdirs::valid_pattern(&s.pattern)?;
+                ssh::valid_allowed_dir(&value)?
+            }
             _ => return Err("Tipo de fonte de log inválido.".into()),
         };
-        let source = LogSource { kind: s.kind.clone(), value };
+        let source = LogSource { kind: s.kind.clone(), value, pattern };
         if !out.sources.contains(&source) {
             out.sources.push(source);
         }
@@ -488,6 +502,10 @@ pub struct LogsView {
     pub bytes: usize,
     pub truncated: bool,
     pub note: Option<String>,
+    /// Pasta de log: os arquivos encontrados agora (mais recente primeiro).
+    pub files: Option<Vec<LogFile>>,
+    /// Pasta de log: o arquivo lido (relativo à pasta). `None` se a pasta não tem arquivo legível.
+    pub file: Option<String>,
 }
 
 pub struct LogQuery {
@@ -495,6 +513,41 @@ pub struct LogQuery {
     pub lines: u32,
     pub since_minutes: Option<u32>,
     pub filter: String,
+    /// Pasta de log: o arquivo escolhido (da listagem). `None`: o mais recente.
+    pub file: Option<String>,
+}
+
+/// `tail` de um arquivo dentro de uma pasta liberada. O caminho é resolvido no servidor
+/// (`realpath`) e conferido de novo: o destino real tem de continuar dentro da pasta (também
+/// resolvida e ainda liberável) e não pode ser segredo.
+fn tail_file(ssh: &Ssh, s: &Server, path: &str, dir: &str, n: &str) -> Result<(Vec<String>, usize, bool), String> {
+    let path = ssh::clean_remote_path(path)?;
+    if ssh::secret_path(&path) {
+        return Err("Esse arquivo parece guardar segredos e não é lido.".into());
+    }
+    if !ssh::inside(&path, dir) || path == dir {
+        return Err("O arquivo não está dentro da pasta liberada.".into());
+    }
+    let real = ssh.exec(&s.target(), &ssh::realpath_args(&[&path, dir])?, SMALL)?;
+    if let Some(e) = remote_failed(&real, s.port) {
+        return Err(e);
+    }
+    let resolved: Vec<&str> = real.stdout.lines().map(str::trim).collect();
+    let (Some(file), Some(base)) = (resolved.first(), resolved.get(1)) else {
+        return Err("Resposta inesperada ao conferir o caminho do arquivo.".into());
+    };
+    let file = ssh::clean_remote_path(file)?;
+    let base = ssh::clean_remote_path(base)?;
+    if !ssh::inside(&file, &base) || file == base || ssh::secret_path(&file) || ssh::valid_allowed_dir(&base).is_err() {
+        return Err("O arquivo aponta (por link) para fora da pasta liberada ou para um arquivo de segredo. Leitura recusada.".into());
+    }
+    let out = ssh.exec(&s.target(), &["tail", "-n", n, "--", &file], LOGS)?;
+    if let Some(e) = remote_failed(&out, s.port) {
+        return Err(e);
+    }
+    let label = path.rsplit('/').next().unwrap_or("arquivo").to_string();
+    let lines = out.stdout.lines().map(|l| format!("{label} | {l}")).collect();
+    Ok((lines, out.bytes(), out.truncated))
 }
 
 fn docker_logs(ssh: &Ssh, s: &Server, container: &str, label: &str, n: &str, since: &Option<String>) -> Result<(Vec<String>, usize, bool), String> {
@@ -574,30 +627,30 @@ pub fn fetch_logs(ssh: &Ssh, s: &Server, q: &LogQuery) -> Result<LogsView, Strin
             if ssh::secret_path(&path) {
                 return Err("Esse arquivo parece guardar segredos e não é lido.".into());
             }
-            // Resolve links no servidor e confere de novo: link para fora da pasta é recusado.
-            let real = ssh.exec(&s.target(), &["realpath", "-e", "--", &path, &dir], SMALL)?;
-            if let Some(e) = remote_failed(&real, s.port) {
-                return Err(e);
-            }
-            let resolved: Vec<&str> = real.stdout.lines().map(str::trim).collect();
-            let (Some(file), Some(base)) = (resolved.first(), resolved.get(1)) else {
-                return Err("Resposta inesperada ao conferir o caminho do arquivo.".into());
-            };
-            let file = ssh::clean_remote_path(file)?;
-            let base = ssh::clean_remote_path(base)?;
-            if !ssh::inside(&file, &base) || file == base || ssh::secret_path(&file) {
-                return Err("O arquivo aponta (por link) para fora da pasta liberada ou para um arquivo de segredo. Leitura recusada.".into());
-            }
-            let out = ssh.exec(&s.target(), &["tail", "-n", &n, "--", &file], LOGS)?;
-            if let Some(e) = remote_failed(&out, s.port) {
-                return Err(e);
-            }
-            let label = path.rsplit('/').next().unwrap_or("arquivo").to_string();
-            raw = out.stdout.lines().map(|l| format!("{label} | {l}")).collect();
-            (view.bytes, view.truncated) = (out.bytes(), out.truncated);
+            let (lines, bytes, cut) = tail_file(ssh, s, &path, &dir, &n)?;
+            (raw, view.bytes, view.truncated) = (lines, bytes, cut);
             if q.since_minutes.is_some() {
                 view.note = Some("Arquivos não têm filtro por horário: mostrando as últimas linhas.".into());
             }
+        }
+        "dir" => {
+            // Lista de novo a cada leitura: o log diário vira à meia-noite e o "mais recente" acompanha.
+            let (listing, base) = logdirs::list_dir(ssh, &s.target(), &source.value, &source.pattern)?;
+            let chosen = logdirs::choose(&listing, q.file.as_deref())?.cloned();
+            let mut notes: Vec<String> = listing.note.iter().cloned().collect();
+            if let Some(file) = &chosen {
+                let path = format!("{base}/{}", file.name);
+                let (lines, bytes, cut) = tail_file(ssh, s, &path, &base, &n)?;
+                (raw, view.bytes, view.truncated) = (lines, bytes, cut);
+                if q.since_minutes.is_some() {
+                    notes.push("Arquivos não têm filtro por horário: mostrando as últimas linhas.".into());
+                }
+            } else if !listing.files.is_empty() {
+                notes.push("Só há arquivos compactados (.gz) nesta pasta: eles não são lidos.".into());
+            }
+            view.file = chosen.map(|f| f.name);
+            view.files = Some(listing.files);
+            view.note = (!notes.is_empty()).then(|| notes.join(" "));
         }
         _ => return Err("Tipo de fonte de log inválido.".into()),
     }
@@ -897,18 +950,41 @@ pub async fn server_logs(
     lines: u32,
     since_minutes: Option<u32>,
     filter: Option<String>,
+    file: Option<String>,
 ) -> Result<LogsView, String> {
     blocking(app, move |a| {
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
         ssh.take_rate(id)?;
-        let q = LogQuery { source, lines, since_minutes, filter: filter.unwrap_or_default() };
+        let q = LogQuery { source, lines, since_minutes, filter: filter.unwrap_or_default(), file };
         let result = fetch_logs(&ssh, &s, &q);
         let what = match s.sources.get(source) {
             Some(src) => format!("Logs: {} {} ({} linhas{})", src.kind, src.value, q.lines.clamp(1, MAX_LINES), since_minutes.map(|m| format!(", últimos {m} min")).unwrap_or_default()),
             None => "Logs".into(),
         };
-        audit(&a, &s, &what, &result.as_ref().map(|v| format!("ok, {} linhas, {}", v.total, size(v.bytes))).map_err(Clone::clone));
+        // Só o nome do arquivo lido (nunca o conteúdo nem o filtro).
+        let done = |v: &LogsView| match &v.file {
+            Some(f) => format!("ok, {}, {} linhas, {}", ssh::cut(&ssh::sanitize(f), 80), v.total, size(v.bytes)),
+            None => format!("ok, {} linhas, {}", v.total, size(v.bytes)),
+        };
+        audit(&a, &s, &what, &result.as_ref().map(done).map_err(Clone::clone));
+        set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
+        result
+    })
+    .await
+}
+
+/// Lista uma pasta de log (o "Testar pasta" do cadastro). A pasta passa pelas mesmas regras do
+/// cadastro, mesmo que ainda não esteja salva.
+#[tauri::command]
+pub async fn server_list_dir(app: State<'_, App>, id: i64, dir: String, pattern: Option<String>) -> Result<logdirs::DirListing, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        ssh.take_rate(id)?;
+        let dir = ssh::valid_allowed_dir(&dir)?;
+        let result = logdirs::list_dir(&ssh, &s.target(), &dir, pattern.as_deref().unwrap_or("")).map(|(l, _)| l);
+        audit(&a, &s, &format!("Listar pasta de log {dir}"), &result.as_ref().map(|l| format!("ok, {} arquivo(s)", l.total)).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         result
     })
@@ -976,10 +1052,10 @@ mod tests {
             key_path: String::new(),
             environment: "producao".into(),
             sources: vec![
-                LogSource { kind: "container".into(), value: "loja-web-1".into() },
-                LogSource { kind: "unit".into(), value: "nginx.service".into() },
-                LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/laravel.log".into() },
-                LogSource { kind: "compose".into(), value: "loja".into() },
+                LogSource { kind: "container".into(), value: "loja-web-1".into(), ..Default::default() },
+                LogSource { kind: "unit".into(), value: "nginx.service".into(), ..Default::default() },
+                LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/laravel.log".into(), ..Default::default() },
+                LogSource { kind: "compose".into(), value: "loja".into(), ..Default::default() },
             ],
             log_dirs: vec!["/srv/loja/storage/logs".into()],
             project_dir: "/srv/loja".into(),
@@ -1100,7 +1176,33 @@ case "$last" in
   *"'logs'"*"'loja-web-1'"*) printf '2024-01-01T10:00:02.000000000Z GET / 200\n2024-01-01T10:00:04.000000000Z \033[31mERROR\033[0m DB_PASSWORD=hunter2\n'; printf '2024-01-01T10:00:03.000000000Z aviso no stderr\n' >&2 ;;
   *"'logs'"*"'loja-db-1'"*) printf '2024-01-01T10:00:01.000000000Z db pronto\n' ;;
   *"'journalctl'"*) printf '2024-01-01T10:00:00+0000 srv nginx[1]: start\n' ;;
-  *"'realpath'"*) case "$last" in *link.log*) printf '/etc/shadow\n/srv/loja/storage/logs\n' ;; *) printf '/srv/loja/storage/logs/laravel.log\n/srv/loja/storage/logs\n' ;; esac ;;
+  *"'realpath'"*)
+    # Como o shell do servidor faria: desfaz as aspas (e confere que nada é executado).
+    eval "set -- $last"; shift 1
+    case "$1" in
+      */link.log|*/link-fora.log) printf '/etc/shadow\n%s\n' "$2" ;;
+      /srv/sumiu) echo "realpath: /srv/sumiu: No such file or directory" >&2; exit 1 ;;
+      /srv/linkdir) echo /etc ;;
+      *) printf '%s\n' "$@" ;;
+    esac ;;
+  *"'find'"*)
+    eval "set -- $last"
+    case "$2" in
+      /srv/vazia) ;;
+      /srv/fechada) echo "find: '/srv/fechada': Permission denied" >&2; exit 1 ;;
+      /srv/loja/storage/logs)
+        printf '%s\n' \
+          "100 1765990000 $2/laravel-2026-12-16.log" \
+          "300 1766050000 $2/laravel-2026-12-18.log" \
+          "200 1766000000 $2/laravel-2026-12-17.log" \
+          "40 1765900000 $2/laravel-2026-12-01.log.gz" \
+          "9 1766060000 $2/.env" \
+          "9 1766060000 $2/oauth-private.key" \
+          "9 1765000000 $2/link-fora.log" \
+          "7 1765800000 $2/nome com espaço; \$(id) -o.log" \
+          "5 1765700000 $2/worker/saida.out"
+        echo "find: '$2/privada': Permission denied" >&2; exit 1 ;;
+    esac ;;
   *"'tail'"*) printf 'linha 1\nlinha 2 token=abc123456\n' ;;
   *"'df'"*) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 40 60 40%% /\n' ;;
   *"'/proc/meminfo'"*) printf 'MemTotal: 100 kB\nMemAvailable: 50 kB\n' ;;
@@ -1120,7 +1222,7 @@ esac
         let dir = temp("logs");
         let ssh = fake_server(&dir);
         let s = server();
-        let q = |source, filter: &str| LogQuery { source, lines: 200, since_minutes: Some(30), filter: filter.into() };
+        let q = |source, filter: &str| LogQuery { source, lines: 200, since_minutes: Some(30), filter: filter.into(), file: None };
 
         let v = fetch_logs(&ssh, &s, &q(0, "")).unwrap();
         assert_eq!(v.lines.len(), 3);
@@ -1155,14 +1257,164 @@ esac
         let dir = temp("link");
         let ssh = fake_server(&dir);
         let mut s = server();
-        s.sources = vec![LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/link.log".into() }];
-        let err = fetch_logs(&ssh, &s, &LogQuery { source: 0, lines: 10, since_minutes: None, filter: String::new() }).unwrap_err();
+        s.sources = vec![LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/link.log".into(), ..Default::default() }];
+        let err = fetch_logs(&ssh, &s, &LogQuery { source: 0, lines: 10, since_minutes: None, filter: String::new(), file: None }).unwrap_err();
         assert!(err.contains("fora da pasta liberada"), "{err}");
         // Nunca chegou a pedir o tail.
         assert!(!std::fs::read_to_string(dir.join("ssh.args")).unwrap().contains("'tail'"));
         // Fonte que não existe no cadastro.
-        assert!(fetch_logs(&ssh, &s, &LogQuery { source: 9, lines: 10, since_minutes: None, filter: String::new() }).is_err());
+        assert!(fetch_logs(&ssh, &s, &LogQuery { source: 9, lines: 10, since_minutes: None, filter: String::new(), file: None }).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn dir_query(file: Option<&str>) -> LogQuery {
+        LogQuery { source: 0, lines: 200, since_minutes: None, filter: String::new(), file: file.map(str::to_string) }
+    }
+
+    fn dir_source(dir: &str, pattern: &str) -> LogSource {
+        LogSource { kind: "dir".into(), value: dir.into(), pattern: pattern.into() }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pasta_de_log_lista_e_le_o_mais_recente_ou_o_escolhido() {
+        let dir = temp("pasta");
+        let ssh = fake_server(&dir);
+        let mut s = server();
+        s.sources = vec![dir_source("/srv/loja/storage/logs", "")];
+        let args = || std::fs::read_to_string(dir.join("ssh.args")).unwrap();
+
+        let v = fetch_logs(&ssh, &s, &dir_query(None)).unwrap();
+        let names: Vec<String> = v.files.as_ref().unwrap().iter().map(|f| f.name.clone()).collect();
+        // Mais recente primeiro; .env, chave privada e quebras ficam de fora; .gz listado como compactado.
+        assert_eq!(
+            names,
+            vec!["laravel-2026-12-18.log", "laravel-2026-12-17.log", "laravel-2026-12-16.log", "laravel-2026-12-01.log.gz", "nome com espaço; $(id) -o.log", "worker/saida.out", "link-fora.log"]
+        );
+        assert!(v.files.as_ref().unwrap()[3].compressed);
+        assert_eq!(v.file.as_deref(), Some("laravel-2026-12-18.log"));
+        assert_eq!(v.lines, vec!["laravel-2026-12-18.log | linha 1", "laravel-2026-12-18.log | linha 2 token=[oculto]"]);
+        // Subpasta sem permissão: aviso, mas a lista vale.
+        assert!(v.note.as_deref().unwrap_or("").contains("sem permissão"), "{:?}", v.note);
+        let a = args();
+        assert!(a.contains("'realpath' '/srv/loja/storage/logs'\n"), "{a}");
+        assert!(a.contains("'find' '/srv/loja/storage/logs' '-mindepth' '1' '-maxdepth' '2' '-name' '.*' '-prune' '-o' '-type' 'f' '!' '-path' '*\n*' '-exec' 'stat' '-c' '%s %Y %n' '--' '{}' '+'"));
+        assert!(a.contains("'realpath' '/srv/loja/storage/logs/laravel-2026-12-18.log' '/srv/loja/storage/logs'"));
+        assert!(a.contains("'tail' '-n' '200' '--' '/srv/loja/storage/logs/laravel-2026-12-18.log'"));
+
+        // Trocar de dia: o arquivo escolhido (que está na lista feita agora).
+        let v = fetch_logs(&ssh, &s, &dir_query(Some("laravel-2026-12-17.log"))).unwrap();
+        assert_eq!(v.file.as_deref(), Some("laravel-2026-12-17.log"));
+        assert!(args().contains("'tail' '-n' '200' '--' '/srv/loja/storage/logs/laravel-2026-12-17.log'"));
+        let v = fetch_logs(&ssh, &s, &dir_query(Some("worker/saida.out"))).unwrap();
+        assert_eq!(v.lines[0], "saida.out | linha 1");
+
+        // Nome hostil chega literal (aspas simples) e não executa nada.
+        let v = fetch_logs(&ssh, &s, &dir_query(Some("nome com espaço; $(id) -o.log"))).unwrap();
+        assert_eq!(v.file.as_deref(), Some("nome com espaço; $(id) -o.log"));
+        assert!(args().contains("'tail' '-n' '200' '--' '/srv/loja/storage/logs/nome com espaço; $(id) -o.log'"));
+
+        // Pedidos fora da lista, com "..", segredo, compactado ou link para fora: recusados antes do tail.
+        let _ = std::fs::remove_file(dir.join("ssh.args"));
+        for bad in ["../../.env", ".env", "oauth-private.key", "/etc/passwd", "a/b/c.log", "nao-existe.log", "x\n.log", "laravel-2026-12-01.log.gz"] {
+            assert!(fetch_logs(&ssh, &s, &dir_query(Some(bad))).is_err(), "{bad:?}");
+        }
+        assert!(!args().contains("'tail'"));
+        let err = fetch_logs(&ssh, &s, &dir_query(Some("link-fora.log"))).unwrap_err();
+        assert!(err.contains("fora da pasta liberada"), "{err}");
+        assert!(!args().contains("'tail'"));
+
+        // Padrão por pasta: filtrado aqui, nunca enviado ao servidor.
+        s.sources = vec![dir_source("/srv/loja/storage/logs", "laravel-*.log")];
+        let v = fetch_logs(&ssh, &s, &dir_query(None)).unwrap();
+        assert_eq!(v.files.as_ref().unwrap().len(), 3);
+        assert!(!args().contains("laravel-*"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pasta_vazia_sem_permissao_sumida_ou_link_para_fora() {
+        let dir = temp("pasta-erros");
+        let ssh = fake_server(&dir);
+        let mut s = server();
+        let mut read = |d: &str| {
+            s.sources = vec![dir_source(d, "")];
+            fetch_logs(&ssh, &s, &dir_query(None))
+        };
+        let v = read("/srv/vazia").unwrap();
+        assert!(v.files.as_ref().unwrap().is_empty() && v.file.is_none() && v.lines.is_empty());
+        assert!(v.note.unwrap().contains("Nenhum arquivo de log"));
+        assert!(read("/srv/fechada").unwrap_err().starts_with("Sem permissão de leitura na pasta /srv/fechada"));
+        assert!(read("/srv/sumiu").unwrap_err().starts_with("Pasta não encontrada no servidor: /srv/sumiu"));
+        assert!(read("/srv/linkdir").unwrap_err().contains("não pode ser liberado"));
+        // Pastas amplas ou de sistema nem chegam ao servidor.
+        let _ = std::fs::remove_file(dir.join("ssh.args"));
+        for bad in ["/", "/var", "/etc/nginx", "/root/logs", "/srv/loja/.git", "/srv/../etc", "relativa/logs"] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+        assert!(!dir.join("ssh.args").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cadastro_de_pasta_libera_a_pasta_e_valida_o_padrao() {
+        let mut i = input();
+        i.log_dirs = vec![];
+        i.sources = vec![
+            // Arquivo antes da pasta: a pasta cadastrada como fonte já libera o arquivo.
+            LogSource { kind: "file".into(), value: "/srv/app/logs/x.log".into(), ..Default::default() },
+            dir_source(" /srv/app/logs/ ", " laravel-*.log "),
+            LogSource { kind: "unit".into(), value: "nginx.service".into(), pattern: "ignorado".into() },
+        ];
+        let v = validate(&i).unwrap();
+        assert_eq!(v.log_dirs, vec!["/srv/app/logs"]);
+        assert_eq!(v.sources[1], dir_source("/srv/app/logs", "laravel-*.log"));
+        assert_eq!(v.sources[2].pattern, "");
+        let bad = |src: LogSource| {
+            let mut i = input();
+            i.sources = vec![src];
+            validate(&i).is_err()
+        };
+        for d in ["/", "/var", "/etc", "/etc/app", "/root/x", "/srv", "/home", "/srv/app/.ssh", "/srv/app/secrets", "/srv/../x", "logs", ""] {
+            assert!(bad(dir_source(d, "")), "{d:?}");
+        }
+        for p in ["*", "../*.log", "a/b", "$(id)", "x y"] {
+            assert!(bad(dir_source("/srv/app/logs", p)), "{p:?}");
+        }
+        let mut many = input();
+        many.sources = (0..21).map(|n| dir_source(&format!("/srv/app{n}/logs"), "")).collect();
+        assert!(validate(&many).is_err());
+    }
+
+    #[test]
+    fn configuracao_antiga_com_arquivo_continua_valendo() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        // Como a etapa 1 gravava: sem "pattern", pastas liberadas separadas.
+        let old = r#"{"sources":[{"kind":"file","value":"/srv/loja/storage/logs/laravel.log"},{"kind":"container","value":"loja-web-1"}],"log_dirs":["/srv/loja/storage/logs"],"project_dir":"/srv/loja","docker_sudo":false}"#;
+        db.execute(
+            "INSERT INTO servers (name, host, port, user, environment, config) VALUES ('antigo', 'app.exemplo.com', 22, 'ro', 'producao', ?1)",
+            [old],
+        )
+        .unwrap();
+        let s = list(&db).unwrap().remove(0);
+        assert_eq!(s.sources[0], LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/laravel.log".into(), pattern: String::new() });
+        assert_eq!(s.log_dirs, vec!["/srv/loja/storage/logs"]);
+        // Salvar de novo (como o assistente faz) mantém tudo válido.
+        let input = ServerInput {
+            id: Some(s.id),
+            name: s.name.clone(),
+            host: s.host.clone(),
+            port: 22,
+            user: s.user.clone(),
+            environment: s.environment.clone(),
+            sources: s.sources.clone(),
+            log_dirs: s.log_dirs.clone(),
+            project_dir: s.project_dir.clone(),
+            ..Default::default()
+        };
+        let (saved, _) = save(&db, &input).unwrap();
+        assert_eq!(saved.sources, s.sources);
     }
 
     #[cfg(unix)]
@@ -1214,10 +1466,10 @@ esac
         let mut s = server();
         (s.host, s.port, s.user, s.key_path, s.docker_sudo) = ("127.0.0.1".into(), port, "sheepdesk-ro".into(), key, false);
         s.sources = vec![
-            LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/laravel.log".into() },
-            LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/link.log".into() },
-            LogSource { kind: "container".into(), value: "loja-web-1".into() },
-            LogSource { kind: "unit".into(), value: "nginx.service".into() },
+            LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/laravel.log".into(), ..Default::default() },
+            LogSource { kind: "file".into(), value: "/srv/loja/storage/logs/link.log".into(), ..Default::default() },
+            LogSource { kind: "container".into(), value: "loja-web-1".into(), ..Default::default() },
+            LogSource { kind: "unit".into(), value: "nginx.service".into(), ..Default::default() },
         ];
         let t = s.target();
         let limits = Limits { timeout: Duration::from_secs(20), max_bytes: 64 * 1024 };
@@ -1242,7 +1494,7 @@ esac
         let tmp = ssh.exec(&t, &["ls", "-a", "/tmp"], limits).unwrap().stdout;
         assert!(!tmp.contains("pwned"), "{tmp}");
 
-        let q = |source| LogQuery { source, lines: 50, since_minutes: None, filter: String::new() };
+        let q = |source| LogQuery { source, lines: 50, since_minutes: None, filter: String::new(), file: None };
         let logs = fetch_logs(&ssh, &s, &q(0)).unwrap();
         assert_eq!(logs.lines, vec!["laravel.log | linha 1", "laravel.log | ERRO conexao DB_PASSWORD=[oculto]", "laravel.log | vermelho"]);
         let err = fetch_logs(&ssh, &s, &q(1)).unwrap_err();
@@ -1274,4 +1526,77 @@ esac
         ssh.close_all(std::slice::from_ref(&t));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Pastas de log contra um sshd de verdade (alpine: find, stat e realpath do busybox). Mesmo
+    /// preparo do `sshd_de_verdade`, com as pastas de teste do roteiro em `docs/plano-projetos-online.md`:
+    /// `SHEEPDESK_SSHD_PORT=22922 SHEEPDESK_SSHD_KEY=/caminho/chave cargo test -- --ignored sshd_pastas_de_verdade`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn sshd_pastas_de_verdade() {
+        let port: u16 = std::env::var("SHEEPDESK_SSHD_PORT").expect("SHEEPDESK_SSHD_PORT").parse().unwrap();
+        let key = std::env::var("SHEEPDESK_SSHD_KEY").expect("SHEEPDESK_SSHD_KEY");
+        let dir = temp("real-pastas");
+        let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        let mut s = server();
+        (s.host, s.port, s.user, s.key_path, s.docker_sudo) = ("127.0.0.1".into(), port, "sheepdesk-ro".into(), key, false);
+        let t = s.target();
+        let scan = ssh.scan(&t).unwrap();
+        ssh.trust(t.id, &scan.keys.iter().map(|k| k.fingerprint.clone()).collect::<Vec<_>>()).unwrap();
+        let base = s.clone();
+        let read = |d: &str, pattern: &str, file: Option<&str>| {
+            let mut s = base.clone();
+            s.sources = vec![dir_source(d, pattern)];
+            fetch_logs(&ssh, &s, &dir_query(file))
+        };
+
+        let v = read("/srv/loja/storage/logs", "", None).unwrap();
+        let names: Vec<String> = v.files.as_ref().unwrap().iter().map(|f| f.name.clone()).collect();
+        assert_eq!(
+            names,
+            vec!["laravel-2026-12-18.log", "laravel-2026-12-17.log", "worker/saida.out", "laravel-2026-12-16.log", "nome com espaço; $(touch pwned) -o.log", "laravel-2026-12-01.log.gz"]
+        );
+        assert_eq!(v.file.as_deref(), Some("laravel-2026-12-18.log"));
+        assert_eq!(v.lines, vec!["laravel-2026-12-18.log | [2026-12-18 08:00:00] production.ERROR: conexao DB_PASSWORD=[oculto]", "laravel-2026-12-18.log | vermelho"]);
+        assert_eq!(v.files.as_ref().unwrap()[0].size, 86);
+        assert!(v.note.as_deref().unwrap_or("").contains("sem permissão"), "{:?}", v.note);
+
+        let v = read("/srv/loja/storage/logs", "", Some("laravel-2026-12-17.log")).unwrap();
+        assert_eq!(v.lines, vec!["laravel-2026-12-17.log | ontem"]);
+        let v = read("/srv/loja/storage/logs", "", Some("nome com espaço; $(touch pwned) -o.log")).unwrap();
+        assert_eq!(v.lines, vec!["nome com espaço; $(touch pwned) -o.log | hostil"]);
+        let limits = Limits { timeout: Duration::from_secs(20), max_bytes: 64 * 1024 };
+        let home = ssh.exec(&t, &["ls", "-a", "/home/sheepdesk-ro", "/srv/loja/storage/logs", "/tmp"], limits).unwrap().stdout;
+        assert!(!home.lines().any(|l| l == "pwned"), "{home}");
+        assert!(read("/srv/loja/storage/logs", "", Some("laravel-2026-12-01.log.gz")).unwrap_err().contains("compactado"));
+        assert!(read("/srv/loja/storage/logs", "", Some("link-fora.log")).unwrap_err().contains("não está mais na pasta"));
+        assert!(read("/srv/loja/storage/logs", "", Some("../../../etc/passwd")).is_err());
+        // Link para fora, mesmo que alguém o coloque no lugar de um arquivo da lista: o realpath recusa.
+        let err = tail_file(&ssh, &s, "/srv/loja/storage/logs/link-fora.log", "/srv/loja/storage/logs", "10").unwrap_err();
+        assert!(err.contains("fora da pasta liberada"), "{err}");
+
+        assert_eq!(read("/srv/loja/storage/logs", "laravel-*.log", None).unwrap().files.unwrap().len(), 3);
+        // Pasta que é link (deploy com "current" e "shared"): lê pelo caminho real.
+        let v = read("/srv/atual/logs", "", None).unwrap();
+        assert_eq!(v.file.as_deref(), Some("laravel-2026-12-18.log"));
+        let v = read("/srv/vazia", "", None).unwrap();
+        assert!(v.files.unwrap().is_empty() && v.file.is_none() && v.note.unwrap().contains("Nenhum arquivo"));
+        let err = read("/srv/fechada", "", None).unwrap_err();
+        assert!(err.starts_with("Sem permissão de leitura"), "{err}");
+        let err = read("/srv/sumiu", "", None).unwrap_err();
+        assert!(err.starts_with("Pasta não encontrada"), "{err}");
+        let err = read("/srv/linkdir", "", None).unwrap_err();
+        assert!(err.contains("não pode ser liberado"), "{err}");
+        // Teto de quantidade: 600 arquivos, ficam os 500 mais recentes.
+        let v = read("/srv/muitos", "", None).unwrap();
+        assert_eq!(v.files.as_ref().unwrap().len(), logdirs::MAX_FILES);
+        assert_eq!(v.file.as_deref(), Some("app-599.log"));
+        assert!(v.note.unwrap().contains("mais recentes"));
+        ssh.disconnect_all(std::slice::from_ref(&t)).unwrap();
+        assert!(read("/srv/vazia", "", None).unwrap_err().contains("bloqueadas"));
+        ssh.unblock().unwrap();
+        ssh.close_all(std::slice::from_ref(&t));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
 }

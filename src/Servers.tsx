@@ -6,11 +6,14 @@ import OnlinePanel, { DisconnectButton, EnvBadge, ErrorBox, ProdBand } from "./O
 import {
   KIND_LABEL,
   ago,
+  fileSize,
   hardeningScript,
   serversApi,
   splitError,
   type Environment,
+  type DirListing,
   type Identity,
+  type LogSource,
   type Scan,
   type Server,
   type ServerInput,
@@ -33,6 +36,13 @@ const EMPTY: ServerInput = {
   project_ids: [],
 };
 
+/** Pastas liberadas de cadastros antigos viram pastas de log (uma lista só, sem repetir a pasta). */
+function withDirSources(s: Server): LogSource[] {
+  const have = new Set(s.sources.filter((x) => x.kind === "dir").map((x) => x.value));
+  const legacy = s.log_dirs.filter((d) => !have.has(d)).map((d): LogSource => ({ kind: "dir", value: d, pattern: "" }));
+  return [...legacy, ...s.sources];
+}
+
 const toInput = (s: Server): ServerInput => ({
   id: s.id,
   name: s.name,
@@ -41,8 +51,8 @@ const toInput = (s: Server): ServerInput => ({
   user: s.user,
   key_path: s.key_path,
   environment: s.environment,
-  sources: s.sources,
-  log_dirs: s.log_dirs,
+  sources: withDirSources(s),
+  log_dirs: [],
   project_dir: s.project_dir,
   docker_sudo: s.docker_sudo,
   ai_allowed: s.ai_allowed,
@@ -270,7 +280,7 @@ function Wizard({
 
         {step === 1 && <StepConnection form={form} set={set} />}
         {step === 2 && saved && <StepTest server={saved} onServer={(s) => (setSaved(s), changed())} />}
-        {step === 3 && <StepAllow form={form} set={set} projects={projects} />}
+        {step === 3 && <StepAllow form={form} set={set} projects={projects} server={saved} />}
         {step === 4 && <StepSecurity form={form} set={set} />}
 
         <div className="row wizard-foot">
@@ -511,55 +521,160 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
   );
 }
 
-function ListEditor({ values, placeholder, onChange, label }: { values: string[]; placeholder: string; onChange: (v: string[]) => void; label: string }) {
-  return (
-    <div className="stack">
-      {values.map((v, i) => (
-        <div key={i} className="row">
-          <input
-            className="grow mono"
-            aria-label={label}
-            value={v}
-            placeholder={placeholder}
-            spellCheck={false}
-            onChange={(e) => onChange(values.map((x, j) => (j === i ? e.target.value : x)))}
-          />
-          <button type="button" className="ghost" aria-label="Remover" onClick={() => onChange(values.filter((_, j) => j !== i))}>
-            <IconTrash size={14} />
-          </button>
-        </div>
-      ))}
-      <button type="button" className="dashed" onClick={() => onChange([...values, ""])}>
-        <IconPlus size={13} />
-        Adicionar pasta
-      </button>
-    </div>
-  );
-}
-
 const SOURCE_HINT: Record<SourceKind, string> = {
   container: "nome do container (ex.: loja-web-1)",
   compose: "nome do projeto do compose (ex.: loja)",
   unit: "unidade do systemd (ex.: nginx.service)",
   file: "/caminho/completo/do/arquivo.log",
+  dir: "/srv/loja/storage/logs",
 };
 
-function StepAllow({ form, set, projects }: { form: ServerInput; set: SetField; projects: Project[] }) {
+const OTHER_KINDS: SourceKind[] = ["container", "compose", "unit", "file"];
+
+/** Uma pasta de log no cadastro: caminho, padrão opcional e "Testar pasta". */
+function DirRow({
+  source,
+  server,
+  onChange,
+  onRemove,
+}: {
+  source: LogSource;
+  server: Server | null;
+  onChange: (s: LogSource) => void;
+  onRemove: () => void;
+}) {
+  const [result, setResult] = useState<DirListing | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const trusted = !!server && server.fingerprints.length > 0;
+
+  async function test() {
+    if (!server) return;
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await serversApi.listDir(server.id, source.value, source.pattern ?? ""));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const edit = (patch: Partial<LogSource>) => {
+    setResult(null);
+    setError(null);
+    onChange({ ...source, ...patch });
+  };
+
+  return (
+    <div className="dir-row">
+      <div className="row">
+        <input
+          className="grow mono"
+          aria-label="Pasta de log"
+          value={source.value}
+          placeholder={SOURCE_HINT.dir}
+          spellCheck={false}
+          onChange={(e) => edit({ value: e.target.value })}
+        />
+        <input
+          className="mono dir-pattern"
+          aria-label="Padrão de nome (opcional)"
+          value={source.pattern ?? ""}
+          placeholder="ex.: laravel-*.log (opcional)"
+          title="Opcional: só arquivos com este nome (curingas * e ?). Filtrado no seu computador."
+          spellCheck={false}
+          onChange={(e) => edit({ pattern: e.target.value })}
+        />
+        <button
+          type="button"
+          disabled={busy || !trusted || !source.value.trim()}
+          title={trusted ? "Lista os arquivos de log da pasta no servidor (só leitura)" : "Confirme a impressão digital no passo 2 para testar"}
+          onClick={() => void test()}
+        >
+          {busy ? "Testando..." : "Testar pasta"}
+        </button>
+        <button type="button" className="ghost" aria-label="Remover pasta" onClick={onRemove}>
+          <IconTrash size={14} />
+        </button>
+      </div>
+      {error !== null && <ErrorBox error={error} />}
+      {result && (
+        <div className={"banner " + (result.files.length ? "success" : "warning") + " dir-result"} role="status">
+          {result.files.length ? <IconCheck size={15} /> : <IconAlert size={15} />}
+          <div className="grow small">
+            {result.files.length ? (
+              <>
+                <b>
+                  {result.total} arquivo{result.total === 1 ? "" : "s"} de log encontrado{result.total === 1 ? "" : "s"}.
+                </b>{" "}
+                Mais recentes:
+                <ul className="dir-files">
+                  {result.files.slice(0, 3).map((f) => (
+                    <li key={f.name}>
+                      <code className="mono">{f.name}</code> · {fileSize(f.size)} · {ago(f.modified)}
+                      {f.compressed && " · compactado, não lido"}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <b>A pasta existe, mas não tem arquivos de log.</b>
+            )}
+            {result.note && <div className="muted">{result.note}</div>}
+            {result.ignored > 0 && <div className="muted">{result.ignored} arquivo(s) ignorado(s): ocultos, de segredo ou fora do padrão.</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StepAllow({ form, set, projects, server }: { form: ServerInput; set: SetField; projects: Project[]; server: Server | null }) {
   const [copied, setCopied] = useState(false);
   const script = hardeningScript(form);
   const usesDocker = form.sources.some((s) => s.kind === "container" || s.kind === "compose");
+  const indexed = form.sources.map((s, i) => ({ s, i }));
+  const dirs = indexed.filter((x) => x.s.kind === "dir");
+  const others = indexed.filter((x) => x.s.kind !== "dir");
   return (
     <div className="stack">
       <section className="wizard-section">
-        <h3>Fontes de log</h3>
-        {form.sources.map((s, i) => (
+        <h3>Pastas de log</h3>
+        <p className="muted small">
+          Cadastre a <b>pasta</b> onde o projeto grava os logs: o SheepDesk lista os arquivos dela (os diários também, como{" "}
+          <code>laravel-2026-12-18.log</code>) e abre o mais recente. <b>Laravel:</b> <code>/caminho/do/projeto/storage/logs</code>.
+          Cadastrar a pasta já a libera para leitura; arquivos de segredo (.env, chaves, credenciais), ocultos e links para fora dela
+          são sempre recusados. O padrão de nome é opcional e filtrado no seu computador.
+        </p>
+        {dirs.map(({ s, i }) => (
+          <DirRow
+            key={i}
+            source={s}
+            server={server}
+            onChange={(next) => set("sources", form.sources.map((x, j) => (j === i ? next : x)))}
+            onRemove={() => set("sources", form.sources.filter((_, j) => j !== i))}
+          />
+        ))}
+        <button type="button" className="dashed" onClick={() => set("sources", [...form.sources, { kind: "dir", value: "", pattern: "" }])}>
+          <IconPlus size={13} />
+          Adicionar pasta de log
+        </button>
+      </section>
+
+      <section className="wizard-section">
+        <h3>Outras fontes de log</h3>
+        <p className="muted small">Containers, projetos do compose, serviços do systemd ou um arquivo específico (dentro de uma pasta de log ou da pasta do projeto).</p>
+        {others.map(({ s, i }) => (
           <div key={i} className="row">
             <select
               aria-label="Tipo da fonte"
               value={s.kind}
               onChange={(e) => set("sources", form.sources.map((x, j) => (j === i ? { ...x, kind: e.target.value as SourceKind } : x)))}
             >
-              {(Object.keys(KIND_LABEL) as SourceKind[]).map((k) => (
+              {OTHER_KINDS.map((k) => (
                 <option key={k} value={k}>
                   {KIND_LABEL[k]}
                 </option>
@@ -580,7 +695,7 @@ function StepAllow({ form, set, projects }: { form: ServerInput; set: SetField; 
         ))}
         <button type="button" className="dashed" onClick={() => set("sources", [...form.sources, { kind: "container", value: "" }])}>
           <IconPlus size={13} />
-          Adicionar fonte de log
+          Adicionar outra fonte
         </button>
         {usesDocker && (
           <label className="check small">
@@ -588,15 +703,6 @@ function StepAllow({ form, set, projects }: { form: ServerInput; set: SetField; 
             Docker via sudo (regra do sudoers só para <code>docker ps</code> e <code>docker logs</code>, como no roteiro)
           </label>
         )}
-      </section>
-
-      <section className="wizard-section">
-        <h3>Pastas de log liberadas</h3>
-        <p className="muted small">
-          Arquivos de log só podem ser lidos dentro destas pastas. Links para fora delas e arquivos de segredo (.env, chaves, credenciais)
-          são sempre recusados.
-        </p>
-        <ListEditor values={form.log_dirs} placeholder="/srv/loja/storage/logs" label="Pasta de log" onChange={(v) => set("log_dirs", v)} />
       </section>
 
       <section className="wizard-section">
@@ -655,7 +761,7 @@ function StepSecurity({ form, set }: { form: ServerInput; set: SetField }) {
       <section className="wizard-section">
         <h3>O que o SheepDesk faz neste servidor</h3>
         <ul className="small security-list">
-          <li>Só operações fixas de leitura: logs (docker, journalctl, tail em pastas liberadas) e status (disco, memória, containers, serviços, commit).</li>
+          <li>Só operações fixas de leitura: logs (docker, journalctl, lista e tail nas pastas de log) e status (disco, memória, containers, serviços, commit).</li>
           <li>Nenhum comando livre, nada escrito no servidor, nenhuma senha ou chave guardada.</li>
           <li>SSH sem TTY, sem encaminhar o seu agente, com a impressão digital confirmada e conexão reaproveitada por até 2 minutos.</li>
           <li>Senhas, tokens e chaves que aparecem na saída são escondidos antes de mostrar.</li>

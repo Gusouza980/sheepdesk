@@ -175,7 +175,8 @@ e provedores de nuvem; senha de SSH (só chave); vários saltos (bastion) na pri
     "Docker via sudo"); projeto do compose = `docker ps -a --filter label=com.docker.compose.project=<p>`
     e depois `docker logs` de cada container (no máximo 20; nomes vindos do servidor revalidados),
     juntando por horário; `journalctl --unit=<u> --lines=N --no-pager --quiet --output=short-iso
-    [--since=@<epoch>]`; arquivo: `realpath -e -- <arquivo> <pasta>` no servidor, confere que o
+    [--since=@<epoch>]`; arquivo: `realpath <arquivo> <pasta>` no servidor (sem opções desde as
+    "Pastas de log", veja abaixo), confere que o
     destino real continua dentro da pasta liberada e não é segredo, e só então `tail -n N -- <real>`.
     Até 5000 linhas, 4000 caracteres por linha. Filtro de texto aplicado no computador (nunca vai
     ao servidor). `redact` em tudo antes de devolver.
@@ -278,8 +279,94 @@ e provedores de nuvem; senha de SSH (só chave); vários saltos (bastion) na pri
 - Arquivos: `realpath` e `tail` são dois comandos; quem tiver escrita na pasta do servidor poderia
   trocar o arquivo por um link entre os dois (o `tail` lê o caminho já resolvido, então a janela é
   só a de pastas intermediárias). Arquivos não têm filtro por horário. Exigem `realpath` (coreutils
-  ou busybox) no servidor.
+  ou busybox) no servidor; pastas de log exigem também `find` e `stat` (veja "Pastas de log").
 - O filtro de segredos (`redact`) é uma rede de segurança, não garantia: formatos desconhecidos passam.
 - O bloqueio de "Desconectar tudo" vale para este usuário do sistema no computador (marca na pasta do
   app); quem tem o computador desbloqueado pode religar.
 - O limite de 30 operações por minuto é por servidor e por processo do app.
+
+## Pastas de log
+
+Projetos Laravel (e outros) gravam um arquivo por dia (`laravel-2026-12-18.log`) ou `laravel.log`
+com rotação. Cadastrar arquivo por arquivo não serve; agora o cadastro pede a **pasta**.
+
+### Como ficou
+- Fonte nova `dir` (`LogSource { kind: "dir", value: <pasta>, pattern }`). Cadastrar a pasta **já a
+  libera**: o `validate` junta as pastas das fontes `dir` às `log_dirs` (mesma `valid_allowed_dir`:
+  caminho normalizado, sem `..`, recusa `/`, `/etc`, `/root`, `/var` inteira, `/srv`, `/home`,
+  pastas de segredo...). Padrão de nome opcional por pasta (`laravel-*.log`): só letras, números,
+  `.`, `_`, `-`, `*` e `?`, sem começar com `.` nem ter `..`; **nunca vai ao servidor**, o filtro é
+  feito no computador.
+- Compatibilidade: configurações antigas (fontes `file` + `log_dirs`, sem `pattern`) carregam e
+  continuam valendo. Ao editar um servidor antigo, o assistente mostra cada pasta liberada antiga
+  como pasta de log (uma lista só); arquivos específicos seguem em "Outras fontes".
+- Listagem (`logdirs.rs`), só leitura e sem shell livre: `realpath <pasta>` (o destino real tem de
+  continuar liberável: pasta que é link para `/etc` é recusada; link de deploy `current/storage/logs`
+  → `shared/...` funciona) e depois, na pasta real:
+  `find <real> -mindepth 1 -maxdepth 2 -name '.*' -prune -o -type f ! -path '*<quebra>*' -exec stat -c '%s %Y %n' -- {} +`.
+  Ocultos (`.git`, `.env`...) são podados; links não entram (`-type f`); nomes com quebra de linha
+  ficam de fora (uma linha da saída é sempre um arquivo). A saída é revalidada aqui: caminho dentro
+  da pasta, sem `..`, sem controle, profundidade ≤ 2, `secret_path` (chaves, `.env`, `secrets/`...),
+  nome no padrão. Sem padrão: `*.log`, `*.log.N`, `*.txt`, `*.out`; `*.log.gz` aparece como
+  "compactado, não lido" (nada é descompactado). Ordenado do mais recente para o mais antigo, no
+  máximo 500 arquivos; 20 s e 1 MB de teto.
+- Leitura: `server_logs` ganhou `file` (opcional). A cada leitura a pasta é listada de novo; sem
+  `file` vale o mais recente não compactado (o log diário que vira à meia-noite é pego sozinho por
+  Atualizar/Seguir). Com `file`, o nome tem de estar na listagem feita agora (e passar por
+  `valid_relative`: sem `..`, sem controle, sem partes ocultas, ≤ 2 níveis). Depois, o mesmo caminho
+  do `file`: `realpath <arquivo> <pasta>` → destino real dentro da pasta (também resolvida e ainda
+  liberável) e não segredo → `tail -n N -- <real>`, `redact`, limpeza de escapes, limites, auditoria
+  (tipo, pasta, nome do arquivo, linhas e tamanho; nunca o conteúdo), "Desconectar tudo".
+- `server_list_dir(id, dir, pattern)`: o "Testar pasta" do cadastro (mesmas regras, auditado).
+- `realpath` agora vai **sem opções** (`ssh::realpath_args`): o do busybox (Alpine) não aceita `-e`
+  nem `--`, e isso fazia a fonte `file` falhar em servidores Alpine. Sem `--`, só caminhos
+  absolutos (começam com `/`) são aceitos, então nunca viram opção.
+- Front: passo 3 "O que liberar" com "Pastas de log" (caminho, padrão opcional, dica do Laravel,
+  "Testar pasta" que mostra quantos arquivos achou e os 3 mais recentes, ou o erro) e "Outras
+  fontes". Roteiro: ACL `setfacl -R -m` **e** `setfacl -R -d -m` (padrão para os arquivos novos do
+  dia) em cada pasta. Online > Logs: ao escolher uma pasta aparece o seletor de arquivo ("Mais
+  recente: laravel-2026-12-18.log" e cada arquivo com tamanho e "há 3 h"; `.gz` desabilitado); o
+  rodapé mostra o arquivo lido. Pasta vazia, pasta não encontrada e sem permissão têm mensagens
+  próprias.
+- Não fiz "últimas N linhas de vários arquivos juntos": a linha do Laravel não tem horário ISO
+  (`[2026-12-18 08:00:00]`), então a mescla por horário do compose não serve sem um parser novo.
+  Ficou só o seletor de arquivo.
+
+### Como foi verificado
+- `cargo test`: 287 passando (10 novos), 9 ignorados (1 novo). `logdirs.rs` (5): padrão validado e
+  glob local (sem explosão), nomes padrão de log, listagem como dado (ordem, `.gz`, `.env`, chave,
+  oculto, profundidade 3, `..`, fora da pasta, prefixo parecido `logsX`, controle, linhas lixo,
+  nomes com espaço/`;`/`$()`/crase/`-o`), teto de 500, comando exato. `servers.rs` (4): com `ssh`
+  falso que desfaz as aspas como o shell do servidor: argv exato do `realpath`, `find` e `tail`,
+  mais recente por padrão, troca de dia, subpasta, nome hostil chegando literal, pedidos recusados
+  antes do `tail` (`../../.env`, `.env`, chave, `/etc/passwd`, fundo demais, fora da lista, `\n`,
+  `.gz`), link para fora recusado, padrão que não vai ao servidor; pasta vazia, sem permissão,
+  sumida, link para `/etc` e pastas amplas que nem chegam ao servidor; cadastro (a pasta libera o
+  arquivo, padrão validado, teto de 20 pastas); configuração antiga com `file` carregada e salva de
+  novo. `ssh.rs` (1): `realpath_args`.
+- **sshd de verdade** (`sshd_pastas_de_verdade`, ignorado por padrão): `nginx:alpine` + `openssh-server`
+  só em `127.0.0.1:22922`, chave de teste no scratchpad, `find`/`stat`/`realpath` do **busybox
+  1.37**. Passou: lista na ordem certa (sem `.env`, chave, `.git`, nome com quebra de linha, link
+  para `/etc/shadow`, nível 3), aviso de subpasta sem permissão, mais recente lido com senha
+  escondida e escapes removidos, troca de dia, nome hostil `nome com espaço; $(touch pwned) -o.log`
+  lido literal e nada criado no servidor, link para fora recusado pelo `realpath`, padrão, pasta que
+  é link, vazia, sem permissão, inexistente, link para `/etc`, 600 arquivos → 500 mais recentes,
+  "Desconectar tudo". O `sshd_de_verdade` da etapa 1 também passou com o `realpath` sem opções.
+  Container e chave removidos no fim. Foi assim que apareceram as duas incompatibilidades do
+  busybox (`realpath -e --` e `-exec ... +` dentro de parênteses no `find`), já corrigidas.
+- `npm run build` sem erros; instalador `.deb` gerado. Capturas no Chrome headless com a API
+  simulada (lidas): cadastro com pastas e padrão, pasta testada (6 arquivos, 3 mais recentes),
+  teste com erro de permissão e com pasta vazia, Online > Logs com o mais recente e com outro dia
+  (lista com tamanhos, "há 10 h", `.gz` desabilitado), pasta vazia e pasta não encontrada. Nenhum
+  erro no console.
+
+### Limites
+- Precisa de `find` com `-mindepth`/`-maxdepth`/`-prune`/`-exec {} +` e `stat -c` (GNU ou busybox).
+  Servidores BSD/macOS (`stat -f`) não funcionam.
+- Profundidade fixa de 2 (a pasta e uma subpasta); até 500 arquivos; nomes com quebra de linha não
+  aparecem. Links simbólicos dentro da pasta não são listados (nem os que apontam para dentro).
+- Entre listar e ler há uma janela: um arquivo trocado por link nesse meio é pego pelo `realpath`
+  (recusado se apontar para fora), mas a janela das pastas intermediárias da etapa 1 continua.
+- Arquivos `.gz` não são lidos. Sem filtro por horário em arquivos. Sem mescla de vários arquivos.
+- A ACL padrão (`-d`) só vale para arquivos criados depois; se o Laravel criar o log com outro
+  dono e máscara restritiva, confira com `sudo -u sheepdesk-ro ls` como o roteiro indica.

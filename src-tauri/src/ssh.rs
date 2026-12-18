@@ -160,6 +160,17 @@ pub fn clean_remote_path(path: &str) -> Result<String, String> {
     Ok(format!("/{}", parts.join("/")))
 }
 
+/// `realpath` portátil (GNU e busybox): sem opções, porque o do busybox não aceita `-e` nem `--`.
+/// Sem `--`, cada caminho tem de ser absoluto (começar com `/`) para nunca virar opção.
+pub fn realpath_args<'a>(paths: &[&'a str]) -> Result<Vec<&'a str>, String> {
+    if paths.is_empty() || paths.iter().any(|p| !p.starts_with('/') || p.chars().any(char::is_control)) {
+        return Err("Caminho inválido.".into());
+    }
+    let mut args = vec!["realpath"];
+    args.extend_from_slice(paths);
+    Ok(args)
+}
+
 /// `path` é `dir` ou está dentro dele (comparando pastas inteiras, não pedaços do nome).
 pub fn inside(path: &str, dir: &str) -> bool {
     path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
@@ -952,6 +963,14 @@ pub mod tests {
         }
         assert!(!secret_path("/srv/app/storage/logs/laravel.log"));
         assert!(!secret_path("/var/log/nginx/access.log"));
+    }
+
+    #[test]
+    fn realpath_sem_opcoes_e_so_caminho_absoluto() {
+        assert_eq!(realpath_args(&["/a b/x.log", "/a b"]).unwrap(), vec!["realpath", "/a b/x.log", "/a b"]);
+        for bad in [&["-e"][..], &["--"], &["relativo"], &["/x\n-e"], &[]] {
+            assert!(realpath_args(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

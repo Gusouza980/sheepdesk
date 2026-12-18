@@ -2,8 +2,12 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type Environment = "producao" | "homologacao" | "teste";
-export type SourceKind = "container" | "compose" | "unit" | "file";
-export type LogSource = { kind: SourceKind; value: string };
+export type SourceKind = "container" | "compose" | "unit" | "file" | "dir";
+/** `pattern`: só em pastas ("dir"), padrão de nome opcional como laravel-*.log. */
+export type LogSource = { kind: SourceKind; value: string; pattern?: string };
+/** Arquivo de uma pasta de log. `name` é relativo à pasta; `modified` em segundos. */
+export type LogFile = { name: string; size: number; modified: number; compressed: boolean };
+export type DirListing = { dir: string; files: LogFile[]; total: number; ignored: number; truncated: boolean; note: string | null };
 
 export type Server = {
   id: number;
@@ -29,7 +33,18 @@ export type ServerInput = Omit<Server, "id" | "fingerprints" | "last_connected" 
 export type HostKey = { kind: string; fingerprint: string };
 export type Scan = { status: "novo" | "igual" | "mudou"; keys: HostKey[] };
 export type Identity = { user: string; uid: number | null; groups: string[]; warnings: string[] };
-export type LogsView = { source: string; lines: string[]; total: number; bytes: number; truncated: boolean; note: string | null };
+export type LogsView = {
+  source: string;
+  lines: string[];
+  total: number;
+  bytes: number;
+  truncated: boolean;
+  note: string | null;
+  /** Pasta de log: arquivos encontrados agora (mais recente primeiro). */
+  files: LogFile[] | null;
+  /** Pasta de log: o arquivo lido. */
+  file: string | null;
+};
 export type Piece<T> = { value: T | null; error: string | null };
 export type ContainerRow = { name: string; image: string; state: string; status: string };
 export type UnitRow = { name: string; state: string };
@@ -60,8 +75,10 @@ export const serversApi = {
   trust: (id: number, fingerprints: string[]) => invoke<Server>("server_trust", { id, fingerprints }),
   forgetKey: (id: number) => invoke<Server>("server_forget_key", { id }),
   test: (id: number) => invoke<{ identity: Identity; server: Server }>("server_test", { id }),
-  logs: (id: number, source: number, lines: number, sinceMinutes: number | null) =>
-    invoke<LogsView>("server_logs", { id, source, lines, sinceMinutes, filter: null }),
+  /** `file`: arquivo escolhido de uma pasta de log; null = o mais recente. */
+  logs: (id: number, source: number, lines: number, sinceMinutes: number | null, file: string | null = null) =>
+    invoke<LogsView>("server_logs", { id, source, lines, sinceMinutes, filter: null, file }),
+  listDir: (id: number, dir: string, pattern: string) => invoke<DirListing>("server_list_dir", { id, dir, pattern }),
   status: (id: number, projectId: number | null) => invoke<StatusView>("server_status", { id, projectId }),
   disconnectAll: () => invoke<void>("servers_disconnect_all"),
   reconnect: () => invoke<void>("servers_reconnect"),
@@ -72,8 +89,21 @@ export const KIND_LABEL: Record<SourceKind, string> = {
   container: "Container (docker logs)",
   compose: "Projeto do compose",
   unit: "Serviço do systemd (journalctl)",
-  file: "Arquivo de log (tail)",
+  file: "Arquivo específico (tail)",
+  dir: "Pasta de log",
 };
+
+/** Tamanho de arquivo em bytes, curto. */
+export function fileSize(b: number): string {
+  if (b < 1024) return `${b} B`;
+  return bytes(b / 1024);
+}
+
+/** Pastas liberadas: as pastas de log cadastradas e as antigas (cadastros da etapa 1). */
+export function logDirs(s: Pick<ServerInput, "log_dirs" | "sources">): string[] {
+  const all = [...s.sources.filter((x) => x.kind === "dir").map((x) => x.value.trim()), ...s.log_dirs.map((d) => d.trim())];
+  return [...new Set(all.filter(Boolean).map((d) => (d.length > 1 ? d.replace(/\/+$/, "") : d)))];
+}
 
 /** Separa a frase amigável do detalhe técnico que o backend anexa. */
 export function splitError(e: unknown): { message: string; detail: string | null } {
@@ -105,9 +135,9 @@ export function bytes(kb: number): string {
 }
 
 /** Roteiro de endurecimento do servidor, para copiar. O app nunca executa isto. */
-export function hardeningScript(s: Pick<ServerInput, "user" | "log_dirs" | "project_dir">): string {
+export function hardeningScript(s: Pick<ServerInput, "user" | "log_dirs" | "project_dir" | "sources">): string {
   const user = s.user.trim() || "sheepdesk-ro";
-  const dirs = s.log_dirs.filter(Boolean);
+  const dirs = logDirs(s);
   const project = s.project_dir.trim();
   return `# Roteiro para o servidor (rode você mesmo, como administrador). O SheepDesk NUNCA executa isto.
 
@@ -136,8 +166,11 @@ sudo visudo -c
 #    aplicação imprimir no log aparecem) e lista os containers. Nunca libere "docker *",
 #    "docker exec", "docker inspect" (mostra variáveis de ambiente) nem "docker compose *".
 
-# 5) Leitura só das pastas liberadas (ACL)
-${(dirs.length ? dirs : ["/caminho/dos/logs"]).map((d) => `sudo setfacl -R -m u:${user}:rX ${d}`).join("\n")}
+# 5) Leitura só das pastas de log (ACL). A linha com -d vale para os arquivos NOVOS
+#    (o log diário criado à meia-noite já nasce legível para ${user}).
+${(dirs.length ? dirs : ["/caminho/do/projeto/storage/logs"]).map((d) => `sudo setfacl -R -m u:${user}:rX ${d}\nsudo setfacl -R -d -m u:${user}:rX ${d}`).join("\n")}
+#    Para chegar na pasta, cada pasta acima dela precisa de "x" (atravessar) para ${user}:
+#    confira com: sudo -u ${user} ls ${dirs[0] ?? "/caminho/do/projeto/storage/logs"}
 ${
   project
     ? `# Pasta do projeto (commit implantado): leitura do .git

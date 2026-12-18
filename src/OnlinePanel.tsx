@@ -7,6 +7,7 @@ import {
   KIND_LABEL,
   ago,
   bytes,
+  fileSize,
   serversApi,
   splitError,
   type LogsView,
@@ -195,6 +196,8 @@ const when = (iso: string) =>
 
 function ServerLogs({ server, disabled, changed }: { server: Server; disabled: boolean; changed: () => void }) {
   const [source, setSource] = useState(0);
+  /** Pasta de log: arquivo escolhido; null = sempre o mais recente (acompanha o log do dia). */
+  const [file, setFile] = useState<string | null>(null);
   const [lines, setLines] = useState(200);
   const [since, setSince] = useState<number | null>(null);
   const [query, setQuery] = useState("");
@@ -208,12 +211,14 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const started = view !== null || error !== null;
+  const current = server.sources[source];
+  const isDir = current?.kind === "dir";
 
   async function load() {
     if (disabled || !server.sources.length) return;
     setLoading(true);
     try {
-      const v = await serversApi.logs(server.id, source, lines, since);
+      const v = await serversApi.logs(server.id, source, lines, since, isDir ? file : null);
       setView(v);
       setError(null);
       setAt(new Date());
@@ -226,18 +231,19 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
     }
   }
 
-  // Mudou a fonte, a quantidade ou o horário depois da primeira leitura: lê de novo.
+  // Mudou a fonte, o arquivo, a quantidade ou o horário depois da primeira leitura: lê de novo.
+  // (Atualizar e Seguir relistam a pasta no servidor; em "mais recente", pegam o arquivo novo do dia.)
   useEffect(() => {
     if (started) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, lines, since]);
+  }, [source, file, lines, since]);
 
   useEffect(() => {
     if (!follow || disabled) return;
     const timer = window.setInterval(() => void load(), FOLLOW_MS);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [follow, disabled, source, lines, since]);
+  }, [follow, disabled, source, file, lines, since]);
 
   useEffect(() => {
     if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
@@ -249,7 +255,7 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
         <p>
           <b>Nenhuma fonte de log liberada neste servidor.</b>
         </p>
-        <p className="muted small">Edite o servidor e, no passo "O que liberar", adicione containers, serviços do systemd ou arquivos de log.</p>
+        <p className="muted small">Edite o servidor e, no passo "O que liberar", adicione pastas de log, containers ou serviços do systemd.</p>
       </div>
     );
   }
@@ -259,6 +265,9 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
   const shown = parsed.filter((l) => (!errorsOnly || l.level === "error") && (!words || `${l.source} ${l.text}`.toLowerCase().includes(words)));
   const errors = parsed.filter((l) => l.level === "error").length;
   const many = new Set(parsed.map((l) => l.source)).size > 1;
+  const files = isDir ? (view?.files ?? []) : [];
+  const readFile = isDir ? files.find((f) => f.name === view?.file) : undefined;
+  const emptyDir = isDir && view !== null && view.files !== null && view.files.length === 0;
 
   async function copy() {
     const text = shown.map((l) => [l.time, l.source ? `${l.source} |` : "", l.text].filter(Boolean).join(" ")).join("\n");
@@ -270,13 +279,40 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
   return (
     <>
       <div className="toolbar-card">
-        <select className="source-pick" aria-label="Fonte de log" value={source} onChange={(e) => setSource(Number(e.target.value))}>
+        <select
+          className="source-pick"
+          aria-label="Fonte de log"
+          value={source}
+          onChange={(e) => {
+            setSource(Number(e.target.value));
+            setFile(null);
+          }}
+        >
           {server.sources.map((s, i) => (
             <option key={i} value={i}>
-              {s.value} · {KIND_LABEL[s.kind].split(" (")[0]}
+              {s.value}
+              {s.kind === "dir" && s.pattern ? ` (${s.pattern})` : ""} · {KIND_LABEL[s.kind].split(" (")[0]}
             </option>
           ))}
         </select>
+        {isDir && (
+          <select
+            className="file-pick"
+            aria-label="Arquivo da pasta"
+            value={file ?? ""}
+            title="Escolha o arquivo (o dia). Em “Mais recente”, Atualizar e Seguir pegam sozinhos o arquivo novo do dia."
+            onChange={(e) => setFile(e.target.value || null)}
+          >
+            <option value="">Mais recente{file === null && view?.file ? `: ${view.file}` : ""}</option>
+            {files.map((f) => (
+              <option key={f.name} value={f.name} disabled={f.compressed}>
+                {f.name} · {fileSize(f.size)} · {ago(f.modified)}
+                {f.compressed ? " · compactado, não lido" : ""}
+              </option>
+            ))}
+            {file !== null && !files.some((f) => f.name === file) && <option value={file}>{file}</option>}
+          </select>
+        )}
         <select aria-label="Quantidade de linhas" value={lines} onChange={(e) => setLines(Number(e.target.value))}>
           {[100, 200, 500, 1000, 2000, 5000].map((n) => (
             <option key={n} value={n}>
@@ -339,7 +375,7 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
             <b>Os logs são lidos sob demanda, só leitura.</b>
           </p>
           <p className="muted small">
-            Escolha a fonte e clique em <b>Ler logs</b>. Segredos conhecidos (senhas, tokens, chaves) aparecem como [oculto] e a
+            Escolha a fonte e clique em <b>Ler logs</b>.{isDir && " Em pastas de log, o arquivo mais recente é aberto e você pode trocar de dia na lista."} Segredos conhecidos (senhas, tokens, chaves) aparecem como [oculto] e a
             leitura fica registrada na auditoria (sem o conteúdo).
           </p>
           <button type="button" className="primary" disabled={disabled || loading} onClick={() => void load()}>
@@ -357,7 +393,22 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
           }}
         >
-          {!shown.length && <div className="muted">{parsed.length ? "Nada encontrado com esse filtro." : "Sem linhas nesse intervalo."}</div>}
+          {emptyDir ? (
+            <div className="log-empty">
+              <b>A pasta está vazia.</b>
+              <div className="muted">
+                Nenhum arquivo de log em <code>{current?.value}</code>
+                {current?.pattern ? ` com o padrão ${current.pattern}` : " (.log, .log.1, .txt ou .out)"}. Confira se o projeto grava os logs
+                aqui ou ajuste a pasta no cadastro.
+              </div>
+            </div>
+          ) : (
+            !shown.length && (
+              <div className="muted">
+                {parsed.length ? "Nada encontrado com esse filtro." : isDir && view.file ? `O arquivo ${view.file} está vazio.` : "Sem linhas nesse intervalo."}
+              </div>
+            )
+          )}
           {shown.map((l) => (
             <div key={l.n} className={"logline " + l.level}>
               <span className="log-text">
@@ -374,6 +425,12 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
         <div className="row muted small">
           <span className={"dot " + (follow ? "on" : "none")} />
           <span className="grow">
+            {readFile && (
+              <>
+                <b className="mono">{readFile.name}</b> ({file === null ? "mais recente, " : ""}
+                {fileSize(readFile.size)}, alterado {ago(readFile.modified)}) ·{" "}
+              </>
+            )}
             {shown.length} de {view.total} linhas · {bytes(Math.max(1, Math.round(view.bytes / 1024)))} recebidos
             {at && ` · lido às ${at.toLocaleTimeString("pt-BR")}`}
             {follow && " · seguindo"}

@@ -6277,3 +6277,34 @@ code.fingerprint {
 .online .log-filter {
   min-width: 240px;
 }
+
+.online .file-pick {
+  max-width: 340px;
+}
+
+.log-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  font-family: var(--font-sans);
+}
+
+.dir-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dir-row .dir-pattern {
+  width: 260px;
+}
+
+.dir-result {
+  align-items: flex-start;
+}
+
+.dir-files {
+  margin: 4px 0 2px;
+  padding-left: 18px;
+}
