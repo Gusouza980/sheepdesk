@@ -97,7 +97,7 @@ fn pump(mut command: Command, stop: &AtomicBool, deliver: &dyn Fn(Option<Vec<Str
 #[tauri::command]
 pub async fn logs_tail(app: State<'_, App>, id: i64, service: Option<String>) -> Result<String, String> {
     blocking(app, move |a| {
-        let location = a.load(&a.project(id)?, false)?.location;
+        let location = a.compose_location(id)?;
         let mut args = vec!["compose", "logs", "--no-color", "--tail", "200"];
         if let Some(service) = &service {
             if service.starts_with('-') {
@@ -121,7 +121,7 @@ pub async fn logs_follow(
     on_lines: Channel<Option<Vec<String>>>,
 ) -> Result<u32, String> {
     blocking(app, move |a| {
-        let location = a.load(&a.project(id)?, false)?.location;
+        let location = a.compose_location(id)?;
         let mut args = vec!["compose", "logs", "--no-color", "--timestamps", "--follow", "--tail", "500"];
         if let Some(service) = &service {
             if service.starts_with('-') {

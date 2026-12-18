@@ -555,6 +555,7 @@ fn volume_sizes_map(runner: &Runner) -> HashMap<String, String> {
 
 fn resolve_project_resources(a: &App, id: i64) -> Result<(Location, ProjectResources), String> {
     let loaded = a.load(&a.project(id)?, false)?;
+    loaded.require_compose()?;
     let location = loaded.location;
     let containers = docker::list_containers(&location.runner)?;
 

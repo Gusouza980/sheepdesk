@@ -83,6 +83,45 @@ pub struct ContainerHealth {
     pub status_detail: String,
 }
 
+/// Nomes que o `docker compose` procura sozinho na pasta do projeto.
+pub const COMPOSE_FILES: [&str; 4] = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
+
+/// Resposta de tudo que precisa de containers num projeto sem compose. Não é uma falha:
+/// o projeto só não usa Docker.
+pub const NO_COMPOSE: &str = "Este projeto não usa Docker (não há arquivo compose na pasta).";
+
+/// O projeto tem compose? Olha só os arquivos da pasta (barato e sem rodar o Docker):
+/// um dos nomes padrão ou `COMPOSE_FILE` no `.env`, que o compose também respeita.
+pub fn has_compose(host_dir: &str) -> bool {
+    let dir = Path::new(host_dir);
+    if COMPOSE_FILES.iter().any(|f| dir.join(f).is_file()) {
+        return true;
+    }
+    // Quem configurou COMPOSE_FILE quer o Docker, mesmo que o arquivo esteja em outro lugar.
+    std::fs::read_to_string(dir.join(".env")).is_ok_and(|env| {
+        env.lines().any(|line| {
+            let line = line.trim();
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            line.strip_prefix("COMPOSE_FILE")
+                .and_then(|rest| rest.trim_start().strip_prefix('='))
+                .is_some_and(|v| !v.trim().trim_matches(['"', '\'']).trim().is_empty())
+        })
+    })
+}
+
+/// Para comandos que só existem com compose: recusa com a mensagem neutra, sem rodar nada.
+pub fn require_compose(has_compose: bool) -> Result<(), String> {
+    if has_compose { Ok(()) } else { Err(NO_COMPOSE.into()) }
+}
+
+/// Lê o compose do projeto: sem arquivo, nem chama o Docker. `read` roda o `docker compose config`.
+pub fn load_config(host_dir: &str, read: impl FnOnce() -> Result<String, String>) -> (bool, Result<Config, String>) {
+    if !has_compose(host_dir) {
+        return (false, Err(NO_COMPOSE.into()));
+    }
+    (true, read().and_then(|json| parse_config(&json)))
+}
+
 pub fn parse_config(json: &str) -> Result<Config, String> {
     let v: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("Resposta inesperada do docker compose: {e}"))?;
@@ -478,5 +517,145 @@ mod tests {
         );
         assert!(inspect_health(&Runner::Native, &[]).is_empty());
         assert!(inspect_health(&Runner::Native, &["--help".into()]).is_empty());
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sheepdesk-compose-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detecta_compose_pelos_nomes_padrao() {
+        for file in COMPOSE_FILES {
+            let dir = scratch(&format!("nome-{file}"));
+            assert!(!has_compose(dir.to_str().unwrap()), "pasta vazia não tem compose");
+            std::fs::write(dir.join(file), "services: {}\n").unwrap();
+            assert!(has_compose(dir.to_str().unwrap()), "{file} conta como compose");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn projeto_sem_compose_nao_chama_o_docker() {
+        let dir = scratch("sem");
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+        std::fs::write(dir.join("Dockerfile"), "FROM node\n").unwrap();
+        std::fs::write(dir.join(".env"), "APP=1\nCOMPOSE_FILE=\n").unwrap();
+        let called = std::cell::Cell::new(false);
+        let (has, config) = load_config(dir.to_str().unwrap(), || {
+            called.set(true);
+            Err("no configuration file provided: not found".into())
+        });
+        assert!(!has);
+        assert!(!called.get(), "sem compose, o docker compose config não roda");
+        assert_eq!(config.unwrap_err(), NO_COMPOSE);
+        assert_eq!(require_compose(false).unwrap_err(), NO_COMPOSE);
+        assert!(require_compose(true).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compose_que_aparece_depois_e_detectado() {
+        let dir = scratch("depois");
+        let path = dir.to_str().unwrap();
+        assert!(!has_compose(path));
+        std::fs::write(dir.join("compose.yml"), "services:\n  web:\n    image: nginx\n").unwrap();
+        let (has, config) = load_config(path, || Ok(r#"{"name":"x","services":{"web":{"image":"nginx"}}}"#.into()));
+        assert!(has);
+        assert!(config.unwrap().services.contains_key("web"));
+        // E some de novo se o arquivo for apagado.
+        std::fs::remove_file(dir.join("compose.yml")).unwrap();
+        assert!(!has_compose(path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compose_com_erro_continua_sendo_projeto_docker() {
+        let dir = scratch("erro");
+        std::fs::write(dir.join("docker-compose.yml"), "services: [").unwrap();
+        let (has, config) = load_config(dir.to_str().unwrap(), || Err("yaml inválido".into()));
+        assert!(has, "o erro do compose continua aparecendo como antes");
+        assert_eq!(config.unwrap_err(), "yaml inválido");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compose_file_no_env_conta_como_docker() {
+        let dir = scratch("envfile");
+        let path = dir.to_str().unwrap();
+        std::fs::write(dir.join(".env"), "# comentário\nCOMPOSE_FILE=\"\"\n").unwrap();
+        assert!(!has_compose(path), "COMPOSE_FILE vazio não conta");
+        std::fs::write(dir.join(".env"), "APP=1\nexport COMPOSE_FILE = infra/dev.yml:infra/db.yml\n").unwrap();
+        assert!(has_compose(path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn caminhos_estranhos_nao_quebram_a_deteccao() {
+        // Pasta que não existe: só responde que não há compose.
+        assert!(!has_compose("/caminho/que/nao/existe/sheepdesk"));
+        assert!(!has_compose(""));
+        let (has, config) = load_config("/caminho/que/nao/existe/sheepdesk", || panic!("não deveria rodar"));
+        assert!(!has);
+        assert!(config.is_err());
+
+        let dir = scratch("estranho");
+        // Uma pasta com o nome do arquivo não é um compose.
+        std::fs::create_dir_all(dir.join("compose.yaml")).unwrap();
+        assert!(!has_compose(dir.to_str().unwrap()));
+        // Espaços e acentos no caminho.
+        let odd = dir.join("meu projeto ção");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join("compose.yml"), "services: {}\n").unwrap();
+        assert!(has_compose(odd.to_str().unwrap()));
+        // Barra no final do caminho.
+        assert!(has_compose(&format!("{}/", odd.to_str().unwrap())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Com o Docker real: `cargo test -- --ignored`. O projeto com compose lê como antes;
+    /// o sem compose nem chega a chamar o `docker compose config`.
+    #[test]
+    #[ignore]
+    fn detecao_com_o_docker_de_verdade() {
+        let dir = scratch("real");
+        let location = crate::runner::resolve(dir.to_str().unwrap()).unwrap();
+        let read = || location.runner.run(Some(&location.exec_dir), "docker", &["compose", "config", "--format", "json"]);
+        // Sem o arquivo, o compose de verdade reclamaria; aqui nem roda.
+        assert!(read().is_err());
+        let (has, config) = load_config(&location.host_dir, read);
+        assert!(!has);
+        assert_eq!(config.unwrap_err(), NO_COMPOSE);
+        std::fs::write(dir.join("compose.yaml"), "services:\n  web:\n    image: nginx:alpine\n").unwrap();
+        let (has, config) = load_config(&location.host_dir, read);
+        assert!(has);
+        assert!(config.unwrap().services.contains_key("web"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn segue_symlinks_para_o_compose_e_para_a_pasta() {
+        let dir = scratch("symlink");
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("compose.yaml"), "services: {}\n").unwrap();
+        // Pasta do projeto como symlink.
+        let link = dir.join("atalho");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(has_compose(link.to_str().unwrap()));
+        // Compose como symlink para um arquivo em outro lugar.
+        let other = dir.join("outro");
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(real.join("compose.yaml"), other.join("docker-compose.yml")).unwrap();
+        assert!(has_compose(other.to_str().unwrap()));
+        // Symlink quebrado não conta.
+        let broken = dir.join("quebrado");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::os::unix::fs::symlink(dir.join("nao-existe.yml"), broken.join("compose.yml")).unwrap();
+        assert!(!has_compose(broken.to_str().unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -868,7 +868,9 @@ function projectView(project, on, single) {
   const locked = !on || !!job?.busy;
   const services = project.services || [];
   const live = services.filter((s) => (s.state || "").toLowerCase() === "running").length;
-  const sub = [services.length ? `${live} de ${services.length} no ar` : null, project.git && !project.git.error ? project.git.branch : null].filter(Boolean).join(" · ");
+  // Sem serviços e sem Git, o cartão explica por que não há botões.
+  const sub = [services.length ? `${live} de ${services.length} no ar` : null, project.git && !project.git.error ? project.git.branch : null].filter(Boolean).join(" · ")
+    || (services.length || project.ai_enabled || project.pr_enabled ? "" : "Sem serviços Docker neste projeto.");
   const card = el("article", { className: "card", attrs: { "aria-label": project.name, "data-pid": project.id } }, [
     el("div", { className: "card-head" }, [el("h3", { textContent: project.name }), sub ? el("div", { className: "muted", textContent: sub }) : null]),
   ]);
@@ -884,6 +886,8 @@ function projectView(project, on, single) {
     card.append(disclosure({ key: `${project.id}:ia`, def: single || active, title: "IA", meta: aiMeta(m), body: [aiView(project, on)] }));
   }
 
+  // Sem serviços (projeto sem Docker, ou compose que não pôde ser lido), não há o que subir nem parar.
+  const docker = services.length > 0;
   const svcBody = [
     el("div", { className: "row actions" }, [
       el("button", { type: "button", className: "primary", textContent: "Subir", disabled: locked, onclick: (e) => send(project, "up", null, e.currentTarget, "Pedido enviado: subir") }),
@@ -905,14 +909,14 @@ function projectView(project, on, single) {
       : el("p", { className: "muted", textContent: "Nenhum serviço encontrado." }),
     services.length ? el("p", { className: "hint", textContent: "Toque num serviço para reiniciar ou ver os logs." }) : null,
   ];
-  card.append(disclosure({ key: `${project.id}:svc`, def: !project.ai_enabled, title: "Serviços", meta: el("span", { className: "muted", textContent: services.length ? `${live}/${services.length} no ar` : "nenhum" }), body: svcBody }));
+  if (docker) card.append(disclosure({ key: `${project.id}:svc`, def: !project.ai_enabled, title: "Serviços", meta: el("span", { className: "muted", textContent: `${live}/${services.length} no ar` }), body: svcBody }));
 
   if (project.git) {
     card.append(disclosure({ key: `${project.id}:git`, def: false, title: "Git", meta: el("span", { className: "muted ellipsis", textContent: project.git.error ? "erro" : `${project.git.branch} · ${gitSummary(project.git)}` }), body: [
       el("div", { className: project.git.error ? "err-box" : "muted", textContent: project.git.error ? project.git.error : `Branch ${project.git.branch}: ${gitSummary(project.git)}` }),
       el("div", { className: "row actions" }, [
         el("button", { type: "button", className: "secondary", textContent: "Atualizar", disabled: locked, onclick: (e) => send(project, "git_pull", null, e.currentTarget, "Pedido enviado: atualizar") }),
-        el("button", { type: "button", className: "secondary", textContent: "Atualizar e subir", disabled: locked, onclick: (e) => send(project, "git_pull_up", null, e.currentTarget, "Pedido enviado: atualizar e subir") }),
+        docker ? el("button", { type: "button", className: "secondary", textContent: "Atualizar e subir", disabled: locked, onclick: (e) => send(project, "git_pull_up", null, e.currentTarget, "Pedido enviado: atualizar e subir") }) : null,
       ]),
     ] }));
   }

@@ -61,11 +61,15 @@ export type Project = {
   env: string;
   services: Service[];
   error: string | null;
+  /** Falso quando a pasta não tem arquivo compose: o projeto não usa Docker. */
+  has_compose: boolean;
   has_overrides: boolean;
   branch: string | null;
   port_labels: PortLabel[];
   workspace?: string;
 };
+/** O projeto usa Docker (tem compose)? Sem a informação, segue como antes. */
+export const usesDocker = (p: Pick<Project, "has_compose">) => p.has_compose !== false;
 export type Workspace = { name: string; color: string };
 export type FileChange = {
   path: string;

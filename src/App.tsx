@@ -6,7 +6,7 @@ import RemoteModal from "./RemoteModal";
 import FullAccessBar from "./FullAccessBar";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, Workspace } from "./api";
+import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, usesDocker, Workspace } from "./api";
 import TerminalsTab, { GeneralTerminals, runSavedCommands, shellName } from "./TerminalsTab";
 import AppVersion from "./AppVersion";
 import EditorButton from "./EditorButton";
@@ -96,9 +96,13 @@ const portUrl = (port: number, label?: PortLabel) => `http://localhost:${port}${
 
 const running = (p: Project) => p.services.filter((s) => s.state === "running").length;
 const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.services.length ? "on" : "partial");
+/** Bolinha do projeto: sem Docker, nem "no ar" nem "parado". */
+const dot = (p: Project) => (usesDocker(p) ? level(p) : "none");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
 type Tab = "containers" | "logs" | "db" | "infra" | "env" | "http" | "tests" | "terminals" | "git" | "prs" | "tasks";
+/** Abas que só existem com compose. */
+const DOCKER_TABS: Tab[] = ["containers", "logs", "infra"];
 
 export default function App() {
   const [data, setData] = useState<Snapshot | null>(null);
@@ -369,7 +373,9 @@ export default function App() {
 
   /** `environment`: depois de subir, abre também os comandos salvos do projeto. */
   async function start(id: number, service: string | null, environment = false) {
-    const conflicts = await api.up(id, service);
+    // Sem compose não há o que subir: "Iniciar ambiente" só abre os comandos salvos.
+    const target = data?.projects.find((p) => p.id === id);
+    const conflicts = target && !usesDocker(target) ? [] : await api.up(id, service);
     setPending(conflicts.length ? { id, service, environment, conflicts } : null);
     if (!conflicts.length && environment) {
       await runSavedCommands(id);
@@ -379,7 +385,10 @@ export default function App() {
 
   const up = (id: number, service: string | null) => act(id, () => start(id, service));
   const down = (id: number) => act(id, () => api.down(id));
-  const toggle = (p: Project) => (level(p) === "off" ? up(p.id, null) : down(p.id));
+  const toggle = (p: Project) => {
+    if (!usesDocker(p)) return;
+    return level(p) === "off" ? up(p.id, null) : down(p.id);
+  };
 
   async function stopPort(row: PortRow) {
     setStoppingPorts((prev) => new Set(prev).add(row.container_id));
@@ -419,7 +428,7 @@ export default function App() {
     }
     for (const p of start) {
       try {
-        const conflicts = await api.up(p.id, null);
+        const conflicts = usesDocker(p) ? await api.up(p.id, null) : [];
         if (conflicts.length) {
           blocked ??= { id: p.id, service: null, environment: true, conflicts };
           problems.push(`${p.name}: porta ${conflicts[0].port} em uso por ${conflicts[0].used_by}`);
@@ -496,7 +505,9 @@ export default function App() {
       return;
     }
     const pid = targetProjectId !== undefined ? targetProjectId : (snippet.project_id ?? selected);
-    const useContainer = pid != null && snippet.target === "container" && Boolean(snippet.service);
+    const pidProject = pid != null ? data?.projects.find((p) => p.id === pid) : undefined;
+    const useContainer =
+      pid != null && snippet.target === "container" && Boolean(snippet.service) && (!pidProject || usesDocker(pidProject));
     openTerminal({
       projectId: pid ?? GENERAL,
       title: snippet.title,
@@ -514,6 +525,10 @@ export default function App() {
   const activeAiList = aiSessions().filter((s) => !s.exited);
   const waitingAiCount = activeAiList.filter((s) => s.waitingInput).length;
   const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
+  /** Projetos que usam Docker: só eles contam em "no ar". */
+  const dockerCount = data?.projects.filter(usesDocker).length ?? 0;
+  // Com todos os projetos no Docker, o texto fica como sempre foi.
+  const upLabel = dockerCount === (data?.projects.length ?? 0) ? "projetos no ar" : "projetos com Docker no ar";
   const openTasksCount = store.tasks.filter((t) => t.status < 3).length;
   const visibleProjects = useMemo(
     () => (data?.projects ?? []).filter((p) => activeWorkspace === "all" || (p.workspace || "Pessoal") === activeWorkspace),
@@ -579,7 +594,7 @@ export default function App() {
         { id: "prs", label: "Pull Requests" },
         { id: "tasks", label: "Tarefas" },
       ];
-      for (const t of tabs) {
+      for (const t of tabs.filter((t) => usesDocker(project) || !DOCKER_TABS.includes(t.id))) {
         list.push({
           id: `tab:${t.id}`,
           group: project.name,
@@ -591,7 +606,7 @@ export default function App() {
       list.push({
         id: `proj:env:${project.id}`,
         group: project.name,
-        label: `Iniciar ambiente de ${project.name}`,
+        label: usesDocker(project) ? `Iniciar ambiente de ${project.name}` : `Abrir comandos salvos de ${project.name}`,
         icon: <IconZap size={15} />,
         run: () => act(project.id, () => start(project.id, null, true)),
       });
@@ -623,10 +638,10 @@ export default function App() {
         group: "Projetos",
         label: p.name,
         hint: p.branch ?? p.env,
-        icon: <span className={"dot " + level(p)} />,
+        icon: <span className={"dot " + dot(p)} />,
         run: () => openProject(p.id),
       });
-      list.push({
+      if (usesDocker(p)) list.push({
         id: `proj:toggle:${p.id}`,
         group: "Docker",
         label: level(p) === "off" ? `Subir ${p.name}` : `Derrubar ${p.name}`,
@@ -655,7 +670,11 @@ export default function App() {
       projectId: target.id,
       title: what.service ? `Explicar o serviço ${what.service}` : "Explicar o erro",
       collect: async () => {
-        const logs = what.logs ?? (await invoke<string>("logs_tail", { id: target.id, service: what.service ?? null }).catch(() => ""));
+        const logs =
+          what.logs ??
+          (usesDocker(target)
+            ? await invoke<string>("logs_tail", { id: target.id, service: what.service ?? null }).catch(() => "")
+            : "");
         const services = target.services.map((s) => `${s.name} (${s.image}): ${s.state}`).join("\n");
         return [
           `Ambiente: ${target.env}`,
@@ -681,9 +700,9 @@ export default function App() {
             </span>
             <span className="brand-sub">DEV COCKPIT</span>
           </div>
-          {data && data.projects.length > 0 && (
-            <span className="brand-pill" title={`${total} de ${data.projects.length} projetos no ar`}>
-              {total}/{data.projects.length}
+          {data && dockerCount > 0 && (
+            <span className="brand-pill" title={`${total} de ${dockerCount} ${upLabel}`}>
+              {total}/{dockerCount}
             </span>
           )}
         </div>
@@ -825,7 +844,7 @@ export default function App() {
         <div className="side-projects">
           {filteredProjects?.map((p) => (
             <button key={p.id} className={"nav" + (p.id === project?.id ? " active" : "")} onClick={() => openProject(p.id)}>
-              <span className={"dot " + level(p)} />
+              <span className={"dot " + dot(p)} title={usesDocker(p) ? undefined : "Sem Docker"} />
               <span className="grow ellipsis">{p.name}</span>
               {updates[p.id] && (
                 <span className="update-mark" title="Há atualizações pendentes">
@@ -925,7 +944,9 @@ export default function App() {
                 <span>Quadro consolidado de todos os projetos</span>
               ) : data ? (
                 <span>
-                  {total} de {data.projects.length} projetos no ar · {data.ports.length} portas em uso
+                  {dockerCount > 0
+                    ? `${total} de ${dockerCount} ${upLabel} · ${data.ports.length} portas em uso`
+                    : `${data.projects.length} projeto(s), nenhum com Docker`}
                 </span>
               ) : (
                 <span>Consultando o Docker...</span>
@@ -952,7 +973,7 @@ export default function App() {
               </button>
             )}
             {project && <EditorButton projectId={project.id} onError={setError} />}
-            {project && (
+            {project && usesDocker(project) && (
               <button
                 className={level(project) === "off" ? "start" : "stop"}
                 disabled={busy.has(project.id)}
@@ -966,6 +987,7 @@ export default function App() {
               <button
                 className="primary"
                 disabled={busy.has(project.id)}
+                title={usesDocker(project) ? undefined : "Abre os comandos salvos do projeto nos terminais"}
                 onClick={() => act(project.id, () => start(project.id, null, true))}
               >
                 <IconZap size={15} />
@@ -1108,7 +1130,7 @@ export default function App() {
             <div className="empty">
               <SheepLogo size={48} />
               <h2>Nenhum projeto cadastrado</h2>
-              <p className="muted">Adicione uma pasta com Docker Compose ou clone um repositório do GitHub para começar.</p>
+              <p className="muted">Adicione a pasta de um projeto (com ou sem Docker) ou clone um repositório do GitHub para começar.</p>
               <div className="row center">
                 <button className="primary" onClick={() => setAdding(true)}>
                   <IconPlus size={15} />
@@ -1393,9 +1415,10 @@ function OverviewStats({
   openTasks: () => void;
 }) {
   const activeProjects = data.projects.filter((p) => level(p) !== "off").length;
+  const dockerProjects = data.projects.filter(usesDocker).length;
   const totalServices = data.projects.reduce((sum, p) => sum + p.services.length, 0);
   const runningServices = data.projects.reduce((sum, p) => sum + running(p), 0);
-  const pct = data.projects.length ? Math.round((activeProjects / data.projects.length) * 100) : 0;
+  const pct = dockerProjects ? Math.round((activeProjects / dockerProjects) * 100) : 0;
 
   return (
     <section className="stats-grid" aria-label="Resumo do ambiente">
@@ -1408,7 +1431,7 @@ function OverviewStats({
         </div>
         <div className="stat-val mono">
           {activeProjects}
-          <span className="muted small"> / {data.projects.length}</span>
+          <span className="muted small"> / {dockerProjects}</span>
         </div>
         <div className="meter">
           <div className="meter-fill" style={{ width: `${pct}%` }} />
@@ -1481,6 +1504,22 @@ function Overview(props: {
     }
   }
 
+  /** Resumo dos healthchecks HTTP do projeto (com ou sem Docker). */
+  const healthPill = (p: Project) => {
+    const checks = props.healthChecks.filter((c) => c.project_id === p.id);
+    if (!checks.length) return null;
+    const tested = checks.map((c) => props.healthResults[c.id]).filter(Boolean);
+    const failed = tested.filter((r) => !r.ok).length;
+    const allOk = tested.length === checks.length && failed === 0;
+    return (
+      <div className="row">
+        <span className={"pill " + (failed > 0 ? "err-pill" : allOk ? "ok-pill" : "")}>
+          HTTP: {failed > 0 ? `${failed} falha(s)` : tested.length ? `${tested.length}/${checks.length} OK` : `${checks.length} rota(s)`}
+        </span>
+      </div>
+    );
+  };
+
   return (
     <>
       <div className="cards">
@@ -1491,6 +1530,36 @@ function Overview(props: {
           const ports = p.services.filter((s) => s.state === "running").flatMap((s) => s.ports);
           const svcStats = p.services.map((s) => props.stats[`${p.id}:${s.name}`]).filter((x): x is ServiceStat => !!x);
           const cpuSum = svcStats.reduce((sum, s) => sum + (parseFloat(s.cpu) || 0), 0);
+
+          if (!usesDocker(p)) {
+            return (
+              <section key={p.id} className="card">
+                <div className="row">
+                  <span className="dot none" />
+                  <strong className="card-title grow ellipsis">{p.name}</strong>
+                  <span className="status-badge">Sem Docker</span>
+                  <span className="tag">{p.env}</span>
+                </div>
+                <div className="mono muted small ellipsis" title={p.path}>
+                  {p.path}
+                </div>
+                <div className="row small">
+                  <span className="mono grow ellipsis muted">
+                    <IconGitBranch size={13} /> {p.branch ?? "sem Git"}
+                  </span>
+                </div>
+                {healthPill(p)}
+                <div className="muted small">Este projeto não usa Docker: Git, terminais, testes e tarefas funcionam normalmente.</div>
+                <div className="card-foot">
+                  <span className="grow" />
+                  <button onClick={() => props.openProject(p.id)}>
+                    Abrir
+                    <IconChevronRight size={14} />
+                  </button>
+                </div>
+              </section>
+            );
+          }
 
           return (
             <section key={p.id} className={"card" + (st === "on" ? " running" : st === "partial" ? " partial" : "")}>
@@ -1527,20 +1596,7 @@ function Overview(props: {
                   <span className="metric-pill">{svcStats[0].mem.split(" / ")[0]} ({svcStats.length} proc)</span>
                 </div>
               )}
-              {(() => {
-                const checks = props.healthChecks.filter((c) => c.project_id === p.id);
-                if (!checks.length) return null;
-                const tested = checks.map((c) => props.healthResults[c.id]).filter(Boolean);
-                const failed = tested.filter((r) => !r.ok).length;
-                const allOk = tested.length === checks.length && failed === 0;
-                return (
-                  <div className="row">
-                    <span className={"pill " + (failed > 0 ? "err-pill" : allOk ? "ok-pill" : "")}>
-                      HTTP: {failed > 0 ? `${failed} falha(s)` : tested.length ? `${tested.length}/${checks.length} OK` : `${checks.length} rota(s)`}
-                    </span>
-                  </div>
-                );
-              })()}
+              {healthPill(p)}
 
               <div className="row chips">
                 {ports.map((port, i) => {
@@ -1744,6 +1800,10 @@ function ProjectPage(props: {
   const [envFile, setEnvFile] = useState<string | null>(null);
   const termCount = sessionsOf(p.id).length;
   const pendingTasks = props.store.tasks.filter((t) => t.project_id === p.id && t.status < 3).length;
+  const docker = usesDocker(p);
+  // Sem compose, as abas de container somem e a aba aberta passa a ser a primeira útil.
+  const hidden = !docker && (DOCKER_TABS.includes(props.tab) || (props.tab === "db" && databases.length === 0));
+  const tab: Tab = hidden ? (p.branch ? "git" : "terminals") : props.tab;
 
   return (
     <>
@@ -1768,62 +1828,75 @@ function ProjectPage(props: {
       )}
 
       <div className="tabs">
-        <button className={props.tab === "containers" ? "active" : ""} onClick={() => props.setTab("containers")}>
-          <IconBox size={15} />
-          Containers
-          <span className="tab-count">
-            {running(p)}/{p.services.length}
-          </span>
-        </button>
-        <button className={props.tab === "logs" ? "active" : ""} onClick={() => props.setTab("logs")}>
-          <IconLogs size={15} />
-          Logs
-        </button>
+        {docker && (
+          <button className={tab === "containers" ? "active" : ""} onClick={() => props.setTab("containers")}>
+            <IconBox size={15} />
+            Containers
+            <span className="tab-count">
+              {running(p)}/{p.services.length}
+            </span>
+          </button>
+        )}
+        {docker && (
+          <button className={tab === "logs" ? "active" : ""} onClick={() => props.setTab("logs")}>
+            <IconLogs size={15} />
+            Logs
+          </button>
+        )}
         {databases.length > 0 && (
-          <button className={props.tab === "db" ? "active" : ""} onClick={() => props.setTab("db")}>
+          <button className={tab === "db" ? "active" : ""} onClick={() => props.setTab("db")}>
             <IconDatabase size={15} />
             Banco
           </button>
         )}
-        {hasInfra && (
-          <button className={props.tab === "infra" ? "active" : ""} onClick={() => props.setTab("infra")}>
+        {docker && hasInfra && (
+          <button className={tab === "infra" ? "active" : ""} onClick={() => props.setTab("infra")}>
             <IconLayers size={15} />
             Infra
           </button>
         )}
-        <button className={props.tab === "env" ? "active" : ""} onClick={() => props.setTab("env")}>
+        <button className={tab === "env" ? "active" : ""} onClick={() => props.setTab("env")}>
           <IconEnv size={15} />
           .env{hasEnvDraft(p.id) ? " •" : ""}
         </button>
-        <button className={props.tab === "http" ? "active" : ""} onClick={() => props.setTab("http")}>
+        <button className={tab === "http" ? "active" : ""} onClick={() => props.setTab("http")}>
           <IconGlobe size={15} />
           HTTP
         </button>
-        <button className={props.tab === "tests" ? "active" : ""} onClick={() => props.setTab("tests")}>
+        <button className={tab === "tests" ? "active" : ""} onClick={() => props.setTab("tests")}>
           <IconCheck size={15} />
           Testes
         </button>
-        <button className={props.tab === "terminals" ? "active" : ""} onClick={() => props.setTab("terminals")}>
+        <button className={tab === "terminals" ? "active" : ""} onClick={() => props.setTab("terminals")}>
           <IconTerminal size={15} />
           Terminais
           {termCount > 0 && <span className="tab-count">{termCount}</span>}
         </button>
-        <button className={props.tab === "git" ? "active" : ""} onClick={() => props.setTab("git")}>
+        <button className={tab === "git" ? "active" : ""} onClick={() => props.setTab("git")}>
           <IconGitBranch size={15} />
           Git
         </button>
-        <button className={props.tab === "prs" ? "active" : ""} onClick={() => props.setTab("prs")}>
+        <button className={tab === "prs" ? "active" : ""} onClick={() => props.setTab("prs")}>
           <IconPullRequest size={15} />
           Pull Requests
         </button>
-        <button className={props.tab === "tasks" ? "active" : ""} onClick={() => props.setTab("tasks")}>
+        <button className={tab === "tasks" ? "active" : ""} onClick={() => props.setTab("tasks")}>
           <IconTasks size={15} />
           Tarefas
           {pendingTasks > 0 && <span className="tab-count">{pendingTasks}</span>}
         </button>
+        {!docker && (
+          <span
+            className="tabs-note muted small"
+            title="Não há compose.yaml nem docker-compose.yml na pasta. Se você criar um, as abas de containers aparecem sozinhas."
+          >
+            <IconBox size={13} />
+            Este projeto não usa Docker
+          </span>
+        )}
       </div>
 
-      {props.tab === "logs" && (
+      {docker && tab === "logs" && (
         <Logs
           projectId={p.id}
           services={p.services.map((s) => s.name)}
@@ -1834,7 +1907,7 @@ function ProjectPage(props: {
         />
       )}
 
-      {props.tab === "db" && databases.length > 0 && (
+      {tab === "db" && databases.length > 0 && (
         <DatabaseTab
           projectId={p.id}
           branch={p.branch}
@@ -1852,11 +1925,11 @@ function ProjectPage(props: {
         />
       )}
 
-      {props.tab === "infra" && hasInfra && (
+      {docker && tab === "infra" && hasInfra && (
         <InfraTab projectId={p.id} overview={infra} services={p.services} startService={props.up} />
       )}
 
-      {props.tab === "env" && (
+      {tab === "env" && (
         <EnvTab
           projectId={p.id}
           store={envStore}
@@ -1868,7 +1941,7 @@ function ProjectPage(props: {
       )}
 
       <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando aba...</span></div>}>
-        {props.tab === "http" && (
+        {tab === "http" && (
           <HttpClient
             projectId={p.id}
             suggestedPorts={p.services.flatMap((s) =>
@@ -1880,10 +1953,14 @@ function ProjectPage(props: {
             onOpenTunnel={props.onOpenTunnel}
           />
         )}
+        {/* Sem a aba Containers, os healthchecks HTTP ficam junto do cliente HTTP. */}
+        {!docker && tab === "http" && (
+          <HealthChecks projectId={p.id} suggestedPorts={[]} results={props.healthResults} onRefresh={props.onHealthRefresh} />
+        )}
 
-        {props.tab === "tests" && <TestRunnerTab project={p} openSettings={props.openSettings} />}
+        {tab === "tests" && <TestRunnerTab project={p} openSettings={props.openSettings} />}
 
-        {props.tab === "prs" && (
+        {tab === "prs" && (
           <PullRequests
             project={p}
             openSettings={props.openSettings}
@@ -1892,7 +1969,7 @@ function ProjectPage(props: {
           />
         )}
 
-        {props.tab === "git" && (
+        {tab === "git" && (
           <GitTab
             project={p}
             openSettings={props.openSettings}
@@ -1904,9 +1981,9 @@ function ProjectPage(props: {
         )}
       </Suspense>
 
-      {props.tab === "terminals" && <TerminalsTab project={p} />}
+      {tab === "terminals" && <TerminalsTab project={p} />}
 
-      {props.tab === "tasks" && (
+      {tab === "tasks" && (
         <Board
           projects={props.projects}
           project={p}
@@ -1917,7 +1994,7 @@ function ProjectPage(props: {
         />
       )}
 
-      {props.tab === "containers" && (
+      {docker && tab === "containers" && (
         <>
           <div className="list">
             {p.services.map((s) => {
@@ -2083,7 +2160,8 @@ function ProjectPage(props: {
         {confirming ? (
           <>
             <span className="muted small">
-              Remover do SheepDesk? A pasta e os containers não são alterados, mas as tarefas e o tempo registrado serão apagados.
+              Remover do SheepDesk? {docker ? "A pasta e os containers não são alterados" : "A pasta não é alterada"}, mas as tarefas e o
+              tempo registrado serão apagados.
             </span>
             <button className="stop" onClick={props.remove}>
               <IconTrash size={14} />
@@ -2136,9 +2214,12 @@ function AddProject({ close, added }: { close: () => void; added: (id: number) =
           <IconFolder size={18} className="ok" />
           <h2 className="grow">Adicionar projeto</h2>
         </div>
-        <div className="muted small">Selecione a pasta raiz do projeto contendo o arquivo docker-compose.</div>
+        <div className="muted small">
+          Selecione a pasta raiz do projeto (pode ser um repositório Git). Se ela tiver um arquivo compose, os containers aparecem
+          sozinhos; sem Docker, o resto (Git, terminais, testes, tarefas) funciona normalmente.
+        </div>
         <label>
-          Pasta (com o arquivo compose)
+          Pasta do projeto
           <div className="row">
             <input
               className="grow mono"

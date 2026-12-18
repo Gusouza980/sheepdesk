@@ -1,11 +1,11 @@
 //! Laravel Sail: o script `sail` define `WWWUSER` e `WWWGROUP` antes de chamar o compose.
 //! Como o SheepDesk chama o `docker compose` direto, ele precisa fazer o mesmo.
 
+use crate::docker::COMPOSE_FILES;
 use crate::runner::{Location, Runner};
 use std::path::Path;
 
 const VARS: [(&str, &str); 2] = [("WWWUSER", "-u"), ("WWWGROUP", "-g")];
-const COMPOSE_FILES: [&str; 4] = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
 /// Variáveis que o compose do projeto usa e o `.env` não define. O `.env` tem prioridade.
 fn missing(host_dir: &str) -> Vec<(&'static str, &'static str)> {

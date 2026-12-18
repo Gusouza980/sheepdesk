@@ -59,6 +59,10 @@ fn php_candidates<'a>(running: &[&'a str]) -> Vec<&'a str> {
 /// Laravel com compose próprio (sem Sail): o container de pé que tem o PHP e o `artisan`.
 /// Sem nenhum, o artisan roda direto na máquina.
 fn compose_php_service(location: &Location, env: &[String]) -> Option<String> {
+    // Sem compose, o artisan roda na máquina; nem chama o Docker.
+    if !crate::docker::has_compose(&location.host_dir) {
+        return None;
+    }
     let (bin, args) = sail::docker(env, &["compose", "ps", "--services", "--status", "running"]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = location.runner.run(Some(&location.exec_dir), bin, &refs).ok()?;

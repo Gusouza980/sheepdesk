@@ -57,6 +57,10 @@ pub struct TestRunOutput {
 }
 
 fn running_services_for(location: &Location) -> Vec<String> {
+    // Sem compose não há container do projeto: nem pergunta ao Docker.
+    if !docker::has_compose(&location.host_dir) {
+        return Vec::new();
+    }
     docker::list_containers(&location.runner)
         .ok()
         .map(|list| {

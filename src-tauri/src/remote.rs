@@ -140,6 +140,12 @@ impl Host for App {
         if matches!(action, Action::Pull | Action::PullUp) {
             observer(&["Atualizando o código...".to_string()]);
             let summary = update_code(&self.repo(id)?)?;
+            // Sem compose, "atualizar e subir" é só atualizar: não há containers para subir.
+            // Se nem der para ler o projeto, segue como antes e o erro aparece ao subir.
+            let has_compose = self.load(&self.project(id)?, false).map_or(true, |l| l.has_compose);
+            if *action == Action::PullUp && !has_compose {
+                return Ok(Some(format!("{summary} {}", without_compose_note())));
+            }
             if *action == Action::PullUp {
                 match self.up_observed(id, None, observer) {
                     Ok(conflicts) => {
@@ -155,6 +161,7 @@ impl Host for App {
         }
         let project = self.project(id)?;
         let loaded = self.load(&project, true)?;
+        gate_without_compose(action, loaded.has_compose)?;
         if let Some(name) = action.service() {
             if name.starts_with('-') || !loaded.config.clone()?.services.contains_key(name) {
                 return Err("Esse serviço não existe no projeto".into());
@@ -183,6 +190,21 @@ impl Host for App {
 
     fn cancel(&self, id: i64) {
         self.composing.cancel(id);
+    }
+}
+
+/// Complemento do resumo quando o celular pede "atualizar e subir" num projeto sem compose.
+fn without_compose_note() -> &'static str {
+    "Este projeto não usa Docker, então não há o que subir."
+}
+
+/// Sem compose, só o Git faz sentido; subir, parar, reiniciar e logs voltam com a mensagem
+/// neutra, sem chamar o Docker.
+fn gate_without_compose(action: &Action, has_compose: bool) -> Result<(), String> {
+    if has_compose || matches!(action, Action::Pull | Action::PullUp) {
+        Ok(())
+    } else {
+        Err(crate::docker::NO_COMPOSE.into())
     }
 }
 
@@ -1164,6 +1186,25 @@ mod tests {
         *host.outcome.lock().unwrap() = Some("Porta 3306 em uso".into());
         let seen = run(r#"[{"id":"c1","project_id":"p1","action":"up","service":null}]"#, &host);
         assert!(seen.contains(r#""status":"failed""#) && seen.contains("3306"), "{seen}");
+    }
+
+    #[test]
+    fn projeto_sem_compose_so_aceita_o_git() {
+        for action in [Action::Up(None), Action::Down, Action::Restart("web".into()), Action::Logs("web".into())] {
+            assert_eq!(gate_without_compose(&action, false).unwrap_err(), crate::docker::NO_COMPOSE, "{action:?}");
+            assert!(gate_without_compose(&action, true).is_ok(), "com compose segue como antes: {action:?}");
+        }
+        assert!(gate_without_compose(&Action::Pull, false).is_ok());
+        assert!(gate_without_compose(&Action::PullUp, false).is_ok());
+        assert!(without_compose_note().contains("não usa Docker"));
+    }
+
+    #[test]
+    fn recusa_sem_compose_chega_ao_celular_como_texto_simples() {
+        let host = Fake::default();
+        *host.outcome.lock().unwrap() = Some(crate::docker::NO_COMPOSE.into());
+        let seen = run(r#"[{"id":"c1","project_id":"p1","action":"up","service":null}]"#, &host);
+        assert!(seen.contains(r#""status":"failed""#) && seen.contains("não usa Docker"), "{seen}");
     }
 
     #[test]

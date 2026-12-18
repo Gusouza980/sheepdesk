@@ -63,7 +63,16 @@ use terminal::Terminals;
 #[derive(Clone)]
 struct Loaded {
     location: Location,
+    /// Há arquivo compose na pasta? Sem ele o projeto não usa Docker e nada de container roda.
+    has_compose: bool,
     config: Result<Config, String>,
+}
+
+impl Loaded {
+    /// Para o que só existe com compose: recusa com a mensagem neutra, sem chamar o Docker.
+    fn require_compose(&self) -> Result<(), String> {
+        docker::require_compose(self.has_compose)
+    }
 }
 
 #[derive(Clone)]
@@ -100,6 +109,8 @@ struct ProjectView {
     env: String,
     services: Vec<ServiceView>,
     error: Option<String>,
+    /// Falso quando a pasta não tem compose: o front esconde o que é de container.
+    has_compose: bool,
     has_overrides: bool,
     branch: Option<String>,
     port_labels: Vec<db::PortLabel>,
@@ -136,18 +147,19 @@ impl App {
 
     fn load(&self, project: &db::Project, refresh: bool) -> Result<Loaded, String> {
         if !refresh {
-            if let Some(hit) = self.cache.lock().unwrap().get(&project.id) {
-                return Ok(hit.clone());
+            let hit = self.cache.lock().unwrap().get(&project.id).cloned();
+            // Um compose criado (ou apagado) depois vale já: olhar os arquivos é barato.
+            if let Some(hit) = hit.filter(|h| h.has_compose == docker::has_compose(&h.location.host_dir)) {
+                return Ok(hit);
             }
         }
         let location = runner::resolve(&project.path)?;
-        let (program, args) = sail::docker(&sail::env(&location), &["compose", "config", "--format", "json"]);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let config = location
-            .runner
-            .run(Some(&location.exec_dir), program, &args)
-            .and_then(|json| docker::parse_config(&json));
-        let loaded = Loaded { location, config };
+        let (has_compose, config) = docker::load_config(&location.host_dir, || {
+            let (program, args) = sail::docker(&sail::env(&location), &["compose", "config", "--format", "json"]);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            location.runner.run(Some(&location.exec_dir), program, &args)
+        });
+        let loaded = Loaded { location, has_compose, config };
         self.cache.lock().unwrap().insert(project.id, loaded.clone());
         Ok(loaded)
     }
@@ -168,6 +180,7 @@ impl App {
                 env: "?".into(),
                 services: Vec::new(),
                 error: None,
+                has_compose: true,
                 has_overrides: !p.overrides.is_empty(),
                 branch: None,
                 port_labels,
@@ -175,7 +188,7 @@ impl App {
             };
             match self.load(p, refresh) {
                 Err(e) => view.error = Some(e),
-                Ok(Loaded { location, config }) => {
+                Ok(Loaded { location, has_compose, config }) => {
                     view.branch = git::current_branch(&location.host_dir);
                     view.env = match (p.path.trim().chars().nth(1), cfg!(windows)) {
                         (Some(':'), true) => "Windows",
@@ -183,6 +196,16 @@ impl App {
                         _ => "Linux",
                     }
                     .into();
+                    // Sem compose não há o que listar no Docker, nem erro a mostrar.
+                    view.has_compose = has_compose;
+                    if !has_compose {
+                        // Pasta sumida (movida, apagada, disco desmontado) é erro de verdade.
+                        if !std::path::Path::new(&location.host_dir).is_dir() {
+                            view.error = Some(format!("Pasta do projeto não encontrada: {}", p.path));
+                        }
+                        views.push(view);
+                        continue;
+                    }
                     let containers = engines
                         .entry(location.runner.clone())
                         .or_insert_with(|| docker::list_containers(&location.runner));
@@ -295,6 +318,7 @@ impl App {
     }
 
     fn compose(&self, project: &db::Project, loaded: &Loaded, rest: &[&str]) -> Result<String, String> {
+        loaded.require_compose()?;
         let config = loaded.config.clone()?;
         let (mut args, input) = docker::compose_args(&loaded.location, &config, &project.overrides)?;
         args.extend(rest.iter().map(|s| s.to_string()));
@@ -306,6 +330,7 @@ impl App {
 
     /// Como `compose`, mas emite a saída em `compose-progress` e pode ser cancelado.
     fn compose_live(&self, project: &db::Project, loaded: &Loaded, rest: &[&str], observer: &dyn Fn(&[String])) -> Result<(), String> {
+        loaded.require_compose()?;
         let config = loaded.config.clone()?;
         let (mut args, input) = docker::compose_args(&loaded.location, &config, &project.overrides)?;
         args.extend(rest.iter().map(|s| s.to_string()));
@@ -317,6 +342,13 @@ impl App {
             observer(&progress.lines);
             let _ = self.handle.emit("compose-progress", progress);
         })
+    }
+
+    /// Pasta de um projeto que usa Docker; sem compose, recusa sem chamar o Docker.
+    fn compose_location(&self, id: i64) -> Result<Location, String> {
+        let loaded = self.load(&self.project(id)?, false)?;
+        loaded.require_compose()?;
+        Ok(loaded.location)
     }
 
     fn repo(&self, id: i64) -> Result<git::Repo, String> {
@@ -374,6 +406,7 @@ impl App {
     fn up_observed(&self, id: i64, service: Option<String>, observer: &dyn Fn(&[String])) -> Result<Vec<Conflict>, String> {
         let project = self.project(id)?;
         let loaded = self.load(&project, true)?;
+        loaded.require_compose()?;
         let config = loaded.config.clone()?;
         let wanted: Vec<String> = match &service {
             Some(s) => vec![s.clone()],
@@ -464,8 +497,8 @@ async fn stop_service(app: State<'_, App>, id: i64, service: String) -> Result<(
 #[tauri::command]
 async fn stop_container(app: State<'_, App>, id: i64, container_id: String) -> Result<(), String> {
     blocking(app, move |a| {
-        let loaded = a.load(&a.project(id)?, false)?;
-        loaded.location.runner.run(None, "docker", &["stop", &container_id]).map(|_| ())
+        let location = a.compose_location(id)?;
+        location.runner.run(None, "docker", &["stop", &container_id]).map(|_| ())
     })
     .await
 }
@@ -509,7 +542,8 @@ async fn docker_stats(app: State<'_, App>) -> Result<HashMap<String, ServiceStat
         let projects = db::list(&a.db.lock().unwrap())?;
         let mut by_runner: HashMap<Runner, Vec<(i64, Location)>> = HashMap::new();
         for p in &projects {
-            if let Ok(loaded) = a.load(p, false) {
+            // Projeto sem compose não tem containers: nem entra na consulta.
+            if let Some(loaded) = a.load(p, false).ok().filter(|l| l.has_compose) {
                 by_runner.entry(loaded.location.runner.clone()).or_default().push((p.id, loaded.location));
             }
         }
@@ -893,6 +927,9 @@ async fn term_open(
             }
             None => a.load(&a.project(id)?, false)?.location,
         };
+        if shell == "container" {
+            docker::require_compose(docker::has_compose(&location.host_dir))?;
+        }
         let env = if shell == "container" { sail::env(&location) } else { Vec::new() };
         let spec = terminal::spec(&location, &shell, service.as_deref(), &env, runner::default_distro)?;
         a.terminals.open(spec, cols, rows, on_output)
@@ -1048,7 +1085,8 @@ async fn wait_project_ready(app: State<'_, App>, id: i64, timeout_secs: Option<u
         };
 
         loop {
-            let containers_ok = match docker::list_containers(&loaded.location.runner) {
+            // Sem compose não há container a esperar: valem só os healthchecks.
+            let containers_ok = !loaded.has_compose || match docker::list_containers(&loaded.location.runner) {
                 Ok(list) => {
                     let mine: Vec<_> = list.iter().filter(|c| docker::belongs_to(c, &loaded.location)).collect();
                     !mine.is_empty() && mine.iter().all(|c| c.state == "running")
@@ -1133,7 +1171,7 @@ fn refresh_tray_menu(handle: &AppHandle, snap: &Snapshot) {
         .iter()
         .map(|p| {
             let up = p.services.iter().filter(|s| s.state == "running").count();
-            format!("{}:{}:{}/{}", p.id, p.name, up, p.services.len())
+            format!("{}:{}:{}/{}:{}", p.id, p.name, up, p.services.len(), p.has_compose)
         })
         .collect::<Vec<_>>()
         .join("|")
@@ -1150,7 +1188,8 @@ fn refresh_tray_menu(handle: &AppHandle, snap: &Snapshot) {
         .text("open", "Abrir SheepDesk")
         .text("palette", "Comando rápido (Ctrl+K)")
         .separator();
-    for p in snap.projects.iter().take(8) {
+    // Subir e parar só fazem sentido em projetos com compose.
+    for p in snap.projects.iter().filter(|p| p.has_compose).take(8) {
         let up = p.services.iter().filter(|s| s.state == "running").count();
         let total = p.services.len();
         if up > 0 {

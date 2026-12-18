@@ -37,7 +37,8 @@ type Status = {
 };
 
 type Props = {
-  projects: { id: number; name: string }[];
+  /** `has_compose` falso: projeto sem Docker, sem logs de container para mostrar. */
+  projects: { id: number; name: string; has_compose?: boolean }[];
   onClose: () => void;
 };
 
@@ -314,7 +315,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                           />
                           {p.name}
                         </label>
-                        {shared && (
+                        {shared && (p.has_compose !== false || status.logs.includes(p.id)) && (
                           <label className="check muted small">
                             <input
                               type="checkbox"

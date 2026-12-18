@@ -702,6 +702,12 @@ main {
   box-shadow: 0 0 8px rgba(255, 184, 77, 0.45);
 }
 
+/* Projeto sem Docker: nem no ar, nem parado. */
+.dot.none {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px #484f5e;
+}
+
 .dot.wait {
   background: var(--muted);
   animation: pulse 1s infinite alternate;
@@ -1143,6 +1149,14 @@ tbody tr:last-child > * {
   color: var(--text);
   background: rgba(255, 255, 255, 0.04);
   border-color: transparent;
+}
+
+.tabs-note {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
 }
 
 .tabs button.active {
