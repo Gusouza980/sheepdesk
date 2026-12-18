@@ -42,6 +42,7 @@ mod timesheet;
 mod tunnels;
 mod updates;
 mod webhooks;
+mod webpush;
 
 use awake::Awake;
 use docker::{Config, Conflict, Container};
@@ -1300,6 +1301,10 @@ pub fn run() {
             remote::remote_set_git,
             remote::remote_set_ai,
             remote::remote_set_pr,
+            remote::remote_set_tasks,
+            remote::remote_set_push,
+            remote::remote_push_test,
+            remote::remote_push_clear,
             remote::remote_set_full,
             remote::remote_set_full_project,
             remote::remote_stop_all,

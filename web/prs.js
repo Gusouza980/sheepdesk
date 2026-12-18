@@ -19,6 +19,9 @@ const PR = (() => {
     if (m && +m[2] >= 1) return { name: "pr", pid: m[1], number: +m[2], tab: TABS.includes(m[3]) ? m[3] : "resumo" };
     m = h.match(/^p\/([\w-]{1,64})\/tarefas(?:\/([\w-]+))?$/);
     if (m) return { name: "tasks", pid: m[1], col: Math.max(0, COLS.indexOf(m[2])) };
+    // #/p/<projeto>: a tela inicial, com o cartão do projeto à vista (links dos avisos).
+    m = h.match(/^p\/([\w-]{1,64})$/);
+    if (m) return { name: "home", focus: m[1] };
     return { name: "home" };
   }
   const hashOf = (r) => r.name === "prs" ? `#/p/${r.pid}/prs`
@@ -26,6 +29,7 @@ const PR = (() => {
     : r.name === "tasks" ? `#/p/${r.pid}/tarefas/${COLS[r.col]}` : "#/";
 
   let route = parse(location.hash);
+  if (route.focus) { focusOn(route.focus); history.replaceState(null, "", "#/"); }
   // Quantas telas foram empilhadas por este carregamento da página (para o Voltar).
   let depth = 0;
   let homeY = 0;
@@ -44,6 +48,20 @@ const PR = (() => {
     route = next;
     show(false);
   }
+  // Abre a tela de um link (aviso tocado com o app aberto, ou botão de outra tela).
+  function openLink(hash) {
+    const next = parse(hash);
+    if (sheet) hideSheet();
+    if (next.name === "home") {
+      if (next.focus) focusOn(next.focus);
+      if (route.name !== "home") { history.replaceState(null, "", "#/"); route = { name: "home" }; depth = 0; }
+      show(true);
+      return;
+    }
+    if (sameScreen(next, route)) swap(next);
+    else go(next);
+  }
+
   function back() {
     if (depth > 0) history.back();
     else { history.replaceState(null, "", "#/"); route = { name: "home" }; show(true); }
@@ -429,6 +447,7 @@ const PR = (() => {
       if (!fail) body.append(el("p", { className: "muted loading pad-y", textContent: "Abrindo o PR no computador…" }));
       return nodes;
     }
+    body.append(...fixBlock(w, d));
     const counts = d.review?.findings?.length;
     const tabs = el("div", { className: "tabs", attrs: { role: "tablist", "aria-label": "Partes do PR" } }, TABS.map((t) => {
       const label = { resumo: "Resumo", arquivos: `Arquivos (${fmt(d.files_total)})`, review: counts != null ? `Review (${fmt(counts)})` : "Review" }[t];
@@ -442,6 +461,9 @@ const PR = (() => {
     if (tab === "resumo") panel.append(...summaryTab(d));
     else if (tab === "arquivos") panel.append(filesTab(w, d));
     else panel.append(...reviewTab(w, d));
+    // A decisão sobre a correção fica presa ao pé da tela enquanto se lê o PR.
+    const bar = fixBar(w, d);
+    if (bar) body.append(bar);
     return nodes;
   }
 
@@ -636,7 +658,7 @@ const PR = (() => {
     if (!shown.length) out.push(el("p", { className: "muted", textContent: "Todos os níveis estão ocultos. Toque nos contadores acima para mostrar." }));
     out.push(el("ul", { className: "finding-list" + (sel.size ? " with-bar" : ""), attrs: { role: "list" } }, shown.map((f) => findingRow(w, d, f, sel))));
     out.push(el("button", { type: "button", className: "link-btn", textContent: "Fazer o review de novo", disabled: !w.on || !!live || d.running, onclick: (e) => startReview(w, d, e.currentTarget) }));
-    if (sel.size) out.push(actionBar(w, d, findings.filter((f) => sel.has(f.index))));
+    if (sel.size && !fixBar(w, d)) out.push(actionBar(w, d, findings.filter((f) => sel.has(f.index))));
     return out.filter(Boolean);
   }
 
@@ -859,6 +881,7 @@ const PR = (() => {
       due ? chip(due.text, due.late ? "failed" : "muted-chip") : null,
       t.running_since ? el("span", { className: "running-tag" }, [el("i", { className: "pulse", attrs: { "aria-hidden": "true" } }), el("span", { textContent: "Cronômetro rodando" })]) : null,
       t.pr ? chip(`PR #${t.pr.number}`, "review") : null,
+      t.origin === "celular" ? chip("Criada pelo celular", "muted-chip") : null,
     ];
   }
 
@@ -887,22 +910,35 @@ const PR = (() => {
       if (!fail) body.append(el("p", { className: "muted loading pad-y", textContent: "Lendo as tarefas no computador…" }));
       return nodes;
     }
+    const writable = !!w.project.tasks_enabled;
+    const op = opBanner(pid);
+    if (op) body.append(op);
     const list = data.columns?.[route.col] || [];
-    if (!list.length) body.append(empty(COL_EMPTY[route.col], "As tarefas são criadas e movidas no SheepDesk do computador (ou a partir dos achados de um code review)."));
-    body.append(el("ul", { className: "task-list", attrs: { role: "list" } }, list.map((t) => {
-      const b = el("button", { type: "button", className: "task-card" + (t.priority ? ` ${t.priority}` : ""), attrs: { "aria-haspopup": "dialog" }, onclick: () => taskSheet(t, data) }, [
+    if (!list.length) body.append(empty(COL_EMPTY[route.col], writable ? "Toque em Nova tarefa para criar uma aqui." : "As tarefas são criadas e movidas no SheepDesk do computador (ou a partir dos achados de um code review)."));
+    body.append(el("ul", { className: "task-list" + (writable ? " with-fab" : ""), attrs: { role: "list" } }, list.map((t) => {
+      const b = el("button", { type: "button", className: "task-card" + (t.priority ? ` ${t.priority}` : ""), attrs: { "aria-haspopup": "dialog" }, onclick: () => taskSheet(w, t, data) }, [
         el("span", { className: "t-title clamp2", textContent: t.title }),
         el("span", { className: "f-marks" }, taskChips(t)),
       ]);
       b.dataset.key = `task:${t.id}`;
-      return el("li", {}, [b]);
+      if (!writable) return el("li", {}, [b]);
+      const move = el("button", { type: "button", className: "icon-btn move-btn", disabled: !w.on || taskOps.get(pid)?.status === "sending", attrs: { "aria-label": `Mover: ${t.title}`, "aria-haspopup": "dialog" }, onclick: () => moveSheet(w, t, route.col) }, [icon("move")]);
+      move.dataset.key = `move:${t.id}`;
+      return el("li", { className: "task-row" }, [b, move]);
     })));
     if ((counts[route.col] || 0) > list.length) body.append(el("p", { className: "hint", textContent: `Mostrando ${fmt(list.length)} de ${fmt(counts[route.col])}.` }));
-    body.append(el("p", { className: "hint", textContent: "Só leitura: mover e criar tarefas continua no computador." }));
+    if (writable) {
+      body.append(el("p", { className: "hint", textContent: "Criar e mover daqui; editar e apagar continuam no computador." }));
+      const fab = el("button", { type: "button", className: "fab primary", disabled: !w.on, attrs: { "aria-haspopup": "dialog" }, onclick: () => newTaskSheet(w) }, [icon("plus"), el("span", { textContent: "Nova tarefa" })]);
+      fab.dataset.key = "task:new";
+      nodes.push(fab);
+    } else body.append(el("p", { className: "hint", textContent: "Só leitura. Para criar e mover daqui, marque “Criar e mover tarefas pelo celular” neste projeto no computador." }));
     return nodes;
   }
 
-  function taskSheet(t, data) {
+  function taskSheet(w, t, data) {
+    const col = route.col;
+    const writable = !!w.project.tasks_enabled;
     openSheet(() => ({
       title: t.title,
       subtitle: COL_NAMES[route.col],
@@ -916,7 +952,387 @@ const PR = (() => {
         t.notes?.trim() ? el("div", { className: "notes", textContent: t.notes }) : el("p", { className: "muted", textContent: "Sem notas." }),
         t.pr ? extLink(t.pr.url, `Abrir o PR #${t.pr.number}`) : null,
       ]),
+      footer: writable ? el("div", { className: "row actions" }, [
+        el("button", { type: "button", className: "secondary", disabled: !w.on, onclick: () => { closeSheet(); setTimeout(() => moveSheet(w, t, col), 60); } }, [icon("move"), el("span", { textContent: "Mover para…" })]),
+        col !== 3 ? el("button", { type: "button", className: "primary", disabled: !w.on, onclick: () => {
+          closeSheet();
+          taskRequest(w, "task_move", { id: t.id, column: 3 }, { sending: `Concluindo “${short(t.title)}”…`, failed: `Não concluí “${short(t.title)}”`, ok: "Tarefa concluída" }).catch(() => {});
+        } }, [icon("check"), el("span", { textContent: "Concluir" })]) : null,
+      ]) : null,
     }), { opener: `task:${t.id}`, tall: true });
+  }
+
+
+  // ---------------- Corrigir com IA ----------------
+  // Uma tarefa de IA (ai_tasks) com pr_fix: o computador monta o prompt, cria uma cópia isolada
+  // na branch do PR e roda a IA sem terminal. O envio ao PR é um pedido à parte (push_fix).
+
+  const LIVE_TASK = ["pending", "running", "review", "finishing"];
+
+  function taskState(t) {
+    return t.status === "pending" && Date.parse(t.expires_at) < Date.now() ? "expired" : t.status;
+  }
+
+  function fixTaskOf(w) {
+    const t = w.project.ai_tasks?.[0];
+    return t?.pr_fix && Number(t.pr_fix.number) === route.number ? t : null;
+  }
+
+  // Outra IA viva no projeto (tarefa ou conversa) impede começar a correção.
+  function aiBusy(w) {
+    const t = w.project.ai_tasks?.[0];
+    const s = w.project.ai_sessions?.[0];
+    return (t && LIVE_TASK.includes(taskState(t))) || (s && ["pending", "running", "idle"].includes(s.status) && !(s.status === "pending" && Date.parse(s.expires_at) < Date.now()));
+  }
+
+  function fixBlock(w, d) {
+    const task = fixTaskOf(w);
+    if (task && !(closed.has(task.id) && !LIVE_TASK.includes(taskState(task)))) return [fixCard(w, d, task)];
+    const findings = d.review?.findings || [];
+    const ciFailed = d.ci?.state === "failure";
+    if (!ciFailed && !findings.length) return [];
+    if (!w.project.ai_enabled) {
+      return [el("p", { className: "hint", textContent: "Para pedir à IA que corrija este PR daqui, marque “Permitir IA” neste projeto no SheepDesk do computador." })];
+    }
+    const busy = aiBusy(w);
+    const what = [ciFailed ? "o CI falhou" : null, findings.length ? plural(findings.length, "achado no review", "achados no review") : null].filter(Boolean).join(" · ");
+    const b = el("button", { type: "button", className: "primary", disabled: !w.on || busy, onclick: () => fixSheet(w, d) }, [icon("spark"), el("span", { textContent: "Corrigir com IA" })]);
+    b.dataset.key = "fix:open";
+    return [el("div", { className: "fix-offer" }, [
+      el("div", { className: "grow" }, [el("b", { textContent: "Pedir uma correção" }), el("div", { className: "muted small-t", textContent: what.charAt(0).toUpperCase() + what.slice(1) })]),
+      b,
+      busy ? el("p", { className: "hint wide", textContent: "Já há uma IA trabalhando neste projeto. Espere ela terminar." }) : !w.on ? el("p", { className: "hint wide", textContent: "O computador precisa estar online." }) : null,
+    ])];
+  }
+
+  const FIX_CHIP = { pending: ["Na fila", "pending"], running: ["Corrigindo", "running"], finishing: ["Enviando", "running"], review: ["Para revisar", "review"], done: ["Enviada ao PR", "done"], failed: ["Falhou", "failed"], cancelled: ["Parada", "stopped"], expired: ["Sem resposta", "expired"], discarded: ["Descartada", "stopped"] };
+
+  function fixCard(w, d, task) {
+    const state = taskState(task);
+    const info = task.fix_info || {};
+    const n = route.number;
+    // Quando a correção é enviada, o PR mudou: renova o detalhe (o CI volta a rodar).
+    const before = fixSeen.get(task.id);
+    fixSeen.set(task.id, state);
+    if (before && before !== "done" && state === "done") {
+      const det = cache.get(detailKey());
+      if (det) det.at = 0;
+      const list = cache.get(`list:${route.pid}`);
+      if (list) list.at = 0;
+      setTimeout(() => kick(), 0);
+    }
+    const [label, cls] = FIX_CHIP[state] || [state, "pending"];
+    const box = el("section", { className: `fix-card ${state}`, attrs: { "aria-label": "Correção com IA", "aria-live": "polite" } }, [
+      el("div", { className: "row" }, [icon("spark"), el("b", { className: "grow", textContent: "Correção com IA" }), chip(label, cls)]),
+    ]);
+    const add = (...nodes) => box.append(...nodes.filter(Boolean));
+    if (state === "pending") add(el("div", { className: "muted", textContent: "Esperando o computador pegar o pedido…" }));
+    if (state === "running") {
+      add(el("div", { className: "now", textContent: task.progress ? `Agora: ${task.progress}` : "Preparando a cópia na branch do PR…" }));
+      add(el("p", { className: "hint", textContent: "Numa cópia isolada, na branch do PR, sem terminal e sem os seus segredos." }));
+    }
+    if ((state === "running" || state === "finishing") && !w.on) add(el("div", { className: "warn", textContent: "O computador ficou offline. Quando ele voltar, o resultado aparece aqui." }));
+    if (state === "pending" || state === "running") {
+      const stop = el("button", { type: "button", className: "danger", disabled: !!task.cancel_requested, onclick: (e) => cancelTask(task, e.currentTarget) }, [icon("stop"), el("span", { textContent: task.cancel_requested ? "Parando…" : "Parar" })]);
+      stop.dataset.key = "fix:stop";
+      add(stop);
+    }
+    if (state === "finishing" || (state === "review" && task.request)) add(el("div", { className: "now loading", textContent: task.request === "push_fix" ? `Enviando a correção para ${info.head || "a branch do PR"}…` : "O computador está cuidando do seu pedido…" }));
+    if (state === "review" && !task.request) {
+      if (task.error) add(el("div", { className: "err-box", attrs: { role: "alert" }, textContent: task.error }));
+      add(summaryBlock(task.summary, "Resumo da correção") || el("p", { className: "muted", textContent: "A IA terminou sem resumo." }));
+      add(filesButton(() => {
+        const t = fixTaskOf(where(route.pid) || w) || task;
+        return { files: t.files || [], running: false, diffKey: `${t.id}/${t.updated_at}`, diffPath: `ai_tasks?id=eq.${t.id}&select=diff` };
+      }, `files:${task.id}`));
+      add(el("p", { className: "hint", textContent: "Confira os arquivos. A decisão (enviar ou descartar) está no pé da tela." }));
+    }
+
+    if (state === "done") {
+      const commits = info.commits || 1;
+      add(el("div", { className: "ok-box" }, [icon("check"), el("span", { textContent: `Enviada: ${plural(commits, "commit", "commits")} em ${info.head || "a branch do PR"}. O CI deve rodar de novo; toque em Atualizar daqui a pouco.` })]));
+    }
+    if (["failed", "cancelled", "expired", "discarded"].includes(state)) {
+      const why = state === "failed" ? task.error || "A correção não terminou." : state === "expired" ? "O computador não respondeu em 5 minutos." : state === "discarded" ? "Descartada. Nada foi enviado ao PR." : "Parada. Nada foi enviado ao PR.";
+      add(el("div", { className: state === "failed" ? "err-box" : "muted", textContent: why }));
+    }
+    if (!LIVE_TASK.includes(state)) {
+      const close = el("button", { type: "button", className: "link-btn", textContent: "Fechar", onclick: () => {
+        closed.add(task.id);
+        localStorage.setItem(CLOSED, JSON.stringify([...closed].slice(-50)));
+        refresh(true);
+      } });
+      close.dataset.key = "fix:close";
+      add(close);
+    }
+    return box;
+  }
+
+  // Barra fixa no pé com Descartar e Enviar correção ao PR (só com a correção pronta para revisar).
+  function fixBar(w, d) {
+    const task = fixTaskOf(w);
+    if (!task || taskState(task) !== "review" || task.request) return null;
+    const info = task.fix_info || {};
+    const files = (task.files || []).length;
+    const discard = el("button", { type: "button", className: "danger", disabled: !w.on, onclick: async (e) => {
+      const b = e.currentTarget;
+      if (await confirmSheet({ title: "Descartar a correção?", text: "A cópia e a branch da IA são apagadas. Nada é enviado ao PR.", ok: "Descartar", opener: "fix:discard" }))
+        patchTask(task, "review", { request: "discard" }, { button: b, ok: "Correção descartada" });
+    } }, [el("span", { textContent: "Descartar" })]);
+    discard.dataset.key = "fix:discard";
+    const send = el("button", { type: "button", className: "primary", disabled: !w.on || !files, onclick: () => pushSheet(w, task) }, [el("span", { textContent: "Enviar correção ao PR" })]);
+    send.dataset.key = "fix:send";
+    const what = [plural(info.commits || 1, "commit", "commits"), plural(files, "arquivo", "arquivos")].join(" · ");
+    return el("div", { className: "action-bar fix-bar", attrs: { role: "region", "aria-label": "Decidir sobre a correção" } }, [
+      el("div", { className: "bar-count", textContent: `Correção pronta · ${what}` }),
+      el("div", { className: "row actions" }, [discard, send]),
+    ]);
+  }
+
+  function fixSheet(w, d) {
+    const findings = d.review?.findings || [];
+    const sel = selected();
+    const picked = sel.size ? findings.filter((f) => sel.has(f.index)) : findings.filter((f) => f.severity === "urgente" || f.severity === "alto");
+    const ciFailed = d.ci?.state === "failure";
+    const st = { ci: ciFailed, findings: picked.length > 0, sending: false, error: "" };
+    const note = el("textarea", { rows: 3, maxLength: 2000, placeholder: "Ex.: não mude a API pública; prefira corrigir o teste", value: drafts.get(`fix:${route.pid}:${route.number}`) || "", attrs: { "aria-label": "Instrução extra (opcional)" } });
+    note.oninput = () => drafts.set(`fix:${route.pid}:${route.number}`, note.value);
+    const mic = micButton(note);
+    const redraw = () => { if (sheet) renderSheet(true); };
+    const counts = LEVELS.map((l) => [l, picked.filter((f) => f.severity === l).length]).filter(([, n]) => n).map(([l, n]) => `${n} ${n === 1 ? SEV[l][0].toLowerCase() : SEV[l][1]}`).join(" · ");
+    const option = (key, on, disabled, title, sub, extra) => {
+      const box = el("input", { type: "checkbox", checked: on && !disabled, disabled });
+      box.dataset.key = `fix:${key}`;
+      box.onchange = () => { st[key] = box.checked; st.error = ""; redraw(); };
+      return el("label", { className: "opt-card" + (disabled ? " off" : "") }, [box, el("span", { className: "grow" }, [el("b", { textContent: title }), el("span", { className: "muted small-t", textContent: sub }), extra || null])]);
+    };
+    const pr = route.number, pid = route.pid;
+    function start(button) {
+      const body = { machine_id: w.project.machine_id, project_id: w.project.id, prompt: `Corrigir o PR #${pr}`,
+        pr_fix: { number: pr, ci: st.ci && ciFailed, findings: st.findings ? picked.map((f) => f.index) : [], ...(note.value.trim() ? { note: note.value.trim() } : {}) } };
+      st.sending = true; st.error = "";
+      stopDictating();
+      note.blur();
+      redraw();
+      rest("ai_tasks", "POST", body).then(() => {
+        drafts.delete(`fix:${pid}:${pr}`);
+        closeSheet();
+        toast("Correção pedida ao computador");
+        window.tick();
+      }).catch((e) => { st.sending = false; st.error = e.message; redraw(); });
+      void button;
+    }
+    openSheet(() => {
+      const chosen = (st.ci && ciFailed) || (st.findings && picked.length);
+      const pick = el("button", { type: "button", className: "link-btn", textContent: sel.size ? "Escolher outros achados" : "Escolher os achados", onclick: () => { closeSheet(); setTimeout(() => swap({ ...route, tab: "review" }), 50); } });
+      return {
+        title: "Corrigir com IA",
+        subtitle: `PR #${pr} · ${d.pull.head}`,
+        tall: true,
+        body: el("div", { className: "pad stack" }, [
+          el("p", { className: "hint", textContent: "Roda numa cópia isolada, na branch do PR, sem terminal e sem os seus segredos. Nada vai para o PR sem a sua confirmação." }),
+          el("div", { className: "label", textContent: "O que corrigir" }),
+          option("ci", st.ci, !ciFailed, "CI que falhou", ciFailed ? `O computador lê o fim do log do job que falhou${d.ci?.name ? ` (${d.ci.name})` : ""}.` : "O CI desta branch não está falhando."),
+          option("findings", st.findings, !picked.length, picked.length ? `Achados do review (${picked.length})` : "Achados do review", picked.length ? `${sel.size ? "Os selecionados" : "Urgentes e altos"}: ${counts}` : findings.length ? "Nenhum achado escolhido." : "Este PR ainda não tem review.", findings.length ? pick : null),
+          el("div", { className: "label", textContent: "Instrução extra (opcional)" }),
+          note,
+          el("div", { className: "row between" }, [el("span", { className: "hint", textContent: "Até 2 mil caracteres." }), mic]),
+          st.error ? el("div", { className: "err-box", attrs: { role: "alert" }, textContent: st.error }) : null,
+        ]),
+        footer: el("div", { className: "row actions" }, [
+          el("button", { type: "button", className: "secondary", textContent: "Cancelar", disabled: st.sending, onclick: closeSheet }),
+          el("button", { type: "button", className: "primary" + (st.sending ? " busy" : ""), disabled: st.sending || !chosen || !where(pid)?.on, attrs: st.sending ? { "aria-busy": "true" } : {}, onclick: (e) => start(e.currentTarget) }, [icon("spark"), el("span", { textContent: "Começar" })]),
+        ]),
+      };
+    }, { opener: "fix:open", tall: true });
+  }
+
+  // Confirmação do envio em dois toques, com o destino em texto claro.
+  function pushSheet(w, task) {
+    const info = task.fix_info || {};
+    const st = { step: "ask" };
+    const files = (task.files || []).length;
+    const commits = info.commits || 1;
+    const target = `${info.head || "a branch do PR"}`;
+    const repo = info.repository ? ` em ${info.repository}` : "";
+    openSheet(() => ({
+      title: "Enviar correção ao PR",
+      subtitle: `PR #${route.number}`,
+      body: el("div", { className: "pad stack" }, [
+        el("p", { className: "sheet-text-plain" }, [
+          `Enviar ${plural(commits, "commit", "commits")} com ${plural(files, "arquivo", "arquivos")} para `,
+          el("code", { className: "branch", textContent: target }),
+          ` do PR #${route.number}${repo}.`,
+        ]),
+        el("p", { className: "hint", textContent: "Push normal, sem forçar. Se o PR recebeu commits desde que a correção começou, nada é enviado. O commit sai com o seu nome do Git neste computador." }),
+      ]),
+      footer: st.step === "ask"
+        ? el("div", { className: "row actions" }, [
+          el("button", { type: "button", className: "secondary", textContent: "Cancelar", onclick: closeSheet }),
+          el("button", { type: "button", className: "primary", onclick: () => { st.step = "confirm"; renderSheet(true); } }, [el("span", { textContent: "Enviar correção" })]),
+        ])
+        : el("div", { className: "stack-sm" }, [
+          el("p", { className: "confirm-q", textContent: `Confirmar o envio para ${target}?` }),
+          el("div", { className: "row actions" }, [
+            el("button", { type: "button", className: "secondary", textContent: "Voltar", onclick: () => { st.step = "ask"; renderSheet(true); } }),
+            el("button", { type: "button", className: "primary", onclick: (e) => { closeSheet(); patchTask(task, "review", { request: "push_fix" }, { button: e.currentTarget, ok: "Enviando a correção ao PR" }); } }, [el("span", { textContent: "Confirmar envio" })]),
+          ]),
+        ]),
+    }), { opener: "fix:send" });
+  }
+
+  // ---------------- Criar e mover tarefas ----------------
+  // Pedidos task_create e task_move (pr_requests). O computador confere tudo e devolve o quadro.
+
+  const taskOps = new Map(); // pid -> { status: "sending"|"failed", text, retry }
+  const PRIOS = [[null, "Sem"], ["baixo", "Baixo"], ["medio", "Médio"], ["alto", "Alto"], ["urgente", "Urgente"]];
+
+  function applyBoard(pid, result) {
+    const key = `tasks:${pid}`;
+    if (result?.columns) cache.set(key, { ...(cache.get(key) || {}), status: "done", result, at: Date.now(), error: null });
+    else { const e = cache.get(key); if (e) e.at = 0; }
+  }
+
+  const short = (text) => (text.length > 40 ? text.slice(0, 39).trimEnd() + "…" : text);
+
+  function taskRequest(w, kind, params, { sending, failed, ok }, onDone) {
+    const pid = route.pid;
+    const op = () => {
+      taskOps.set(pid, { status: "sending", text: sending });
+      refresh(true);
+      return ask(w.project, kind, params, `${kind}:${pid}`, (result) => {
+        taskOps.delete(pid);
+        applyBoard(pid, result);
+        toast(ok);
+        onDone?.(result);
+        refresh(true);
+      }, (why) => {
+        taskOps.set(pid, { status: "failed", text: `${failed}: ${why}`, retry: op });
+        refresh(true);
+      }).catch((e) => {
+        taskOps.set(pid, { status: "failed", text: e.message, retry: op });
+        refresh(true);
+        throw e;
+      });
+    };
+    return op();
+  }
+
+  function whenClosed(fn) {
+    const t = setInterval(() => { if (!sheet) { clearInterval(t); fn(); } }, 40);
+    setTimeout(() => clearInterval(t), 3000);
+  }
+
+  function newTaskSheet(w) {
+    const pid = route.pid;
+    const dk = (k) => `nt:${pid}:${k}`;
+    const st = { priority: drafts.get(dk("p")) ?? null, column: Number(drafts.get(dk("c")) ?? route.col), sending: false, error: "" };
+    const title = el("textarea", { rows: 2, maxLength: 200, className: "title-area", placeholder: "Ex.: Arrumar o botão de exportar no celular", value: drafts.get(dk("t")) || "", attrs: { "aria-label": "Título da tarefa" } });
+    // Ao escrever (ou ditar) o título, o aviso de "escreva o título" sai sem redesenhar a folha.
+    const clearError = () => { if (st.error && !st.retry) { st.error = ""; document.querySelector("#sheet .err-box")?.remove(); } };
+    title.oninput = () => {
+      if (/\n/.test(title.value)) title.value = title.value.replace(/\n/g, " ");
+      drafts.set(dk("t"), title.value);
+      clearError();
+    };
+    title.onkeydown = (e) => { if (e.key === "Enter") e.preventDefault(); };
+    const notes = el("textarea", { rows: 4, maxLength: 4000, placeholder: "Detalhes, passos, links (opcional)", value: drafts.get(dk("n")) || "", attrs: { "aria-label": "Notas da tarefa" } });
+    notes.oninput = () => drafts.set(dk("n"), notes.value);
+    const due = el("input", { type: "date", value: drafts.get(dk("d")) || "", attrs: { "aria-label": "Prazo (opcional)" } });
+    due.onchange = () => drafts.set(dk("d"), due.value);
+    const micTitle = micButton(title), micNotes = micButton(notes);
+    const redraw = () => { if (sheet) renderSheet(true); };
+    function create(button) {
+      const text = title.value.trim();
+      if (!text) { st.error = "Escreva o título da tarefa."; st.retry = false; redraw(); title.focus(); return; }
+      st.sending = true; st.error = ""; st.retry = false;
+      stopDictating();
+      title.blur(); notes.blur();
+      redraw();
+      const params = { title: text, column: st.column };
+      if (notes.value.trim()) params.notes = notes.value.trim();
+      if (st.priority) params.priority = st.priority;
+      if (due.value) params.due = due.value;
+      ask(w.project, "task_create", params, `task_create:${pid}`, (result) => {
+        ["t", "n", "d", "p", "c"].forEach((k) => drafts.delete(dk(k)));
+        applyBoard(pid, result);
+        closeSheet();
+        toast(`Tarefa criada em “${COL_NAMES[st.column]}”`);
+        // Troca de coluna só depois que a folha saiu do histórico (senão o Voltar desfaz a troca).
+        whenClosed(() => {
+          if (route.name === "tasks" && route.pid === pid && route.col !== st.column) swap({ ...route, col: st.column });
+          else refresh(true);
+        });
+      }, (why) => { st.sending = false; st.retry = true; st.error = `Não criei a tarefa: ${why}`; redraw(); }).catch((e) => { st.sending = false; st.retry = true; st.error = e.message; redraw(); });
+      void button;
+    }
+    openSheet(() => {
+      title.disabled = notes.disabled = due.disabled = st.sending;
+      const prio = el("div", { className: "chips wrap", attrs: { role: "radiogroup", "aria-label": "Prioridade" } }, PRIOS.map(([value, label]) => {
+        const on = st.priority === value;
+        const b = el("button", { type: "button", className: "chip-btn prio" + (value ? ` ${value}` : "") + (on ? " on" : ""), disabled: st.sending, attrs: { role: "radio", "aria-checked": String(on) }, onclick: () => { st.priority = value; drafts.set(dk("p"), value); redraw(); } }, [el("span", { textContent: label })]);
+        b.dataset.key = `prio:${value || "sem"}`;
+        return b;
+      }));
+      const cols = el("div", { className: "segmented pick", attrs: { role: "radiogroup", "aria-label": "Coluna" } }, COL_NAMES.map((name, i) => {
+        const b = el("button", { type: "button", className: "seg" + (i === st.column ? " on" : ""), disabled: st.sending, attrs: { role: "radio", "aria-checked": String(i === st.column) }, onclick: () => { st.column = i; drafts.set(dk("c"), String(i)); redraw(); } }, [el("span", { className: "seg-name", textContent: name })]);
+        b.dataset.key = `ncol:${i}`;
+        return b;
+      }));
+      return {
+        title: "Nova tarefa",
+        subtitle: w.project.name,
+        tall: true,
+        body: el("div", { className: "pad stack" }, [
+          el("div", { className: "label", textContent: "Título" }),
+          el("div", { className: "with-mic" }, [title, micTitle]),
+          el("div", { className: "label", textContent: "Notas" }),
+          el("div", { className: "with-mic" }, [notes, micNotes]),
+          el("div", { className: "label", textContent: "Prioridade" }),
+          prio,
+          el("div", { className: "label", textContent: "Coluna" }),
+          cols,
+          el("label", { className: "field" }, [el("span", { textContent: "Prazo (opcional)" }), due]),
+          st.error ? el("div", { className: "err-box", attrs: { role: "alert" }, textContent: st.error }) : null,
+        ]),
+        footer: el("div", { className: "row actions" }, [
+          el("button", { type: "button", className: "secondary", textContent: "Cancelar", disabled: st.sending, onclick: closeSheet }),
+          el("button", { type: "button", className: "primary" + (st.sending ? " busy" : ""), disabled: st.sending || !where(pid)?.on, attrs: st.sending ? { "aria-busy": "true" } : {}, onclick: (e) => create(e.currentTarget) }, [el("span", { textContent: st.retry && !st.sending ? "Tentar de novo" : "Criar" })]),
+        ]),
+      };
+    }, { opener: "task:new", tall: true });
+  }
+
+  function moveSheet(w, t, from) {
+    openSheet(() => ({
+      title: "Mover para…",
+      subtitle: t.title,
+      body: el("ul", { className: "col-pick", attrs: { role: "list" } }, COL_NAMES.map((name, i) => {
+        const current = i === from;
+        const b = el("button", { type: "button", className: "col-row" + (current ? " current" : ""), disabled: current || !w.on, onclick: () => {
+          closeSheet();
+          taskRequest(w, "task_move", { id: t.id, column: i }, { sending: `Movendo “${short(t.title)}” para ${name}…`, failed: `Não movi “${short(t.title)}”`, ok: `Movida para ${name}` }).catch(() => {});
+        } }, [
+          el("span", { className: "grow", textContent: name }),
+          current ? el("span", { className: "muted small-t", textContent: "Atual" }) : icon("chevron"),
+        ]);
+        b.dataset.key = `col-to:${i}`;
+        return el("li", {}, [b]);
+      })),
+    }), { opener: `move:${t.id}` });
+  }
+
+  function opBanner(pid) {
+    const op = taskOps.get(pid);
+    if (!op) return null;
+    if (op.status === "sending") return el("div", { className: "now loading", attrs: { role: "status" }, textContent: op.text });
+    return el("div", { className: "err-box stack-sm", attrs: { role: "alert" } }, [
+      el("span", { textContent: op.text }),
+      el("div", { className: "row actions" }, [
+        el("button", { type: "button", className: "secondary", textContent: "Dispensar", onclick: () => { taskOps.delete(pid); refresh(true); } }),
+        op.retry ? el("button", { type: "button", className: "secondary", textContent: "Tentar de novo", onclick: () => op.retry().catch(() => {}) }) : null,
+      ]),
+    ]);
   }
 
   // ---------------- Desenho ----------------
@@ -927,7 +1343,9 @@ const PR = (() => {
     const r = route;
     const pick = (k) => cache.get(k);
     const keys = r.name === "prs" ? [`list:${r.pid}`] : r.name === "pr" ? [detailKey(), `review:${r.pid}`, `list:${r.pid}`] : [`tasks:${r.pid}`];
-    return JSON.stringify([hashOf(r), keys.map(pick), [...selected()], [...(hiddenLevels.get(selKey()) || [])], filters.get(r.pid), where(r.pid)?.on, where(r.pid)?.project?.pr_enabled, Math.floor(Date.now() / 30000)]);
+    const proj = where(r.pid)?.project;
+    return JSON.stringify([hashOf(r), keys.map(pick), [...selected()], [...(hiddenLevels.get(selKey()) || [])], filters.get(r.pid), where(r.pid)?.on, proj?.pr_enabled, proj?.tasks_enabled, proj?.ai_enabled,
+      proj?.ai_tasks?.[0], (proj?.ai_sessions?.[0] || {}).status, taskOps.get(r.pid), Math.floor(Date.now() / 30000)]);
   }
 
   function refresh(force = false) {
@@ -965,7 +1383,7 @@ const PR = (() => {
     if (home) {
       lastPaint = "";
       if (session) paint(latest);
-      if (fresh) scrollTo(0, homeY);
+      if (fresh && !wantFocus) scrollTo(0, homeY);
       $("screen").replaceChildren();
       return;
     }
@@ -1014,7 +1432,7 @@ const PR = (() => {
   }
 
   function signedOut() {
-    cache.clear(); waiting.clear(); selection.clear(); hiddenLevels.clear(); filters.clear();
+    cache.clear(); waiting.clear(); selection.clear(); hiddenLevels.clear(); filters.clear(); taskOps.clear();
     clearTimeout(pollTimer);
     if (route.name !== "home") { history.replaceState(null, "", "#/"); route = { name: "home" }; }
     $("screen").hidden = true;
@@ -1026,7 +1444,7 @@ const PR = (() => {
   document.addEventListener("visibilitychange", () => { if (!document.hidden && waiting.size) schedule(200); });
 
   return {
-    links, tick, show: () => show(true), signedOut, md,
+    links, tick, show: () => show(true), signedOut, md, openLink,
     get route() { return route; },
   };
 })();

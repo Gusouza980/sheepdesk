@@ -774,6 +774,7 @@ impl Remote {
     pub(super) fn stop_all(&self, who: &str) {
         self.full.stop.fetch_add(1, Ordering::SeqCst);
         self.audit("-", "-", "Parar tudo", "tudo interrompido", who);
+        self.push_full("Parar tudo: a IA foi interrompida");
     }
 
     pub(super) fn stop_generation(&self) -> u64 {
@@ -793,6 +794,7 @@ impl Remote {
                 c.full_until = 0;
             });
             self.audit("-", "-", "Acesso total", "desligado pelo prazo", "automático");
+            self.push_full("O Acesso total expirou");
             return true;
         }
         false
@@ -1414,6 +1416,7 @@ impl Remote {
             }
         };
         self.full.approvals.lock().unwrap().insert(id.clone());
+        self.push_approval(job.local, &job.label);
         let path = format!("ai_approvals?id=eq.{id}");
         let read = |remote: &Remote| -> Option<(String, bool)> {
             let row = remote.rest("GET", &format!("{path}&select=status,remember"), Value::Null).ok()?;
@@ -1660,6 +1663,9 @@ impl Remote {
         }
         let kind = if row.direct() { "IA no computador" } else { "conversa" };
         self.full.live.lock().unwrap().insert(row.id.clone(), Live { project: local, kind: kind.into() });
+        if row.direct() {
+            self.push_watch(&row.id, local, None, 0, host.name(local));
+        }
         let dir = self.session_dir(&row.id);
         let outcome = self.session_loop(host, local, &row, &dir);
         // Na IA no computador, o fim sempre leva o que mudou na pasta (mesmo parada ou com erro).
@@ -1680,9 +1686,13 @@ impl Remote {
                 if let Some(c) = changes.as_object_mut() {
                     c.insert("last_result".into(), json!(if status == "cancelled" { "stopped" } else { "failed" }));
                 }
-                self.session_end(&row.id, status, Some(&e), changes)
+                self.session_end(&row.id, status, Some(&e), changes);
+                if status == "failed" {
+                    self.push_ai(&row.id, false, Some(u64::MAX));
+                }
             }
         }
+        self.push_unwatch(&row.id);
     }
 
     /// Arquivos alterados e diff desde o início, para a IA no computador. Nulo se não houver foto.
@@ -1788,6 +1798,7 @@ impl Remote {
         let mut files_sent = String::new();
         let mut branch_warned = false;
         let mut interrupted = false;
+        let mut rounds: u64 = 0;
         let end = |agent: &mut Agent, events: &mut Events, why: &str| {
             agent.stop();
             events.push("status", why, None);
@@ -1828,6 +1839,10 @@ impl Remote {
                             });
                         }
                         self.session_put(&row.id, body);
+                        if direct && !stopped {
+                            rounds += 1;
+                            self.push_ai(&row.id, ok, Some(rounds));
+                        }
                         reported = None;
                     }
                 }

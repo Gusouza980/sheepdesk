@@ -115,6 +115,8 @@ export type Task = {
   /** Nível do achado de code review que originou a tarefa. */
   priority: "urgente" | "alto" | "medio" | "baixo" | null;
   due_date: string | null;
+  /** "celular" quando foi criada pelo celular. */
+  origin?: string | null;
 };
 export type Editor = { id: string; name: string };
 export type Commit = { hash: string; author: string; date: string; subject: string };

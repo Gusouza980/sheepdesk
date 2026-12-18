@@ -103,6 +103,8 @@ pub struct Pull {
     pub changed_files: Option<u64>,
     pub commits: Option<u64>,
     pub requested_reviewers: Vec<String>,
+    /// A branch de origem está no mesmo repositório (não é de um fork). `None` se a API não disse.
+    pub same_repo: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -338,6 +340,12 @@ fn pull(v: &Value) -> Pull {
         changed_files: number("changed_files"),
         commits: number("commits"),
         requested_reviewers,
+        same_repo: match (v.pointer("/head/repo"), v.pointer("/base/repo/full_name").and_then(Value::as_str)) {
+            // Fork apagado: a branch de origem não está em lugar nenhum que dê para enviar.
+            (Some(Value::Null), _) => Some(false),
+            (Some(head), Some(base)) => Some(head.get("full_name").and_then(Value::as_str) == Some(base)),
+            _ => None,
+        },
     }
 }
 
@@ -569,6 +577,14 @@ impl GitHub {
 
     pub fn pull(&self, owner: &str, repo: &str, number: u64) -> Result<Pull, String> {
         self.call("GET", &format!("/repos/{owner}/{repo}/pulls/{number}"), None).map(|v| pull(&v))
+    }
+
+    /// A branch padrão do repositório.
+    pub fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String> {
+        check_slug(owner, "Dono")?;
+        check_slug(repo, "Repositório")?;
+        let value = self.call("GET", &format!("/repos/{owner}/{repo}"), None)?;
+        value["default_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_string).ok_or_else(|| "O GitHub não informou a branch padrão".into())
     }
 
     /// Arquivos alterados. A API entrega no máximo 3000, em páginas de 100.

@@ -16,6 +16,8 @@ mod ai;
 mod full;
 #[path = "remote_pr.rs"]
 mod pr;
+#[path = "remote_push.rs"]
+mod push;
 
 const URL: &str = "https://vvdfoyalznemkhiqftjs.supabase.co";
 /// Chave pública (publishable): quem protege os dados são o login e as regras de RLS.
@@ -51,6 +53,10 @@ struct Config {
     /// Entre os liberados, os que deixam ver PRs, fazer code review, comentar no PR e ler as
     /// tarefas pelo celular. Separado da IA e do Acesso total.
     pr: BTreeSet<i64>,
+    /// Entre os com PRs liberados, os que deixam criar e mover tarefas pelo celular.
+    tasks: BTreeSet<i64>,
+    /// Avisos no celular com o app fechado (Web Push), enviados por este computador.
+    push: bool,
 }
 
 #[derive(Default)]
@@ -76,6 +82,8 @@ pub struct Remote {
     full: full::State,
     /// PRs e code review pelo celular: pedidos em execução e contagens do cartão.
     pr: pr::State,
+    /// Avisos no celular: o que já foi avisado, o teto por hora e quantos aparelhos.
+    push: push::State,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +244,7 @@ impl Remote {
             in_flight: Default::default(),
             full: Default::default(),
             pr: Default::default(),
+            push: Default::default(),
         }
     }
 
@@ -445,6 +454,9 @@ fn publish_services(app: &App) -> Result<(), String> {
             body["pr_enabled"] = json!(true);
             body["pr_info"] = app.remote.pr_info(project.id, app.remote_task_counts(project.id).ok());
         }
+        if config.tasks.contains(&project.id) && config.pr.contains(&project.id) {
+            body["tasks_enabled"] = json!(true);
+        }
         app.remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
@@ -492,7 +504,10 @@ fn start_counting_prs(app: App) {
         for id in app.remote.pr_counts_due() {
             if let Ok((total, requested)) = app.remote_pr_counts(id) {
                 if app.remote.config().pr.contains(&id) {
-                    app.remote.set_pr_counts(id, total, requested);
+                    app.remote.set_pr_counts(id, total, requested.len());
+                    // Aviso no celular só para os PRs que passaram a pedir a sua revisão.
+                    let name = app.project(id).map(|p| p.name).unwrap_or_default();
+                    app.remote.push_review_requests(id, &name, &requested);
                 }
             }
         }
@@ -559,6 +574,7 @@ pub fn start(app: App) {
                         remote.reconcile_pr()?;
                     }
                     publish_services(&app)?;
+                    remote.push_beat()?;
                     beat = Some(Instant::now());
                 }
                 // "Parar tudo" do celular: a cada ciclo, mesmo com tarefas rodando.
@@ -587,6 +603,10 @@ pub struct Status {
     git: Vec<i64>,
     ai: Vec<i64>,
     pr: Vec<i64>,
+    tasks: Vec<i64>,
+    /// Avisos no celular ligados neste computador, e quantos aparelhos recebem (contado na batida).
+    push: bool,
+    push_devices: Option<usize>,
     error: Option<String>,
     /// Acesso total ligado e dentro do prazo.
     full: bool,
@@ -612,6 +632,9 @@ fn status_of(remote: &Remote) -> Status {
         git: config.git.iter().copied().collect(),
         ai: config.ai.iter().copied().collect(),
         pr: config.pr.iter().copied().collect(),
+        tasks: config.tasks.iter().copied().collect(),
+        push: config.push,
+        push_devices: *remote.push.devices.lock().unwrap(),
         error: remote.error.lock().unwrap().clone(),
         full: config.full && (config.full_until == 0 || full::now() < config.full_until),
         full_until: config.full_until,
@@ -662,6 +685,9 @@ pub async fn remote_sign_out(app: State<'_, App>) -> Result<Status, String> {
             let _ = remote.rest("DELETE", &format!("machines?id=eq.{machine}"), Value::Null);
         }
         remote.secrets.delete(TOKEN)?;
+        // A chave dos avisos sai junto (a pública some do servidor com o computador).
+        let _ = remote.push_delete_key();
+        remote.push_forget();
         *remote.session.lock().unwrap() = Session::default();
         remote.update(|c| *c = Config::default())?;
         *remote.error.lock().unwrap() = None;
@@ -700,6 +726,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                     c.ai.remove(&id);
                     c.ai_full.remove(&id);
                     c.pr.remove(&id);
+                    c.tasks.remove(&id);
                 })?;
                 remote.cancel_pr(Some(id));
                 remote.cleanup_all(&a, Some(id));
@@ -796,6 +823,7 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
                 c.pr.insert(id);
             } else {
                 c.pr.remove(&id);
+                c.tasks.remove(&id);
             }
         })?;
         if allowed {
@@ -804,10 +832,101 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
         } else {
             remote.cancel_pr(Some(id));
             remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "pr_enabled": false, "pr_info": null }))?;
+            // Sem PRs, também não há tarefas pelo celular (a coluna pode não existir num servidor antigo).
+            let _ = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "tasks_enabled": false }));
             remote.rest("DELETE", &format!("pr_requests?project_id=eq.{uuid}"), Value::Null)?;
         }
         let what = if allowed { "ligado" } else { "desligado" };
         remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "PR pelo celular", "PRs e code review pelo celular", what, "computador");
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+/// Criar e mover tarefas pelo celular, por projeto (precisa dos PRs liberados). Desligada por padrão.
+#[tauri::command]
+pub async fn remote_set_tasks(app: State<'_, App>, id: i64, allowed: bool) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        let config = remote.config();
+        let Some(uuid) = config.projects.get(&id).cloned() else {
+            return Err("Libere o projeto antes".into());
+        };
+        if allowed && !config.pr.contains(&id) {
+            return Err("Marque \"PRs e code review pelo celular\" neste projeto antes".into());
+        }
+        remote.update(|c| {
+            if allowed {
+                c.tasks.insert(id);
+            } else {
+                c.tasks.remove(&id);
+            }
+        })?;
+        remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "tasks_enabled": allowed }))?;
+        let what = if allowed { "ligado" } else { "desligado" };
+        remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "tarefas pelo celular", "Criar e mover tarefas pelo celular", what, "computador");
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+/// Avisos no celular. Ligar gera (na primeira vez) o par de chaves VAPID, guarda a privada no
+/// cofre deste computador e publica só a pública. Desligar tira a pública do servidor: o
+/// celular para de oferecer o botão, e nada mais é enviado daqui.
+#[tauri::command]
+pub async fn remote_set_push(app: State<'_, App>, enabled: bool) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        if enabled && remote.config().machine_id.is_empty() {
+            return Err("Entre na sua conta antes de ligar os avisos".into());
+        }
+        if enabled {
+            remote.update(|c| c.push = true)?;
+            if let Err(e) = remote.push_publish() {
+                let _ = remote.update(|c| c.push = false);
+                return Err(e);
+            }
+        } else {
+            remote.update(|c| c.push = false)?;
+            remote.push_forget();
+            let machine = remote.config().machine_id;
+            let _ = remote.rest("DELETE", &format!("push_config?machine_id=eq.{machine}"), Value::Null);
+        }
+        remote.audit("-", "aviso", "Avisos no celular", if enabled { "ligado" } else { "desligado" }, "computador");
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+/// "Enviar teste" no app: um aviso de teste para todos os aparelhos ativos.
+#[tauri::command]
+pub async fn remote_push_test(app: State<'_, App>) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        if !remote.config().push {
+            return Err("Ligue os avisos no celular antes".into());
+        }
+        let notice = push::Notice { kind: push::Kind::Teste, title: "Teste do SheepDesk".into(), project: Some("Os avisos estão funcionando neste aparelho.".into()), tag: "teste".into(), link: "#/".into(), only: None };
+        match remote.notify(notice, None) {
+            Some(t) => {
+                let _ = t.join();
+            }
+            None => return Err("Limite de avisos por hora atingido. Tente mais tarde.".into()),
+        }
+        let _ = remote.push_beat();
+        Ok(status_of(remote))
+    })
+    .await
+}
+
+/// "Remover aparelhos": apaga do servidor todas as assinaturas de avisos desta conta.
+#[tauri::command]
+pub async fn remote_push_clear(app: State<'_, App>) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        remote.rest("DELETE", "push_subscriptions?id=not.is.null", Value::Null)?;
+        *remote.push.devices.lock().unwrap() = Some(0);
+        remote.audit("-", "aviso", "Remover aparelhos dos avisos", "removidos", "computador");
         Ok(status_of(remote))
     })
     .await
@@ -829,6 +948,7 @@ pub async fn remote_set_full(app: State<'_, App>, enabled: bool, hours: u32) -> 
                 return Err("Por enquanto o Acesso total só funciona no Linux.".into());
             }
         }
+        let was_on = full::full_on(&remote.config(), full::now());
         let until = if enabled && hours > 0 { full::now() + u64::from(hours) * 3600 } else { 0 };
         remote.update(|c| {
             c.full = enabled;
@@ -841,6 +961,9 @@ pub async fn remote_set_full(app: State<'_, App>, enabled: bool, hours: u32) -> 
             "desligado".to_string()
         };
         remote.audit("-", "-", "Acesso total", &what, "computador");
+        if was_on && !enabled {
+            remote.push_full("Acesso total desligado no computador");
+        }
         // O celular fica sabendo na hora; sem internet, na próxima batida.
         let _ = publish_services(&a);
         Ok(status_of(remote))
@@ -1013,6 +1136,7 @@ mod tests {
             in_flight: Default::default(),
             full: Default::default(),
             pr: Default::default(),
+            push: Default::default(),
         }
     }
 

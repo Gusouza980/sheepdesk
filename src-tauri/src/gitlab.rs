@@ -420,6 +420,10 @@ fn pull(v: &Value) -> Pull {
         changed_files,
         commits: None,
         requested_reviewers,
+        same_repo: match (v.get("source_project_id").and_then(Value::as_u64), v.get("target_project_id").and_then(Value::as_u64)) {
+            (Some(a), Some(b)) => Some(a == b),
+            _ => None,
+        },
     }
 }
 
@@ -881,6 +885,13 @@ impl GitLab {
         let proj = project_id(owner, repo)?;
         self.call("GET", &format!("/projects/{proj}/merge_requests/{number}"), None)
             .map(|v| pull(&v))
+    }
+
+    /// A branch padrão do projeto.
+    pub fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String> {
+        let proj = project_id(owner, repo)?;
+        let value = self.call("GET", &format!("/projects/{proj}"), None)?;
+        value["default_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_string).ok_or_else(|| "O GitLab não informou a branch padrão".into())
     }
 
     /// Arquivos alterados no Merge Request, paginando até 2000 entradas.

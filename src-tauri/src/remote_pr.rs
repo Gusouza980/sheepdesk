@@ -28,6 +28,48 @@ pub(super) struct State {
     running: Arc<Mutex<BTreeMap<String, (i64, Arc<AtomicBool>)>>>,
     /// PRs abertos, quantos pedem a sua revisão e quando foi contado, por projeto local.
     counts: Arc<Mutex<BTreeMap<i64, (usize, usize, u64)>>>,
+    /// Tarefas criadas pelo celular na última hora, por projeto (limite local, além do banco).
+    created: Arc<Mutex<BTreeMap<i64, Vec<u64>>>>,
+}
+
+/// Tarefas criadas pelo celular por hora, por projeto.
+const CREATE_PER_HOUR: usize = 30;
+const TITLE_MAX: usize = 200;
+const NOTES_MAX: usize = 4000;
+
+/// Uma tarefa nova pedida pelo celular, já conferida.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct NewTask {
+    pub title: String,
+    pub notes: String,
+    pub priority: Option<String>,
+    pub column: i64,
+    pub due: Option<String>,
+}
+
+/// Data no formato AAAA-MM-DD e que existe no calendário.
+fn valid_date(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    let [y, m, d] = parts.as_slice() else { return false };
+    if y.len() != 4 || m.len() != 2 || d.len() != 2 || !text.chars().all(|c| c.is_ascii_digit() || c == '-') {
+        return false;
+    }
+    let (y, m, d): (u32, u32, u32) = (y.parse().unwrap_or(0), m.parse().unwrap_or(0), d.parse().unwrap_or(0));
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    (2000..=2100).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days[(m - 1) as usize]
+}
+
+/// Texto livre do celular: sem caracteres de controle (menos quebra de linha e tab no que permite).
+fn clean_text(text: &str, max: usize, lines: bool) -> Result<String, String> {
+    let text = text.trim();
+    if text.chars().count() > max {
+        return Err(format!("Texto grande demais (máximo de {max} caracteres)."));
+    }
+    if text.chars().any(|c| c.is_control() && !(lines && (c == '\n' || c == '\t'))) {
+        return Err("Texto com caracteres inválidos.".into());
+    }
+    Ok(text.to_string())
 }
 
 #[derive(Deserialize)]
@@ -49,6 +91,8 @@ pub(super) enum PrAction {
     Tasks(u64, Vec<usize>),
     Comment { number: u64, indexes: Vec<usize>, body: String, repeat: bool },
     ProjectTasks,
+    TaskCreate(NewTask),
+    TaskMove { id: i64, column: i64 },
 }
 
 impl PrAction {
@@ -75,7 +119,39 @@ impl PrAction {
             }
             Ok(out)
         };
+        let column = |required: bool| -> Result<i64, String> {
+            match &params["column"] {
+                Value::Null if !required => Ok(0),
+                v => v.as_u64().filter(|c| *c <= 3 && v.is_u64()).map(|c| c as i64).ok_or_else(|| "Coluna inválida".to_string()),
+            }
+        };
         Ok(match kind {
+            "task_create" => {
+                let title = clean_text(params["title"].as_str().ok_or("Escreva o título da tarefa.")?, TITLE_MAX, false)?;
+                if title.is_empty() {
+                    return Err("Escreva o título da tarefa.".into());
+                }
+                let notes = match &params["notes"] {
+                    Value::Null => String::new(),
+                    Value::String(n) => clean_text(n, NOTES_MAX, true)?,
+                    _ => return Err("Notas inválidas".into()),
+                };
+                let priority = match &params["priority"] {
+                    Value::Null => None,
+                    Value::String(p) if ["urgente", "alto", "medio", "baixo"].contains(&p.as_str()) => Some(p.clone()),
+                    _ => return Err("Prioridade inválida".into()),
+                };
+                let due = match &params["due"] {
+                    Value::Null => None,
+                    Value::String(d) if valid_date(d) => Some(d.clone()),
+                    _ => return Err("Prazo inválido".into()),
+                };
+                PrAction::TaskCreate(NewTask { title, notes, priority, column: column(false)?, due })
+            }
+            "task_move" => {
+                let id = params["id"].as_u64().filter(|i| (1..=i64::MAX as u64).contains(i)).ok_or("Tarefa inválida")? as i64;
+                PrAction::TaskMove { id, column: column(true)? }
+            }
             "list" => PrAction::List,
             "project_tasks" => PrAction::ProjectTasks,
             "detail" => PrAction::Detail(number()?),
@@ -136,6 +212,8 @@ pub(super) trait PrHost: Clone + Send + Sync + 'static {
     fn pr_tasks(&self, local: i64, number: u64, indexes: &[usize]) -> Result<Value, String>;
     fn pr_comment(&self, local: i64, number: u64, indexes: &[usize], body: &str, repeat: bool) -> Result<Value, String>;
     fn project_tasks(&self, local: i64) -> Result<Value, String>;
+    fn task_create(&self, local: i64, task: &NewTask) -> Result<Value, String>;
+    fn task_move(&self, local: i64, id: i64, column: i64) -> Result<Value, String>;
     /// Nome do projeto, para o registro de auditoria.
     fn name(&self, local: i64) -> String {
         format!("projeto {local}")
@@ -163,6 +241,12 @@ impl PrHost for App {
     }
     fn project_tasks(&self, local: i64) -> Result<Value, String> {
         self.remote_project_tasks(local)
+    }
+    fn task_create(&self, local: i64, task: &NewTask) -> Result<Value, String> {
+        self.remote_task_create(local, &task.title, &task.notes, task.priority.as_deref(), task.column, task.due.as_deref())
+    }
+    fn task_move(&self, local: i64, id: i64, column: i64) -> Result<Value, String> {
+        self.remote_task_move(local, id, column)
     }
     fn name(&self, local: i64) -> String {
         self.project(local).map(|p| p.name).unwrap_or_else(|_| format!("projeto {local}"))
@@ -224,6 +308,21 @@ impl Remote {
             Ok(a) => a,
             Err(e) => return fail(&e),
         };
+        let writes_tasks = matches!(action, PrAction::TaskCreate(_) | PrAction::TaskMove { .. });
+        if writes_tasks && !config.tasks.contains(&local) {
+            return fail("Criar e mover tarefas pelo celular não está liberado para este projeto neste computador");
+        }
+        if let PrAction::TaskCreate(_) = action {
+            let now = full::now();
+            let mut created = self.pr.created.lock().unwrap();
+            let list = created.entry(local).or_default();
+            list.retain(|t| now.saturating_sub(*t) < 3600);
+            if list.len() >= CREATE_PER_HOUR {
+                drop(created);
+                return fail("Limite de 30 tarefas criadas pelo celular por hora neste projeto.");
+            }
+            list.push(now);
+        }
         if let Some(entry) = self.pr.running.lock().unwrap().get_mut(&request.id) {
             entry.0 = local;
         }
@@ -244,6 +343,18 @@ impl Remote {
                 result
             }
             PrAction::ProjectTasks => host.project_tasks(local),
+            PrAction::TaskCreate(task) => {
+                let result = host.task_create(local, task);
+                let id = result.as_ref().ok().and_then(|v| v["created"].as_i64()).map(|i| format!(" #{i}")).unwrap_or_default();
+                let what = format!("Criar tarefa{id} (coluna {}, {} caracteres)", task.column, task.title.chars().count() + task.notes.chars().count());
+                self.audit(&name, "tarefas pelo celular", &what, if result.is_ok() { "criada" } else { "falhou" }, "celular");
+                result
+            }
+            PrAction::TaskMove { id, column } => {
+                let result = host.task_move(local, *id, *column);
+                self.audit(&name, "tarefas pelo celular", &format!("Mover tarefa #{id} para a coluna {column}"), if result.is_ok() { "movida" } else { "falhou" }, "celular");
+                result
+            }
         };
         match outcome {
             Ok(mut value) => {
@@ -408,6 +519,17 @@ mod tests {
             self.calls.lock().unwrap().push(format!("project_tasks {local}"));
             Ok(json!({ "counts": [1, 0, 0, 0] }))
         }
+        fn task_create(&self, local: i64, task: &NewTask) -> Result<Value, String> {
+            self.calls.lock().unwrap().push(format!("task_create {local} {task:?}"));
+            Ok(json!({ "created": 41, "counts": [1, 0, 0, 0] }))
+        }
+        fn task_move(&self, local: i64, id: i64, column: i64) -> Result<Value, String> {
+            self.calls.lock().unwrap().push(format!("task_move {local} {id} {column}"));
+            if id == 404 {
+                return Err("Esta tarefa é de outro projeto".into());
+            }
+            Ok(json!({ "moved": id }))
+        }
     }
 
     /// Supabase falso: entrega `claim` na fila, responde ao "cancelar?" e anota o que recebe.
@@ -471,6 +593,7 @@ mod tests {
             in_flight: Default::default(),
             full: Default::default(),
             pr: Default::default(),
+            push: Default::default(),
         }
     }
 
@@ -644,6 +767,91 @@ mod tests {
         assert!(remote.pr_counts_due().is_empty());
         remote.cancel_pr(None);
         assert_eq!(remote.pr_info(7, None)["prs"], Value::Null);
+    }
+
+    fn remote_tasks(base: String) -> Remote {
+        let r = remote(base, true);
+        r.config.lock().unwrap().tasks.insert(7);
+        r
+    }
+
+    #[test]
+    fn criar_e_mover_tarefas_pelo_celular() {
+        let host = Fake::default();
+        let params = json!({ "title": "  Arrumar o botão  ", "notes": "linha 1\nlinha 2", "priority": "alto", "column": 1, "due": "2026-12-31" });
+        let (base, seen) = server(claim("task_create", params), false);
+        remote_tasks(base).poll_pr(&host).unwrap().unwrap().join().unwrap();
+        assert!(seen.lock().unwrap().join("\n").contains(r#""status":"done""#));
+        let (base, _) = server(claim("task_move", json!({ "id": 12, "column": 3 })), false);
+        remote_tasks(base).poll_pr(&host).unwrap().unwrap().join().unwrap();
+        let calls = host.calls.lock().unwrap().clone();
+        assert_eq!(calls[0], r#"task_create 7 NewTask { title: "Arrumar o botão", notes: "linha 1\nlinha 2", priority: Some("alto"), column: 1, due: Some("2026-12-31") }"#);
+        assert_eq!(calls[1], "task_move 7 12 3");
+        let audit = std::fs::read_to_string(remote(String::new(), true).audit_file()).unwrap_or_default();
+        assert!(audit.contains("Criar tarefa #41 (coluna 1, 30 caracteres)\tcriada\tcelular"), "{audit}");
+        assert!(audit.contains("Mover tarefa #12 para a coluna 3\tmovida\tcelular"), "{audit}");
+        assert!(!audit.contains("Arrumar o botão") && !audit.contains("linha 1"), "o texto não vai para o registro");
+        // Tarefa de outro projeto: o app recusa e o celular recebe o erro.
+        let (base, seen) = server(claim("task_move", json!({ "id": 404, "column": 0 })), false);
+        remote_tasks(base).poll_pr(&host).unwrap().unwrap().join().unwrap();
+        assert!(seen.lock().unwrap().join("\n").contains("outro projeto"));
+    }
+
+    #[test]
+    fn tarefas_so_com_a_chave_e_com_entradas_validas() {
+        let host = Fake::default();
+        // PRs liberados, mas não as tarefas: nada chega ao app.
+        let seen = run("task_create", json!({ "title": "x" }), &host, true);
+        assert!(seen.contains("não está liberado"), "{seen}");
+        let seen = run("task_move", json!({ "id": 1, "column": 0 }), &host, true);
+        assert!(seen.contains("não está liberado"), "{seen}");
+        let bad = [
+            ("task_create", json!({})),
+            ("task_create", json!({ "title": "   " })),
+            ("task_create", json!({ "title": 5 })),
+            ("task_create", json!({ "title": "x".repeat(201) })),
+            ("task_create", json!({ "title": "a\u{7}b" })),
+            ("task_create", json!({ "title": "a\nb" })),
+            ("task_create", json!({ "title": "x", "notes": "n".repeat(4001) })),
+            ("task_create", json!({ "title": "x", "notes": 3 })),
+            ("task_create", json!({ "title": "x", "priority": "critico" })),
+            ("task_create", json!({ "title": "x", "column": 4 })),
+            ("task_create", json!({ "title": "x", "column": -1 })),
+            ("task_create", json!({ "title": "x", "column": 1.0 })),
+            ("task_create", json!({ "title": "x", "column": "1" })),
+            ("task_create", json!({ "title": "x", "due": "2026-02-30" })),
+            ("task_create", json!({ "title": "x", "due": "31/12/2026" })),
+            ("task_create", json!({ "title": "x", "due": "2026-1-01" })),
+            ("task_move", json!({ "id": 0, "column": 1 })),
+            ("task_move", json!({ "id": -5, "column": 1 })),
+            ("task_move", json!({ "id": "7", "column": 1 })),
+            ("task_move", json!({ "id": 7 })),
+            ("task_move", json!({ "id": 7, "column": 9 })),
+            ("task_delete", json!({ "id": 7 })),
+            ("task_edit", json!({ "id": 7, "title": "x" })),
+        ];
+        for (kind, params) in bad {
+            let (base, seen) = server(claim(kind, params.clone()), false);
+            remote_tasks(base).poll_pr(&host).unwrap().unwrap().join().unwrap();
+            assert!(seen.lock().unwrap().join("\n").contains(r#""status":"failed""#), "{kind} {params}");
+        }
+        assert!(host.calls.lock().unwrap().is_empty(), "{:?}", host.calls.lock().unwrap());
+        assert!(valid_date("2028-02-29") && !valid_date("2027-02-29") && !valid_date("1999-01-01"));
+    }
+
+    #[test]
+    fn limite_de_tarefas_criadas_por_hora() {
+        let host = Fake::default();
+        let (base, seen) = server(claim("task_create", json!({ "title": "x" })), false);
+        let remote = remote_tasks(base);
+        remote.pr.created.lock().unwrap().insert(7, vec![full::now(); CREATE_PER_HOUR]);
+        remote.poll_pr(&host).unwrap().unwrap().join().unwrap();
+        assert!(seen.lock().unwrap().join("\n").contains("Limite de 30"));
+        assert!(host.calls.lock().unwrap().is_empty());
+        // Uma hora depois, volta a aceitar.
+        remote.pr.created.lock().unwrap().insert(7, vec![full::now() - 3601; CREATE_PER_HOUR]);
+        remote.poll_pr(&host).unwrap().unwrap().join().unwrap();
+        assert_eq!(host.calls.lock().unwrap().len(), 1);
     }
 
     #[test]

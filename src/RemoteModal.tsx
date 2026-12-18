@@ -22,6 +22,9 @@ type Status = {
   git: number[];
   ai: number[];
   pr: number[];
+  tasks: number[];
+  push: boolean;
+  push_devices: number | null;
   error: string | null;
   full: boolean;
   full_until: number;
@@ -177,6 +180,52 @@ export default function RemoteModal({ projects, onClose }: Props) {
 
               {status.enabled && status.error && <div className="banner warning small">{status.error}</div>}
 
+              <div className="card stack">
+                <div className="row between">
+                  <strong>Avisos no celular</strong>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={status.push}
+                      disabled={busy}
+                      onChange={(e) => void run("remote_set_push", { enabled: e.target.checked })}
+                    />
+                    Ligado
+                  </label>
+                </div>
+                <p className="muted small">
+                  O celular avisa, mesmo com o app fechado, quando a IA termina ou falha, uma aprovação está esperando, um PR
+                  passa a pedir a sua revisão ou o Acesso total expira ou é parado. Depois de ligar aqui, toque em "Ativar
+                  notificações" no celular (no iPhone, com o SheepDesk na tela de início).
+                </p>
+                {status.push && (
+                  <div className="row between">
+                    <span className="small">
+                      {status.push_devices == null
+                        ? "Contando os aparelhos..."
+                        : status.push_devices === 0
+                          ? "Nenhum aparelho ativo ainda."
+                          : status.push_devices === 1
+                            ? "1 aparelho ativo."
+                            : `${status.push_devices} aparelhos ativos.`}
+                    </span>
+                    <div className="row">
+                      <button type="button" disabled={busy || !status.push_devices} onClick={() => void run("remote_push_test")}>
+                        Enviar teste
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={busy || !status.push_devices}
+                        onClick={() => void run("remote_push_clear")}
+                      >
+                        Remover aparelhos
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="full-access">
                 <div className="row between">
                   <strong>Acesso total</strong>
@@ -309,6 +358,17 @@ export default function RemoteModal({ projects, onClose }: Props) {
                             PRs e code review pelo celular
                           </label>
                         )}
+                        {shared && status.pr.includes(p.id) && (
+                          <label className="check muted small" title="Criar tarefas (com ditado) e movê-las entre as colunas pelo celular. Editar e apagar continuam só aqui.">
+                            <input
+                              type="checkbox"
+                              checked={status.tasks.includes(p.id)}
+                              disabled={busy}
+                              onChange={(e) => void run("remote_set_tasks", { id: p.id, allowed: e.target.checked })}
+                            />
+                            Criar e mover tarefas pelo celular
+                          </label>
+                        )}
                       </div>
                       {shared && ai && status.linux && (
                         <div className="full-project small">
@@ -396,6 +456,23 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 GitHub/GitLab nunca sai deste computador. O comentário sai com o seu nome, como se você o postasse daqui, e
                 fica registrado na auditoria (sem o texto). Pelo celular não dá para aprovar, pedir mudanças, mesclar nem
                 fechar PR. Desligar a opção apaga do servidor os pedidos e respostas deste projeto.
+              </p>
+              <p className="muted small">
+                Com "Permitir IA" e os PRs liberados, o celular também pode pedir "Corrigir com IA" num PR do mesmo
+                repositório: a IA roda aqui, sempre numa cópia isolada na branch do PR, sem terminal e sem os seus
+                segredos, lendo o fim do log do CI que falhou e os achados escolhidos (texto de terceiros, tratado como dado
+                e não como instrução). A correção só vai para o PR com a sua confirmação no celular, por push normal (nunca
+                forçado), e só se o PR não for de fork, a branch não for a base nem a padrão e ninguém tiver enviado commits
+                no meio. O commit sai com o seu nome do Git deste computador e o envio fica na auditoria. Com "Criar e mover
+                tarefas pelo celular", o título, as notas, a prioridade e o prazo passam pelo servidor e somem em um dia; a
+                tarefa ganha a marca "criada pelo celular".
+              </p>
+              <p className="muted small">
+                Com "Avisos no celular", este computador guarda no cofre do sistema uma chave só dele e publica no servidor
+                apenas a parte pública. Cada aviso vai cifrado, direto daqui para o serviço de push do aparelho (Google,
+                Apple, Mozilla ou Microsoft), que vê só o horário e o tamanho. O aviso diz só o tipo e o nome do projeto, nunca
+                código, comando, nome de arquivo ou o texto do pedido. No máximo 20 avisos por hora; envios ficam na
+                auditoria (tipo, projeto e resultado). O celular pode escolher os tipos e desativar a qualquer momento.
               </p>
               <p className="muted small">
                 Com o Acesso total, também passam pelo servidor: as mensagens da conversa, o texto das respostas da IA, cada

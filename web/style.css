@@ -437,6 +437,64 @@ progress.bar:indeterminate::-webkit-progress-bar { background: transparent; }
 .mono-t { font: 13px var(--mono); overflow-wrap: anywhere; }
 .notes { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; }
 
+
+/* ---------------- Avisos, Corrigir com IA e tarefas pelo celular ---------------- */
+
+/* Avisos no celular: um cartão no fim da tela inicial */
+.card.notices { overflow: hidden; }
+.card.notices > .disc { border-top: 0; }
+.push-prefs { display: grid; gap: 0; border: 1px solid var(--line); border-radius: var(--r); padding: 0 12px; }
+.push-prefs .check + .check { border-top: 1px solid var(--line); }
+
+/* Corrigir com IA: oferta compacta e o cartão de acompanhamento na tela do PR */
+.fix-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--raise); }
+.fix-offer > .primary { flex: none; }
+.fix-offer .hint.wide { flex-basis: 100%; }
+.fix-card { display: grid; gap: 12px; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--card); min-width: 0; }
+.fix-card.running, .fix-card.pending, .fix-card.finishing { border-color: var(--amber-line); }
+.fix-card.review { border-color: #31477a; }
+.fix-card.done { border-color: #1f5a33; }
+.fix-card > .row > .icon:first-child { color: var(--green); }
+.fix-bar .actions { display: grid; grid-template-columns: auto 1fr; }
+.fix-bar .actions > .danger { padding: 0 14px; }
+.fix-card > .danger { justify-self: start; }
+.ok-box { display: flex; gap: 8px; align-items: flex-start; color: #c9f7d7; background: var(--green-bg); border: 1px solid #1f5a33; border-radius: var(--r-sm); padding: 10px 12px; font-size: 14px; }
+.ok-box .icon { color: var(--green); margin-top: 1px; }
+.opt-card { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--raise); cursor: pointer; min-height: 56px; }
+.opt-card input { width: 24px; height: 24px; min-height: 0; margin: 0; flex: none; accent-color: var(--green); }
+.opt-card .grow { display: grid; gap: 2px; }
+.opt-card .link-btn { justify-self: start; margin-left: -4px; }
+.opt-card.off { opacity: .6; cursor: default; }
+.sheet-text-plain code.branch { background: var(--sunk); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
+
+/* Tarefas: botão flutuante, mover e a folha de nova tarefa */
+.fab {
+  position: fixed; z-index: 20; right: calc(16px + env(safe-area-inset-right)); bottom: calc(20px + var(--safe-b));
+  min-height: 52px; border-radius: 99px; padding: 0 20px 0 16px; box-shadow: 0 6px 20px rgb(0 0 0 / .5);
+}
+@media (min-width: 700px) { .fab { right: max(24px, calc((100vw - 600px) / 2 + 16px)); } }
+.task-list.with-fab { padding-bottom: 72px; }
+.task-row { display: flex; align-items: stretch; gap: 0; min-width: 0; }
+.task-row .task-card { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.move-btn { width: 52px; height: auto; min-height: 44px; border: 1px solid var(--line); border-left: 0; border-radius: 0 var(--r-lg) var(--r-lg) 0; background: var(--card); color: var(--muted); }
+.col-pick { list-style: none; margin: 0; padding: 4px 0 var(--safe-b); }
+.col-row { width: 100%; min-height: 56px; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); background: transparent; justify-content: flex-start; padding: 0 16px; font-size: 16px; font-weight: 500; text-align: left; }
+.col-row.current { opacity: 1; color: var(--muted); }
+.col-row .icon { color: var(--faint); }
+.chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; }
+.chip-btn.prio.on.urgente { color: var(--red); border-color: var(--red-line); background: var(--red-bg); }
+.chip-btn.prio.on.alto { color: var(--orange); border-color: var(--orange-line); background: var(--orange-bg); }
+.chip-btn.prio.on.medio { color: var(--amber); border-color: var(--amber-line); background: var(--amber-bg); }
+.chip-btn.prio.on.baixo { color: var(--blue); border-color: #31477a; background: var(--blue-bg); }
+.with-mic { display: flex; gap: 8px; align-items: flex-start; }
+.with-mic > textarea { flex: 1; min-width: 0; }
+.with-mic > .mic { flex: none; }
+.with-mic > .mic.on { flex: none; }
+.with-mic > .mic.on .mic-label { display: none; }
+.title-area { min-height: 56px; resize: none; }
+.segmented .seg:disabled { opacity: .5; }
+.segmented.pick .seg { justify-content: center; min-height: 48px; }
+
 @media (min-width: 700px) {
   body { padding-top: 24px; }
   .topbar { margin-top: calc(-24px - env(safe-area-inset-top)); }

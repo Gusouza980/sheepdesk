@@ -367,6 +367,13 @@ impl Forge {
         }
     }
 
+    fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String> {
+        match self {
+            Forge::GitHub(c) => c.default_branch(owner, repo),
+            Forge::GitLab(c) => c.default_branch(owner, repo),
+        }
+    }
+
     fn files(&self, owner: &str, repo: &str, number: u64) -> Result<Vec<PullFile>, String> {
         match self {
             Forge::GitHub(c) => c.files(owner, repo, number),
@@ -2000,15 +2007,130 @@ impl App {
         Ok(counts)
     }
 
-    /// Quantos PRs abertos e quantos pedem a sua revisão (para o cartão do projeto).
-    pub(crate) fn remote_pr_counts(&self, id: i64) -> Result<(usize, usize), String> {
+    /// Quantos PRs abertos e quais pedem a sua revisão (para o cartão do projeto e os avisos).
+    pub(crate) fn remote_pr_counts(&self, id: i64) -> Result<(usize, Vec<u64>), String> {
         let (client, _, owner, name) = self.forge_of(id)?;
         let login = if client.token().is_some() { client.user().ok() } else { None };
         let pulls = client.open_pulls(&owner, &name)?;
         let requested = login
-            .map(|u| pulls.iter().filter(|p| p.requested_reviewers.iter().any(|r| r.eq_ignore_ascii_case(u.trim()))).count())
-            .unwrap_or(0);
+            .map(|u| pulls.iter().filter(|p| p.requested_reviewers.iter().any(|r| r.eq_ignore_ascii_case(u.trim()))).map(|p| p.number).collect())
+            .unwrap_or_default();
         Ok((pulls.len(), requested))
+    }
+
+    /// "Corrigir com IA": o PR como está agora no GitHub/GitLab, para decidir se dá para
+    /// enviar a correção (mesmo repositório, branch que não é a base nem a padrão, aberto).
+    pub(crate) fn remote_pr_fix_target(&self, id: i64, number: u64) -> Result<serde_json::Value, String> {
+        let (client, source, owner, name) = self.forge_of(id)?;
+        let pull = client.pull(&owner, &name, number).map_err(|e| with_context(e, &owner, &name, &source))?;
+        let default = client.default_branch(&owner, &name).ok();
+        Ok(serde_json::json!({
+            "repository": format!("{owner}/{name}"),
+            "number": pull.number,
+            "title": cut(&pull.title, 300),
+            "head": pull.head,
+            "base": pull.base,
+            "head_sha": pull.head_sha,
+            "same_repo": pull.same_repo,
+            "default_branch": default,
+            "open": pull.state == "open",
+            "url": https(&pull.url),
+        }))
+    }
+
+    /// As fontes da correção, buscadas aqui: o fim do log dos jobs que falharam no CI da branch
+    /// do PR e os achados escolhidos do review guardado. Tudo isso é texto de terceiros.
+    pub(crate) fn remote_pr_fix_sources(&self, id: i64, number: u64, ci: bool, findings: &[usize]) -> Result<serde_json::Value, String> {
+        let mut chosen = Vec::new();
+        if !findings.is_empty() {
+            let stored = current_review(&self.db.lock().unwrap(), id, number)?.ok_or("Faça o code review deste PR antes")?;
+            let review = stored.review.as_ref().ok_or("Faça o code review deste PR antes")?;
+            review::check_indexes(review, findings)?;
+            for i in findings {
+                let f = &review.findings[*i];
+                chosen.push(serde_json::json!({
+                    "severity": f.severity,
+                    "file": cut(&f.file, 300),
+                    "line": f.line,
+                    "title": cut(&f.title, 300),
+                    "description": cut(&f.description, 3000),
+                    "suggestion": f.suggestion.as_deref().map(|s| cut(s, 3000)),
+                }));
+            }
+        }
+        let mut log = None;
+        if ci {
+            let (client, source, owner, name) = self.forge_of(id)?;
+            let ctx = |e: String| with_context(e, &owner, &name, &source);
+            let pull = client.pull(&owner, &name, number).map_err(ctx)?;
+            let runs = client.workflow_runs(&owner, &name, Some(&pull.head)).map_err(|e| with_context(e, &owner, &name, &source))?;
+            // O último resultado de cada workflow; só os que falharam.
+            let mut seen = std::collections::HashSet::new();
+            let failed: Vec<&github::WorkflowRun> = runs.iter().filter(|r| seen.insert(r.name.clone())).filter(|r| is_ci_failure(r.conclusion.as_deref())).take(2).collect();
+            let mut parts = Vec::new();
+            let mut jobs_left = 3;
+            for run in failed {
+                let jobs = client.run_jobs(&owner, &name, run.id).unwrap_or_default();
+                for job in jobs.iter().filter(|j| is_ci_failure(j.conclusion.as_deref())) {
+                    if jobs_left == 0 {
+                        break;
+                    }
+                    jobs_left -= 1;
+                    let text = client.job_log(&owner, &name, job.id).map(|raw| tail_ci_log(&raw, 150, 6000).0).unwrap_or_else(|_| "(log indisponível)".into());
+                    parts.push(format!(
+                        "Workflow: {}\nJob: {}\nPassos que falharam: {}\n--- fim do log ---\n{}",
+                        cut(&run.name, 120),
+                        cut(&job.name, 120),
+                        if job.failed_steps.is_empty() { "-".to_string() } else { cut(&job.failed_steps.join(", "), 300) },
+                        text
+                    ));
+                }
+                if parts.is_empty() {
+                    parts.push(format!("Workflow: {} (falhou; não consegui ler os jobs)", cut(&run.name, 120)));
+                }
+            }
+            if !parts.is_empty() {
+                log = Some(cut(&parts.join("\n\n"), 16_000));
+            }
+        }
+        Ok(serde_json::json!({ "ci": log, "findings": chosen }))
+    }
+
+    /// Cria uma tarefa pedida pelo celular (já conferida) e devolve o quadro do projeto.
+    pub(crate) fn remote_task_create(&self, id: i64, title: &str, notes: &str, priority: Option<&str>, column: i64, due: Option<&str>) -> Result<serde_json::Value, String> {
+        self.project(id)?;
+        let created = {
+            let db = self.db.lock().unwrap();
+            let task = tasks::add_remote(&db, id, title, notes, priority, due)?;
+            if column != 0 {
+                tasks::move_to(&db, task, column, None, now())?;
+            }
+            task
+        };
+        let _ = self.handle.emit("tasks-changed", ());
+        let mut board = self.remote_project_tasks(id)?;
+        board["created"] = serde_json::json!(created);
+        Ok(board)
+    }
+
+    /// Move uma tarefa do projeto para outra coluna (concluir é mover para a última).
+    pub(crate) fn remote_task_move(&self, id: i64, task: i64, column: i64) -> Result<serde_json::Value, String> {
+        {
+            let db = self.db.lock().unwrap();
+            match tasks::project_of(&db, task) {
+                None => return Err("Esta tarefa não existe mais".into()),
+                Some(p) if p != id => return Err("Esta tarefa é de outro projeto".into()),
+                _ => {}
+            }
+            tasks::move_to(&db, task, column, None, now())?;
+        }
+        if column == tasks::DONE {
+            let _ = self.refresh_commits(task);
+        }
+        let _ = self.handle.emit("tasks-changed", ());
+        let mut board = self.remote_project_tasks(id)?;
+        board["moved"] = serde_json::json!(task);
+        Ok(board)
     }
 }
 
@@ -2045,6 +2167,7 @@ fn project_tasks_json(list: Vec<tasks::Task>, now: i64) -> serde_json::Value {
             "completed_at": t.completed_at,
             "branch": t.branch,
             "pr": task_pr(&t.notes),
+            "origin": t.origin,
         }));
     }
     serde_json::json!({ "now": now, "counts": counts, "columns": columns })

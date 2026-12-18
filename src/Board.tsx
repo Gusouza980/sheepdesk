@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
@@ -54,6 +55,12 @@ export function useTasks(onError: (message: string) => void) {
 
   useEffect(() => {
     reload();
+  }, [reload]);
+
+  // Tarefas criadas ou movidas pelo celular aparecem sem precisar reabrir o quadro.
+  useEffect(() => {
+    const off = listen("tasks-changed", () => void reload());
+    return () => void off.then((stop) => stop());
   }, [reload]);
 
   useEffect(() => {
@@ -227,6 +234,7 @@ export default function Board({ projects, project, store, onGit, openSettings, o
                     {t.notes.trim() && <div className="task-desc muted small">{t.notes}</div>}
                     <div className="row">
                       {t.priority && <span className={"pill sev " + t.priority}>{SEVERITY_NAMES[t.priority]}</span>}
+                      {t.origin === "celular" && <span className="pill">pelo celular</span>}
                       {due && (
                         <span className={"due-pill " + due.cls} title={`Prazo: ${formatDate(t.due_date!)}`}>
                           <IconCalendar size={11} />

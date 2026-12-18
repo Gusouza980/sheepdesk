@@ -37,6 +37,7 @@ async function token(grant, body) {
 
 function signOut() {
   session = null;
+  fixSeen.clear();
   localStorage.removeItem(STORE);
   clearTimeout(timer);
   lastPaint = "";
@@ -483,7 +484,7 @@ function aiMeta(m) {
     return node;
   }
   if (m.showTask) {
-    const [label, cls] = m.state === "done" && m.task.mode === "folder" ? ["Mantida", "done"] : TASK_CHIP[m.state] || [m.state, "pending"];
+    const [label, cls] = m.state === "done" && m.task.mode === "folder" ? ["Mantida", "done"] : m.state === "done" && m.task.pr_fix ? ["Enviada ao PR", "done"] : TASK_CHIP[m.state] || [m.state, "pending"];
     return chip(label, cls);
   }
   return m.modes ? el("span", { className: "badge", textContent: "Acesso total" }) : null;
@@ -517,7 +518,11 @@ function aiView(project, on) {
   return box;
 }
 
+// Estados de uma correção de PR que já foram vistos (para recarregar o PR quando for enviada).
+const fixSeen = new Map();
+
 function taskView(task, state, on) {
+  if (task.pr_fix) return fixSummary(task, state, on);
   const box = el("div", { className: "stack" });
   const where = task.mode === "folder" ? (task.commands ? "Na pasta do projeto, com comandos" : "Na pasta do projeto") : task.commands ? "Numa cópia, com comandos" : "Numa cópia isolada";
   box.append(el("div", { className: "muted", textContent: where }));
@@ -536,6 +541,26 @@ function taskView(task, state, on) {
     box.append(el("button", { type: "button", className: "danger", textContent: task.cancel_requested ? "Cancelando…" : "Cancelar tarefa", disabled: task.cancel_requested, onclick: (e) => cancelTask(task, e.currentTarget) }));
   if (state === "review" && !task.request) box.append(reviewView(task, !on));
   return box;
+}
+
+// Correção de PR no cartão do projeto: o acompanhamento completo fica na tela do PR.
+function fixSummary(task, state, on) {
+  const n = task.pr_fix.number;
+  const project = findProjectOfTask(task.id);
+  const box = el("div", { className: "stack" }, [el("div", { className: "muted", textContent: `Correção do PR #${n} · cópia isolada, na branch do PR` })]);
+  if (state === "running" && task.progress) box.append(el("div", { className: "now", textContent: `Agora: ${task.progress}` }));
+  else if (state === "review" && !task.request) box.append(el("div", { className: "muted", textContent: "Pronta para você revisar e decidir se envia ao PR." }));
+  else if (state === "done") box.append(el("div", { className: "muted", textContent: `Enviada ao PR #${n}.` }));
+  else if (AI_LABELS[state] && state !== "running") box.append(el("div", { className: "muted", textContent: AI_LABELS[state] }));
+  if ((state === "failed" || state === "discarded") && task.error) box.append(el("div", { className: "err-box", textContent: task.error }));
+  if (!on && (state === "running" || state === "finishing")) box.append(el("div", { className: "warn", textContent: "O computador ficou offline no meio da correção." }));
+  if (project) box.append(el("button", { type: "button", className: state === "review" ? "primary" : "secondary", onclick: () => PR.openLink(`#/p/${project}/pr/${n}/resumo`) }, [el("span", { textContent: state === "review" ? "Revisar no PR" : `Abrir o PR #${n}` }), icon("chevron")]));
+  return box;
+}
+
+function findProjectOfTask(id) {
+  for (const m of latest) for (const p of m.remote_projects) if (p.ai_tasks?.[0]?.id === id) return p.id;
+  return null;
 }
 
 function reviewView(task, locked) {
@@ -844,7 +869,7 @@ function projectView(project, on, single) {
   const services = project.services || [];
   const live = services.filter((s) => (s.state || "").toLowerCase() === "running").length;
   const sub = [services.length ? `${live} de ${services.length} no ar` : null, project.git && !project.git.error ? project.git.branch : null].filter(Boolean).join(" · ");
-  const card = el("article", { className: "card", attrs: { "aria-label": project.name } }, [
+  const card = el("article", { className: "card", attrs: { "aria-label": project.name, "data-pid": project.id } }, [
     el("div", { className: "card-head" }, [el("h3", { textContent: project.name }), sub ? el("div", { className: "muted", textContent: sub }) : null]),
   ]);
   // Decisões urgentes primeiro, fora das seções recolhíveis.
@@ -894,6 +919,22 @@ function projectView(project, on, single) {
   return card;
 }
 
+// Aberto por um aviso (#/p/<projeto>): rola até o cartão e abre a seção da IA.
+let wantFocus = null;
+function focusOn(pid) {
+  wantFocus = pid;
+  setOpen(`${pid}:ia`, true);
+  lastPaint = "";
+}
+function focusProject() {
+  if (!wantFocus) return;
+  const card = document.querySelector(`[data-pid="${CSS.escape(wantFocus)}"]`);
+  if (!card) return;
+  wantFocus = null;
+  card.scrollIntoView({ block: "start" });
+  card.querySelector(".disc-btn")?.focus({ preventScroll: true });
+}
+
 function empty(title, text) {
   return el("div", { className: "empty" }, [el("b", { textContent: title }), el("p", { className: "muted", textContent: text })]);
 }
@@ -931,7 +972,9 @@ function paint(machines) {
     return section;
   });
   if (!nodes.length) nodes.push(empty("Nenhum computador conectado", "No SheepDesk do computador, abra Acesso remoto e entre com esta mesma conta."));
+  else if (typeof PUSH !== "undefined") nodes.push(PUSH.card());
   $("machines").replaceChildren(...nodes);
+  focusProject();
   $("machines").setAttribute("aria-busy", "false");
   scrollTo(0, y);
   refreshSheet();
@@ -997,11 +1040,12 @@ async function tick() {
   ticking = true;
   try {
     const machines = await rest(
-      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_modes,pr_enabled,pr_info,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at,mode,commands),ai_sessions(id,status,prompt,progress,error,jailed,interrupt_requested,end_requested,expires_at,mode,ask,branch,files,summary,last_result,turn,turn_started_at,turn_ended_at,updated_at),ai_approvals(id,tool,summary,status,expires_at,task_id,session_id),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
+      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_modes,pr_enabled,pr_info,tasks_enabled,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at,mode,commands,turn,pr_fix,fix_info),ai_sessions(id,status,prompt,progress,error,jailed,interrupt_requested,end_requested,expires_at,mode,ask,branch,files,summary,last_result,turn,turn_started_at,turn_ended_at,updated_at),ai_approvals(id,tool,summary,status,expires_at,task_id,session_id),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
       "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1&remote_projects.ai_tasks.order=created_at.desc&remote_projects.ai_tasks.limit=1" +
       "&remote_projects.ai_sessions.order=created_at.desc&remote_projects.ai_sessions.limit=1&remote_projects.ai_approvals.status=eq.pending&remote_projects.ai_approvals.order=created_at.asc");
     await loadTalks(machines).catch(() => {});
     notifyDone(machines);
+    if (typeof PUSH !== "undefined") PUSH.load();
     if (session) paint(machines);
     if ($("error").dataset.poll) { delete $("error").dataset.poll; showError(); }
   } catch (e) {
@@ -1036,7 +1080,15 @@ $("login").onsubmit = async (event) => {
   button.disabled = false;
   button.classList.remove("busy");
 };
-$("logout").onclick = () => { showError(); signOut(); };
+$("logout").onclick = async () => {
+  showError();
+  const b = $("logout");
+  b.disabled = true;
+  // Este aparelho para de receber avisos antes de sair (precisa da sessão para apagar a assinatura).
+  if (typeof PUSH !== "undefined") await PUSH.beforeSignOut();
+  b.disabled = false;
+  signOut();
+};
 $("error-close").onclick = () => showError();
 // Relógios e prazos andam sozinhos, sem redesenhar a tela.
 setInterval(() => {

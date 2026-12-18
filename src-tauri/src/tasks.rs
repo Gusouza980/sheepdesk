@@ -28,7 +28,7 @@ pub const SCHEMA: &str = "
 /// Cria as tabelas e acrescenta colunas que bancos de versões anteriores não têm.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
-    for column in ["branch", "base", "commits", "priority", "due_date"] {
+    for column in ["branch", "base", "commits", "priority", "due_date", "origin"] {
         match db.execute(&format!("ALTER TABLE tasks ADD COLUMN {column} TEXT"), []) {
             Err(e) if !e.to_string().contains("duplicate column") => return Err(err(e)),
             _ => {}
@@ -55,6 +55,8 @@ pub struct Task {
     /// Nível do achado de code review que originou a tarefa.
     pub priority: Option<String>,
     pub due_date: Option<String>,
+    /// De onde veio, quando não foi do app ("celular").
+    pub origin: Option<String>,
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -67,7 +69,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
             "SELECT t.id, t.project_id, t.title, t.notes, t.status,
                     COALESCE(SUM(e.ended_at - e.started_at), 0),
                     MAX(CASE WHEN e.ended_at IS NULL THEN e.started_at END),
-                    t.completed_at, t.branch, t.commits, t.priority, t.due_date
+                    t.completed_at, t.branch, t.commits, t.priority, t.due_date, t.origin
              FROM tasks t LEFT JOIN time_entries e ON e.task_id = t.id
              GROUP BY t.id ORDER BY t.status, t.position, t.id",
         )
@@ -87,6 +89,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
                 commits: r.get::<_, Option<String>>(9)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
                 priority: r.get(10)?,
                 due_date: r.get(11)?,
+                origin: r.get(12)?,
             })
         })
         .map_err(err)?;
@@ -117,6 +120,18 @@ pub fn add_finding(db: &Connection, project_id: i64, title: &str, notes: &str, p
     let id = add(db, project_id, title, notes, None)?;
     db.execute("UPDATE tasks SET priority = ?2 WHERE id = ?1", params![id, priority]).map_err(err)?;
     Ok(id)
+}
+
+/// Tarefa criada pelo celular: prioridade (a mesma escala do code review) e a origem.
+pub fn add_remote(db: &Connection, project_id: i64, title: &str, notes: &str, priority: Option<&str>, due_date: Option<&str>) -> Result<i64, String> {
+    let id = add(db, project_id, title, notes, due_date)?;
+    db.execute("UPDATE tasks SET priority = ?2, origin = 'celular' WHERE id = ?1", params![id, priority]).map_err(err)?;
+    Ok(id)
+}
+
+/// O projeto de uma tarefa (se ela existir).
+pub fn project_of(db: &Connection, id: i64) -> Option<i64> {
+    db.query_row("SELECT project_id FROM tasks WHERE id = ?1", [id], |r| r.get(0)).optional().ok().flatten()
 }
 
 pub fn exists(db: &Connection, id: i64) -> bool {
@@ -307,6 +322,11 @@ mod tests {
         let found = add_finding(&db, 2, "achado", "notas", "urgente").unwrap();
         assert_eq!(list(&db).unwrap().iter().find(|t| t.id == found).unwrap().priority.as_deref(), Some("urgente"));
         delete(&db, found).unwrap();
+        let phone = add_remote(&db, 2, "do celular", "", Some("alto"), None).unwrap();
+        let t = list(&db).unwrap().into_iter().find(|t| t.id == phone).unwrap();
+        assert_eq!((t.priority.as_deref(), t.origin.as_deref(), t.status), (Some("alto"), Some("celular"), 0));
+        assert_eq!((project_of(&db, phone), project_of(&db, 99_999)), (Some(2), None));
+        delete(&db, phone).unwrap();
         assert!(!exists(&db, found) && exists(&db, a));
 
         delete_of_project(&db, 1).unwrap();
