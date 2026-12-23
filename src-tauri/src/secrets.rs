@@ -38,7 +38,8 @@ impl Secrets {
         match stored {
             Ok(()) => self.write_file(name, None),
             // Linux sem cofre (sessão sem chaveiro): arquivo que só o dono lê.
-            Err(_) if cfg!(unix) => self.write_file(name, Some(value)),
+            // Nos testes vale em qualquer sistema: eles nunca tocam no cofre de quem os roda.
+            Err(_) if cfg!(any(unix, test)) => self.write_file(name, Some(value)),
             Err(e) => Err(format!("Não foi possível guardar no cofre do sistema: {e}")),
         }
     }

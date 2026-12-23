@@ -1751,7 +1751,7 @@ pub mod tests {
             "-T", "-a", "-x", "-k", "BatchMode=yes", "StrictHostKeyChecking=yes", "HostKeyAlias=sheepdesk-7", "ForwardAgent=no", "ClearAllForwardings=yes",
             "PermitLocalCommand=no", "ConnectTimeout=10", "ServerAliveInterval=15", "IdentitiesOnly=yes", "UpdateHostKeys=no", "PasswordAuthentication=no",
         ];
-        let socket = format!("ControlPath={}", ssh.control_path(&t).unwrap().display());
+        let socket = format!("ControlPath={}", ssh.control_path(&t).unwrap().display()).replace('\\', "/");
         for (args, own) in [(&a, ["ProxyCommand=false", "ControlMaster=no", &socket]), (&master, ["ProxyCommand=none", "ControlMaster=yes", &socket])] {
             for needed in common.iter().chain(&own) {
                 assert!(args.iter().any(|x| x == needed), "falta {needed}: {args:?}");
