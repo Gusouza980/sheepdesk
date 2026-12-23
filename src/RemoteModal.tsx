@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { remaining } from "./FullAccessBar";
 import { IconX } from "./Icons";
+import RemoteServer, { ServerStatus } from "./RemoteServer";
 
 type ProjectFull = {
   folder: boolean;
@@ -12,8 +13,7 @@ type ProjectFull = {
   direct: boolean;
 };
 
-type Status = {
-  signed_in: boolean;
+type Status = ServerStatus & {
   email: string;
   enabled: boolean;
   machine_name: string;
@@ -59,6 +59,12 @@ export default function RemoteModal({ projects, onClose }: Props) {
   const [lists, setLists] = useState<Record<number, string>>({});
   const [audit, setAudit] = useState<{ path: string; lines: string[] } | null>(null);
   const [, setTick] = useState(0);
+  const errorBox = useRef<HTMLDivElement>(null);
+
+  // O aviso fica no topo: com a tela rolada até o botão, ele precisa aparecer.
+  useEffect(() => {
+    if (error) errorBox.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   useEffect(() => {
     const load = () => void invoke<Status>("remote_status").then(setStatus, (e) => setError(String(e)));
@@ -134,35 +140,52 @@ export default function RemoteModal({ projects, onClose }: Props) {
           </button>
         </header>
         <div className="dialog-body stack">
-          {error && <div className="banner danger small">{error}</div>}
+          {error && (
+            <div ref={errorBox} className="banner danger small" role="alert">
+              {error}
+            </div>
+          )}
 
           {!status ? (
             <span className="spinner" />
+          ) : !status.server_url ? (
+            <RemoteServer status={status} busy={busy} run={run} />
           ) : !status.signed_in ? (
-            <form className="stack remote-form" onSubmit={signIn}>
-              <p className="muted small">
-                Entre com a sua conta do SheepDesk para pedir ações a este computador de outro aparelho.
-              </p>
-              <label>
-                E-mail
-                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
-              </label>
-              <label>
-                Senha
-                <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-              </label>
-              <label>
-                Nome deste computador
-                <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="PC de casa" />
-              </label>
-              <div className="row end">
-                <button type="submit" className="primary" disabled={busy}>
-                  {busy ? "Entrando..." : "Entrar"}
-                </button>
-              </div>
-            </form>
+            <>
+              <RemoteServer status={status} busy={busy} run={run} />
+              <form className="stack remote-form" onSubmit={signIn}>
+                <p className="muted small">
+                  Entre com o usuário que você criou no seu projeto Supabase (em Authentication, Users). É o mesmo e-mail e
+                  senha que você usa na PWA.
+                </p>
+                {status.relogin && (
+                  <div className="banner info small">
+                    Se este for o mesmo projeto e a mesma conta de antes, os projetos liberados voltam como estavam. Senão, você
+                    começa do zero.
+                  </div>
+                )}
+                <label>
+                  E-mail
+                  <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
+                </label>
+                <label>
+                  Senha
+                  <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+                </label>
+                <label>
+                  Nome deste computador
+                  <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="PC de casa" />
+                </label>
+                <div className="row end">
+                  <button type="submit" className="primary" disabled={busy}>
+                    {busy ? "Entrando..." : "Entrar"}
+                  </button>
+                </div>
+              </form>
+            </>
           ) : (
             <>
+              <RemoteServer status={status} busy={busy} run={run} />
               <div className="row between card">
                 <div>
                   <strong>{status.machine_name}</strong>
@@ -244,7 +267,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                   Deixa o celular mandar pedidos para a IA rodar aqui, neste computador, nos projetos marcados abaixo. Com
                   "Pedir à IA no computador", ela trabalha na pasta real, na branch atual, com terminal e sem jaula, sem pedir
                   aprovação a cada comando (o celular pode pedir que ela pergunte): é como se você tivesse digitado o pedido
-                  aqui. Quem tiver o seu celular desbloqueado ou a senha da sua conta do SheepDesk passa a poder executar
+                  aqui. Quem tiver o seu celular desbloqueado ou a senha da sua conta do acesso remoto passa a poder executar
                   comandos neste computador. Só sudo, curl | sh, rm -rf fora do projeto, ~/.ssh e afins ficam sempre
                   bloqueados. Só dá para ligar ou desligar aqui, no computador. Tudo fica no registro de auditoria.
                 </p>
@@ -443,6 +466,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
               </div>
 
               <p className="muted small">
+                Nestes textos, "servidor" é o seu projeto Supabase: os dados ficam na sua conta de lá, sob os seus cuidados.
                 Com "Aceitar pedidos" ligado, fechar a janela mantém o SheepDesk na bandeja. São enviados ao servidor o nome do
                 projeto, o estado dos serviços e, durante um pedido, a última linha de saída do Docker e a mensagem de erro,
                 se houver. Com "Permitir ver logs", as últimas 100 linhas do serviço pedido também são enviadas e apagadas

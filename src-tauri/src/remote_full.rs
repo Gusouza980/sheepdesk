@@ -1618,7 +1618,7 @@ impl Remote {
         if !ai::valid_id(&session.id) {
             return Ok(None);
         }
-        let (remote, host) = (self.clone(), host.clone());
+        let (remote, host) = (self.pinned(), host.clone());
         self.in_flight.lock().unwrap().insert(session.id.clone());
         Ok(Some(std::thread::spawn(move || {
             let id = session.id.clone();

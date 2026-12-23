@@ -1,12 +1,16 @@
 // Telas do SheepDesk no celular. Usa as peças de ui.js (carregado antes).
 "use strict";
 
-const URL_BASE = "https://vvdfoyalznemkhiqftjs.supabase.co";
-// Chave pública (publishable): quem protege os dados são o login e as regras de RLS.
-const KEY = "sb_publishable_vxOPHrxe3Rfl3cW2OjWczg_sfWYEVzm";
+// O projeto Supabase de quem publicou esta página: config.js é escrito quando o container sobe
+// (web/40-sheepdesk-config.sh). A chave é a pública: quem protege os dados são o login e o RLS.
+const CONFIG = window.SHEEPDESK_CONFIG || { problem: "missing" };
+const URL_BASE = CONFIG.url || "", KEY = CONFIG.key || "";
+const READY = !!(URL_BASE && KEY);
 const STORE = "sheepdesk-session";
+// A versão do banco que esta página espera (um teste do app confere com as migrações).
+const SCHEMA = 11;
 
-let session = JSON.parse(localStorage.getItem(STORE) || "null");
+let session = savedSession();
 let timer, refreshing, sending = false, lastPaint = "", latest = [];
 const drafts = new Map(), diffs = new Map(), diffErrors = new Map();
 // Conversas: eventos já baixados por conversa ({ last, list }).
@@ -16,6 +20,73 @@ const CLOSED = "sheepdesk-fechadas";
 const closed = new Set(JSON.parse(localStorage.getItem(CLOSED) || "[]"));
 // Último estado visto de cada pedido, para avisar quando termina.
 const seenStatus = new Map();
+
+// ---------------- Projeto ----------------
+
+// A sessão guardada só vale para o projeto dela. As de antes não diziam de qual projeto eram, mas
+// o próprio token diz quem o emitiu. De outro projeto (ou sem como saber): descarta, junto com a
+// assinatura de avisos, que era do computador de lá.
+function savedSession() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(STORE) || "null"); } catch { /* estragada */ }
+  if (!saved) return null;
+  if (!READY) return null;
+  if (saved.url === URL_BASE) return saved;
+  if (!saved.url && issuer(saved.access) === `${URL_BASE}/auth/v1`) return { ...saved, url: URL_BASE };
+  localStorage.removeItem(STORE);
+  localStorage.removeItem("sheepdesk-fechadas");
+  navigator.serviceWorker?.getRegistration()
+    .then((reg) => reg?.pushManager?.getSubscription())
+    .then((sub) => sub?.unsubscribe())
+    .catch(() => {});
+  return null;
+}
+
+function issuer(token) {
+  try { return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).iss; } catch { return null; }
+}
+
+const PROBLEMS = {
+  missing: "Defina as duas variáveis abaixo no serviço que publica esta página.",
+  "missing-url": "Falta a variável SUPABASE_URL.",
+  "missing-key": "Falta a variável SUPABASE_PUBLISHABLE_KEY.",
+  "bad-url": "SUPABASE_URL não é válida. Use só o endereço do projeto, com https:// e sem nada depois do domínio.",
+  "bad-key": "SUPABASE_PUBLISHABLE_KEY não é uma chave pública do Supabase.",
+  "secret-key": "SUPABASE_PUBLISHABLE_KEY está com uma chave SECRETA. Ela não foi publicada aqui, mas troque-a no painel do Supabase por segurança e use a publishable.",
+};
+
+function showSetup() {
+  const item = (name, text) => el("li", {}, [el("code", { textContent: name }), el("span", { className: "muted", textContent: text })]);
+  $("setup").replaceChildren(
+    el("h2", { textContent: "Falta configurar esta página" }),
+    el("p", { className: CONFIG.problem === "secret-key" ? "error-text" : "", textContent: PROBLEMS[CONFIG.problem] || PROBLEMS.missing }),
+    el("ul", {}, [
+      item("SUPABASE_URL", "O endereço do seu projeto, como https://abcdefgh.supabase.co"),
+      item("SUPABASE_PUBLISHABLE_KEY", "A chave que começa com sb_publishable_. Nunca a secreta."),
+    ]),
+    el("p", { className: "muted", textContent: "No EasyPanel, ficam em Environment do serviço; no Docker, use -e. Depois, publique ou reinicie e recarregue esta página." }),
+    el("a", { className: "button-link", href: "https://github.com/Gusouza980/sheepdesk/blob/main/docs/acesso-remoto.md", target: "_blank", rel: "noopener noreferrer" }, [el("span", { textContent: "Ver o passo a passo" }), icon("external")]),
+  );
+}
+
+// Confere a versão do banco ao entrar, de hora em hora, ou a cada minuto enquanto faltar algo.
+const schema = { at: 0, ok: false };
+async function checkSchema() {
+  if (Date.now() - schema.at < (schema.ok ? 3600_000 : 60_000)) return;
+  schema.at = Date.now();
+  let version = null;
+  try {
+    version = await rest("rpc/sheepdesk_schema_version", "POST", {});
+  } catch (e) {
+    if (e.code !== "PGRST202") { schema.at = 0; return; } // sem internet ou sessão: tenta no próximo ciclo
+  }
+  schema.ok = version === SCHEMA;
+  const box = $("schema");
+  box.hidden = schema.ok;
+  if (!schema.ok) box.textContent = version > SCHEMA
+    ? "O banco do seu projeto é mais novo que esta página. Publique a versão nova da página."
+    : "O banco do seu projeto Supabase precisa ser instalado ou atualizado. No SheepDesk do computador, abra Acesso remoto, copie o SQL e rode no editor SQL do Supabase.";
+}
 
 // ---------------- Servidor ----------------
 
@@ -31,13 +102,15 @@ async function token(grant, body) {
     error.status = res.status;
     throw error;
   }
-  session = { access: data.access_token, refresh: data.refresh_token, until: Date.now() + (data.expires_in - 120) * 1000 };
+  session = { access: data.access_token, refresh: data.refresh_token, until: Date.now() + (data.expires_in - 120) * 1000, url: URL_BASE };
   localStorage.setItem(STORE, JSON.stringify(session));
 }
 
 function signOut() {
   session = null;
   fixSeen.clear();
+  Object.assign(schema, { at: 0, ok: false });
+  $("schema").hidden = true;
   localStorage.removeItem(STORE);
   clearTimeout(timer);
   lastPaint = "";
@@ -70,7 +143,10 @@ async function rest(path, method = "GET", body) {
     if (res.status === 401 && session) session.until = 0;
     const data = await res.json().catch(() => ({}));
     if (data.code === "23505") throw new Error("Já tem uma ação em andamento neste projeto. Espere ela terminar.");
-    throw new Error(data.message || `Erro ${res.status}`);
+    // A tabela não existe: o SQL de instalação ainda não foi executado neste projeto.
+    const error = new Error(data.code === "PGRST205" ? "O banco deste projeto ainda não tem as tabelas do SheepDesk." : data.message || `Erro ${res.status}`);
+    error.code = data.code;
+    throw error;
   }
   return res.json();
 }
@@ -1043,6 +1119,7 @@ async function tick() {
   if (!session || ticking || (document.hidden && !working())) return;
   ticking = true;
   try {
+    await checkSchema();
     const machines = await rest(
       "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_modes,pr_enabled,pr_info,tasks_enabled,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at,mode,commands,turn,pr_fix,fix_info),ai_sessions(id,status,prompt,progress,error,jailed,interrupt_requested,end_requested,expires_at,mode,ask,branch,files,summary,last_result,turn,turn_started_at,turn_ended_at,updated_at),ai_approvals(id,tool,summary,status,expires_at,task_id,session_id),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
       "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1&remote_projects.ai_tasks.order=created_at.desc&remote_projects.ai_tasks.limit=1" +
@@ -1060,6 +1137,12 @@ async function tick() {
 }
 
 function render() {
+  $("setup").hidden = READY;
+  if (!READY) {
+    showSetup();
+    $("login").hidden = $("machines").hidden = $("logout").hidden = true;
+    return;
+  }
   $("login").hidden = !!session;
   $("machines").hidden = $("logout").hidden = !session;
   // prs.js carrega depois deste arquivo: na primeira chamada ele ainda não existe.

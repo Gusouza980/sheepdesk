@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
@@ -19,11 +20,12 @@ mod full;
 mod pr;
 #[path = "remote_push.rs"]
 mod push;
+#[path = "remote_server.rs"]
+mod server;
+use server::Server;
 
-const URL: &str = "https://vvdfoyalznemkhiqftjs.supabase.co";
-/// Chave pública (publishable): quem protege os dados são o login e as regras de RLS.
-const KEY: &str = "sb_publishable_vxOPHrxe3Rfl3cW2OjWczg_sfWYEVzm";
 const TOKEN: &str = "remote-refresh-token";
+const CHANGED: &str = "A conta ou o projeto do acesso remoto mudou";
 /// As chamadas são pequenas: se uma demora mais que isso, a conexão morreu.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -31,6 +33,13 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Config {
+    /// O projeto Supabase do usuário. Vazio: acesso remoto desligado, sem nenhuma chamada de rede.
+    server: Option<Server>,
+    /// Endereço da PWA do usuário, só para mostrar na tela.
+    pwa: String,
+    /// Há liberações guardadas de antes de o projeto ser configurável (ou de antes da troca de
+    /// endereço sem ter entrado): falta entrar de novo para saber se são deste projeto.
+    relogin: bool,
     enabled: bool,
     email: String,
     machine_id: String,
@@ -69,7 +78,6 @@ struct Session {
 #[derive(Clone)]
 pub struct Remote {
     path: PathBuf,
-    base: String,
     config: Arc<Mutex<Config>>,
     /// Também serializa as renovações: o refresh token muda a cada uso.
     session: Arc<Mutex<Session>>,
@@ -85,6 +93,12 @@ pub struct Remote {
     pr: pr::State,
     /// Avisos no celular: o que já foi avisado, o teto por hora e quantos aparelhos.
     push: push::State,
+    /// O que se sabe da versão do banco, e quando foi conferido.
+    schema: Arc<Mutex<(server::Schema, Option<Instant>)>>,
+    /// Sobe a cada saída da conta ou troca de projeto. Um trabalho começado antes (`pin`) perde o
+    /// acesso: nada de um projeto vai parar no outro.
+    epoch: Arc<AtomicU64>,
+    pin: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -247,6 +261,12 @@ fn without_credentials(text: &str) -> String {
     out + rest
 }
 
+/// O refresh token guardado, só se for deste endereço. O formato antigo (sem endereço) não diz de
+/// qual projeto é, então não é usado em nenhum.
+fn token_of<'a>(saved: &'a str, url: &str) -> Option<&'a str> {
+    saved.split_once(' ').filter(|(origin, token)| *origin == url && !token.is_empty()).map(|(_, token)| token)
+}
+
 fn tail(text: &str, max: usize) -> String {
     let skip = text.chars().count().saturating_sub(max);
     text.chars().skip(skip).collect()
@@ -256,9 +276,9 @@ impl Remote {
     pub fn new(data_dir: &std::path::Path, secrets: crate::secrets::Secrets) -> Self {
         let path = data_dir.join("remote.json");
         let config = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let config = Self::sane(config);
         Remote {
             path,
-            base: URL.into(),
             config: Arc::new(Mutex::new(config)),
             session: Default::default(),
             error: Default::default(),
@@ -268,29 +288,63 @@ impl Remote {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            schema: Default::default(),
+            epoch: Default::default(),
+            pin: None,
         }
+    }
+
+    /// Sem projeto configurado (ou com um que não passa na conferência), nada fica ligado. As
+    /// liberações antigas esperam o usuário entrar de novo.
+    fn sane(mut config: Config) -> Config {
+        config.server = config.server.and_then(Server::checked);
+        if config.server.is_none() && !config.machine_id.is_empty() {
+            config.relogin = true;
+        }
+        if config.server.is_none() || config.relogin {
+            config.enabled = false;
+            config.full = false;
+            config.full_until = 0;
+        }
+        config
+    }
+
+    /// Uma cópia que só vale enquanto a conta e o projeto forem os de agora.
+    fn pinned(&self) -> Self {
+        Remote { pin: Some(self.pin.unwrap_or_else(|| self.epoch.load(Ordering::SeqCst))), ..self.clone() }
+    }
+
+    fn stale(&self) -> bool {
+        self.pin.is_some_and(|p| p != self.epoch.load(Ordering::SeqCst))
     }
 
     /// Com o acesso ligado, fechar a janela precisa manter o app vivo.
     pub fn enabled(&self) -> bool {
-        self.config.lock().unwrap().enabled
+        self.config().enabled
     }
 
     fn config(&self) -> Config {
+        // Um trabalho de antes da troca vê o acesso desligado e se encerra.
+        if self.stale() {
+            return Config::default();
+        }
         self.config.lock().unwrap().clone()
     }
 
     fn update(&self, change: impl FnOnce(&mut Config)) -> Result<(), String> {
+        if self.stale() {
+            return Err(CHANGED.into());
+        }
         let mut config = self.config.lock().unwrap();
         change(&mut config);
         let text = serde_json::to_string_pretty(&*config).map_err(|e| e.to_string())?;
         std::fs::write(&self.path, text).map_err(|e| e.to_string())
     }
 
-    fn token_request(&self, grant: &str, body: Value) -> Result<Value, String> {
+    fn token_request(server: &Server, grant: &str, body: Value) -> Result<Value, String> {
         let mut res = crate::http::agent_with(Some(TIMEOUT))
-            .post(format!("{}/auth/v1/token?grant_type={grant}", self.base))
-            .header("apikey", KEY)
+            .post(format!("{}/auth/v1/token?grant_type={grant}", server.url))
+            .header("apikey", &server.key)
             .header("content-type", "application/json")
             .send(body.to_string())
             .map_err(|e| format!("Sem conexão com o servidor: {e}"))?;
@@ -304,25 +358,33 @@ impl Remote {
         Ok(value)
     }
 
-    fn keep(&self, session: &mut Session, value: &Value) -> Result<(), String> {
+    fn keep(&self, server: &Server, session: &mut Session, value: &Value) -> Result<(), String> {
         let access = value["access_token"].as_str().ok_or("Resposta de login sem token")?;
         let refresh = value["refresh_token"].as_str().ok_or("Resposta de login sem token")?;
-        self.secrets.set(TOKEN, refresh)?;
+        // O token vai para o cofre junto do endereço a que pertence: nunca é enviado a outro.
+        self.secrets.set(TOKEN, &format!("{} {refresh}", server.url))?;
         session.access = access.to_string();
         let lifetime = value["expires_in"].as_u64().unwrap_or(3600).saturating_sub(120);
         session.valid_until = Some(Instant::now() + Duration::from_secs(lifetime));
         Ok(())
     }
 
-    fn access(&self) -> Result<String, String> {
+    /// O projeto e um token válido dele, lidos juntos: a troca de projeto espera esta trava, então
+    /// o token de um nunca sai para o endereço do outro.
+    fn access(&self) -> Result<(Server, String), String> {
         let mut session = self.session.lock().unwrap();
-        if session.valid_until.is_some_and(|t| t > Instant::now()) {
-            return Ok(session.access.clone());
+        if self.stale() {
+            return Err(CHANGED.into());
         }
-        let refresh = self.secrets.get(TOKEN).ok_or("Entre na sua conta para usar o acesso remoto")?;
-        let value = self.token_request("refresh_token", json!({ "refresh_token": refresh }))?;
-        self.keep(&mut session, &value)?;
-        Ok(session.access.clone())
+        let server = self.config.lock().unwrap().server.clone().ok_or(server::NOT_CONFIGURED)?;
+        if session.valid_until.is_some_and(|t| t > Instant::now()) {
+            return Ok((server, session.access.clone()));
+        }
+        let saved = self.secrets.get(TOKEN).unwrap_or_default();
+        let refresh = token_of(&saved, &server.url).ok_or("Entre na sua conta para usar o acesso remoto")?;
+        let value = Self::token_request(&server, "refresh_token", json!({ "refresh_token": refresh }))?;
+        self.keep(&server, &mut session, &value)?;
+        Ok((server, session.access.clone()))
     }
 
     /// Chamada à API REST do Supabase, já autenticada.
@@ -332,17 +394,29 @@ impl Remote {
 
     /// Como `rest`, escolhendo o cabeçalho `Prefer` (ex.: ignorar duplicados ao reenviar).
     fn rest_with(&self, method: &str, path: &str, body: Value, prefer: &str) -> Result<Value, String> {
-        let token = self.access()?;
+        let (status, value) = self.rest_raw(method, path, body, prefer)?;
+        if !(200..300).contains(&status) {
+            return Err(match &value {
+                Value::String(text) => crate::http::error_message(text),
+                other => crate::http::error_message(&other.to_string()),
+            });
+        }
+        Ok(value)
+    }
+
+    /// Devolve o código e o corpo, para quem precisa saber por que falhou.
+    fn rest_raw(&self, method: &str, path: &str, body: Value, prefer: &str) -> Result<(u16, Value), String> {
+        let (server, token) = self.access()?;
         let agent = crate::http::agent_with(Some(TIMEOUT));
-        let url = format!("{}/rest/v1/{path}", self.base);
+        let url = format!("{}/rest/v1/{path}", server.url);
         let bearer = format!("Bearer {token}");
         let sent = match method {
-            "GET" => agent.get(url).header("apikey", KEY).header("authorization", bearer).call(),
-            "DELETE" => agent.delete(url).header("apikey", KEY).header("authorization", bearer).call(),
+            "GET" => agent.get(url).header("apikey", &server.key).header("authorization", bearer).call(),
+            "DELETE" => agent.delete(url).header("apikey", &server.key).header("authorization", bearer).call(),
             _ => {
                 let request = if method == "PATCH" { agent.patch(url) } else { agent.post(url) };
                 request
-                    .header("apikey", KEY)
+                    .header("apikey", &server.key)
                     .header("authorization", bearer)
                     .header("content-type", "application/json")
                     .header("prefer", prefer)
@@ -352,13 +426,12 @@ impl Remote {
         let mut res = sent.map_err(|e| format!("Sem conexão com o servidor: {e}"))?;
         let status = res.status();
         let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        if !status.is_success() {
-            if status.as_u16() == 401 {
-                self.session.lock().unwrap().valid_until = None;
-            }
-            return Err(crate::http::error_message(&text));
+        if status.as_u16() == 401 && !self.stale() {
+            self.session.lock().unwrap().valid_until = None;
         }
-        Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+        // Erro que não é JSON (um proxy no caminho) segue como texto.
+        let fallback = if status.is_success() { Value::Null } else { Value::String(text.clone()) };
+        Ok((status.as_u16(), serde_json::from_str(&text).unwrap_or(fallback)))
     }
 
     fn finish(&self, command: &str, status: &str, result: Option<String>) {
@@ -449,7 +522,7 @@ impl Remote {
         let claimed = self.rest("POST", "rpc/claim_command", json!({ "p_machine": machine }))?;
         let Some(row) = claimed.get(0) else { return Ok(None) };
         let command: Command = serde_json::from_value(row.clone()).map_err(|e| e.to_string())?;
-        let (remote, host) = (self.clone(), host.clone());
+        let (remote, host) = (self.pinned(), host.clone());
         let id = command.id.clone();
         self.in_flight.lock().unwrap().insert(id.clone());
         Ok(Some(std::thread::spawn(move || {
@@ -459,8 +532,8 @@ impl Remote {
     }
 }
 
-fn publish_services(app: &App) -> Result<(), String> {
-    let config = app.remote.config();
+fn publish_services(app: &App, remote: &Remote) -> Result<(), String> {
+    let config = remote.config();
     if config.projects.is_empty() {
         return Ok(());
     }
@@ -475,12 +548,12 @@ fn publish_services(app: &App) -> Result<(), String> {
         // Só vai quando a chave está ligada: assim um servidor sem a coluna nova continua funcionando.
         if config.pr.contains(&project.id) {
             body["pr_enabled"] = json!(true);
-            body["pr_info"] = app.remote.pr_info(project.id, app.remote_task_counts(project.id).ok());
+            body["pr_info"] = remote.pr_info(project.id, app.remote_task_counts(project.id).ok());
         }
         if config.tasks.contains(&project.id) && config.pr.contains(&project.id) {
             body["tasks_enabled"] = json!(true);
         }
-        app.remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
+        remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
 }
@@ -572,7 +645,7 @@ pub fn start(app: App) {
         let mut beat: Option<Instant> = None;
         let mut shown = String::new();
         loop {
-            let remote = app.remote.clone();
+            let remote = app.remote.pinned();
             // O prazo do Acesso total vale com ou sem internet.
             if remote.check_expiry() {
                 beat = None;
@@ -586,6 +659,7 @@ pub fn start(app: App) {
             }
             let result = (|| -> Result<(), String> {
                 if beat.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+                    remote.schema_beat()?;
                     let alive = remote.rest("POST", "rpc/heartbeat", json!({ "p_machine": config.machine_id }))?;
                     if alive != true {
                         return Err("Este computador não está mais cadastrado. Saia e entre de novo.".into());
@@ -596,7 +670,7 @@ pub fn start(app: App) {
                     if !config.pr.is_empty() {
                         remote.reconcile_pr()?;
                     }
-                    publish_services(&app)?;
+                    publish_services(&app, &remote)?;
                     remote.push_beat()?;
                     beat = Some(Instant::now());
                 }
@@ -609,7 +683,9 @@ pub fn start(app: App) {
                 Ok(())
             })();
             let failed = result.is_err();
-            *remote.error.lock().unwrap() = result.err();
+            if !remote.stale() {
+                *remote.error.lock().unwrap() = result.err();
+            }
             std::thread::sleep(Duration::from_secs(if failed { 10 } else { 3 }));
         }
     });
@@ -617,6 +693,14 @@ pub fn start(app: App) {
 
 #[derive(Serialize)]
 pub struct Status {
+    /// O projeto Supabase do usuário (a chave é a pública). Vazio = não configurado.
+    server_url: String,
+    server_key: String,
+    pwa_url: String,
+    /// Falta entrar de novo para reaproveitar as liberações guardadas.
+    relogin: bool,
+    schema: server::Schema,
+    schema_required: u32,
     signed_in: bool,
     email: String,
     enabled: bool,
@@ -645,8 +729,15 @@ pub struct Status {
 
 fn status_of(remote: &Remote) -> Status {
     let config = remote.config();
+    let (server_url, server_key) = config.server.clone().map(|s| (s.url, s.key)).unwrap_or_default();
     Status {
-        signed_in: !config.machine_id.is_empty(),
+        server_url,
+        server_key,
+        pwa_url: config.pwa,
+        relogin: config.relogin,
+        schema: remote.schema.lock().unwrap().0,
+        schema_required: server::SCHEMA,
+        signed_in: !config.machine_id.is_empty() && !config.relogin,
         email: config.email,
         enabled: config.enabled,
         machine_name: config.machine_name,
@@ -675,22 +766,150 @@ pub fn remote_status(app: State<'_, App>) -> Status {
     status_of(&app.remote)
 }
 
+/// Guarda (ou tira, com tudo vazio) o projeto Supabase do usuário. Outro endereço é outro
+/// projeto: sai da conta, para o que estiver rodando e esquece o que era do anterior.
+#[tauri::command]
+pub async fn remote_set_server(app: State<'_, App>, url: String, key: String, pwa: String) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let clear = [&url, &key, &pwa].iter().all(|t| t.trim().is_empty());
+        let server = if clear { None } else { Some(Server::parse(&url, &key)?) };
+        let pwa = if pwa.trim().is_empty() { String::new() } else { server::check_url(&pwa, "Endereço da PWA")? };
+        a.remote.set_server(&a, server, pwa)?;
+        Ok(status_of(&a.remote))
+    })
+    .await
+}
+
+/// "Testar conexão": endereço, chave, cadastro público e, com a conta conectada, a versão do banco.
+#[tauri::command]
+pub async fn remote_check_server(app: State<'_, App>) -> Result<server::Check, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        let config = remote.config();
+        let mut found = server::check(&config.server.ok_or(server::NOT_CONFIGURED)?)?;
+        if !config.machine_id.is_empty() && !config.relogin {
+            found.schema = remote.read_schema()?;
+        }
+        Ok(found)
+    })
+    .await
+}
+
+/// O SQL para colar no editor do Supabase: completo, ou só o que falta a partir da versão `from`.
+#[tauri::command]
+pub fn remote_schema_sql(from: Option<u32>) -> String {
+    server::schema_sql(from.filter(|v| *v < server::SCHEMA).unwrap_or(0))
+}
+
+impl Remote {
+    fn set_server<H: ai::AiHost>(&self, host: &H, server: Option<Server>, pwa: String) -> Result<(), String> {
+        let config = self.config();
+        let same = config.server.as_ref().map(|s| &s.url) == server.as_ref().map(|s| &s.url);
+        if !same && !config.machine_id.is_empty() && !config.relogin {
+            self.disconnect(host)?;
+        }
+        // A trava da sessão segura quem estiver lendo o token: ninguém vê um projeto com a sessão do outro.
+        let mut session = self.session.lock().unwrap();
+        if !same {
+            *session = Session::default();
+            self.secrets.delete(TOKEN)?;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        self.update(|c| {
+            c.server = server;
+            c.pwa = pwa;
+            let kept = std::mem::take(c);
+            *c = Self::sane(kept);
+        })?;
+        *self.schema.lock().unwrap() = Default::default();
+        *self.error.lock().unwrap() = None;
+        Ok(())
+    }
+
+    /// Entra na conta do projeto configurado e cadastra este computador. Com liberações guardadas
+    /// (`relogin`), só as mantém se o computador delas existir neste projeto, nesta conta.
+    fn sign_in<H: ai::AiHost>(&self, host: &H, email: &str, password: &str, name: &str) -> Result<(), String> {
+        {
+            let mut session = self.session.lock().unwrap();
+            let server = self.config().server.ok_or(server::NOT_CONFIGURED)?;
+            let value = Self::token_request(&server, "password", json!({ "email": email, "password": password }))?;
+            self.keep(&server, &mut session, &value)?;
+        }
+        let remote = self.pinned();
+        let done = (|| -> Result<(), String> {
+            if remote.read_schema()? == server::Schema::Missing {
+                return Err(server::NOT_INSTALLED.into());
+            }
+            let old = remote.config();
+            if old.relogin && ai::valid_id(&old.machine_id) {
+                let rows = remote.rest("PATCH", &format!("machines?id=eq.{}", old.machine_id), json!({ "name": name }))?;
+                if rows[0]["id"].as_str() == Some(old.machine_id.as_str()) {
+                    return remote.update(|c| {
+                        c.relogin = false;
+                        c.email = email.into();
+                        c.machine_name = name.into();
+                    });
+                }
+            }
+            let rows = remote.rest("POST", "machines", json!({ "name": name }))?;
+            let id = rows[0]["id"].as_str().ok_or("O servidor não devolveu o id do computador")?.to_string();
+            if old.relogin {
+                // As liberações guardadas eram de outro projeto ou de outra conta.
+                remote.cleanup_all(host, None);
+                let _ = remote.push_delete_key();
+                remote.push_forget();
+            }
+            remote.update(|c| {
+                *c = Config { server: c.server.take(), pwa: std::mem::take(&mut c.pwa), email: email.into(), machine_id: id, machine_name: name.into(), ..Default::default() };
+            })
+        })();
+        if done.is_err() && !remote.stale() {
+            *self.session.lock().unwrap() = Session::default();
+            let _ = self.secrets.delete(TOKEN);
+        }
+        done
+    }
+
+    /// Sai da conta: interrompe a IA e os pedidos, tira este computador do servidor e esquece tudo
+    /// o que era desta conta (sessão, liberações, chave e fila dos avisos). O projeto continua.
+    fn disconnect<H: ai::AiHost>(&self, host: &H) -> Result<(), String> {
+        let config = self.config();
+        self.update(|c| c.enabled = false)?;
+        self.full.stop.fetch_add(1, Ordering::SeqCst);
+        self.cancel_pr(None);
+        self.cleanup_all(host, None);
+        if !config.machine_id.is_empty() && !config.relogin {
+            // Sem internet, sai mesmo assim; a linha órfã só aparece como offline.
+            if config.push {
+                let _ = self.push_drop_devices();
+            }
+            let _ = self.rest("DELETE", &format!("machines?id=eq.{}", config.machine_id), Value::Null);
+        }
+        let mut session = self.session.lock().unwrap();
+        self.secrets.delete(TOKEN)?;
+        // A chave dos avisos sai junto (a pública some do servidor com o computador).
+        let _ = self.push_delete_key();
+        *session = Session::default();
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.push_forget();
+        self.push.watch.lock().unwrap().clear();
+        *self.full.last_stop.lock().unwrap() = None;
+        self.update(|c| *c = Config { server: c.server.take(), pwa: std::mem::take(&mut c.pwa), ..Default::default() })?;
+        *self.schema.lock().unwrap() = Default::default();
+        *self.error.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub async fn remote_sign_in(app: State<'_, App>, email: String, password: String, machine_name: String) -> Result<Status, String> {
     blocking(app, move |a| {
-        let remote = &a.remote;
         let name = machine_name.trim();
         if name.is_empty() {
             return Err("Dê um nome para este computador".into());
         }
-        let value = remote.token_request("password", json!({ "email": email.trim(), "password": password }))?;
-        remote.keep(&mut remote.session.lock().unwrap(), &value)?;
-        let rows = remote.rest("POST", "machines", json!({ "name": name }))?;
-        let id = rows[0]["id"].as_str().ok_or("O servidor não devolveu o id do computador")?.to_string();
-        remote.update(|c| {
-            *c = Config { enabled: false, email: email.trim().into(), machine_id: id, machine_name: name.into(), ..Default::default() };
-        })?;
-        Ok(status_of(remote))
+        a.remote.sign_in(&a, email.trim(), &password, name)?;
+        Ok(status_of(&a.remote))
     })
     .await
 }
@@ -698,29 +917,18 @@ pub async fn remote_sign_in(app: State<'_, App>, email: String, password: String
 #[tauri::command]
 pub async fn remote_sign_out(app: State<'_, App>) -> Result<Status, String> {
     blocking(app, move |a| {
-        let remote = &a.remote;
-        let machine = remote.config().machine_id;
-        remote.update(|c| c.enabled = false)?;
-        remote.cancel_pr(None);
-        remote.cleanup_all(&a, None);
-        if !machine.is_empty() {
-            // Sem internet, sai mesmo assim; a linha órfã só aparece como offline.
-            let _ = remote.rest("DELETE", &format!("machines?id=eq.{machine}"), Value::Null);
-        }
-        remote.secrets.delete(TOKEN)?;
-        // A chave dos avisos sai junto (a pública some do servidor com o computador).
-        let _ = remote.push_delete_key();
-        remote.push_forget();
-        *remote.session.lock().unwrap() = Session::default();
-        remote.update(|c| *c = Config::default())?;
-        *remote.error.lock().unwrap() = None;
-        Ok(status_of(remote))
+        a.remote.disconnect(&a)?;
+        Ok(status_of(&a.remote))
     })
     .await
 }
 
 #[tauri::command]
 pub fn remote_set_enabled(app: State<'_, App>, enabled: bool) -> Result<Status, String> {
+    let config = app.remote.config();
+    if enabled && (config.server.is_none() || config.machine_id.is_empty() || config.relogin) {
+        return Err("Entre na sua conta antes de aceitar pedidos".into());
+    }
     app.remote.update(|c| c.enabled = enabled)?;
     Ok(status_of(&app.remote))
 }
@@ -988,7 +1196,7 @@ pub async fn remote_set_full(app: State<'_, App>, enabled: bool, hours: u32) -> 
             remote.push_full("Acesso total desligado no computador");
         }
         // O celular fica sabendo na hora; sem internet, na próxima batida.
-        let _ = publish_services(&a);
+        let _ = publish_services(&a, remote);
         Ok(status_of(remote))
     })
     .await
@@ -1049,7 +1257,7 @@ pub async fn remote_set_full_project(
             );
             remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "-", &format!("Configuração: {what}"), "alterada", "computador");
         }
-        let _ = publish_services(&a);
+        let _ = publish_services(&a, remote);
         Ok(status_of(remote))
     })
     .await
@@ -1154,8 +1362,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         Remote {
             path: dir.join("remote.json"),
-            base,
             config: Arc::new(Mutex::new(Config {
+                server: Some(Server::test(base)),
                 enabled: true,
                 machine_id: "m1".into(),
                 projects: BTreeMap::from([(7, "p1".to_string())]),
@@ -1172,6 +1380,9 @@ mod tests {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            schema: Default::default(),
+            epoch: Default::default(),
+            pin: None,
         }
     }
 

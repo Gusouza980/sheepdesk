@@ -758,7 +758,7 @@ impl Remote {
         if !valid_id(&task.id) {
             return Ok(None);
         }
-        let (remote, host) = (self.clone(), host.clone());
+        let (remote, host) = (self.pinned(), host.clone());
         self.in_flight.lock().unwrap().insert(task.id.clone());
         Ok(Some(std::thread::spawn(move || {
             let id = task.id.clone();
@@ -2831,8 +2831,7 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         Remote {
             path: data.join("remote.json"),
-            base,
-            config: Arc::new(Mutex::new(Config { enabled: true, machine_id: "m1".into(), ..Default::default() })),
+            config: Arc::new(Mutex::new(Config { server: Some(Server::test(base)), enabled: true, machine_id: "m1".into(), ..Default::default() })),
             session: Arc::new(Mutex::new(Session { access: "t".into(), valid_until: Some(Instant::now() + Duration::from_secs(600)) })),
             error: Default::default(),
             secrets: crate::secrets::Secrets::new("dev.sheepdesk.test".into(), data),
@@ -2841,6 +2840,9 @@ mod tests {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            schema: Default::default(),
+            epoch: Default::default(),
+            pin: None,
         }
     }
 

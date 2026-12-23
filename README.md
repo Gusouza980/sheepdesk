@@ -157,9 +157,13 @@ As próximas versões o próprio app oferece para instalar.
 2. Clique em **Iniciar ambiente**.
 3. Se for usar IA, abra **IA e integrações** e conecte o provedor que você já usa.
 
+## Acesso remoto pelo celular (opcional)
+
+Veja e controle os seus projetos pelo celular usando **o seu próprio** projeto Supabase e uma página que **você** publica. Não há servidor compartilhado: sem configurar, fica desligado e nada é enviado. O passo a passo está em [docs/acesso-remoto.md](docs/acesso-remoto.md).
+
 ## Privacidade e segurança
 
-- O SheepDesk roda localmente. Projetos, tarefas e configurações ficam na sua máquina.
+- O SheepDesk roda localmente. Projetos, tarefas e configurações ficam na sua máquina. Com o acesso remoto ligado, o que o celular usa passa pelo seu projeto Supabase.
 - Chaves e tokens ficam no Gerenciador de Credenciais do Windows ou no chaveiro do Linux (sem chaveiro, num arquivo que só o seu usuário lê).
 - Ao usar uma ação de IA, o conteúdo dela (diff, log, etc.) é enviado ao provedor que você escolheu. Em **Explicar com IA**, o texto é mostrado para revisão antes; senhas e chaves reconhecidas são ocultadas, mas o reconhecimento não é completo.
 - Codex (sandbox só de leitura) e Cursor (modo `ask`) conseguem ler arquivos da máquina: um PR mal-intencionado pode tentar fazer a resposta incluir esses dados. Leia o texto antes de publicar.

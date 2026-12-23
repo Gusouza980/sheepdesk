@@ -5852,6 +5852,23 @@ textarea.http-body:not(.xterm-helper-textarea) {
   margin: 0;
 }
 
+.remote-note {
+  margin: 0;
+}
+
+.remote-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-server {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Acesso total: faixa no topo enquanto estiver ligado ou a IA trabalhar pelo celular */
 .full-bar {
   display: flex;

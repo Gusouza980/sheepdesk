@@ -280,7 +280,7 @@ impl Remote {
         if !valid_id(&request.id) {
             return Ok(None);
         }
-        let (remote, host) = (self.clone(), host.clone());
+        let (remote, host) = (self.pinned(), host.clone());
         let id = request.id.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         self.in_flight.lock().unwrap().insert(id.clone());
@@ -578,8 +578,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         Remote {
             path: dir.join("remote.json"),
-            base,
             config: Arc::new(Mutex::new(Config {
+                server: Some(Server::test(base)),
                 enabled: true,
                 machine_id: "m1".into(),
                 projects: BTreeMap::from([(7, "p1".to_string())]),
@@ -594,6 +594,9 @@ mod tests {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            schema: Default::default(),
+            epoch: Default::default(),
+            pin: None,
         }
     }
 

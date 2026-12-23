@@ -86,7 +86,7 @@ pub(super) fn valid_link(link: &str) -> bool {
 
 /// Uma IA acompanhada: projeto local, PR (na correção), rodada e nome do projeto.
 #[derive(Clone, Debug)]
-struct Watch {
+pub(super) struct Watch {
     local: i64,
     fix: Option<u64>,
     round: u64,
@@ -102,7 +102,7 @@ pub(super) struct State {
     /// Aparelhos ativos com a chave deste computador (contados na batida).
     pub(super) devices: Arc<Mutex<Option<usize>>>,
     /// Tarefas e conversas de IA em andamento: id -> o que avisar no fim.
-    watch: Arc<Mutex<BTreeMap<String, Watch>>>,
+    pub(super) watch: Arc<Mutex<BTreeMap<String, Watch>>>,
     /// A chave pública já foi publicada neste processo.
     published: Arc<Mutex<bool>>,
     /// Nos testes a chave fica só na memória (sem tocar no cofre do sistema).
@@ -129,7 +129,7 @@ impl Remote {
         }
     }
 
-    fn push_seen_path(&self) -> PathBuf {
+    pub(super) fn push_seen_path(&self) -> PathBuf {
         self.path.parent().map(|p| p.join("push-seen.json")).unwrap_or_else(|| PathBuf::from("push-seen.json"))
     }
 
@@ -195,7 +195,7 @@ impl Remote {
             }
             recent.push_back(now);
         }
-        let remote = self.clone();
+        let remote = self.pinned();
         Some(std::thread::spawn(move || {
             let outcome = remote.deliver(&notice);
             let what = match &outcome {
@@ -358,6 +358,13 @@ impl Remote {
         *self.push.devices.lock().unwrap() = None;
     }
 
+    /// Apaga do servidor as assinaturas feitas com a chave deste computador (ao sair da conta ou
+    /// trocar de projeto). As de outros computadores da mesma conta ficam.
+    pub(super) fn push_drop_devices(&self) -> Result<(), String> {
+        let public = self.vapid()?.public_b64();
+        self.rest("DELETE", &format!("push_subscriptions?server_key=eq.{public}"), Value::Null).map(|_| ())
+    }
+
     pub(super) fn push_delete_key(&self) -> Result<(), String> {
         self.secrets.delete(VAPID)
     }
@@ -430,8 +437,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let remote = Remote {
             path: dir.join("remote.json"),
-            base,
-            config: Arc::new(Mutex::new(Config { enabled: true, push: true, machine_id: "m1".into(), projects: BTreeMap::from([(7, PROJ.to_string())]), ..Default::default() })),
+            config: Arc::new(Mutex::new(Config { server: Some(Server::test(base)), enabled: true, push: true, machine_id: "m1".into(), projects: BTreeMap::from([(7, PROJ.to_string())]), ..Default::default() })),
             session: Arc::new(Mutex::new(Session { access: "t".into(), valid_until: Some(Instant::now() + Duration::from_secs(600)) })),
             error: Default::default(),
             secrets: crate::secrets::Secrets::new("dev.sheepdesk.test".into(), dir),
@@ -440,6 +446,9 @@ mod tests {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            schema: Default::default(),
+            epoch: Default::default(),
+            pin: None,
         };
         remote
     }

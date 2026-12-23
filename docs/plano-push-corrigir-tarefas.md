@@ -136,7 +136,7 @@ Na tela de tarefas do projeto (hoje só leitura), criar tarefa nova (ditando) e 
 3. Nada de `innerHTML` com dados do servidor; links só `https`; CSP intacta.
 4. Segredos nunca em log, aviso, auditoria ou Supabase (`redact` onde passar texto livre).
 5. Migração nova em `supabase/migrations/` com timestamp posterior a `20261218000000`; testar no banco com
-   rollback e aplicar no projeto **Sheepdesk** (`vvdfoyalznemkhiqftjs`). Nunca tocar no projeto Apokelypse.
+   rollback e aplicar no projeto **Sheepdesk**. Nunca tocar no projeto Apokelypse.
    Se a confirmação de aplicar a migração expirar, **não contornar**: avisar para o orquestrador aplicar.
 6. Não commitar, não fazer push, não mexer em branch.
 7. Atualizar este documento ao final: "Como ficou", "Como foi verificado", "Limites conhecidos".

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://vvdfoyalznemkhiqftjs.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src __SUPABASE_ORIGIN__; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="theme-color" content="#0e0f12">
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -13,6 +13,7 @@
   <link rel="icon" href="icon-256.png">
   <link rel="apple-touch-icon" href="icon-256.png">
   <link rel="stylesheet" href="style.css">
+  <script src="config.js" defer></script>
   <script src="ui.js" defer></script>
   <script src="app.js" defer></script>
   <script src="push.js" defer></script>
@@ -25,10 +26,12 @@
       <h1>SheepDesk</h1>
       <button id="logout" type="button" class="ghost" hidden>Sair</button>
     </header>
+    <section id="setup" class="setup" hidden></section>
+    <div id="schema" class="schema" role="status" hidden></div>
     <form id="login" hidden>
       <div class="login-head">
         <h2>Entrar</h2>
-        <p class="muted">Use a mesma conta do SheepDesk no computador.</p>
+        <p class="muted">Use o mesmo e-mail e senha do Acesso remoto do SheepDesk no computador.</p>
       </div>
       <label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="username" inputmode="email" required></label>
       <label class="field"><span>Senha</span><input name="password" type="password" autocomplete="current-password" required></label>

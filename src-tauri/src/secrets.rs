@@ -17,6 +17,11 @@ impl Secrets {
     }
 
     fn entry(&self, name: &str) -> Result<keyring::Entry, String> {
+        // Testes que gravam segredos usam só o arquivo temporário, nunca o cofre de quem os roda.
+        #[cfg(test)]
+        if self.service.starts_with("dev.sheepdesk.test-arquivo") {
+            return Err("sem cofre no teste".into());
+        }
         keyring::Entry::new(&self.service, name).map_err(|e| format!("Cofre de senhas indisponível: {e}"))
     }
 
