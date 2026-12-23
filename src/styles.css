@@ -5404,6 +5404,13 @@ textarea.http-body:not(.xterm-helper-textarea) {
   min-width: 0;
 }
 
+/* Sem isto a caixa fica na largura padrão do navegador (20 colunas). */
+.ai-skills-editor-col textarea:not(.xterm-helper-textarea) {
+  width: 100%;
+  min-height: clamp(260px, 45vh, 640px);
+  line-height: 1.6;
+}
+
 @media (max-width: 820px) {
   .ai-skills-grid {
     grid-template-columns: 1fr;
