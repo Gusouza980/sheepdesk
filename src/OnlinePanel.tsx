@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { IconAlert, IconCheck, IconCopy, IconPause, IconPlay, IconRefresh, IconServer, IconShield, IconUnplug } from "./Icons";
 import { Marked, parseLine, type Line } from "./Logs";
 import { CommitDetails } from "./OnlineCommit";
+import { ConnectBar, ViaBadge } from "./OnlineConnection";
 import {
   ENV_LABEL,
   KIND_LABEL,
@@ -54,6 +55,14 @@ export function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => v
       )}
     </div>
   );
+}
+
+export function dotClass(server: Server, blocked: boolean): string {
+  if (blocked) return "none";
+  if (server.connected) return "on";
+  if (server.link.state === "pausado") return "partial";
+  if (server.link.state === "conectando") return "wait";
+  return server.last_error || server.link.ended === "queda" ? "err" : "none";
 }
 
 /** Botão "Desconectar tudo" / "Religar", sempre com o mesmo efeito em todas as telas. */
@@ -119,6 +128,8 @@ export default function OnlinePanel({
   const server = servers.find((s) => s.id === chosen) ?? servers[0];
   if (!server) return null;
   const trusted = server.fingerprints.length > 0;
+  // Sem conexão aberta, nada consulta (e nada conecta sozinho).
+  const disabled = blocked || !trusted || !server.connected;
 
   return (
     <div className="online">
@@ -137,13 +148,14 @@ export default function OnlinePanel({
           <b>{server.name}</b>
         )}
         <EnvBadge environment={server.environment} />
+        <ViaBadge via={server.via} />
         <span className="mono small muted">
           {server.user}@{server.host}
           {server.port !== 22 ? `:${server.port}` : ""}
         </span>
         <span className="row small muted grow">
-          <span className={"dot " + (blocked ? "none" : server.connected ? "on" : server.last_error ? "err" : "none")} />
-          {blocked ? "bloqueado" : server.connected ? "conectado" : `última conexão: ${ago(server.last_connected)}`}
+          <span className={"dot " + dotClass(server, blocked)} />
+          {blocked ? "bloqueado" : server.connected ? "conectado" : server.link.state !== "desconectado" ? server.link.state : `última conexão: ${ago(server.last_connected)}`}
         </span>
         {onEdit && (
           <button type="button" className="ghost" onClick={() => onEdit(server)}>
@@ -176,6 +188,8 @@ export default function OnlinePanel({
         </div>
       )}
 
+      {trusted && !blocked && <ConnectBar key={`conn-${server.id}`} server={server} changed={changed} />}
+
       <div className="tabs subtabs">
         <button className={sub === "logs" ? "active" : ""} onClick={() => setSub("logs")}>
           Logs
@@ -194,11 +208,11 @@ export default function OnlinePanel({
         </button>
       </div>
 
-      {sub === "logs" && <ServerLogs key={server.id} server={server} disabled={blocked || !trusted} changed={changed} />}
-      {sub === "status" && <ServerStatus key={server.id} server={server} projectId={projectId} disabled={blocked || !trusted} changed={changed} />}
+      {sub === "logs" && <ServerLogs key={server.id} server={server} disabled={disabled} changed={changed} />}
+      {sub === "status" && <ServerStatus key={server.id} server={server} projectId={projectId} disabled={disabled} changed={changed} />}
       <Suspense fallback={<div className="row muted small"><span className="spinner" /><span>Carregando...</span></div>}>
-        {sub === "files" && <OnlineFiles key={server.id} server={server} disabled={blocked || !trusted} changed={changed} />}
-        {sub === "db" && <OnlineDb key={server.id} server={server} disabled={blocked || !trusted} changed={changed} />}
+        {sub === "files" && <OnlineFiles key={server.id} server={server} disabled={disabled} changed={changed} />}
+        {sub === "db" && <OnlineDb key={server.id} server={server} disabled={disabled} changed={changed} />}
         {sub === "investigate" && (
           <OnlineInvestigate
             key={server.id}
@@ -271,6 +285,11 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
     if (started) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source, file, lines, since]);
+
+  // Caiu, desconectou ou pausou: o Seguir desliga (e não volta sozinho quando conectar de novo).
+  useEffect(() => {
+    if (disabled) setFollow(false);
+  }, [disabled]);
 
   useEffect(() => {
     if (!follow || disabled) return;
@@ -384,9 +403,9 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
         <button
           type="button"
           className={follow ? "toggled" : ""}
-          disabled={disabled}
+          disabled={disabled || !server.link.single}
           aria-pressed={follow}
-          title={`Lê de novo a cada ${FOLLOW_MS / 1000} s`}
+          title={server.link.single ? `Lê de novo a cada ${FOLLOW_MS / 1000} s, pela conexão aberta` : "Indisponível neste sistema: cada leitura abriria conexões novas"}
           onClick={() => {
             setFollow((v) => !v);
             if (!follow && !started) void load();

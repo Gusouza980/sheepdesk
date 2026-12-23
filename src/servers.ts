@@ -33,9 +33,24 @@ export type Server = {
   last_error: string;
   project_ids: number[];
   connected: boolean;
+  via: Via;
+  link: LinkState;
+};
+/** Como o usuário chega ao servidor. O app não configura a VPN: só orienta. */
+export type Via = "direto" | "tailscale" | "wireguard";
+export const VIA_LABEL: Record<Via, string> = { direto: "Direto", tailscale: "Tailscale", wireguard: "WireGuard" };
+/** A conexão única do servidor (só abre com Conectar; nada reconecta sozinho). */
+export type LinkState = {
+  state: "desconectado" | "conectando" | "conectado" | "pausado";
+  /** Segundos até poder conectar de novo (em "pausado"). */
+  retry_in: number;
+  ended: "" | "queda" | "inatividade" | "sem_resposta";
+  message: string;
+  /** false no Windows: cada operação abre a própria conexão. */
+  single: boolean;
 };
 
-export type ServerInput = Omit<Server, "id" | "fingerprints" | "last_connected" | "last_error" | "connected" | "db_passwords"> & { id: number | null };
+export type ServerInput = Omit<Server, "id" | "fingerprints" | "last_connected" | "last_error" | "connected" | "link" | "db_passwords"> & { id: number | null };
 export type DbEngine = "postgres" | "mysql" | "mariadb";
 export type DbConfig = {
   id: string;
@@ -72,7 +87,8 @@ export type DbSchema = { tables: SchemaTable[]; truncated: boolean };
 /** Marca do backend: falta a confirmação de produção nesta sessão do app. */
 export const CONFIRM_NEEDED = "CONFIRMAR_PRODUCAO";
 export type HostKey = { kind: string; fingerprint: string };
-export type Scan = { status: "novo" | "igual" | "mudou"; keys: HostKey[] };
+/** "sem_tipo": o servidor respondeu, mas não tem chave do tipo pedido (`kind`). */
+export type Scan = { status: "novo" | "igual" | "mudou" | "sem_tipo"; kind: string; keys: HostKey[] };
 export type Identity = { user: string; uid: number | null; groups: string[]; warnings: string[] };
 export type LogsView = {
   source: string;
@@ -148,7 +164,10 @@ export const serversApi = {
   list: () => invoke<{ servers: Server[]; blocked: boolean }>("servers_list"),
   save: (input: ServerInput) => invoke<Server>("server_save", { input }),
   remove: (id: number) => invoke<void>("server_delete", { id }),
-  scan: (id: number) => invoke<Scan>("server_scan", { id }),
+  /** Uma conexão sem login, um tipo de chave (null = ed25519). */
+  scan: (id: number, kind: string | null = null) => invoke<Scan>("server_scan", { id, kind }),
+  connect: (id: number) => invoke<Server>("server_connect", { id }),
+  disconnect: (id: number) => invoke<Server>("server_disconnect", { id }),
   trust: (id: number, fingerprints: string[]) => invoke<Server>("server_trust", { id, fingerprints }),
   forgetKey: (id: number) => invoke<Server>("server_forget_key", { id }),
   test: (id: number) => invoke<{ identity: Identity; server: Server }>("server_test", { id }),
@@ -221,6 +240,110 @@ export function bytes(kb: number): string {
     unit++;
   }
   return `${value.toFixed(value < 10 && unit > 0 ? 1 : 0)} ${units[unit]}`;
+}
+
+/** Aviso gentil quando o endereço não parece ser o da VPN escolhida. */
+export function vpnAddressHint(via: Via, host: string): string | null {
+  if (via === "direto" || !host) return null;
+  const ip = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
+  const [a, b] = ip ? [Number(ip[1]), Number(ip[2])] : [0, 0];
+  if (via === "tailscale") {
+    const ok = ip ? a === 100 && b >= 64 && b <= 127 : host.endsWith(".ts.net") || !host.includes(".") || host.toLowerCase().startsWith("fd7a:");
+    return ok ? null : "Este endereço não parece ser da Tailscale: use o IP 100.x do servidor ou o nome dele na rede (ex.: meu-servidor).";
+  }
+  const isPrivate = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  return ip && !isPrivate ? "Este endereço parece público: use o IP do servidor dentro da VPN (ex.: 10.8.0.1)." : null;
+}
+
+export type GuideStep = { title: string; text?: string; commands?: string };
+
+/** Guia curto de VPN, para copiar. O app nunca executa isto. */
+export function vpnGuide(via: Via, port: number): GuideStep[] {
+  const tailscale = via === "tailscale";
+  const range = tailscale ? "100.64.0.0/10" : "10.8.0.0/24";
+  const iface = tailscale ? "tailscale0" : "wg0";
+  const release: GuideStep[] = [
+    {
+      title: "Libere a faixa da VPN no fail2ban (no servidor)",
+      text: `O primeiro comando libera na hora e não apaga o que já existe, mas some quando o fail2ban reinicia. Para ficar, edite o arquivo onde a linha ignoreip aparece e acrescente ${range} no FIM dela, mantendo tudo o que já está lá. Se só aparecer a linha comentada do jail.conf, crie no /etc/fail2ban/jail.local, dentro de [DEFAULT], a linha: ignoreip = 127.0.0.1/8 ::1 ${range}`,
+      commands: `sudo fail2ban-client set sshd addignoreip ${range}
+sudo fail2ban-client get sshd ignoreip          # confira a lista
+
+# Para ficar depois de reiniciar: veja onde está hoje e edite
+sudo grep -rn 'ignoreip' /etc/fail2ban/jail.local /etc/fail2ban/jail.d/ /etc/fail2ban/jail.conf 2>/dev/null
+sudo nano /etc/fail2ban/jail.local               # ou o arquivo que o grep mostrou
+sudo fail2ban-client -t && sudo fail2ban-client reload   # só recarrega se a configuração estiver certa`,
+    },
+    {
+      title: "Se precisar, libere no firewall do servidor",
+      text: "Só se a conexão pela VPN não passar. Use o bloco do firewall que o servidor tem.",
+      commands: `# UFW (a regra vai para o topo, sem mexer nas outras):
+sudo ufw prepend allow in on ${iface} to any port ${port} proto tcp
+sudo ufw status numbered
+
+# CSF (csf.allow libera a porta; csf.ignore evita o bloqueio automático do lfd):
+sudo csf -a ${range} "VPN"
+echo '${range} # VPN' | sudo tee -a /etc/csf/csf.ignore
+sudo csf -ra`,
+    },
+  ];
+  if (tailscale) {
+    return [
+      {
+        title: "Instale nos dois lados: neste computador e no servidor",
+        text: "O segundo comando mostra um link para entrar na sua conta. Use a mesma conta nos dois. Não use a opção --ssh da Tailscale no servidor: ela troca o SSH dele pelo da Tailscale nesse endereço.",
+        commands: `curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up`,
+      },
+      {
+        title: "Pegue o endereço do servidor na VPN e use no campo Endereço",
+        text: "É um IP 100.x (o nome do servidor na Tailscale também serve). Mudar o endereço pede para confirmar a impressão digital de novo: ela tem de ser a mesma de antes.",
+        commands: `tailscale ip -4        # no servidor
+tailscale status       # neste computador: o servidor tem de aparecer`,
+      },
+      ...release,
+      { title: "Evite que o servidor saia da VPN", text: "A chave de cada aparelho expira de tempos em tempos. No painel da Tailscale (Machines), você pode usar Disable key expiry no servidor, se ele for só seu." },
+    ];
+  }
+  return [
+    {
+      title: "Instale e gere as chaves nos dois lados",
+      text: "Já tem uma VPN WireGuard funcionando? Pule para o endereço. A chave privada não sai de cada máquina; só a pública é trocada.",
+      commands: `sudo apt install wireguard
+sudo sh -c 'umask 077; wg genkey | tee /etc/wireguard/privada.key | wg pubkey'   # mostra a chave pública`,
+    },
+    {
+      title: "Configure /etc/wireguard/wg0.conf em cada lado",
+      text: "Troque os textos em maiúsculas. Confira antes se 10.8.0.0/24 não é usada na sua rede.",
+      commands: `# No SERVIDOR
+[Interface]
+Address = 10.8.0.1/24
+ListenPort = 51820
+PrivateKey = PRIVADA_DO_SERVIDOR
+[Peer]
+PublicKey = PUBLICA_DO_COMPUTADOR
+AllowedIPs = 10.8.0.2/32
+
+# NESTE COMPUTADOR
+[Interface]
+Address = 10.8.0.2/24
+PrivateKey = PRIVADA_DO_COMPUTADOR
+[Peer]
+PublicKey = PUBLICA_DO_SERVIDOR
+Endpoint = IP_PUBLICO_DO_SERVIDOR:51820
+AllowedIPs = 10.8.0.1/32
+PersistentKeepalive = 25`,
+    },
+    {
+      title: "Ligue nos dois lados e use 10.8.0.1 no campo Endereço",
+      text: "A porta 51820/UDP tem de estar aberta no servidor e no firewall do painel do provedor. Mudar o endereço pede para confirmar a impressão digital de novo: ela tem de ser a mesma de antes.",
+      commands: `sudo chmod 600 /etc/wireguard/wg0.conf
+sudo systemctl enable --now wg-quick@wg0
+sudo ufw allow 51820/udp        # só no servidor, se ele usa UFW
+sudo wg show                    # tem de aparecer "latest handshake"`,
+    },
+    ...release,
+  ];
 }
 
 /** Roteiro de endurecimento do servidor, para copiar. O app nunca executa isto. */

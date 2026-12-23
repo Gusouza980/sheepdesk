@@ -1002,8 +1002,7 @@ pub mod tests {
         let dir = temp("real-db");
         let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
         let t = Target { id: 77, host: "127.0.0.1".into(), port, user: "sheepdesk-ro".into(), key_path: key };
-        let scan = ssh.scan(&t).unwrap();
-        ssh.trust(t.id, &scan.keys.iter().map(|k| k.fingerprint.clone()).collect::<Vec<_>>()).unwrap();
+        crate::ssh::tests::trust_and_connect(&ssh, &t);
         let configs = [
             DbConfig { engine: "postgres".into(), port: 5432, user: "leitura".into(), ..pg() },
             DbConfig { engine: "mysql".into(), port: 3306, user: "leitura".into(), ..pg() },
@@ -1076,7 +1075,7 @@ pub mod tests {
             let s2 = ssh.clone();
             let handle = std::thread::spawn(move || run_script(&s2, &t, &cfg, &password, &script(Engine::Postgres, &Checked { sql: "SELECT pg_sleep(12)".into(), kind: "show" }, 1), QUERY));
             std::thread::sleep(Duration::from_millis(1500));
-            ssh.disconnect_all(&[]).unwrap();
+            ssh.disconnect_all().unwrap();
             let r = handle.join().unwrap();
             ssh.unblock().unwrap();
             r

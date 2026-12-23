@@ -461,6 +461,8 @@ impl ServerTools {
         if !s.ai_allowed {
             return Err("A chave \"Permitir que a IA veja dados deste servidor\" foi desligada: nenhuma leitura é feita.".into());
         }
+        // A IA só usa a conexão que o usuário abriu; ela nunca abre uma.
+        servers::ssh_of(&self.app).require_link(&s.target())?;
         Ok(s)
     }
 
@@ -820,6 +822,21 @@ pub fn stop_all(app: &App) {
         stop_session(&s, "Parado por \"Desconectar tudo\".");
         if was == "rodando" || was == "aguardando" {
             audit_end(app, &s, "parada por Desconectar tudo");
+        }
+    }
+}
+
+/// A conexão deste servidor terminou: para a investigação dele.
+pub fn stop_server(app: &App, server_id: i64, reason: &str) {
+    let all: Vec<Arc<Session>> = SESSIONS.lock().unwrap().values().cloned().collect();
+    for s in all {
+        let (id, was) = {
+            let v = s.view.lock().unwrap();
+            (v.server_id, v.status.clone())
+        };
+        if id == server_id && (was == "rodando" || was == "aguardando") {
+            stop_session(&s, reason);
+            audit_end(app, &s, reason);
         }
     }
 }
@@ -1373,6 +1390,7 @@ pub async fn investigate_start(app: State<'_, App>, server_id: i64, project_id: 
         if ssh.blocked() {
             return Err("As conexões estão bloqueadas (\"Desconectar tudo\"). Religue para investigar.".into());
         }
+        ssh.require_link(&s.target())?;
         if !s.project_ids.contains(&project_id) {
             return Err("Este projeto não está associado ao servidor.".into());
         }
@@ -1426,6 +1444,12 @@ pub async fn investigate_start(app: State<'_, App>, server_id: i64, project_id: 
         *session.rules.lock().unwrap() = rules(&s, &session.shared.nonce, &commit_line);
         servers::audit(&a, &s, &format!("IA: investigação {id} iniciada"), &Ok(format!("pergunta com {} caracteres; orçamento {MAX_CALLS} chamadas, {} KB", question.chars().count(), MAX_BYTES / 1024)));
         SESSIONS.lock().unwrap().insert(id.clone(), session.clone());
+        // Caiu durante o preparo (antes de a sessão existir para quem avisa da queda).
+        if let Err(e) = ssh.require_link(&s.target()) {
+            stop_session(&session, &e);
+            audit_end(&a, &session, "a conexão caiu no preparo");
+            return Err(e);
+        }
         let app2 = a.clone();
         spawn_turn(session.clone(), launch, crate::remote::ai_home(), question, move |s| finish(&app2, s));
         Ok(snapshot(&session))
@@ -1450,6 +1474,7 @@ pub async fn investigate_send(app: State<'_, App>, id: String, message: String) 
             stop_session(&s, "A chave de dados da IA foi desligada.");
             return Err("A chave \"Permitir que a IA veja dados deste servidor\" foi desligada.".into());
         }
+        servers::ssh_of(&a).require_link(&server.target())?;
         let message = message.trim().to_string();
         if message.is_empty() || message.chars().count() > QUESTION_MAX {
             return Err(format!("Escreva a mensagem (até {QUESTION_MAX} caracteres)."));
@@ -1740,6 +1765,8 @@ mod tests {
             last_error: String::new(),
             project_ids: vec![],
             connected: false,
+            via: "direto".into(),
+            link: Default::default(),
         };
         let r = rules(&s, "abc123", "Commit igual.");
         assert!(r.contains("NÃO CONFIÁVEL") && r.contains("<<<DADOS_DO_SERVIDOR abc123") && r.contains("PRODUÇÃO") && r.contains("db1 (Loja postgres"));
@@ -1823,6 +1850,8 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
             last_error: String::new(),
             project_ids: vec![1],
             connected: false,
+            via: "direto".into(),
+            link: Default::default(),
         };
         let s = open_session("inv-teste", &server, 1, "Por que o checkout dá 500?", Box::new(Fake), &dir, &code).unwrap();
         *s.rules.lock().unwrap() = "REGRAS".into();
@@ -1953,10 +1982,11 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
             last_error: String::new(),
             project_ids: vec![],
             connected: false,
+            via: "direto".into(),
+            link: Default::default(),
         };
         let t = server.target();
-        let scan = ssh.scan(&t).unwrap();
-        ssh.trust(t.id, &scan.keys.iter().map(|k| k.fingerprint.clone()).collect::<Vec<_>>()).unwrap();
+        crate::ssh::tests::trust_and_connect(&ssh, &t);
         let shared = Shared::new(Box::new(Real { ssh, server, password }));
         let mcp = Mcp::start(shared.clone()).unwrap();
         let call = |id: u64, name: &str, args: Value| -> (String, bool) {
@@ -2036,7 +2066,7 @@ printf '%s
         );
         std::fs::write(&fake, script).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let server = Server { id: 6, name: "J".into(), host: "h".into(), port: 22, user: "u".into(), key_path: String::new(), environment: "teste".into(), sources: vec![], log_dirs: vec![], project_dir: String::new(), docker_sudo: false, code_dirs: vec![], databases: vec![], db_passwords: vec![], ai_allowed: true, fingerprints: vec![], last_connected: None, last_error: String::new(), project_ids: vec![], connected: false };
+        let server = Server { id: 6, name: "J".into(), host: "h".into(), port: 22, user: "u".into(), key_path: String::new(), environment: "teste".into(), sources: vec![], log_dirs: vec![], project_dir: String::new(), docker_sudo: false, code_dirs: vec![], databases: vec![], db_passwords: vec![], ai_allowed: true, fingerprints: vec![], last_connected: None, last_error: String::new(), project_ids: vec![], connected: false, via: "direto".into(), link: Default::default() };
         let s = open_session("inv-jaula", &server, 1, "q", Box::new(Fake), &dir, &code).unwrap();
         let launch = Launch { claude: fake.to_string_lossy().into_owned(), jail: Some(("bwrap".into(), login.to_string_lossy().into_owned())) };
         let home = "/home/investigacao".to_string();

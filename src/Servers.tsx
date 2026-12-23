@@ -2,7 +2,8 @@
 import { useState } from "react";
 import type { Project } from "./api";
 import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconPlus, IconServer, IconShield, IconTrash, IconX } from "./Icons";
-import OnlinePanel, { DisconnectButton, EnvBadge, ErrorBox, ProdBand } from "./OnlinePanel";
+import { FirewallNotice, ReachField, ViaBadge } from "./OnlineConnection";
+import OnlinePanel, { DisconnectButton, EnvBadge, ErrorBox, ProdBand, dotClass } from "./OnlinePanel";
 import {
   DEFAULT_MASK,
   ENGINE_LABEL,
@@ -40,6 +41,7 @@ const EMPTY: ServerInput = {
   databases: [],
   ai_allowed: false,
   project_ids: [],
+  via: "direto",
 };
 
 /** Pastas liberadas de cadastros antigos viram pastas de log (uma lista só, sem repetir a pasta). */
@@ -65,6 +67,7 @@ const toInput = (s: Server): ServerInput => ({
   databases: s.databases ?? [],
   ai_allowed: s.ai_allowed,
   project_ids: s.project_ids,
+  via: s.via ?? "direto",
 });
 
 export default function ServersScreen({
@@ -169,14 +172,15 @@ export default function ServersScreen({
         <div className="cards">
           {servers.map((s) => {
             const names = projects.filter((p) => s.project_ids.includes(p.id)).map((p) => p.name);
-            const state = blocked ? "bloqueado" : s.connected ? "conectado" : s.last_error ? "falhou" : "desconectado";
+            const state = blocked ? "bloqueado" : s.link.state !== "desconectado" ? s.link.state : s.link.ended === "queda" ? "a conexão caiu" : s.last_error ? "falhou" : "desconectado";
             return (
               <div key={s.id} className={"card server-card " + s.environment}>
                 <div className="row">
-                  <span className={"dot " + (blocked ? "none" : s.connected ? "on" : s.last_error ? "err" : "none")} title={state} />
+                  <span className={"dot " + dotClass(s, blocked)} title={state} />
                   <span className="card-title grow ellipsis">{s.name}</span>
                   <EnvBadge environment={s.environment} />
                 </div>
+                <ViaBadge via={s.via} />
                 <code className="mono small muted">
                   {s.user}@{s.host}
                   {s.port !== 22 ? `:${s.port}` : ""}
@@ -373,6 +377,7 @@ function StepConnection({ form, set }: { form: ServerInput; set: SetField }) {
         Porta
         <input type="number" min={1} max={65535} value={form.port} onChange={(e) => set("port", Number(e.target.value) || 0)} />
       </label>
+      <ReachField form={form} set={set} />
       <label>
         Usuário
         <input value={form.user} placeholder="sheepdesk-ro" autoCapitalize="off" spellCheck={false} onChange={(e) => set("user", e.target.value)} />
@@ -413,15 +418,21 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
     }
   }
 
-  async function test() {
+  const confirmed = server.fingerprints.length > 0;
+
+  /** Uma conexão sem login. Outro tipo de chave só quando o usuário pede. */
+  async function readKey(kind: string | null = null) {
     setIdentity(null);
-    const result = await step("Lendo a impressão digital...", () => serversApi.scan(server.id));
-    setScan(result);
-    if (result?.status === "igual") await login();
+    setScan(await step("Lendo a impressão digital...", () => serversApi.scan(server.id, kind)));
   }
 
+  /** Abre a conexão única (se ainda não estiver aberta) e confere o usuário por ela. */
   async function login() {
-    const result = await step("Conectando...", () => serversApi.test(server.id));
+    setIdentity(null);
+    const result = await step("Conectando...", async () => {
+      onServer(await serversApi.connect(server.id));
+      return serversApi.test(server.id);
+    });
     if (result) {
       setIdentity(result.identity);
       onServer(result.server);
@@ -459,6 +470,7 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
         ou rode lá: <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>. Só depois de você confirmar o app passa a conectar, e
         exige sempre a mesma chave.
       </p>
+      <FirewallNotice via={server.via} />
       {server.fingerprints.length > 0 && !scan && (
         <div className="banner success">
           <IconShield size={16} />
@@ -473,10 +485,15 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
         </div>
       )}
       <div className="row">
-        <button type="button" className="primary" disabled={!!busy} onClick={() => void test()}>
-          {busy || "Testar conexão"}
+        <button type="button" className="primary" disabled={!!busy} onClick={() => void (confirmed ? login() : readKey())}>
+          {busy || (confirmed ? (server.connected ? "Testar pela conexão aberta" : "Conectar e testar") : "Testar conexão (ler impressão digital)")}
         </button>
-        {server.fingerprints.length > 0 && (
+        {confirmed && (
+          <button type="button" className="ghost" disabled={!!busy} title="Uma conexão sem login, só para comparar a chave do servidor com a confirmada" onClick={() => void readKey()}>
+            Comparar impressão digital
+          </button>
+        )}
+        {confirmed && (
           <button type="button" className="ghost" disabled={!!busy} onClick={() => void forget()}>
             Esquecer a chave salva
           </button>
@@ -498,12 +515,32 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
           <div className="row">
             <button type="button" className="primary" disabled={!!busy} onClick={() => void trust()}>
               <IconCheck size={14} />
-              Confere: confiar neste servidor
+              Confere: confiar e conectar
             </button>
             <button type="button" className="ghost" onClick={() => setScan(null)}>
               Não confere
             </button>
           </div>
+        </div>
+      )}
+
+      {scan?.status === "igual" && !identity && !busy && error === null && (
+        <div className="banner success" role="status">
+          <IconCheck size={16} /> A impressão digital do servidor é a mesma que você confirmou.
+        </div>
+      )}
+
+      {scan?.status === "sem_tipo" && (
+        <div className="banner warning" role="status">
+          <IconAlert size={16} />
+          <span className="grow">
+            O servidor respondeu, mas não tem chave do tipo <b>{scan.kind}</b>. Escolha outro tipo para ler (cada leitura é uma conexão nova).
+          </span>
+          {["ecdsa", "rsa"].filter((k) => k !== scan.kind).map((k) => (
+            <button key={k} type="button" disabled={!!busy} onClick={() => void readKey(k)}>
+              Ler {k.toUpperCase()}
+            </button>
+          ))}
         </div>
       )}
 
@@ -565,7 +602,7 @@ function DirRow({
   const [result, setResult] = useState<DirListing | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const trusted = !!server && server.fingerprints.length > 0;
+  const trusted = !!server && server.fingerprints.length > 0 && server.connected;
 
   async function test() {
     if (!server) return;
@@ -610,7 +647,7 @@ function DirRow({
         <button
           type="button"
           disabled={busy || !trusted || !source.value.trim()}
-          title={trusted ? "Lista os arquivos de log da pasta no servidor (só leitura)" : "Confirme a impressão digital no passo 2 para testar"}
+          title={trusted ? "Lista os arquivos de log da pasta no servidor (só leitura)" : "Confirme a impressão digital e conecte no passo 2 para testar"}
           onClick={() => void test()}
         >
           {busy ? "Testando..." : "Testar pasta"}
@@ -983,7 +1020,7 @@ function StepSecurity({ form, set }: { form: ServerInput; set: SetField }) {
         <ul className="small security-list">
           <li>Só operações fixas de leitura: logs (docker, journalctl, lista e tail nas pastas de log), status (disco, memória, containers, serviços, commit), arquivos de texto nas pastas liberadas e consultas SELECT ao banco em sessão somente leitura.</li>
           <li>Nenhum comando livre, nada escrito no servidor, nenhuma senha ou chave de SSH guardada. A senha do banco fica no cofre do sistema.</li>
-          <li>SSH sem TTY, sem encaminhar o seu agente, com a impressão digital confirmada e conexão reaproveitada por até 2 minutos.</li>
+          <li>SSH sem TTY, sem encaminhar o seu agente, com a impressão digital confirmada e uma conexão única, que só abre quando você clica em Conectar e fecha em Desconectar, ao sair do app ou depois de 30 min sem uso. Nada reconecta sozinho.</li>
           <li>Senhas, tokens e chaves que aparecem na saída são escondidos; colunas sensíveis do banco são mascaradas.</li>
           <li>Cada consulta fica no registro de auditoria (tipo, servidor, resultado e tamanho; nunca o conteúdo).</li>
           <li>"Desconectar tudo" fecha as conexões e bloqueia novas até você religar.</li>

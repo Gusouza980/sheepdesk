@@ -33,7 +33,7 @@ banco (se houver) no cofre, nunca em texto.
 
 ### 2. Conexão SSH (segurança)
 - Sempre o binário `ssh` do sistema, sem TTY, `BatchMode=yes`, **sem encaminhar o agente**
-  (`-a`), sem X11, com tempo limite e `ControlMaster` para reaproveitar a conexão.
+  (`-a`), sem X11, com tempo limite e uma **conexão única** por servidor (veja "Conexão única e VPN").
 - **Confere a chave do servidor**: na primeira conexão mostra a impressão digital para o usuário
   confirmar e passa a exigir a mesma (`StrictHostKeyChecking=yes` com `known_hosts` do app).
   Mudou? Recusa e avisa em vez de seguir.
@@ -140,7 +140,7 @@ e provedores de nuvem; senha de SSH (só chave); vários saltos (bastion) na pri
     `ServerAliveInterval=15`, `ForwardAgent=no`, `ForwardX11=no`, `ClearAllForwardings=yes`,
     `PermitLocalCommand=no`, `ProxyCommand=none`, sem senha/teclado interativo, `RequestTTY=no`;
     `IdentitiesOnly=yes -i <chave>` só quando o usuário informa o caminho; `-p`, `-l`, `--` e o host.
-  - `ControlMaster=auto` + `ControlPersist=120` com socket `cm-<id>-<hash do destino>` numa pasta só do
+  - *(Substituído: veja "Conexão única e VPN".)* `ControlMaster=auto` + `ControlPersist=120` com socket `cm-<id>-<hash do destino>` numa pasta só do
     usuário (0700, dono conferido, sem symlink): `$XDG_RUNTIME_DIR/sheepdesk-ssh`, senão a pasta do app,
     senão `/tmp/sheepdesk-ssh-<uid>`; se nenhuma for segura (ou no Windows), não reaproveita a conexão.
     Editar host/porta/usuário/chave muda o socket (a conexão antiga é fechada).
@@ -152,7 +152,8 @@ e provedores de nuvem; senha de SSH (só chave); vários saltos (bastion) na pri
     `.ssh/`, nomes com `secret`/`token`/`password`...).
   - Comando remoto: lista fixa de argumentos, cada um entre aspas simples (o `sshd` sempre entrega o
     comando ao shell do servidor, então tudo vai escapado; testado contra um `sh` de verdade).
-  - Impressão digital: `ssh-keyscan -T 10 -p <porta> -t ed25519,ecdsa,rsa -- <host>`; cada linha é
+  - Impressão digital: `ssh-keyscan -T 10 -p <porta> -t ed25519 -- <host>` (antes eram três tipos, ou
+    seja, três conexões); cada linha é
     conferida (tipo conhecido, base64 válido, o tipo dentro do blob bate) e a impressão `SHA256:` é
     calculada no app (igual à do `ssh-keygen -lf`). As chaves vistas ficam pendentes na memória; só
     quando o usuário confirma exatamente aquelas impressões elas vão para o `known_hosts` do app
@@ -265,7 +266,7 @@ e provedores de nuvem; senha de SSH (só chave); vários saltos (bastion) na pri
 ## Limites conhecidos (etapa 1)
 
 - **Windows não foi testado.** O OpenSSH do Windows não tem ControlMaster: lá cada operação abre uma
-  conexão nova e a bolinha "conectado" nunca acende (vale "última conexão"). O caminho dos arquivos
+  conexão nova (veja "Conexão única e VPN"). O caminho dos arquivos
   vai entre aspas nas opções; não foi conferido com pasta de usuário com espaço no Windows real.
 - Não foi testado contra um servidor real do usuário, com Docker de verdade via `sudo`, nem com
   `journalctl` (o container de teste não tinha nenhum dos dois; o caminho foi testado com `ssh`
@@ -420,7 +421,7 @@ com rotação. Cadastrar arquivo por arquivo não serve; agora o cadastro pede a
 | Superfície | outro perfil de ssh com encaminhamento, porta local efêmera acessível por qualquer processo/usuário do computador enquanto aberta | o perfil de ssh continua com `ClearAllForwardings=yes`; nenhuma porta aberta |
 | Só leitura | igual (as camadas são no banco) | igual, mais o filtro e os tetos aplicados antes de enviar |
 | Segredos | senha passa pelo driver local | senha e SQL pela entrada do ssh (canal cifrado); nunca em argv, `ps`, logs ou auditoria |
-| Custo | uma conexão viva por sessão | um `ssh` (reaproveitado pelo ControlMaster) por operação |
+| Custo | uma conexão viva por sessão | um canal da conexão única por operação |
 
 - Script fixo de uma linha no servidor: `IFS= read -r PGPASSWORD || exit 97; export PGPASSWORD; ...; exec "$@"`
   (`MYSQL_PWD` no MySQL/MariaDB). A primeira linha da entrada vira variável de ambiente do cliente (só o
@@ -674,3 +675,85 @@ com rotação. Cadastrar arquivo por arquivo não serve; agora o cadastro pede a
   de permissão escolhidos ali valem; o relatório entra como contexto não confiável no pedido.
 - Os dados de produção mascarados **vão ao provedor de IA** quando a chave está ligada; o roteiro de
   endurecimento no servidor continua sendo a defesa principal.
+
+## Conexão única e VPN
+
+**Por quê.** O IP do usuário foi bloqueado no servidor de produção: tudo funcionou por horas e depois só
+deu "tempo esgotado", com o app insistindo. **Não foi confirmado qual regra bloqueou** (fail2ban, UFW/CSF,
+firewall do provedor). O que o app fazia e podia contribuir: três conexões sem login por leitura de
+impressão digital, conexões paralelas antes de o mestre existir, reconexão silenciosa depois de 2 min
+parado e uma conexão nova a cada tentativa depois de falha.
+
+### Como ficou
+
+- **Só "Conectar" abre a conexão com login** (na aba Online ou no assistente). É um processo do app:
+  `ssh -N -o ControlMaster=yes -o ControlPersist=no`. Logs, status, commit, arquivos, banco, teste e IA
+  usam só esse socket.
+- **Nenhum comando consegue abrir outra conexão.** Os clientes levam `ControlMaster=no` e
+  `ProxyCommand=false`: por dentro do mestre o ssh não usa o ProxyCommand; sem mestre, o "transporte" é o
+  programa `false` e ele falha sem tocar na rede. Isso vale também quando o servidor recusa uma sessão
+  (`MaxSessions`), caso em que o ssh tentaria uma conexão própria. O app ainda recusa antes, sem nem
+  chamar o ssh. Sem pasta segura para o socket, não conecta.
+- **Nada reconecta sozinho.** Caiu: o servidor aparece desconectado na hora (evento `servers-changed`), o
+  Seguir desliga (e não volta sozinho), a investigação para, e fica o botão Conectar. A IA só usa conexão
+  já aberta.
+- **Disjuntor, por host** (o bloqueio é por IP): falha de conexão ou 2 "tempo esgotado" seguidos sem
+  resposta pausam o servidor por 60 s, dobrando a cada falha seguida até 15 min. Também há no máximo 4
+  conexões por minuto por host, contando a leitura de impressão digital. Quando um comando estoura o
+  tempo, o app pergunta (`true`) pela mesma conexão: se responde, era só um comando lento e nada pausa.
+- **Impressão digital:** um tipo por leitura (ed25519). Se o servidor não tiver, a tela oferece ECDSA ou RSA
+  por botão. Servidor já confirmado conecta direto, sem nova leitura; as chaves salvas antes (até três)
+  continuam valendo. Confirmação, `StrictHostKeyChecking=yes` e `known_hosts` próprio não mudaram.
+- **Quando fecha:** Desconectar, Desconectar tudo, sair do app, trocar endereço/usuário/chave ou **30 min
+  sem uso** (tempo para ler um log e voltar sem precisar de outra conexão, sem deixar produção aberta o dia
+  todo). No Linux o mestre morre junto se o app cair (`PR_SET_PDEATHSIG`; por isso `libc` virou dependência
+  direta, já vinha pelas outras). Na abertura, o app encerra mestres que sobraram e apaga os sockets.
+- **No máximo 3 operações ao mesmo tempo** por servidor (o padrão do sshd é 10 sessões); as outras esperam.
+- **Auditoria:** conectar, desconectar, queda, inatividade e pausa.
+- **Windows:** o OpenSSH de lá não reaproveita a conexão. "Conectar" confere o login e libera as operações, mas
+  **cada operação abre uma ou mais conexões**. A tela diz isso, o Seguir fica indisponível, as conexões são
+  espaçadas (5 a cada 30 s) e o disjuntor vale igual. O recomendado lá é VPN.
+- **VPN:** o cadastro pergunta "Direto pela internet" ou "Por VPN" (Tailscale ou WireGuard). É só uma
+  indicação (fica no `config`; quem já existia é "Direto") que mostra o selo "via VPN" e o guia com comandos
+  para copiar. O app **não instala, não configura e não executa nada** disso, nem confere se a VPN está
+  ligada; só avisa se o endereço não parece ser o da VPN.
+- **Aviso** sobre fail2ban/firewall no cadastro e junto do Conectar, com os comandos para verificar e liberar
+  pelo console web do provedor. "Tempo esgotado" e "conexão recusada" citam a possibilidade.
+
+### Como foi verificado
+
+- `cargo test`: 319 passando, 15 ignorados. Com `ssh` falso: argv exato do mestre e dos clientes, disjuntor e
+  intervalo crescente, sem reconexão, um tipo de chave por leitura, inatividade, limpeza de sockets.
+- Contra um `sshd` real em container local (OpenSSH do Alpine), contando "Connection from" no log:
+
+| Situação | Conexões |
+|---|---|
+| Antes: keyscan de três tipos | 3 |
+| Antes: 6 comandos ao mesmo tempo com `ControlMaster=auto` | 6 |
+| Ler a impressão digital + Conectar + todas as operações (logs, status, commit, arquivos, banco, ferramentas da IA; 6 em paralelo) + 3 comandos lentos | **2** (1 sem login, 1 com login) |
+| Mestre morto com SIGKILL, 15 tentativas (5 delas chamando o `ssh` direto com o argv do app) | **+0** |
+| Servidor derruba a conexão e o app tenta operar | **+0** |
+| Servidor mudo (container pausado): 2 tempos esgotados, pausa, 5 Conectar e 5 operações recusados | **+0** |
+| `MaxSessions=1` com 3 operações ao mesmo tempo | **+0** (as recusadas falham) |
+| Servidor confirmado antes, com 3 chaves ou só ECDSA: Conectar + operação | **1** |
+
+- App morto com SIGKILL: o mestre some em até 1 s.
+- Comandos do guia executados em container: `fail2ban-client` 1.1.0 (`status`, `get/set ignoreip`,
+  `addignoreip`, `unbanip`, `-t`), UFW 0.36.2 (`--dry-run`), `wg genkey/pubkey` e a sintaxe do `wg0.conf`.
+  `%(known/ignoreip)s` foi descartado do guia: impede o fail2ban de iniciar quando a linha `ignoreip` está
+  só comentada.
+- Telas no Chrome com a API do Tauri simulada (1280 a 1440 px), sem erros no console.
+
+### Limites
+
+- **A conexão única reduz o risco, não elimina.** Se a regra do servidor for outra (lista por país, limite do
+  provedor, bloqueio manual), o bloqueio pode voltar. Também contam as conexões de outros programas seus.
+- Não verificado: servidor real do usuário, CloudPanel, firewall da Hostinger; Windows e macOS; Tailscale e
+  WireGuard conectando de verdade; comandos do CSF (sintaxe só pela documentação).
+- O OpenSSH 9.8 ou mais novo, no servidor, tem um bloqueio próprio (`PerSourcePenalties`) que o
+  `fail2ban-client` não mostra. No teste ele penalizou a leitura da impressão digital, que não faz login.
+  É outra causa possível, não confirmada no caso real.
+- A pausa e a contagem por minuto ficam na memória: fechar e abrir o app zera.
+- Um nome com IPv4 e IPv6 pode gerar mais de uma tentativa TCP num Conectar, se o primeiro endereço falhar.
+- "Queda" só é notada quando o ssh percebe (até uns 45 s sem resposta) ou numa operação.
+- Trocar o endereço para o da VPN pede para confirmar a impressão digital de novo, de propósito.

@@ -6694,3 +6694,129 @@ pre.tl-output {
 .schema-cols .row > .mono.muted {
   max-width: 96px;
 }
+
+/* Conexão única com o servidor */
+.connect-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line2);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  padding: 11px 14px;
+}
+
+.connect-bar.on {
+  border-color: var(--accent-border);
+}
+
+.connect-bar.paused,
+.connect-bar.dropped {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+
+.connect-bar > .grow {
+  flex: 1 1 320px;
+}
+
+.connect-bar > .firewall-notice,
+.connect-error {
+  flex: 1 0 100%;
+}
+
+.connect-error code {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.firewall-notice {
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.firewall-notice > svg,
+.firewall-notice > div > svg {
+  color: var(--warn);
+  vertical-align: -2px;
+}
+
+.connect-bar > .firewall-notice {
+  border-top: 1px solid var(--line2);
+  padding-top: 9px;
+}
+
+.field > .firewall-notice,
+.stack > .firewall-notice,
+.vpn-guide {
+  border: 1px solid var(--line2);
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  padding: 10px 12px;
+}
+
+.firewall-notice summary,
+.vpn-guide summary {
+  cursor: pointer;
+}
+
+.firewall-notice details {
+  margin-top: 6px;
+}
+
+.firewall-notice p,
+.vpn-guide p {
+  margin: 6px 0;
+}
+
+.vpn-guide ol {
+  margin: 8px 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.copy-commands {
+  position: relative;
+}
+
+.copy-commands pre {
+  margin: 4px 0 0;
+  padding: 10px 100px 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line2);
+  background: var(--panel-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.copy-commands button {
+  position: absolute;
+  top: 8px;
+  right: 6px;
+}
+
+.via-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 2px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--info-border);
+  background: var(--info-bg);
+  color: #a6f7df;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.row > .via-badge {
+  align-self: center;
+}

@@ -147,7 +147,12 @@ export default function App() {
     reloadServers();
     // Só o estado local (banco do app e sockets): não conecta em servidor nenhum.
     const timer = window.setInterval(reloadServers, 15000);
-    return () => window.clearInterval(timer);
+    // Uma conexão caiu, ficou ociosa ou foi pausada: mostra na hora.
+    const unlisten = listen("servers-changed", reloadServers).catch(() => () => {});
+    return () => {
+      window.clearInterval(timer);
+      void unlisten.then((off) => off());
+    };
   }, [reloadServers]);
   const [aiHubTab, setAiHubTab] = useState<AiHubTab>("sessions");
   const [aiLaunch, setAiLaunch] = useState<InitialLaunch | null>(null);

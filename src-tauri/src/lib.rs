@@ -1316,6 +1316,7 @@ pub fn run() {
                 handle: app.handle().clone(),
             };
             remote::start(state.clone());
+            servers::start(&state);
             app.manage(state);
             create_tray(app)?;
             Ok(())
@@ -1361,6 +1362,8 @@ pub fn run() {
             servers::server_scan,
             servers::server_trust,
             servers::server_forget_key,
+            servers::server_connect,
+            servers::server_disconnect,
             servers::server_test,
             servers::server_logs,
             servers::server_list_dir,

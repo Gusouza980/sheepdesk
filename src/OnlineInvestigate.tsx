@@ -115,11 +115,13 @@ export default function OnlineInvestigate({
       ? "Confirme antes a impressão digital do servidor (Testar conexão)."
       : blocked
         ? "As conexões estão bloqueadas (\"Desconectar tudo\")."
-        : !project
-          ? "Abra a investigação a partir de um projeto associado a este servidor."
-          : support && !support.ok
-            ? support.reason
-            : null;
+        : !server.connected
+          ? "Conecte ao servidor primeiro (botão Conectar). A IA nunca abre a conexão."
+          : !project
+            ? "Abra a investigação a partir de um projeto associado a este servidor."
+            : support && !support.ok
+              ? support.reason
+              : null;
 
   if (viewing) {
     return (

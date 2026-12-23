@@ -38,6 +38,7 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
   }
 
   async function read(target: string, offset = 0) {
+    if (disabled) return;
     setReading(target);
     try {
       const v = await serversApi.readFile(server.id, root, target, offset);

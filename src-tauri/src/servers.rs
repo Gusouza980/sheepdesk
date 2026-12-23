@@ -63,7 +63,12 @@ struct Allowed {
     code_dirs: Vec<String>,
     /// Bancos liberados (somente leitura). As senhas ficam no cofre do sistema.
     databases: Vec<crate::serverdb::DbConfig>,
+    /// Como o usuário chega ao servidor (`VIAS`). Vazio em cadastros antigos: direto.
+    via: String,
 }
+
+/// "direto" (pela internet), "tailscale" ou "wireguard". Só informa a tela: o app não mexe na VPN.
+pub const VIAS: &[&str] = &["direto", "tailscale", "wireguard"];
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Server {
@@ -89,8 +94,11 @@ pub struct Server {
     pub last_connected: Option<i64>,
     pub last_error: String,
     pub project_ids: Vec<i64>,
-    /// Há uma conexão aberta (ControlMaster) agora.
+    /// Há uma conexão aberta agora.
     pub connected: bool,
+    pub via: String,
+    /// Estado da conexão única (para o botão Conectar, a pausa e a queda).
+    pub link: ssh::LinkView,
 }
 
 impl Server {
@@ -136,6 +144,7 @@ pub struct ServerInput {
     pub databases: Vec<crate::serverdb::DbConfig>,
     pub ai_allowed: bool,
     pub project_ids: Vec<i64>,
+    pub via: String,
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -163,6 +172,10 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
     ssh::valid_key_path(&out.key_path)?;
     if !ENVIRONMENTS.contains(&input.environment.as_str()) {
         return Err("Escolha o ambiente: produção, homologação ou teste.".into());
+    }
+    out.via = if input.via.is_empty() { "direto".into() } else { input.via.clone() };
+    if !VIAS.contains(&out.via.as_str()) {
+        return Err("Escolha como chegar ao servidor: direto pela internet, Tailscale ou WireGuard.".into());
     }
     out.project_dir = match input.project_dir.trim() {
         "" => String::new(),
@@ -259,6 +272,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Server> {
         docker_sudo: allowed.docker_sudo,
         code_dirs: allowed.code_dirs,
         databases: allowed.databases,
+        via: if VIAS.contains(&allowed.via.as_str()) { allowed.via } else { "direto".into() },
+        link: Default::default(),
         db_passwords: Vec::new(),
         ai_allowed: r.get::<_, i64>(8)? != 0,
         fingerprints: fingerprints.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
@@ -298,6 +313,7 @@ pub fn save(db: &Connection, input: &ServerInput) -> Result<(Server, bool), Stri
         docker_sudo: clean.docker_sudo,
         code_dirs: clean.code_dirs.clone(),
         databases: clean.databases.clone(),
+        via: clean.via.clone(),
     };
     let config = serde_json::to_string(&allowed).map_err(|e| e.to_string())?;
     let (id, moved) = match clean.id {
@@ -348,6 +364,10 @@ fn set_fingerprints(db: &Connection, id: i64, keys: &[ssh::HostKey]) -> Result<(
 }
 
 pub(crate) fn set_result(db: &Connection, id: i64, result: &Result<(), String>) {
+    // Recusado aqui mesmo (desconectado, pausado): não é um erro do servidor.
+    if result.as_ref().is_err_and(|e| ssh::local_refusal(e)) {
+        return;
+    }
     let _ = match result {
         Ok(()) => db.execute("UPDATE servers SET last_connected = ?1, last_error = '' WHERE id = ?2", params![now(), id]),
         Err(e) => db.execute("UPDATE servers SET last_error = ?1 WHERE id = ?2", params![ssh::cut(e, 600), id]),
@@ -932,7 +952,8 @@ pub(crate) fn ssh_of(app: &App) -> Ssh {
 }
 
 fn with_state(ssh: &Ssh, mut s: Server) -> Server {
-    s.connected = !ssh.blocked() && ssh.connected(&s.target());
+    s.link = ssh.link(&s.target());
+    s.connected = !ssh.blocked() && s.link.state == "conectado";
     s
 }
 
@@ -984,7 +1005,8 @@ pub async fn server_save(app: State<'_, App>, input: ServerInput) -> Result<Serv
         if let Some(old) = &old {
             // Outro destino, usuário ou chave: a conexão antiga não é reaproveitada.
             if old.target().host != saved.host || old.port != saved.port || old.user != saved.user || old.key_path != saved.key_path {
-                ssh.close(&old.target());
+                ssh.close(&old.target(), ssh::End::Internal);
+                crate::investigate::stop_server(&a, saved.id, "O endereço ou o usuário do servidor mudou: a conexão foi fechada.");
             }
             if moved {
                 ssh.forget(saved.id)?;
@@ -1008,7 +1030,8 @@ pub async fn server_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
     blocking(app, move |a| {
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
-        ssh.close(&s.target());
+        ssh.close(&s.target(), ssh::End::Internal);
+        crate::investigate::stop_server(&a, id, "O servidor foi removido.");
         ssh.forget(id)?;
         for d in &s.databases {
             let _ = a.secrets.delete(&crate::serverdb::vault_name(id, &d.id));
@@ -1020,15 +1043,19 @@ pub async fn server_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
     .await
 }
 
-/// Passo 2 do assistente: mostra a impressão digital (ainda sem logar).
+/// Passo 2 do assistente: mostra a impressão digital (ainda sem logar). Uma conexão por leitura:
+/// `kind` (ecdsa, rsa) só quando o servidor não tem ed25519 e o usuário pede.
 #[tauri::command]
-pub async fn server_scan(app: State<'_, App>, id: i64) -> Result<ssh::Scan, String> {
+pub async fn server_scan(app: State<'_, App>, id: i64, kind: Option<String>) -> Result<ssh::Scan, String> {
     blocking(app, move |a| {
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
         ssh.take_rate(id)?;
-        let result = ssh.scan(&s.target());
-        audit(&a, &s, "Ler impressão digital", &result.as_ref().map(|r| format!("chave {}", r.status)).map_err(Clone::clone));
+        let result = ssh.scan(&s.target(), kind.as_deref());
+        audit(&a, &s, "Ler impressão digital", &result.as_ref().map(|r| format!("chave {} ({})", r.status, r.kind)).map_err(Clone::clone));
+        if result.as_ref().is_err_and(|e| !ssh::local_refusal(e)) {
+            audit_pause(&a, &ssh, &s);
+        }
         if let Err(e) = &result {
             set_result(&a.db.lock().unwrap(), id, &Err(e.clone()));
         }
@@ -1057,7 +1084,8 @@ pub async fn server_forget_key(app: State<'_, App>, id: i64) -> Result<Server, S
     blocking(app, move |a| {
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
-        ssh.close(&s.target());
+        ssh.close(&s.target(), ssh::End::Internal);
+        crate::investigate::stop_server(&a, id, "A impressão digital do servidor foi esquecida: a conexão foi fechada.");
         ssh.forget(id)?;
         set_fingerprints(&a.db.lock().unwrap(), id, &[])?;
         audit(&a, &s, "Esquecer impressão digital", &Ok("esquecida pelo usuário".into()));
@@ -1066,13 +1094,72 @@ pub async fn server_forget_key(app: State<'_, App>, id: i64) -> Result<Server, S
     .await
 }
 
+/// Anota a pausa, se a última falha pausou o servidor.
+fn audit_pause(app: &App, ssh: &Ssh, s: &Server) {
+    let link = ssh.link(&s.target());
+    if link.state == "pausado" {
+        audit(app, s, "Pausa", &Ok(format!("{} Novo Conectar em {} s", link.message, link.retry_in)));
+    }
+}
+
+/// O botão Conectar: o único jeito de abrir a conexão. Nada mais no app chama isto.
+#[tauri::command]
+pub async fn server_connect(app: State<'_, App>, id: i64) -> Result<Server, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        let result = ssh.connect(&s.target());
+        audit(&a, &s, "Conectar", &result.as_ref().map(|new| if *new { "conexão aberta".into() } else { "já estava conectado".into() }).map_err(Clone::clone));
+        if result.as_ref().is_err_and(|e| !ssh::local_refusal(e)) {
+            audit_pause(&a, &ssh, &s);
+        }
+        set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
+        result?;
+        Ok(with_vault(&a, with_state(&ssh, load(&a, id)?)))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn server_disconnect(app: State<'_, App>, id: i64) -> Result<Server, String> {
+    blocking(app, move |a| {
+        let ssh = ssh_of(&a);
+        let s = load(&a, id)?;
+        crate::investigate::stop_server(&a, id, "Você desconectou o servidor.");
+        ssh.close(&s.target(), ssh::End::User);
+        audit(&a, &s, "Desconectar", &Ok("conexão fechada pelo usuário".into()));
+        Ok(with_vault(&a, with_state(&ssh, s)))
+    })
+    .await
+}
+
+/// Na abertura do app: limpa sobras e passa a ouvir o fim das conexões (queda, inatividade, sem
+/// resposta) para anotar, parar a investigação e avisar a tela na hora. Nada é reconectado.
+pub fn start(app: &App) {
+    let ssh = ssh_of(app);
+    ssh.clean_orphans();
+    let app = app.clone();
+    ssh.on_end(move |id, end, message| {
+        let what = match end {
+            ssh::End::Idle => "Conexão fechada por inatividade",
+            ssh::End::Unresponsive => "Pausa",
+            _ => "Queda da conexão",
+        };
+        if let Ok(s) = load(&app, id) {
+            audit(&app, &s, what, &Ok(message.split(ssh::DETAIL).next().unwrap_or(message).to_string()));
+        }
+        crate::investigate::stop_server(&app, id, "A conexão com o servidor foi encerrada: a investigação parou. Nada é reconectado sozinho.");
+        let _ = tauri::Emitter::emit(&app.handle, "servers-changed", id);
+    });
+}
+
 #[derive(Serialize)]
 pub struct TestView {
     identity: Identity,
     server: Server,
 }
 
-/// Conecta de verdade (com a chave já confirmada) e confere quem é o usuário.
+/// Confere quem é o usuário, pela conexão já aberta (o assistente chama `server_connect` antes).
 #[tauri::command]
 pub async fn server_test(app: State<'_, App>, id: i64) -> Result<TestView, String> {
     blocking(app, move |a| {
@@ -1229,10 +1316,6 @@ pub async fn server_file_read(app: State<'_, App>, id: i64, root: String, path: 
     .await
 }
 
-fn targets(app: &App) -> Vec<Target> {
-    list(&app.db.lock().unwrap()).unwrap_or_default().iter().map(Server::target).collect()
-}
-
 /// Fecha todas as conexões, interrompe o que estiver rodando e bloqueia novas até religar.
 #[tauri::command]
 pub async fn servers_disconnect_all(app: State<'_, App>) -> Result<(), String> {
@@ -1240,7 +1323,7 @@ pub async fn servers_disconnect_all(app: State<'_, App>) -> Result<(), String> {
         // Consultas ao banco e investigações por IA também param; a confirmação de produção zera.
         crate::serverdb::forget_confirmations();
         crate::investigate::stop_all(&a);
-        ssh_of(&a).disconnect_all(&targets(&a))?;
+        ssh_of(&a).disconnect_all()?;
         a.remote.audit_server("-", "todos", "Desconectar tudo", "conexões fechadas e bloqueadas");
         Ok(())
     })
@@ -1257,9 +1340,9 @@ pub async fn servers_reconnect(app: State<'_, App>) -> Result<(), String> {
     .await
 }
 
-/// Ao sair do app: fecha as conexões reaproveitadas que ficariam abertas em segundo plano.
+/// Ao sair do app: fecha as conexões abertas.
 pub fn shutdown(app: &App) {
-    ssh_of(app).close_all(&targets(app));
+    ssh_of(app).close_all(ssh::End::Internal);
 }
 
 #[cfg(test)]
@@ -1289,6 +1372,7 @@ mod tests {
             databases: vec![],
             ai_allowed: false,
             project_ids: vec![],
+            via: String::new(),
         }
     }
 
@@ -1329,6 +1413,27 @@ mod tests {
         // Nenhuma coluna de senha ou chave privada.
         let cols: Vec<String> = db.prepare("PRAGMA table_info(servers)").unwrap().query_map([], |r| r.get(1)).unwrap().map(Result::unwrap).collect();
         assert!(!cols.iter().any(|c| c.contains("pass") || c.contains("secret") || c == "key"));
+    }
+
+    #[test]
+    fn via_vpn_e_so_um_rotulo_e_cadastro_antigo_continua_direto() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut i = input();
+        i.via = "tailscale".into();
+        i.host = "100.101.102.103".into();
+        let (s, _) = save(&db, &i).unwrap();
+        assert_eq!(get(&db, s.id).unwrap().via, "tailscale");
+        i.via = "outra; rm".into();
+        assert!(save(&db, &i).is_err());
+        // Cadastro de antes desta versão: a configuração não tem "via".
+        db.execute("UPDATE servers SET config = '{\"project_dir\":\"/srv/loja\"}' WHERE id = ?1", [s.id]).unwrap();
+        let old = get(&db, s.id).unwrap();
+        assert_eq!((old.via.as_str(), old.project_dir.as_str()), ("direto", "/srv/loja"));
+        // Recusa local não vira "último erro" do servidor.
+        set_result(&db, s.id, &Err(ssh::NOT_CONNECTED.into()));
+        assert_eq!(get(&db, s.id).unwrap().last_error, "");
+        set_result(&db, s.id, &Err("Tempo esgotado: x".into()));
+        assert_eq!(get(&db, s.id).unwrap().last_error, "Tempo esgotado: x");
     }
 
     #[test]
@@ -1739,7 +1844,8 @@ esac
         let port: u16 = std::env::var("SHEEPDESK_SSHD_PORT").expect("SHEEPDESK_SSHD_PORT").parse().unwrap();
         let key = std::env::var("SHEEPDESK_SSHD_KEY").expect("SHEEPDESK_SSHD_KEY");
         let dir = temp("real");
-        let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        let mut ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        ssh.pause = Duration::from_millis(1);
         let mut s = server();
         (s.host, s.port, s.user, s.key_path, s.docker_sudo) = ("127.0.0.1".into(), port, "sheepdesk-ro".into(), key, false);
         s.sources = vec![
@@ -1751,14 +1857,16 @@ esac
         let t = s.target();
         let limits = Limits { timeout: Duration::from_secs(20), max_bytes: 64 * 1024 };
 
-        // Sem confirmar a impressão digital, o ssh recusa.
-        let err = ssh.exec(&t, &["id"], limits).unwrap_err();
+        // Sem confirmar a impressão digital, não conecta; sem conectar, nada roda.
+        let err = ssh.connect(&t).unwrap_err();
         assert!(err.contains("ainda não foi confirmado"), "{err}");
-        let scan = ssh.scan(&t).unwrap();
+        assert_eq!(ssh.exec(&t, &["id"], limits).unwrap_err(), ssh::NOT_CONNECTED);
+        let scan = ssh.scan(&t, None).unwrap();
         assert_eq!(scan.status, "novo");
         let fps: Vec<String> = scan.keys.iter().map(|k| k.fingerprint.clone()).collect();
         ssh.trust(t.id, &fps).unwrap();
-        assert_eq!(ssh.scan(&t).unwrap().status, "igual");
+        assert_eq!(ssh.scan(&t, None).unwrap().status, "igual");
+        ssh.connect(&t).unwrap();
 
         let id = parse_id(&ssh.exec(&t, &["id"], limits).unwrap().stdout);
         assert_eq!(id.user, "sheepdesk-ro");
@@ -1789,18 +1897,20 @@ esac
         assert!(valid_sha(&commit.value.as_ref().expect("commit").remote), "{commit:?}");
 
         // Desconectar tudo fecha o ControlMaster e bloqueia.
-        ssh.disconnect_all(std::slice::from_ref(&t)).unwrap();
+        ssh.disconnect_all().unwrap();
         assert!(!ssh.connected(&t));
         assert!(ssh.exec(&t, &["id"], limits).unwrap_err().contains("bloqueadas"));
         ssh.unblock().unwrap();
 
         // A chave "muda" (o known_hosts passa a ter outra): recusado com o aviso.
         std::fs::write(ssh.known_hosts(), format!("sheepdesk-{} ssh-ed25519 {}\n", t.id, crate::ssh::tests::KEY_A)).unwrap();
-        let err = ssh.exec(&t, &["id"], limits).unwrap_err();
+        let err = ssh.connect(&t).unwrap_err();
         assert!(err.contains("MUDOU"), "{err}");
-        assert_eq!(ssh.scan(&t).unwrap().status, "mudou");
+        // (Outra instância: esta já fez as 4 conexões que o app aceita por minuto.)
+        let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        assert_eq!(ssh.scan(&t, None).unwrap().status, "mudou");
         assert!(ssh.trust(t.id, &fps).is_err());
-        ssh.close_all(std::slice::from_ref(&t));
+        ssh.close_all(crate::ssh::End::Internal);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1818,8 +1928,7 @@ esac
         let mut s = server();
         (s.host, s.port, s.user, s.key_path, s.docker_sudo) = ("127.0.0.1".into(), port, "sheepdesk-ro".into(), key, false);
         let t = s.target();
-        let scan = ssh.scan(&t).unwrap();
-        ssh.trust(t.id, &scan.keys.iter().map(|k| k.fingerprint.clone()).collect::<Vec<_>>()).unwrap();
+        crate::ssh::tests::trust_and_connect(&ssh, &t);
         let base = s.clone();
         let read = |d: &str, pattern: &str, file: Option<&str>| {
             let mut s = base.clone();
@@ -1869,11 +1978,240 @@ esac
         assert_eq!(v.files.as_ref().unwrap().len(), logdirs::MAX_FILES);
         assert_eq!(v.file.as_deref(), Some("app-599.log"));
         assert!(v.note.unwrap().contains("mais recentes"));
-        ssh.disconnect_all(std::slice::from_ref(&t)).unwrap();
+        ssh.disconnect_all().unwrap();
         assert!(read("/srv/vazia", "", None).unwrap_err().contains("bloqueadas"));
         ssh.unblock().unwrap();
-        ssh.close_all(std::slice::from_ref(&t));
+        ssh.close_all(crate::ssh::End::Internal);
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// CONEXÃO ÚNICA contra um sshd de verdade, contando as conexões no log dele (`LogLevel=VERBOSE`,
+    /// `-E` num arquivo visível daqui). Usa `docker pause`/`exec` no container de teste informado:
+    /// `SHEEPDESK_SSHD_PORT=... SHEEPDESK_SSHD_KEY=... SHEEPDESK_SSHD_LOG=/pasta/sshd.log
+    /// SHEEPDESK_SSHD_CONTAINER=sheepdesk-test-... SHEEPDESK_DB_PASSWORD=... cargo test -- --ignored conexao_unica_de_verdade`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn conexao_unica_de_verdade() {
+        use std::process::Command;
+        let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n}"));
+        let port: u16 = var("SHEEPDESK_SSHD_PORT").parse().unwrap();
+        let container = var("SHEEPDESK_SSHD_CONTAINER");
+        assert!(container.starts_with("sheepdesk-test-"), "só em container de teste");
+        let log = var("SHEEPDESK_SSHD_LOG");
+        let password = var("SHEEPDESK_DB_PASSWORD");
+        // (conexões TCP, logins) vistos pelo sshd.
+        let seen = || {
+            std::thread::sleep(Duration::from_millis(400));
+            let text = std::fs::read_to_string(&log).unwrap();
+            (text.matches("Connection from ").count(), text.matches("Accepted publickey").count())
+        };
+        let docker = |args: &[&str]| assert!(Command::new("docker").args(args).output().unwrap().status.success(), "docker {args:?}");
+        let dir = temp("real-unica");
+        let mut ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        ssh.pause = Duration::from_millis(1);
+        let mut s = server();
+        (s.host, s.port, s.user, s.key_path, s.docker_sudo) = ("127.0.0.1".into(), port, "sheepdesk-ro".into(), var("SHEEPDESK_SSHD_KEY"), false);
+        s.sources = vec![LogSource { kind: "file".into(), value: "/srv/loja/storage/grande.log".into(), ..Default::default() }, dir_source("/srv/loja/storage", "")];
+        s.log_dirs = vec!["/srv/loja/storage".into()];
+        s.ai_allowed = true;
+        s.databases = vec![crate::serverdb::DbConfig { user: "leitura".into(), ..crate::serverdb::tests::pg() }];
+        let t = s.target();
+        let limits = Limits { timeout: Duration::from_secs(20), max_bytes: 64 * 1024 };
+        let roots = s.roots();
+        let none = |_: &str| (None, None, None);
+        let master_pid = || -> i32 {
+            let path = ssh.control_path(&t).unwrap();
+            let out = Command::new("ssh").args(["-F", "/dev/null", "-o", "ProxyCommand=false", "-o", &format!("ControlPath={}", path.display()), "-O", "check", "x"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stderr).into_owned();
+            text.split("pid=").nth(1).and_then(|x| x.split(')').next()).and_then(|x| x.parse().ok()).unwrap_or_else(|| panic!("{text}"))
+        };
+        let start = seen();
+        let since = |now: (usize, usize)| (now.0 - start.0, now.1 - start.1);
+
+        // Ler a impressão digital: uma conexão, sem login. Conectar: uma conexão, um login.
+        crate::ssh::tests::trust_and_connect(&ssh, &t);
+        assert_eq!(since(seen()), (2, 1));
+
+        // Muitas operações de todos os tipos, inclusive ao mesmo tempo: nenhuma conexão a mais.
+        let ops = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for worker in 0..6 {
+                let (ssh, s, t, roots, password, ops) = (&ssh, &s, &t, &roots, &password, &ops);
+                scope.spawn(move || {
+                    for round in 0..5 {
+                        let q = |source| LogQuery { source, lines: 20, since_minutes: None, filter: String::new(), file: None };
+                        match (worker + round) % 6 {
+                            0 => assert_eq!(fetch_logs(ssh, s, &q(0)).unwrap().lines.len(), 20),
+                            1 => assert!(fetch_logs(ssh, s, &q(1)).unwrap().file.is_some()),
+                            2 => assert!(fetch_status(ssh, s, &none).unwrap().commit.unwrap().value.is_some()),
+                            3 => {
+                                crate::files::list(ssh, t, roots, "/srv/loja", "").unwrap();
+                                assert!(crate::files::read(ssh, t, roots, "/srv/loja", "app/Frete.php", 0).unwrap().redacted);
+                            }
+                            4 => {
+                                assert_eq!(crate::serverdb::query(ssh, t, &s.databases[0], password, "SELECT id FROM clientes", None).unwrap().row_count, 3);
+                                crate::serverdb::schema(ssh, t, &s.databases[0], password).unwrap();
+                            }
+                            _ => {
+                                let pw = |_: &crate::serverdb::DbConfig| Some(password.clone());
+                                let env = crate::investigate::ToolEnv { ssh, server: s, local: &none, password: &pw };
+                                for (name, args) in [
+                                    ("ler_logs", serde_json::json!({ "fonte": 0, "linhas": 5 })),
+                                    ("status_do_servidor", serde_json::json!({})),
+                                    ("commit_implantado", serde_json::json!({})),
+                                    ("ler_arquivo", serde_json::json!({ "pasta": "/srv/loja", "caminho": "app/Frete.php" })),
+                                    ("consultar_banco", serde_json::json!({ "banco": s.databases[0].id, "sql": "SELECT id FROM clientes" })),
+                                ] {
+                                    // O limite por minuto é das operações do app; aqui interessa a conexão.
+                                    if let Err(e) = crate::investigate::exec_tool(&env, name, &args) {
+                                        assert!(e.contains("Muitas consultas"), "{name}: {e}");
+                                    }
+                                }
+                                assert_eq!(parse_id(&ssh.exec(t, &["id"], limits).unwrap().stdout).user, "sheepdesk-ro");
+                            }
+                        }
+                        ops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(since(seen()), (2, 1), "depois de {} operações", ops.into_inner());
+        assert!(ssh.connected(&t));
+
+        // Comando lento: interrompido, a sondagem usa a mesma conexão, nada pausa.
+        let short = Limits { timeout: Duration::from_secs(1), max_bytes: 1024 };
+        for _ in 0..3 {
+            let err = ssh.exec(&t, &["sleep", "5"], short).unwrap_err();
+            assert!(err.contains("continua aberta"), "{err}");
+        }
+        assert_eq!(since(seen()), (2, 1));
+
+        // Mestre morto (SIGKILL): tudo falha e nenhuma conexão nova, nem chamando o ssh por fora da
+        // checagem do app, com os argumentos exatos das operações.
+        let mut raw = ssh.args(&t).unwrap();
+        raw.push(ssh::remote_command(&["id"]));
+        assert!(Command::new("ssh").args(&raw).output().unwrap().status.success());
+        let pid = master_pid();
+        assert!(Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+        for _ in 0..5 {
+            assert!(ssh.exec(&t, &["id"], limits).is_err());
+            assert!(fetch_status(&ssh, &s, &none).is_err());
+            let out = Command::new("ssh").args(&raw).output().unwrap();
+            assert_eq!(out.status.code(), Some(255), "{}", String::from_utf8_lossy(&out.stdout));
+        }
+        assert_eq!((ssh.link(&t).state.as_str(), ssh.link(&t).ended.as_str()), ("desconectado", "queda"));
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(since(seen()), (2, 1));
+
+        // O servidor derruba a conexão: mesma coisa.
+        assert!(ssh.connect(&t).unwrap());
+        docker(&["exec", &container, "pkill", "-f", "sshd-session: sheepdesk-ro"]);
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!ssh.connected(&t));
+        assert_eq!(ssh.exec(&t, &["id"], limits).unwrap_err(), ssh::NOT_CONNECTED);
+        assert_eq!(since(seen()), (3, 2));
+
+        // Servidor mudo (como um firewall que descarta os pacotes): dois tempos esgotados, pausa.
+        ssh.pause = Duration::from_secs(60);
+        assert!(ssh.connect(&t).unwrap());
+        docker(&["pause", &container]);
+        let first = ssh.exec(&t, &["id"], short).unwrap_err();
+        let second = ssh.exec(&t, &["id"], short).unwrap_err();
+        docker(&["unpause", &container]);
+        assert!(first.starts_with("Tempo esgotado") && first.contains("fail2ban"), "{first}");
+        assert!(second.starts_with("Servidor não responde, pausado."), "{second}");
+        assert!(!ssh.connected(&t));
+        for _ in 0..5 {
+            assert!(ssh.connect(&t).unwrap_err().starts_with("Servidor não responde, pausado."));
+            assert!(ssh.exec(&t, &["id"], limits).is_err());
+        }
+        assert_eq!(since(seen()), (4, 3));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Sessões esgotadas no servidor (`MaxSessions=1`) e chaves já confirmadas de outros tipos. Mesmo
+    /// preparo de `conexao_unica_de_verdade`, com um segundo sshd em `SHEEPDESK_SSHD_PORT2`/`_LOG2`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn sessoes_esgotadas_e_chaves_antigas_de_verdade() {
+        let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n}"));
+        let log = var("SHEEPDESK_SSHD_LOG2");
+        let count = || {
+            std::thread::sleep(Duration::from_millis(400));
+            std::fs::read_to_string(&log).unwrap().matches("Connection from ").count()
+        };
+        let dir = temp("real-sessoes");
+        let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        let t = Target { id: 90, host: "127.0.0.1".into(), port: var("SHEEPDESK_SSHD_PORT2").parse().unwrap(), user: "sheepdesk-ro".into(), key_path: var("SHEEPDESK_SSHD_KEY") };
+        let limits = Limits { timeout: Duration::from_secs(20), max_bytes: 64 * 1024 };
+        let start = count();
+        crate::ssh::tests::trust_and_connect(&ssh, &t);
+        let results: Vec<_> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..3).map(|_| s.spawn(|| ssh.exec(&t, &["sleep", "2"], limits))).collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let refused: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert!(!refused.is_empty() && refused.iter().all(|e| e.contains("limite de sessões")), "{results:?}");
+        assert!(ssh.connected(&t));
+        // O ssh, quando o mestre recusa a sessão, tentaria uma conexão própria: não consegue.
+        assert_eq!(count() - start, 2);
+        ssh.close_all(ssh::End::User);
+
+        // Confirmado antes (versão anterior do app) com os três tipos, ou só com ECDSA.
+        let out = std::process::Command::new("ssh-keyscan").args(["-p", &t.port.to_string(), "-t", "ed25519,ecdsa,rsa", &t.host]).output().unwrap();
+        let keys: Vec<ssh::HostKey> = String::from_utf8_lossy(&out.stdout).lines().filter_map(ssh::parse_key_line).collect();
+        assert_eq!(keys.len(), 3);
+        let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        for only in ["", "ecdsa"] {
+            let text: String = keys.iter().filter(|k| k.kind.contains(only)).map(|k| format!("sheepdesk-90 {} {}\n", k.kind, k.blob)).collect();
+            std::fs::write(ssh.known_hosts(), text).unwrap();
+            let before = count();
+            ssh.connect(&t).unwrap();
+            ssh.exec(&t, &["id"], limits).unwrap();
+            assert_eq!(count() - before, 1);
+            ssh.close_all(ssh::End::User);
+        }
+        assert_eq!(ssh.scan(&t, None).unwrap().status, "igual");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// O app "cai" (SIGKILL num processo que abriu a conexão): o mestre morre junto.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn mestre_nao_sobrevive_ao_app_de_verdade() {
+        use std::io::{BufRead, BufReader};
+        let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n}"));
+        if let Ok(dir) = std::env::var("SHEEPDESK_FILHO") {
+            let ssh = ssh_in(std::path::Path::new(&dir), "ssh", "ssh-keyscan", true);
+            let t = Target { id: 91, host: "127.0.0.1".into(), port: var("SHEEPDESK_SSHD_PORT").parse().unwrap(), user: "sheepdesk-ro".into(), key_path: var("SHEEPDESK_SSHD_KEY") };
+            crate::ssh::tests::trust_and_connect(&ssh, &t);
+            eprintln!("PRONTO");
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let dir = temp("real-queda");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture", "servers::tests::mestre_nao_sobrevive_ao_app_de_verdade"])
+            .env("SHEEPDESK_FILHO", &dir)
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ready = BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok).any(|l| l.contains("PRONTO"));
+        assert!(ready);
+        // Um processo ssh com o socket desta pasta nos argumentos.
+        let masters = || {
+            let mark = dir.join("cm").to_string_lossy().into_owned();
+            std::fs::read_dir("/proc").unwrap().flatten().filter(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&mark))).count()
+        };
+        assert_eq!(masters(), 1);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(masters(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

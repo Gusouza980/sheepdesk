@@ -3780,6 +3780,7 @@ dependencies = [
  "aes-gcm",
  "hkdf 0.12.4",
  "keyring",
+ "libc",
  "p256",
  "portable-pty",
  "rand_core",

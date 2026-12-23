@@ -9,6 +9,10 @@
 //! - O comando remoto é montado aqui, de uma lista fixa de argumentos, cada um entre aspas simples
 //!   (o `sshd` sempre passa o comando ao shell do servidor, então tudo vai escapado).
 //! - Tempo limite, teto de bytes, limite de operações por minuto e "Desconectar tudo".
+//! - CONEXÃO ÚNICA: só `connect` (o botão Conectar) abre uma conexão, num processo mestre do app
+//!   (`ControlMaster=yes -N`). As operações são clientes desse mestre (`ControlMaster=no`) e levam
+//!   `ProxyCommand=false`: sem o mestre, o ssh não tem como abrir um TCP novo, falha e pronto. Nada
+//!   reconecta sozinho, e falhas pausam o servidor (disjuntor) para não alimentar um bloqueio.
 //! - A saída é dado não confiável: sai sem sequências de escape de terminal.
 
 use sha2::{Digest, Sha256};
@@ -17,11 +21,39 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Operações por minuto em um mesmo servidor.
 pub const RATE_PER_MINUTE: usize = 30;
+/// Operações ao mesmo tempo em uma conexão (o sshd aceita 10 sessões por conexão: `MaxSessions`).
+pub const MAX_CHANNELS: usize = 3;
+/// Conexões novas (Conectar e ler impressão digital) por minuto para um mesmo endereço. O
+/// `ufw limit`, por exemplo, bloqueia a partir de 6 em 30 s.
+pub const MAX_DIALS: usize = 4;
+/// Sem nenhuma operação por este tempo, a conexão é fechada.
+pub const IDLE: Duration = Duration::from_secs(30 * 60);
+/// Primeira pausa depois de uma falha; dobra a cada falha seguida, até 15 vezes isto.
+const PAUSE: Duration = Duration::from_secs(60);
+/// Tempo total para abrir a conexão (o `ConnectTimeout` de 10 s vale para cada endereço do nome).
+const CONNECT_LIMIT: Duration = Duration::from_secs(25);
+/// Sem conexão única (Windows): no máximo tantas conexões por janela de tempo; as demais esperam.
+const PER_OP_DIALS: usize = 5;
+
+/// Recusas feitas aqui no computador, sem tocar na rede.
+pub const NOT_CONNECTED: &str = "Desconectado do servidor. Clique em Conectar para abrir a conexão (o SheepDesk não conecta sozinho).";
+const UNRESPONSIVE: &str = "Servidor não responde, pausado.";
+const FAILED: &str = "A conexão falhou, servidor pausado.";
+const TOO_MANY_DIALS: &str = "Muitas conexões novas a este servidor em pouco tempo.";
+const BLOCKED: &str = "As conexões com servidores estão bloqueadas";
+/// Acrescentado às falhas que um bloqueio do IP também causa.
+const FIREWALL_HINT: &str = " Se antes funcionava, o fail2ban ou o firewall (do servidor ou do provedor) pode ter bloqueado o seu IP: confira pelo console web do provedor antes de insistir.";
+
+/// O erro é uma recusa local (desconectado, pausado, bloqueado): não diz nada sobre o servidor.
+pub fn local_refusal(e: &str) -> bool {
+    [NOT_CONNECTED, UNRESPONSIVE, FAILED, TOO_MANY_DIALS, BLOCKED].iter().any(|p| e.starts_with(p))
+}
+
 /// Separador entre a mensagem amigável e o detalhe técnico (o front mostra recolhido).
 pub const DETAIL: &str = "\n\nDetalhe técnico: ";
 
@@ -287,6 +319,8 @@ pub fn cut(text: &str, max: usize) -> String {
 
 pub const KEY_CHANGED: &str = "A CHAVE DO SERVIDOR MUDOU desde que você a confirmou. Isso pode ser uma reinstalação do servidor ou alguém se passando por ele. O SheepDesk recusou a conexão e não aceita a chave nova sozinho: confirme com quem administra o servidor antes de esquecer a chave antiga e testar de novo.";
 
+const UNCONFIRMED: &str = "Este servidor ainda não foi confirmado. Abra o cadastro, leia a impressão digital (Testar conexão) e confira antes de continuar.";
+
 /// Traduz o que o ssh (ou o comando remoto) escreveu em uma frase clara.
 pub fn friendly(raw: &str, port: u16) -> String {
     let clean = sanitize(raw);
@@ -295,15 +329,15 @@ pub fn friendly(raw: &str, port: u16) -> String {
     let msg: String = if has("remote host identification has changed") || (has("host key for") && has("has changed")) {
         KEY_CHANGED.into()
     } else if has("host key is known") || has("host key verification failed") {
-        "Este servidor ainda não foi confirmado. Use \"Testar conexão\" e confira a impressão digital antes de continuar.".into()
+        UNCONFIRMED.into()
     } else if has("connection refused") {
-        format!("O servidor recusou a conexão na porta {port}. Confira o endereço, a porta e se o SSH está rodando nele.")
+        format!("O servidor recusou a conexão na porta {port}. Confira o endereço, a porta e se o SSH está rodando nele.{FIREWALL_HINT}")
     } else if has("could not resolve hostname") || has("name or service not known") || has("nodename nor servname") || has("temporary failure in name resolution") {
         "Não foi possível encontrar esse endereço (nome não encontrado). Confira o endereço do servidor.".into()
     } else if has("no route to host") || has("network is unreachable") || has("host is unreachable") {
         "Sem rota até o servidor: a rede não chega nele (VPN desligada, firewall ou endereço errado).".into()
     } else if has("timed out") || has("timeout") {
-        "Tempo esgotado: o servidor não respondeu a tempo.".into()
+        format!("Tempo esgotado: o servidor não respondeu a tempo.{FIREWALL_HINT}")
     } else if has("too many authentication failures") {
         "O servidor recusou depois de várias chaves tentadas. Informe o caminho da chave certa no cadastro.".into()
     } else if has("permission denied (publickey") || has("permission denied (") {
@@ -385,8 +419,11 @@ pub fn parse_key_line(line: &str) -> Option<HostKey> {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Scan {
-    /// "novo" (nunca confirmado), "igual" (bate com o confirmado) ou "mudou".
+    /// "novo" (nunca confirmado), "igual" (bate com o confirmado), "mudou" ou "sem_tipo" (o servidor
+    /// respondeu, mas não tem chave do tipo pedido: o usuário escolhe outro).
     pub status: String,
+    /// O tipo pedido ao servidor (um só por leitura: cada tipo seria mais uma conexão).
+    pub kind: String,
     pub keys: Vec<HostKey>,
 }
 
@@ -398,6 +435,30 @@ pub fn compare(known: &[HostKey], scanned: &[HostKey]) -> &'static str {
     let changed_type = known.iter().any(|k| scanned.iter().any(|s| s.kind == k.kind && s.blob != k.blob));
     let any_match = known.iter().any(|k| scanned.iter().any(|s| s.kind == k.kind && s.blob == k.blob));
     if changed_type || !any_match { "mudou" } else { "igual" }
+}
+
+const SCAN_KINDS: &[&str] = &["ed25519", "ecdsa", "rsa"];
+
+/// O nome do tipo para o `ssh-keyscan -t`.
+fn scan_name(kind: &str) -> &'static str {
+    if kind.contains("ed25519") {
+        "ed25519"
+    } else if kind.contains("ecdsa") {
+        "ecdsa"
+    } else {
+        "rsa"
+    }
+}
+
+/// Qual tipo de chave ler (um só). Servidor já confirmado: um dos tipos confirmados, para comparar.
+fn scan_kind(known: &[HostKey], asked: Option<&str>) -> Result<&'static str, String> {
+    if !known.is_empty() {
+        return Ok(SCAN_KINDS.iter().find(|k| known.iter().any(|h| scan_name(&h.kind) == **k)).copied().unwrap_or("ed25519"));
+    }
+    match asked {
+        None => Ok("ed25519"),
+        Some(a) => SCAN_KINDS.iter().find(|k| **k == a).copied().ok_or_else(|| "Tipo de chave inválido.".to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -430,23 +491,136 @@ impl Captured {
     }
 }
 
-/// Estado compartilhado: geração (muda em "Desconectar tudo"), limite por minuto e chaves vistas no teste.
+/// Por que uma conexão terminou.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// O usuário desconectou (ou "Desconectar tudo").
+    User,
+    /// Cadastro alterado ou removido, ou o app está saindo.
+    Internal,
+    Idle,
+    /// Caiu sozinha.
+    Dropped,
+    /// Parou de responder: fechada pelo disjuntor, servidor pausado.
+    Unresponsive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Opening,
+    Up,
+    Closing,
+}
+
+struct Link {
+    /// O socket do mestre (muda com o destino). Vazio sem conexão única.
+    path: PathBuf,
+    phase: Phase,
+    stop: Arc<Mutex<Option<End>>>,
+    used: Instant,
+}
+
+/// Disjuntor de um endereço: bloqueio de firewall é por IP, então vale para todos os cadastros dele.
+#[derive(Default)]
+struct Breaker {
+    failures: u32,
+    timeouts: u32,
+    until: Option<Instant>,
+    why: &'static str,
+}
+
+/// O que a tela mostra da conexão.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct LinkView {
+    /// "desconectado", "conectando", "conectado" ou "pausado".
+    pub state: String,
+    /// Segundos até poder conectar de novo (só em "pausado").
+    pub retry_in: u64,
+    /// Por que a última conexão terminou: "queda", "inatividade", "sem_resposta" ou vazio.
+    pub ended: String,
+    pub message: String,
+    /// `false` (Windows): cada operação abre a própria conexão.
+    pub single: bool,
+}
+
+type Notify = Arc<dyn Fn(i64, End, &str) + Send + Sync>;
+
+/// Estado compartilhado: geração (muda em "Desconectar tudo"), limites, chaves vistas no teste, as
+/// conexões abertas e o disjuntor.
 #[derive(Default)]
 pub struct Shared {
     generation: AtomicU64,
     rate: Mutex<HashMap<i64, VecDeque<Instant>>>,
     pending: Mutex<HashMap<i64, Vec<HostKey>>>,
+    links: Mutex<HashMap<i64, Link>>,
+    ended: Mutex<HashMap<i64, (End, String)>>,
+    breakers: Mutex<HashMap<String, Breaker>>,
+    dials: Mutex<HashMap<String, VecDeque<Instant>>>,
+    channels: Mutex<HashMap<i64, usize>>,
+    channel_free: Condvar,
+    notify: Mutex<Option<Notify>>,
 }
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Vaga de operação simultânea; volta ao sair do escopo.
+struct Channel<'a>(&'a Shared, i64);
+
+impl Drop for Channel<'_> {
+    fn drop(&mut self) {
+        if let Some(n) = lock(&self.0.channels).get_mut(&self.1) {
+            *n = n.saturating_sub(1);
+        }
+        self.0.channel_free.notify_all();
+    }
+}
+
+enum RunError {
+    Timeout,
+    Failed(String),
+}
+
+/// O mestre morre junto com o app, mesmo se o app cair (só Linux; nos outros, `clean_orphans`).
+/// O sinal é da THREAD que criou o processo, por isso ela vive enquanto o mestre viver.
+#[cfg(target_os = "linux")]
+fn die_with_app(cmd: &mut Command) {
+    let parent = std::process::id();
+    // SAFETY: só chamadas seguras entre fork e exec (prctl, getppid), sem alocar.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(cmd, move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() as u32 != parent {
+                return Err(std::io::Error::other("o app já saiu"));
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn die_with_app(_cmd: &mut Command) {}
 
 static SHARED: LazyLock<Arc<Shared>> = LazyLock::new(Default::default);
 
+#[derive(Clone)]
 pub struct Ssh {
     pub ssh: String,
     pub keyscan: String,
     /// Pasta do app para o SSH: known_hosts, config vazia, marca de bloqueio.
     pub dir: PathBuf,
-    /// Onde ficam os sockets do ControlMaster. `None`: sem reaproveitar conexão (Windows ou pasta insegura).
+    /// Onde ficam os sockets do ControlMaster. `None`: nenhuma pasta segura (não conecta).
     pub control_dir: Option<PathBuf>,
+    /// Sem ControlMaster (Windows): cada operação abre uma conexão, só depois do Conectar.
+    pub per_op: bool,
+    /// Primeira pausa do disjuntor, tempo de inatividade, prazo para conectar e janela do Windows.
+    pub pause: Duration,
+    pub idle: Duration,
+    pub connect_limit: Duration,
+    pub per_op_window: Duration,
     pub shared: Arc<Shared>,
 }
 
@@ -473,6 +647,8 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
         .and_then(|_| std::fs::rename(&tmp, path))
         .map_err(|e| format!("Não foi possível gravar {}: {e}", path.display()))
 }
+
+const NO_CONTROL_DIR: &str = "Não há uma pasta segura (só sua) para o canal da conexão SSH neste computador.";
 
 /// Pasta curta e só do usuário para os sockets (o caminho de um socket tem limite de ~100 bytes).
 #[cfg(unix)]
@@ -523,6 +699,37 @@ fn option_path(path: &Path) -> Result<String, String> {
     Ok(if text.contains(char::is_whitespace) { format!("\"{text}\"") } else { text })
 }
 
+/// "45 s", "4 min".
+fn wait_text(d: Duration) -> String {
+    let s = d.as_secs() + 1;
+    if s < 120 { format!("{s} s") } else { format!("{} min", s.div_ceil(60)) }
+}
+
+const INTERRUPTED: &str = "Interrompido: \"Desconectar tudo\" fechou as conexões.";
+
+fn spawn_error(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "O programa ssh não foi encontrado neste computador. Instale o cliente OpenSSH.".to_string()
+    } else {
+        format!("Não foi possível iniciar o ssh: {e}")
+    }
+}
+
+/// A falha aconteceu antes de qualquer pacote sair (nome não encontrado, opção não aceita): não conta
+/// no disjuntor.
+fn never_dialed(stderr: &str) -> bool {
+    let l = stderr.to_lowercase();
+    ["could not resolve hostname", "name or service not known", "nodename nor servname", "temporary failure in name resolution", "bad configuration option", "unsupported option", "unknown option"]
+        .iter()
+        .any(|x| l.contains(x))
+}
+
+/// O servidor nem respondeu (diferente de recusar a chave ou o usuário).
+fn no_answer(stderr: &str) -> bool {
+    let l = stderr.to_lowercase();
+    ["timed out", "timeout", "no route to host", "unreachable", "connection refused", "connection reset", "connection closed", "kex_exchange_identification"].iter().any(|x| l.contains(x))
+}
+
 impl Ssh {
     pub fn for_app(data_dir: &Path) -> Ssh {
         Ssh {
@@ -530,6 +737,11 @@ impl Ssh {
             keyscan: "ssh-keyscan".into(),
             dir: data_dir.join("ssh"),
             control_dir: control_dir_for(data_dir),
+            per_op: cfg!(windows),
+            pause: PAUSE,
+            idle: IDLE,
+            connect_limit: CONNECT_LIMIT,
+            per_op_window: Duration::from_secs(30),
             shared: SHARED.clone(),
         }
     }
@@ -573,13 +785,30 @@ impl Ssh {
         Some(dir.join(format!("cm-{}-{:08x}", t.id, h as u32)))
     }
 
-    /// Os argumentos do ssh até o destino (inclusive), sem o comando remoto.
+    /// Os argumentos de uma OPERAÇÃO até o destino (inclusive), sem o comando remoto. Com conexão
+    /// única, só fala com o mestre: se ele não existir (ou recusar), o ssh cai no `ProxyCommand=false`
+    /// e falha sem abrir conexão nenhuma.
     pub fn args(&self, t: &Target) -> Result<Vec<String>, String> {
+        if self.per_op {
+            return self.build_args(t, &["ProxyCommand=none".into()], &[]);
+        }
+        let path = option_path(&self.control_path(t).ok_or(NO_CONTROL_DIR)?)?;
+        self.build_args(t, &["ProxyCommand=false".into(), "ControlMaster=no".into(), format!("ControlPath={path}")], &[])
+    }
+
+    /// Os argumentos do mestre: a única coisa que abre conexão com login.
+    pub fn master_args(&self, t: &Target) -> Result<Vec<String>, String> {
+        let path = option_path(&self.control_path(t).ok_or(NO_CONTROL_DIR)?)?;
+        let options = ["ProxyCommand=none".into(), "ControlMaster=yes".into(), format!("ControlPath={path}"), "ControlPersist=no".into(), "ConnectionAttempts=1".into()];
+        self.build_args(t, &options, &["-N"])
+    }
+
+    fn build_args(&self, t: &Target, extra: &[String], flags: &[&str]) -> Result<Vec<String>, String> {
         validate_target(t)?;
         let known = option_path(&self.known_hosts())?;
         let mut a: Vec<String> = vec!["-F".into(), self.config_file().to_string_lossy().into_owned()];
         // Sem TTY, sem agente, sem X11, sem delegar credenciais GSSAPI.
-        a.extend(["-T", "-a", "-x", "-k"].map(String::from));
+        a.extend(["-T", "-a", "-x", "-k"].iter().chain(flags).map(|f| f.to_string()));
         let options = [
             "BatchMode=yes".to_string(),
             "StrictHostKeyChecking=yes".to_string(),
@@ -595,28 +824,17 @@ impl Ssh {
             "ForwardX11=no".into(),
             "ClearAllForwardings=yes".into(),
             "PermitLocalCommand=no".into(),
-            "ProxyCommand=none".into(),
             "PasswordAuthentication=no".into(),
             "KbdInteractiveAuthentication=no".into(),
             "RequestTTY=no".into(),
             "LogLevel=ERROR".into(),
         ];
-        for o in options {
+        for o in options.iter().chain(extra) {
             a.push("-o".into());
-            a.push(o);
+            a.push(o.clone());
         }
         if !t.key_path.is_empty() {
             a.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), t.key_path.clone()]);
-        }
-        if let Some(path) = self.control_path(t) {
-            a.extend([
-                "-o".into(),
-                "ControlMaster=auto".into(),
-                "-o".into(),
-                format!("ControlPath={}", option_path(&path)?),
-                "-o".into(),
-                "ControlPersist=120".into(),
-            ]);
         }
         a.extend(["-p".into(), t.port.to_string(), "-l".into(), t.user.clone(), "--".into(), t.host.clone()]);
         Ok(a)
@@ -628,7 +846,7 @@ impl Ssh {
 
     fn refuse_if_blocked(&self) -> Result<(), String> {
         if self.blocked() {
-            return Err("As conexões com servidores estão bloqueadas (\"Desconectar tudo\"). Religue para voltar a consultar.".into());
+            return Err(format!("{BLOCKED} (\"Desconectar tudo\"). Religue para voltar a consultar."));
         }
         Ok(())
     }
@@ -648,6 +866,415 @@ impl Ssh {
         Ok(())
     }
 
+    // -----------------------------------------------------------------------------------
+    // Disjuntor e limite de conexões novas.
+
+    /// Bloqueio de firewall é por IP: a chave é o endereço, não o cadastro.
+    fn host_key(t: &Target) -> String {
+        t.host.to_lowercase()
+    }
+
+    /// Registra uma falha de conexão: pausa que dobra a cada falha seguida (60 s, 2, 4, 8, 15 min).
+    fn fail(&self, t: &Target, why: &'static str) {
+        let mut all = lock(&self.shared.breakers);
+        let b = all.entry(Self::host_key(t)).or_default();
+        b.failures += 1;
+        b.timeouts = 0;
+        b.why = why;
+        b.until = Some(Instant::now() + self.pause * (1u32 << (b.failures - 1).min(4)).min(15));
+    }
+
+    /// Quanto falta da pausa, e o motivo.
+    fn paused(&self, t: &Target) -> Option<(Duration, &'static str)> {
+        let all = lock(&self.shared.breakers);
+        let b = all.get(&Self::host_key(t))?;
+        let left = b.until?.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+        Some((left, b.why))
+    }
+
+    fn refuse_if_paused(&self, t: &Target) -> Result<(), String> {
+        match self.paused(t) {
+            Some((left, why)) => Err(format!("{why} Espere {} para conectar de novo: insistir agora pode criar ou prolongar um bloqueio do fail2ban ou do firewall.", wait_text(left))),
+            None => Ok(()),
+        }
+    }
+
+    /// Libera uma conexão nova pedida pelo usuário: fora da pausa e dentro do limite por minuto.
+    fn allow_dial(&self, t: &Target) -> Result<(), String> {
+        self.refuse_if_paused(t)?;
+        let mut all = lock(&self.shared.dials);
+        let window = all.entry(Self::host_key(t)).or_default();
+        let (now, minute) = (Instant::now(), Duration::from_secs(60));
+        window.retain(|d| now.duration_since(*d) < minute);
+        if window.len() >= MAX_DIALS {
+            let left = minute.saturating_sub(now.duration_since(window[window.len() - MAX_DIALS]));
+            return Err(format!("{TOO_MANY_DIALS} Espere {} para não parecer um ataque ao firewall do servidor.", wait_text(left)));
+        }
+        window.push_back(now);
+        Ok(())
+    }
+
+    /// Só no Windows (uma conexão por operação): espera para não passar de poucas por janela.
+    fn pace(&self, t: &Target) -> Result<(), String> {
+        let generation = self.shared.generation.load(Ordering::SeqCst);
+        loop {
+            {
+                let mut all = lock(&self.shared.dials);
+                let window = all.entry(Self::host_key(t)).or_default();
+                let now = Instant::now();
+                window.retain(|d| now.duration_since(*d) < Duration::from_secs(60));
+                if window.iter().filter(|d| now.duration_since(**d) < self.per_op_window).count() < PER_OP_DIALS {
+                    window.push_back(now);
+                    return Ok(());
+                }
+            }
+            if self.shared.generation.load(Ordering::SeqCst) != generation {
+                return Err(INTERRUPTED.into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // A conexão (mestre).
+
+    /// Avisa o app quando uma conexão termina sem ele ter pedido (queda, inatividade, sem resposta).
+    pub fn on_end(&self, f: impl Fn(i64, End, &str) + Send + Sync + 'static) {
+        *lock(&self.shared.notify) = Some(Arc::new(f));
+    }
+
+    /// Há uma conexão aberta para este destino?
+    pub fn connected(&self, t: &Target) -> bool {
+        let path = self.link_path(t);
+        lock(&self.shared.links).get(&t.id).is_some_and(|l| l.phase == Phase::Up && l.path == path)
+    }
+
+    fn link_path(&self, t: &Target) -> PathBuf {
+        if self.per_op { PathBuf::new() } else { self.control_path(t).unwrap_or_default() }
+    }
+
+    pub fn link(&self, t: &Target) -> LinkView {
+        let mut v = LinkView { state: "desconectado".into(), single: !self.per_op, ..Default::default() };
+        if self.connected(t) {
+            v.state = "conectado".into();
+            return v;
+        }
+        if lock(&self.shared.links).get(&t.id).is_some_and(|l| l.phase == Phase::Opening) {
+            v.state = "conectando".into();
+            return v;
+        }
+        if let Some((end, message)) = lock(&self.shared.ended).get(&t.id) {
+            v.ended = match end {
+                End::Dropped => "queda",
+                End::Idle => "inatividade",
+                End::Unresponsive => "sem_resposta",
+                End::User | End::Internal => "",
+            }
+            .into();
+            v.message = message.clone();
+        }
+        if let Some((left, why)) = self.paused(t) {
+            v.state = "pausado".into();
+            v.retry_in = left.as_secs() + 1;
+            v.message = why.into();
+        }
+        v
+    }
+
+    /// O botão Conectar: a ÚNICA porta para uma conexão com login. Devolve `false` se já estava aberta.
+    pub fn connect(&self, t: &Target) -> Result<bool, String> {
+        self.refuse_if_blocked()?;
+        validate_target(t)?;
+        self.prepare()?;
+        if self.connected(t) {
+            return Ok(false);
+        }
+        self.key_file_exists(t)?;
+        // Sem impressão digital confirmada, nem abre a conexão.
+        if self.known_keys(t.id).is_empty() {
+            return Err(UNCONFIRMED.into());
+        }
+        // Uma conexão antiga (outro destino) ou terminando: espera fechar.
+        if lock(&self.shared.links).get(&t.id).is_some_and(|l| l.phase != Phase::Opening) {
+            self.close(t, End::Internal);
+        }
+        let stop = Arc::new(Mutex::new(None));
+        let path = self.link_path(t);
+        {
+            let mut links = lock(&self.shared.links);
+            if links.contains_key(&t.id) {
+                return Err("A conexão com este servidor já está sendo aberta.".into());
+            }
+            self.allow_dial(t)?;
+            links.insert(t.id, Link { path: path.clone(), phase: Phase::Opening, stop: stop.clone(), used: Instant::now() });
+        }
+        lock(&self.shared.ended).remove(&t.id);
+        let result = if self.per_op { self.try_login(t) } else { self.start_master(t, path, stop) };
+        match result {
+            Ok(()) => {
+                lock(&self.shared.breakers).remove(&Self::host_key(t));
+                Ok(true)
+            }
+            Err(RunError::Timeout) => {
+                self.fail(t, UNRESPONSIVE);
+                Err(friendly("timed out", t.port))
+            }
+            Err(RunError::Failed(e)) => Err(e),
+        }
+    }
+
+    /// Windows: confere o login uma vez; as operações ficam liberadas até desconectar ou falhar.
+    fn try_login(&self, t: &Target) -> Result<(), RunError> {
+        let result = self.args(t).map_err(RunError::Failed).and_then(|mut argv| {
+            argv.push(remote_command(&["true"]));
+            let mut cmd = crate::runner::command(&self.ssh);
+            cmd.args(&argv);
+            self.run_with(cmd, Limits { timeout: self.connect_limit, max_bytes: 16 * 1024 }, None)
+        });
+        let result = result.and_then(|out| if out.ssh_failed() { Err(RunError::Failed(self.dial_failed(t, &out.stderr))) } else { Ok(()) });
+        let mut links = lock(&self.shared.links);
+        match (&result, links.get_mut(&t.id)) {
+            (Ok(()), Some(l)) if lock(&l.stop).is_none() => {
+                l.phase = Phase::Up;
+                Ok(())
+            }
+            (Ok(()), _) => {
+                links.remove(&t.id);
+                Err(RunError::Failed("Conexão cancelada.".into()))
+            }
+            _ => {
+                links.remove(&t.id);
+                result
+            }
+        }
+    }
+
+    /// Conta a falha no disjuntor (se chegou à rede) e traduz.
+    fn dial_failed(&self, t: &Target, stderr: &str) -> String {
+        if !never_dialed(stderr) {
+            self.fail(t, if no_answer(stderr) { UNRESPONSIVE } else { FAILED });
+        }
+        friendly(stderr, t.port)
+    }
+
+    fn start_master(&self, t: &Target, path: PathBuf, stop: Arc<Mutex<Option<End>>>) -> Result<(), RunError> {
+        let forget = |e: String| {
+            lock(&self.shared.links).remove(&t.id);
+            RunError::Failed(e)
+        };
+        let argv = self.master_args(t).map_err(forget)?;
+        // Socket velho faria o ssh seguir "sem multiplexar": tira antes.
+        let _ = std::fs::remove_file(&path);
+        let mut cmd = crate::runner::command(&self.ssh);
+        cmd.args(&argv).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        die_with_app(&mut cmd);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (me, target) = (self.clone(), t.clone());
+        let generation = self.shared.generation.load(Ordering::SeqCst);
+        std::thread::Builder::new()
+            .name(format!("ssh-{}", t.id))
+            .spawn(move || me.watch_master(cmd, &target, &path, &stop, generation, &tx))
+            .map_err(|e| forget(e.to_string()))?;
+        rx.recv().unwrap_or_else(|_| Err(RunError::Failed("A conexão foi interrompida.".into())))
+    }
+
+    /// Vive enquanto o mestre viver: avisa que abriu, percebe a queda, fecha por pedido ou inatividade.
+    fn watch_master(&self, mut cmd: Command, t: &Target, path: &Path, stop: &Mutex<Option<End>>, generation: u64, ready: &std::sync::mpsc::Sender<Result<(), RunError>>) {
+        let set_phase = |phase: Phase| {
+            if let Some(l) = lock(&self.shared.links).get_mut(&t.id) {
+                l.phase = phase;
+                l.used = Instant::now();
+            }
+        };
+        let forget = || lock(&self.shared.links).remove(&t.id);
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                forget();
+                let _ = ready.send(Err(RunError::Failed(spawn_error(&e))));
+                return;
+            }
+        };
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let reader = child.stderr.take().map(|mut pipe| {
+            let stderr = stderr.clone();
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 1024];
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut s = lock(&stderr);
+                    // Só o fim interessa (o motivo da queda), com teto.
+                    if s.len() < 16 * 1024 {
+                        s.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                    }
+                }
+            })
+        });
+        let started = Instant::now();
+        let mut up = false;
+        let mut timed_out = false;
+        let end = loop {
+            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                break End::Dropped;
+            }
+            let asked = *lock(stop);
+            let end = if asked.is_some() {
+                asked
+            } else if self.shared.generation.load(Ordering::SeqCst) != generation {
+                Some(End::User)
+            } else if up && lock(&self.shared.links).get(&t.id).is_some_and(|l| l.used.elapsed() > self.idle) {
+                Some(End::Idle)
+            } else if up && !path.exists() {
+                // Sem o socket ninguém fala com o mestre: não adianta mantê-lo.
+                Some(End::Dropped)
+            } else if !up && started.elapsed() > self.connect_limit {
+                timed_out = true;
+                Some(End::Dropped)
+            } else {
+                None
+            };
+            if let Some(end) = end {
+                set_phase(Phase::Closing);
+                crate::ai::kill(&mut child);
+                break end;
+            }
+            // O ssh só cria o socket depois do login.
+            if !up && path.exists() {
+                up = true;
+                set_phase(Phase::Up);
+                let _ = ready.send(Ok(()));
+            }
+            std::thread::sleep(Duration::from_millis(if up { 100 } else { 30 }));
+        };
+        let _ = std::fs::remove_file(path);
+        if let Some(r) = reader {
+            let _ = r.join();
+        }
+        let stderr = lock(&stderr).clone();
+        if !up {
+            forget();
+            let _ = ready.send(Err(match end {
+                _ if timed_out => RunError::Timeout,
+                End::Dropped => RunError::Failed(self.dial_failed(t, &stderr)),
+                _ => RunError::Failed("Conexão cancelada.".into()),
+            }));
+            return;
+        }
+        // Caiu logo depois de um comando sem resposta: o servidor sumiu, não foi só a rede piscando.
+        let silent = lock(&self.shared.breakers).get(&Self::host_key(t)).is_some_and(|b| b.timeouts > 0);
+        let end = if end == End::Dropped && silent { End::Unresponsive } else { end };
+        if end == End::Unresponsive && self.paused(t).is_none() {
+            self.fail(t, UNRESPONSIVE);
+        }
+        let detail = friendly(&stderr, t.port).split_once(DETAIL).map(|(_, d)| format!("{DETAIL}{d}")).unwrap_or_default();
+        let message = match end {
+            End::Dropped => format!("A conexão com o servidor caiu. Nada é reconectado sozinho: clique em Conectar quando quiser.{detail}"),
+            End::Idle => format!("Conexão fechada depois de {} min sem uso.", self.idle.as_secs() / 60),
+            End::Unresponsive => format!("{UNRESPONSIVE}{FIREWALL_HINT}"),
+            End::User | End::Internal => String::new(),
+        };
+        lock(&self.shared.ended).insert(t.id, (end, message.clone()));
+        forget();
+        self.shared.channel_free.notify_all();
+        if !matches!(end, End::User | End::Internal) {
+            let notify = lock(&self.shared.notify).clone();
+            if let Some(f) = notify {
+                f(t.id, end, &message);
+            }
+        }
+    }
+
+    /// Fecha a conexão deste servidor (ou cancela a abertura) e espera terminar.
+    pub fn close(&self, t: &Target, why: End) {
+        self.stop_links(Some(t.id), why);
+    }
+
+    /// Fecha todas (ao sair do app ou em "Desconectar tudo").
+    pub fn close_all(&self, why: End) {
+        self.stop_links(None, why);
+    }
+
+    fn stop_links(&self, id: Option<i64>, why: End) {
+        let mine = |k: &i64| id.is_none_or(|id| id == *k);
+        {
+            let mut links = lock(&self.shared.links);
+            for (_, l) in links.iter_mut().filter(|(k, _)| mine(k)) {
+                lock(&l.stop).get_or_insert(why);
+                if l.phase == Phase::Up {
+                    l.phase = Phase::Closing;
+                }
+            }
+            if self.per_op {
+                links.retain(|k, l| !mine(k) || l.phase == Phase::Opening);
+            }
+        }
+        let started = Instant::now();
+        while lock(&self.shared.links).keys().any(mine) && started.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Na abertura do app: encerra mestres que sobraram (queda do app fora do Linux, versão anterior)
+    /// e apaga os sockets. Fala só com o socket local, nunca com a rede.
+    pub fn clean_orphans(&self) {
+        let Some(dir) = &self.control_dir else { return };
+        if self.prepare().is_err() {
+            return;
+        }
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().starts_with("cm-") {
+                continue;
+            }
+            if let Ok(cp) = option_path(&entry.path()) {
+                let mut cmd = crate::runner::command(&self.ssh);
+                cmd.args(["-F", &self.config_file().to_string_lossy(), "-o", "ProxyCommand=false", "-o", &format!("ControlPath={cp}"), "-O", "exit", "--", "sheepdesk"]);
+                let _ = self.run_with(cmd, Limits { timeout: Duration::from_secs(2), max_bytes: 16 * 1024 }, None);
+            }
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Operações: só por dentro da conexão aberta.
+
+    fn key_file_exists(&self, t: &Target) -> Result<(), String> {
+        if !t.key_path.is_empty() && !Path::new(&t.key_path).is_file() {
+            return Err("O arquivo da chave informado no cadastro não existe neste computador.".into());
+        }
+        Ok(())
+    }
+
+    /// Recusa sem tocar na rede se não houver conexão.
+    pub fn require_link(&self, t: &Target) -> Result<(), String> {
+        self.refuse_if_blocked()?;
+        if self.connected(t) {
+            return Ok(());
+        }
+        self.refuse_if_paused(t)?;
+        Err(NOT_CONNECTED.into())
+    }
+
+    /// Espera uma vaga (o sshd limita as sessões por conexão).
+    fn channel(&self, t: &Target) -> Result<Channel<'_>, String> {
+        let started = Instant::now();
+        let mut all = lock(&self.shared.channels);
+        loop {
+            let n = all.entry(t.id).or_default();
+            if *n < MAX_CHANNELS {
+                *n += 1;
+                return Ok(Channel(&self.shared, t.id));
+            }
+            if started.elapsed() > Duration::from_secs(45) {
+                return Err("Há muitas operações ao mesmo tempo neste servidor. Espere terminarem.".into());
+            }
+            all = self.shared.channel_free.wait_timeout(all, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
     /// Roda um comando remoto fixo. Nunca recebe texto livre: `args` vira argumentos escapados.
     pub fn exec(&self, t: &Target, args: &[&str], limits: Limits) -> Result<Captured, String> {
         self.exec_input(t, args, None, limits)
@@ -657,40 +1284,129 @@ impl Ssh {
     /// ssh). Usado para o que não pode aparecer em argv nem no `ps`: a senha do banco e o texto da
     /// consulta.
     pub fn exec_input(&self, t: &Target, args: &[&str], input: Option<Vec<u8>>, limits: Limits) -> Result<Captured, String> {
-        self.refuse_if_blocked()?;
+        self.require_link(t)?;
         self.prepare()?;
-        if !t.key_path.is_empty() && !Path::new(&t.key_path).is_file() {
-            return Err("O arquivo da chave informado no cadastro não existe neste computador.".into());
+        self.key_file_exists(t)?;
+        let _channel = self.channel(t)?;
+        // Pode ter caído enquanto esperava a vaga.
+        self.require_link(t)?;
+        if self.per_op {
+            self.pace(t)?;
+            self.require_link(t)?;
         }
+        self.touch(t);
+        let result = self.run_with(self.client(t, args)?, limits, input);
+        self.touch(t);
+        match result {
+            Err(RunError::Failed(e)) => Err(e),
+            Err(RunError::Timeout) => Err(self.timed_out(t, limits.timeout)),
+            Ok(out) if out.ssh_failed() => Err(self.client_failed(t, &out.stderr)),
+            Ok(out) => {
+                self.answered(t);
+                Ok(out)
+            }
+        }
+    }
+
+    fn client(&self, t: &Target, args: &[&str]) -> Result<Command, String> {
         let mut argv = self.args(t)?;
         argv.push(remote_command(args));
         let mut cmd = crate::runner::command(&self.ssh);
         cmd.args(&argv);
-        let out = self.run_with(cmd, limits, input)?;
-        if out.ssh_failed() {
-            return Err(friendly(&out.stderr, t.port));
+        Ok(cmd)
+    }
+
+    fn touch(&self, t: &Target) {
+        if let Some(l) = lock(&self.shared.links).get_mut(&t.id) {
+            l.used = Instant::now();
         }
-        Ok(out)
     }
 
-    /// Roda com tempo limite, teto de bytes e cancelamento por "Desconectar tudo".
-    pub fn run(&self, cmd: Command, limits: Limits) -> Result<Captured, String> {
-        self.run_with(cmd, limits, None)
+    /// O servidor respondeu: zera a contagem de "tempo esgotado" seguidos.
+    fn answered(&self, t: &Target) {
+        if let Some(b) = lock(&self.shared.breakers).get_mut(&Self::host_key(t)) {
+            b.timeouts = 0;
+        }
     }
 
-    fn run_with(&self, mut cmd: Command, limits: Limits, input: Option<Vec<u8>>) -> Result<Captured, String> {
+    /// Estourou o tempo. Comando lento ou conexão morta? Um `true` pela MESMA conexão responde.
+    fn timed_out(&self, t: &Target, limit: Duration) -> String {
+        let secs = limit.as_secs();
+        if !self.per_op {
+            let probe = self.client(t, &["true"]).map_err(RunError::Failed).and_then(|c| self.run_with(c, Limits { timeout: Duration::from_secs(8).min(limit * 2), max_bytes: 4096 }, None));
+            match probe {
+                Ok(_) if self.connected(t) => {
+                    self.answered(t);
+                    return format!("O comando demorou mais de {secs} s e foi interrompido. A conexão com o servidor continua aberta: tente pedir menos dados.");
+                }
+                Ok(out) => return self.client_failed(t, &out.stderr),
+                Err(RunError::Failed(e)) => return e,
+                Err(RunError::Timeout) => {}
+            }
+        }
+        let count = {
+            let mut all = lock(&self.shared.breakers);
+            let b = all.entry(Self::host_key(t)).or_default();
+            b.timeouts += 1;
+            b.timeouts
+        };
+        if count < 2 {
+            return format!("Tempo esgotado: o servidor não respondeu em {secs} s.{FIREWALL_HINT}");
+        }
+        self.fail(t, UNRESPONSIVE);
+        self.drop_link(t);
+        self.refuse_if_paused(t).err().unwrap_or_else(|| UNRESPONSIVE.into())
+    }
+
+    /// Encerra a conexão que não responde (a pausa já foi marcada).
+    fn drop_link(&self, t: &Target) {
+        self.close(t, End::Unresponsive);
+        if self.per_op {
+            // Sem mestre não há quem avise: avisa daqui.
+            let message = format!("{UNRESPONSIVE}{FIREWALL_HINT}");
+            lock(&self.shared.ended).insert(t.id, (End::Unresponsive, message.clone()));
+            let notify = lock(&self.shared.notify).clone();
+            if let Some(f) = notify {
+                f(t.id, End::Unresponsive, &message);
+            }
+        }
+    }
+
+    /// Código 255: sem conexão única, a conexão desta operação falhou; com ela, o mestre caiu ou
+    /// recusou o canal (o cliente não tem como abrir outra conexão).
+    fn client_failed(&self, t: &Target, stderr: &str) -> String {
+        if self.per_op {
+            let message = self.dial_failed(t, stderr);
+            if self.paused(t).is_some() {
+                self.drop_link(t);
+            }
+            return message;
+        }
+        let l = stderr.to_lowercase();
+        if l.contains("session open refused") || l.contains("session request failed") || l.contains("open failed") {
+            return format!("O servidor não aceitou mais uma operação nesta conexão (limite de sessões do sshd). Espere as outras terminarem ou desconecte e conecte de novo.{DETAIL}{}", cut(&crate::remote::redact(&sanitize(stderr.trim())), 300));
+        }
+        // Dá tempo de a vigia do mestre perceber a queda.
+        let started = Instant::now();
+        while self.connected(t) && started.elapsed() < Duration::from_millis(600) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if self.connected(t) {
+            return friendly(stderr, t.port);
+        }
+        if self.blocked() {
+            return INTERRUPTED.into();
+        }
+        "A conexão com o servidor foi fechada no meio da operação. Clique em Conectar para abrir outra.".into()
+    }
+
+    fn run_with(&self, mut cmd: Command, limits: Limits, input: Option<Vec<u8>>) -> Result<Captured, RunError> {
         let generation = self.shared.generation.load(Ordering::SeqCst);
         let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
         cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "O programa ssh não foi encontrado neste computador. Instale o cliente OpenSSH.".to_string()
-            } else {
-                format!("Não foi possível iniciar o ssh: {e}")
-            }
-        })?;
+        let mut child = cmd.spawn().map_err(|e| RunError::Failed(spawn_error(&e)))?;
         if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
             // Numa thread: se o outro lado não ler, o tempo limite ainda vale.
             std::thread::spawn(move || {
@@ -732,15 +1448,15 @@ impl Ssh {
             match child.try_wait() {
                 Ok(Some(status)) => break status.code(),
                 Ok(None) => {}
-                Err(e) => return Err(format!("Falha ao acompanhar o ssh: {e}")),
+                Err(e) => return Err(RunError::Failed(format!("Falha ao acompanhar o ssh: {e}"))),
             }
             if self.shared.generation.load(Ordering::SeqCst) != generation {
                 crate::ai::kill(&mut child);
-                return Err("Interrompido: \"Desconectar tudo\" fechou as conexões.".into());
+                return Err(RunError::Failed(INTERRUPTED.into()));
             }
             if started.elapsed() > limits.timeout {
                 crate::ai::kill(&mut child);
-                return Err(format!("Tempo esgotado: o servidor não respondeu em {} s.", limits.timeout.as_secs()));
+                return Err(RunError::Timeout);
             }
             if over.load(Ordering::SeqCst) {
                 crate::ai::kill(&mut child);
@@ -770,23 +1486,40 @@ impl Ssh {
             .collect()
     }
 
-    /// Pede as chaves ao servidor (sem logar) e guarda o que viu, para o usuário confirmar.
-    pub fn scan(&self, t: &Target) -> Result<Scan, String> {
+    /// Pede UMA chave ao servidor (sem logar: uma conexão) e guarda o que viu, para o usuário confirmar.
+    pub fn scan(&self, t: &Target, kind: Option<&str>) -> Result<Scan, String> {
         self.refuse_if_blocked()?;
         validate_target(t)?;
+        let known = self.known_keys(t.id);
+        let kind = scan_kind(&known, kind)?;
+        self.allow_dial(t)?;
         let port = t.port.to_string();
         let mut cmd = crate::runner::command(&self.keyscan);
-        cmd.args(["-T", "10", "-p", &port, "-t", "ed25519,ecdsa,rsa", "--", &t.host]);
-        let out = self.run(cmd, Limits { timeout: Duration::from_secs(25), max_bytes: 64 * 1024 })?;
-        let mut keys: Vec<HostKey> = out.stdout.lines().filter_map(parse_key_line).collect();
+        cmd.args(["-T", "10", "-p", &port, "-t", kind, "--", &t.host]);
+        let out = match self.run_with(cmd, Limits { timeout: self.connect_limit, max_bytes: 64 * 1024 }, None) {
+            Ok(out) => out,
+            Err(RunError::Failed(e)) => return Err(e),
+            Err(RunError::Timeout) => {
+                self.fail(t, UNRESPONSIVE);
+                return Err(friendly("timed out", t.port));
+            }
+        };
+        let mut keys: Vec<HostKey> = out.stdout.lines().filter_map(parse_key_line).filter(|k| scan_name(&k.kind) == kind).collect();
         keys.dedup_by(|a, b| a.kind == b.kind && a.blob == b.blob);
         if keys.is_empty() {
+            // O keyscan escreve "# host:porta SSH-2.0-..." quando o servidor respondeu.
+            if out.stdout.contains("SSH-2.0") || out.stderr.contains("SSH-2.0") {
+                return Ok(Scan { status: "sem_tipo".into(), kind: kind.into(), keys });
+            }
             let why = if out.stderr.trim().is_empty() { "timed out".to_string() } else { out.stderr };
+            if !never_dialed(&why) {
+                self.fail(t, UNRESPONSIVE);
+            }
             return Err(format!("Não foi possível obter a chave do servidor. {}", friendly(&why, t.port)));
         }
-        let status = compare(&self.known_keys(t.id), &keys).to_string();
-        self.shared.pending.lock().unwrap().insert(t.id, keys.clone());
-        Ok(Scan { status, keys })
+        let status = compare(&known, &keys).to_string();
+        lock(&self.shared.pending).insert(t.id, keys.clone());
+        Ok(Scan { status, kind: kind.into(), keys })
     }
 
     /// Grava no known_hosts do app as chaves que o usuário confirmou (as mesmas do último teste).
@@ -809,6 +1542,9 @@ impl Ssh {
         }
         let alias = Self::alias(id);
         let mut text: String = self.other_lines(id);
+        // Servidor confirmado antes com mais tipos de chave: os outros continuam valendo.
+        let mut keys = keys;
+        keys.extend(known.into_iter().filter(|k| !fingerprints.contains(&k.fingerprint)));
         for k in &keys {
             text.push_str(&format!("{alias} {} {}\n", k.kind, k.blob));
         }
@@ -836,38 +1572,12 @@ impl Ssh {
         write_private(&self.known_hosts(), &self.other_lines(id))
     }
 
-    /// Há uma conexão aberta (ControlMaster) para este servidor?
-    pub fn connected(&self, t: &Target) -> bool {
-        self.control_path(t).is_some_and(|p| p.exists())
-    }
-
-    /// Fecha a conexão reaproveitada deste servidor, se houver.
-    pub fn close(&self, t: &Target) {
-        let Some(path) = self.control_path(t).filter(|p| p.exists()) else { return };
-        if let (Ok(cp), Ok(())) = (option_path(&path), validate_target(t)) {
-            let mut cmd = crate::runner::command(&self.ssh);
-            cmd.args(["-F", &self.config_file().to_string_lossy(), "-o", &format!("ControlPath={cp}"), "-O", "exit", "--", &t.host]);
-            let _ = self.run(cmd, Limits { timeout: Duration::from_secs(5), max_bytes: 16 * 1024 });
-        }
-        let _ = std::fs::remove_file(&path);
-    }
-
     /// "Desconectar tudo": interrompe o que estiver rodando, fecha as conexões e bloqueia novas.
-    pub fn disconnect_all(&self, targets: &[Target]) -> Result<(), String> {
+    pub fn disconnect_all(&self) -> Result<(), String> {
         let _ = private_dir(&self.dir);
         write_private(&self.blocked_file(), "bloqueado pelo usuário\n")?;
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
-        for t in targets {
-            self.close(t);
-        }
-        // Sockets que sobraram (de servidores apagados ou editados).
-        if let Some(dir) = &self.control_dir {
-            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                if entry.file_name().to_string_lossy().starts_with("cm-") {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
+        self.close_all(End::User);
         Ok(())
     }
 
@@ -876,13 +1586,6 @@ impl Ssh {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
-        }
-    }
-
-    /// Ao sair do app: fecha as conexões reaproveitadas, sem bloquear.
-    pub fn close_all(&self, targets: &[Target]) {
-        for t in targets {
-            self.close(t);
         }
     }
 }
@@ -908,13 +1611,18 @@ pub mod tests {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         let log = dir.join(format!("{name}.args"));
-        std::fs::write(&path, format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> '{}'\necho '---' >> '{}'\n{body}\n", log.display(), log.display())).unwrap();
+        let text = format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> '{}'\necho '---' >> '{}'\n{body}\n", log.display(), log.display());
+        // Quem grava é outro processo: se este tivesse o arquivo aberto para escrita, um fork de outro
+        // teste herdaria o descritor e a execução falharia com "Text file busy".
+        let mut writer = Command::new("sh").args(["-c", "cat > \"$1\"", "sh"]).arg(&path).stdin(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut writer.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        assert!(writer.wait().unwrap().success());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.to_string_lossy().into_owned()
     }
 
     pub fn ssh_in(dir: &Path, ssh: &str, keyscan: &str, control: bool) -> Ssh {
-        Ssh {
+        let ssh = Ssh {
             ssh: ssh.into(),
             keyscan: keyscan.into(),
             dir: dir.join("app-ssh"),
@@ -923,8 +1631,27 @@ pub mod tests {
                 private_dir(&d).unwrap();
                 d
             }),
+            per_op: !control,
+            pause: Duration::from_secs(60),
+            idle: IDLE,
+            connect_limit: Duration::from_secs(20),
+            per_op_window: Duration::ZERO,
             shared: Arc::new(Shared::default()),
+        };
+        if !control {
+            // Os testes das operações usam um `ssh` falso, uma chamada por operação, já "conectado".
+            for id in 0..100 {
+                lock(&ssh.shared.links).insert(id, Link { path: PathBuf::new(), phase: Phase::Up, stop: Default::default(), used: Instant::now() });
+            }
         }
+        ssh
+    }
+
+    /// Lê a impressão digital, confirma e conecta (o que o usuário faz no assistente).
+    pub fn trust_and_connect(ssh: &Ssh, t: &Target) {
+        let scan = ssh.scan(t, None).unwrap();
+        ssh.trust(t.id, &scan.keys.iter().map(|k| k.fingerprint.clone()).collect::<Vec<_>>()).unwrap();
+        ssh.connect(t).unwrap();
     }
 
     pub fn target(id: i64) -> Target {
@@ -1016,15 +1743,25 @@ pub mod tests {
         let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
         let mut t = target(7);
         t.key_path = "/home/a/.ssh/id_ed25519".into();
+        // Operação: só pelo mestre; sem ele, o "proxy" falha e nenhum TCP é aberto.
         let a = ssh.args(&t).unwrap();
+        let master = ssh.master_args(&t).unwrap();
         let joined = a.join(" ");
-        for needed in [
-            "-T", "-a", "-x", "BatchMode=yes", "StrictHostKeyChecking=yes", "HostKeyAlias=sheepdesk-7", "ForwardAgent=no",
-            "ClearAllForwardings=yes", "PermitLocalCommand=no", "ProxyCommand=none", "ControlMaster=auto", "ControlPersist=120",
-            "ConnectTimeout=10", "ServerAliveInterval=15", "IdentitiesOnly=yes", "UpdateHostKeys=no",
-        ] {
-            assert!(a.iter().any(|x| x == needed || x.ends_with(needed)), "falta {needed}: {joined}");
+        let common = [
+            "-T", "-a", "-x", "-k", "BatchMode=yes", "StrictHostKeyChecking=yes", "HostKeyAlias=sheepdesk-7", "ForwardAgent=no", "ClearAllForwardings=yes",
+            "PermitLocalCommand=no", "ConnectTimeout=10", "ServerAliveInterval=15", "IdentitiesOnly=yes", "UpdateHostKeys=no", "PasswordAuthentication=no",
+        ];
+        let socket = format!("ControlPath={}", ssh.control_path(&t).unwrap().display());
+        for (args, own) in [(&a, ["ProxyCommand=false", "ControlMaster=no", &socket]), (&master, ["ProxyCommand=none", "ControlMaster=yes", &socket])] {
+            for needed in common.iter().chain(&own) {
+                assert!(args.iter().any(|x| x == needed), "falta {needed}: {args:?}");
+            }
+            for once in ["ProxyCommand=", "ControlMaster=", "ControlPath="] {
+                assert_eq!(args.iter().filter(|x| x.starts_with(once)).count(), 1, "{once}: {args:?}");
+            }
         }
+        assert!(master.iter().any(|x| x == "-N") && master.iter().any(|x| x == "ControlPersist=no"));
+        assert!(!a.iter().any(|x| x == "-N" || x.contains("ControlPersist") || x.contains("=auto")));
         assert_eq!(a[0], "-F");
         assert!(a[1].ends_with("config"));
         // Destino por último, depois de "--"; usuário e porta separados.
@@ -1038,9 +1775,13 @@ pub mod tests {
         bad = target(7);
         bad.user = "a\nProxyCommand x".into();
         assert!(ssh.args(&bad).is_err());
-        // Sem pasta de sockets segura, sem ControlMaster.
-        let plain = ssh_in(&dir, "ssh", "ssh-keyscan", false);
-        assert!(!plain.args(&target(7)).unwrap().iter().any(|x| x.contains("Control")));
+        // Windows: sem ControlMaster, uma conexão por operação.
+        let plain = ssh_in(&dir, "ssh", "ssh-keyscan", false).args(&target(7)).unwrap();
+        assert!(!plain.iter().any(|x| x.contains("Control")) && plain.iter().any(|x| x == "ProxyCommand=none"));
+        // Sem pasta segura para o socket: não conecta (nunca cai para "uma conexão por operação").
+        let mut unsafe_dir = ssh_in(&dir, "ssh", "ssh-keyscan", true);
+        unsafe_dir.control_dir = None;
+        assert!(unsafe_dir.args(&target(7)).is_err() && unsafe_dir.master_args(&target(7)).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1106,9 +1847,10 @@ pub mod tests {
         let keyscan = fake(&dir, "keyscan", &format!("echo \"[app.exemplo.com]:2222 ssh-ed25519 $(cat '{}')\"", key.display()));
         let ssh = ssh_in(&dir, "ssh", &keyscan, false);
         let t = target(3);
+        let again = || lock(&ssh.shared.dials).clear();
         // Sem teste, não confirma nada.
         assert!(ssh.trust(3, &["SHA256:x".into()]).is_err());
-        let scan = ssh.scan(&t).unwrap();
+        let scan = ssh.scan(&t, None).unwrap();
         assert_eq!(scan.status, "novo");
         let fp = scan.keys[0].fingerprint.clone();
         // Confirmar outra impressão digital não grava.
@@ -1123,25 +1865,28 @@ pub mod tests {
             assert_eq!(std::fs::metadata(ssh.known_hosts()).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(std::fs::metadata(&ssh.dir).unwrap().permissions().mode() & 0o777, 0o700);
         }
-        assert_eq!(ssh.scan(&t).unwrap().status, "igual");
+        again();
+        assert_eq!(ssh.scan(&t, None).unwrap().status, "igual");
         // O servidor passa a mostrar outra chave: "mudou", e confirmar é recusado.
         std::fs::write(&key, KEY_B).unwrap();
-        let scan = ssh.scan(&t).unwrap();
+        let scan = ssh.scan(&t, None).unwrap();
         assert_eq!(scan.status, "mudou");
         assert_eq!(ssh.trust(3, &[scan.keys[0].fingerprint.clone()]).unwrap_err(), KEY_CHANGED);
         assert_eq!(ssh.known_keys(3)[0].blob, KEY_A);
+        again();
         // Outro servidor no mesmo arquivo não é afetado por esquecer este.
         let t9 = target(9);
-        let s9 = ssh.scan(&t9).unwrap();
+        let s9 = ssh.scan(&t9, None).unwrap();
         ssh.trust(9, &[s9.keys[0].fingerprint.clone()]).unwrap();
         ssh.forget(3).unwrap();
         assert!(ssh.known_keys(3).is_empty());
         assert_eq!(ssh.known_keys(9).len(), 1);
-        assert_eq!(ssh.scan(&t).unwrap().status, "novo");
+        again();
+        assert_eq!(ssh.scan(&t, None).unwrap().status, "novo");
         // Saída hostil do keyscan não vira chave.
         let bad = fake(&dir, "keyscan-ruim", "echo 'x ssh-ed25519 $(touch /tmp/pwn)'; echo 'lixo'");
         let ssh2 = ssh_in(&dir, "ssh", &bad, false);
-        assert!(ssh2.scan(&t).is_err());
+        assert!(ssh2.scan(&t, None).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1187,36 +1932,348 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Um `ssh` falso completo: como mestre (`ControlMaster=yes`) anota uma linha em `conexoes`,
+    /// roda `dial` (que pode falhar) e, se passar, cria o socket e fica vivo até o SIGTERM; como
+    /// cliente, só roda `op` se o socket existir (senão falha como o ssh com `ProxyCommand=false`).
+    #[cfg(unix)]
+    pub fn fake_link(dir: &Path, dial: &str, op: &str) -> String {
+        let body = format!(
+            r#"for a in "$@"; do case "$a" in ControlPath=*) cp="${{a#ControlPath=}}" ;; ControlMaster=yes) m=1 ;; esac; done
+if [ "$m" = 1 ]; then
+  echo x >> '{conexoes}'
+  {dial}
+  : > "$cp"; echo $$ > '{pid}'
+  trap 'rm -f "$cp"; exit 255' TERM
+  while [ ! -e '{cair}' ]; do sleep 0.05; done
+  rm -f "$cp"; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255
+fi
+if [ ! -e "$cp" ]; then echo 'Connection closed by UNKNOWN port 65535' >&2; exit 255; fi
+{op}"#,
+            conexoes = dir.join("conexoes").display(),
+            pid = dir.join("mestre.pid").display(),
+            cair = dir.join("cair").display(),
+        );
+        fake(dir, "ssh", &body)
+    }
+
+    #[cfg(unix)]
+    fn dials(dir: &Path) -> usize {
+        std::fs::read_to_string(dir.join("conexoes")).unwrap_or_default().lines().count()
+    }
+
+    #[cfg(unix)]
+    fn confirmed(ssh: &Ssh, ids: &[i64]) {
+        ssh.prepare().unwrap();
+        let text: String = ids.iter().map(|id| format!("sheepdesk-{id} ssh-ed25519 {KEY_A}\n")).collect();
+        write_private(&ssh.known_hosts(), &text).unwrap();
+    }
+
+    const OP: Limits = Limits { timeout: Duration::from_secs(5), max_bytes: 4096 };
+
+    #[cfg(unix)]
+    fn wait(what: &str, ok: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !ok() {
+            assert!(started.elapsed() < Duration::from_secs(10), "esperando: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn so_o_conectar_abre_conexao_e_nada_reconecta_sozinho() {
+        let dir = temp("unica");
+        let bin = fake_link(&dir, "", "echo ok");
+        let ssh = ssh_in(&dir, &bin, "", true);
+        let t = target(5);
+        let ended = Arc::new(Mutex::new(Vec::new()));
+        let seen = ended.clone();
+        ssh.on_end(move |id, end, _| seen.lock().unwrap().push((id, end)));
+        // Sem impressão digital confirmada: nem conecta.
+        assert!(ssh.connect(&t).unwrap_err().contains("não foi confirmado"));
+        confirmed(&ssh, &[5]);
+        // Sem Conectar, as operações são recusadas sem chamar o ssh.
+        assert_eq!(ssh.exec(&t, &["id"], OP).unwrap_err(), NOT_CONNECTED);
+        assert!(!dir.join("ssh.args").exists());
+        assert_eq!(ssh.link(&t).state, "desconectado");
+
+        assert!(ssh.connect(&t).unwrap());
+        assert!(!ssh.connect(&t).unwrap(), "já conectado: não abre outra");
+        assert_eq!(ssh.link(&t).state, "conectado");
+        std::thread::scope(|s| {
+            for _ in 0..12 {
+                s.spawn(|| assert_eq!(ssh.exec(&t, &["id"], OP).unwrap().stdout, "ok\n"));
+            }
+        });
+        assert_eq!(dials(&dir), 1);
+        // Outro destino no mesmo cadastro não usa esta conexão.
+        let mut moved = t.clone();
+        moved.user = "outro".into();
+        assert_eq!(ssh.exec(&moved, &["id"], OP).unwrap_err(), NOT_CONNECTED);
+
+        // Queda: desconectado, avisado uma vez, e nenhuma tentativa de voltar.
+        std::fs::write(dir.join("cair"), "").unwrap();
+        wait("queda", || !ssh.connected(&t) && !ended.lock().unwrap().is_empty());
+        for _ in 0..5 {
+            assert_eq!(ssh.exec(&t, &["id"], OP).unwrap_err(), NOT_CONNECTED);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(dials(&dir), 1);
+        assert_eq!(*ended.lock().unwrap(), vec![(5, End::Dropped)]);
+        let v = ssh.link(&t);
+        assert_eq!((v.state.as_str(), v.ended.as_str()), ("desconectado", "queda"));
+        assert!(v.message.contains("caiu"), "{}", v.message);
+        // Conectar de novo é uma ação do usuário: aí sim, uma conexão a mais.
+        std::fs::remove_file(dir.join("cair")).unwrap();
+        assert!(ssh.connect(&t).unwrap());
+        assert_eq!(dials(&dir), 2);
+        // Desconectar fecha de verdade e não conta como queda.
+        ssh.close(&t, End::User);
+        assert!(!ssh.connected(&t) && !ssh.control_path(&t).unwrap().exists());
+        assert_eq!(ssh.link(&t).ended, "");
+        assert_eq!(ended.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disjuntor_pausa_depois_de_falha_e_o_intervalo_cresce() {
+        let dir = temp("disjuntor");
+        let bin = fake_link(&dir, "echo 'ssh: connect to host x port 2222: Connection timed out' >&2; exit 255", "echo ok");
+        let mut ssh = ssh_in(&dir, &bin, "", true);
+        let t = target(6);
+        confirmed(&ssh, &[6, 7]);
+        let err = ssh.connect(&t).unwrap_err();
+        assert!(err.contains("Tempo esgotado") && err.contains("fail2ban"), "{err}");
+        // Pausado: Conectar, operações e leitura da chave são recusados sem tocar na rede.
+        for _ in 0..5 {
+            let err = ssh.connect(&t).unwrap_err();
+            assert!(err.starts_with("Servidor não responde, pausado.") && local_refusal(&err), "{err}");
+        }
+        assert!(ssh.exec(&t, &["id"], OP).unwrap_err().starts_with("Servidor não responde, pausado."));
+        assert!(ssh.scan(&t, None).unwrap_err().starts_with("Servidor não responde, pausado."));
+        assert_eq!(dials(&dir), 1);
+        let v = ssh.link(&t);
+        assert!(v.state == "pausado" && (55..=61).contains(&v.retry_in), "{v:?}");
+        // O bloqueio é por IP: outro cadastro do mesmo endereço também pausa; outro endereço não.
+        let same = Target { id: 7, user: "outro".into(), ..t.clone() };
+        assert!(ssh.connect(&same).unwrap_err().starts_with("Servidor não responde, pausado."));
+        assert!(ssh.paused(&Target { host: "100.64.0.9".into(), ..t.clone() }).is_none());
+        // Cada falha seguida dobra a pausa, até 15 vezes.
+        for expected in [120, 240, 480, 900, 900] {
+            ssh.fail(&t, UNRESPONSIVE);
+            let left = ssh.paused(&t).unwrap().0.as_secs();
+            assert!((expected - 3..=expected).contains(&left), "{expected}: {left}");
+        }
+        // Passada a pausa, conectar bem zera a contagem.
+        ssh.pause = Duration::from_millis(200);
+        lock(&ssh.shared.breakers).clear();
+        ssh.fail(&t, UNRESPONSIVE);
+        wait("fim da pausa", || ssh.paused(&t).is_none());
+        ssh.ssh = fake_link(&dir, "", "echo ok");
+        ssh.connect(&t).unwrap();
+        assert!(lock(&ssh.shared.breakers).is_empty());
+        ssh.close_all(End::Internal);
+        // Chave recusada pausa também (é o que o fail2ban conta), com outra frase.
+        ssh.pause = Duration::from_secs(60);
+        ssh.ssh = fake_link(&dir, "echo 'x@y: Permission denied (publickey).' >&2; exit 255", "");
+        assert!(ssh.connect(&t).unwrap_err().contains("Permissão negada"));
+        assert!(ssh.connect(&t).unwrap_err().starts_with("A conexão falhou, servidor pausado."));
+        // Nome que não existe nem chega à rede: não pausa.
+        let other = Target { host: "nao-existe".into(), ..t.clone() };
+        ssh.ssh = fake_link(&dir, "echo 'ssh: Could not resolve hostname nao-existe: Name or service not known' >&2; exit 255", "");
+        assert!(ssh.connect(&other).unwrap_err().contains("nome não encontrado"));
+        assert!(ssh.paused(&other).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn comando_lento_nao_pausa_mas_servidor_mudo_sim() {
+        let dir = temp("lento");
+        // "Lento": o comando demora, mas o `true` da sondagem responde. "Mudo": nem ele.
+        let mudo = dir.join("mudo");
+        let op = format!("for last; do :; done\n[ -e '{}' ] && exec sleep 30\n[ \"$last\" = \"'true'\" ] && exit 0\nexec sleep 30", mudo.display());
+        let ssh = ssh_in(&dir, &fake_link(&dir, "", &op), "", true);
+        let t = target(8);
+        let ended = Arc::new(Mutex::new(Vec::new()));
+        let seen = ended.clone();
+        ssh.on_end(move |_, end, message: &str| seen.lock().unwrap().push((end, message.to_string())));
+        confirmed(&ssh, &[8]);
+        ssh.connect(&t).unwrap();
+        let slow = Limits { timeout: Duration::from_millis(300), max_bytes: 100 };
+        for _ in 0..3 {
+            let err = ssh.exec(&t, &["cat", "x"], slow).unwrap_err();
+            assert!(err.contains("continua aberta"), "{err}");
+        }
+        assert!(ssh.connected(&t));
+        std::fs::write(&mudo, "").unwrap();
+        let err = ssh.exec(&t, &["cat", "x"], slow).unwrap_err();
+        assert!(err.starts_with("Tempo esgotado") && err.contains("fail2ban"), "{err}");
+        assert!(ssh.connected(&t), "um só ainda não pausa");
+        let err = ssh.exec(&t, &["cat", "x"], slow).unwrap_err();
+        assert!(err.starts_with("Servidor não responde, pausado."), "{err}");
+        assert!(!ssh.connected(&t));
+        assert_eq!(ssh.link(&t).state, "pausado");
+        assert_eq!(ended.lock().unwrap().iter().map(|e| e.0).collect::<Vec<_>>(), vec![End::Unresponsive]);
+        assert!(ssh.connect(&t).is_err());
+        assert_eq!(dials(&dir), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn limita_operacoes_simultaneas_e_conexoes_novas() {
+        let dir = temp("limites");
+        let running = dir.join("rodando");
+        std::fs::create_dir_all(&running).unwrap();
+        let op = format!("touch '{0}'/$$; ls '{0}' | wc -l >> '{1}'; sleep 0.2; rm -f '{0}'/$$", running.display(), dir.join("maximo").display());
+        let ssh = ssh_in(&dir, &fake_link(&dir, "", &op), "", true);
+        let t = target(9);
+        confirmed(&ssh, &[9]);
+        ssh.connect(&t).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..10 {
+                s.spawn(|| ssh.exec(&t, &["x"], OP).unwrap());
+            }
+        });
+        let max = std::fs::read_to_string(dir.join("maximo")).unwrap().lines().map(|l| l.trim().parse::<usize>().unwrap()).max().unwrap();
+        assert!((1..=MAX_CHANNELS).contains(&max), "{max}");
+        // Conectar e desconectar sem parar: a quinta conexão no mesmo minuto é recusada aqui.
+        for _ in 1..MAX_DIALS {
+            ssh.close(&t, End::User);
+            ssh.connect(&t).unwrap();
+        }
+        ssh.close(&t, End::User);
+        let err = ssh.connect(&t).unwrap_err();
+        assert!(err.starts_with(TOO_MANY_DIALS), "{err}");
+        assert_eq!(dials(&dir), MAX_DIALS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fecha_por_inatividade_e_limpa_sockets_que_sobraram() {
+        let dir = temp("ocioso");
+        let mut ssh = ssh_in(&dir, &fake_link(&dir, "", "echo ok"), "", true);
+        ssh.idle = Duration::from_millis(400);
+        let t = target(10);
+        confirmed(&ssh, &[10]);
+        ssh.connect(&t).unwrap();
+        wait("inatividade", || ssh.link(&t).ended == "inatividade");
+        assert_eq!(ssh.exec(&t, &["id"], OP).unwrap_err(), NOT_CONNECTED);
+        assert_eq!(dials(&dir), 1);
+        // Sobra de uma queda do app: só fala com o socket local (`-O exit`) e apaga.
+        let orphan = ssh.control_path(&t).unwrap();
+        std::fs::write(&orphan, "").unwrap();
+        let _ = std::fs::remove_file(dir.join("ssh.args"));
+        ssh.clean_orphans();
+        assert!(!orphan.exists());
+        let args = std::fs::read_to_string(dir.join("ssh.args")).unwrap();
+        assert!(args.contains("ProxyCommand=false\n") && args.contains("-O\nexit\n"), "{args}");
+        assert_eq!(dials(&dir), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn le_um_tipo_de_chave_por_vez() {
+        let dir = temp("keyscan");
+        let rsa = "AAAAB3NzaC1yc2EAAAADAQABAAAAAQ==";
+        let body = format!("for a; do [ \"$p\" = -t ] && kind=$a; p=$a; done\ncase $kind in ed25519) echo '# x:2222 SSH-2.0-OpenSSH' >&2; exit 1 ;; rsa) echo 'x ssh-rsa {rsa}' ;; esac");
+        let keyscan = fake(&dir, "keyscan", &body);
+        let ssh = ssh_in(&dir, "ssh", &keyscan, true);
+        let t = target(11);
+        let runs = || std::fs::read_to_string(dir.join("keyscan.args")).unwrap();
+        // O servidor respondeu, mas não tem ed25519: pergunta ao usuário, sem tentar outro sozinho.
+        let scan = ssh.scan(&t, None).unwrap();
+        assert_eq!((scan.status.as_str(), scan.kind.as_str(), scan.keys.len()), ("sem_tipo", "ed25519", 0));
+        assert_eq!(runs(), "-T\n10\n-p\n2222\n-t\ned25519\n--\napp.exemplo.com\n---\n");
+        assert!(ssh.paused(&t).is_none());
+        assert!(ssh.scan(&t, Some("ed25519,rsa")).is_err() && ssh.scan(&t, Some("-x")).is_err());
+        let scan = ssh.scan(&t, Some("rsa")).unwrap();
+        assert_eq!((scan.status.as_str(), scan.keys.len()), ("novo", 1));
+        assert_eq!(runs().matches("---").count(), 2);
+        ssh.trust(11, &[scan.keys[0].fingerprint.clone()]).unwrap();
+        // Confirmado com RSA: a próxima leitura compara RSA (e não acusa "mudou" por causa do tipo).
+        let scan = ssh.scan(&t, None).unwrap();
+        assert_eq!((scan.status.as_str(), scan.kind.as_str()), ("igual", "rsa"));
+
+        // Servidor confirmado antes com vários tipos: compara um só e não perde os outros.
+        let known = vec![parse_key_line(&format!("x ssh-rsa {rsa}")).unwrap(), parse_key_line(&format!("x ssh-ed25519 {KEY_A}")).unwrap()];
+        assert_eq!(scan_kind(&known, None).unwrap(), "ed25519");
+        assert_eq!(compare(&known, &known[1..]), "igual");
+        let ssh2 = ssh_in(&dir, "ssh", &fake(&dir, "keyscan2", &format!("echo 'x ssh-ed25519 {KEY_A}'")), true);
+        write_private(&ssh2.known_hosts(), &format!("sheepdesk-12 ssh-rsa {rsa}\nsheepdesk-12 ssh-ed25519 {KEY_A}\n")).unwrap();
+        let t12 = target(12);
+        let scan = ssh2.scan(&t12, None).unwrap();
+        assert_eq!(scan.status, "igual");
+        ssh2.trust(12, &[scan.keys[0].fingerprint.clone()]).unwrap();
+        assert_eq!(ssh2.known_keys(12).len(), 2);
+        // Sem resposta nenhuma: conta como falha e pausa.
+        let ssh3 = ssh_in(&dir, "ssh", &fake(&dir, "keyscan3", "exit 1"), true);
+        assert!(ssh3.scan(&target(13), None).unwrap_err().contains("Tempo esgotado"));
+        assert!(ssh3.scan(&target(13), None).unwrap_err().starts_with("Servidor não responde, pausado."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sem_conexao_unica_o_disjuntor_vale_igual() {
+        let dir = temp("windows");
+        let mut ssh = ssh_in(&dir, &fake(&dir, "ssh", "echo ok"), "", false);
+        lock(&ssh.shared.links).clear();
+        let t = target(14);
+        confirmed(&ssh, &[14]);
+        assert_eq!(ssh.exec(&t, &["id"], OP).unwrap_err(), NOT_CONNECTED);
+        ssh.connect(&t).unwrap();
+        assert!(!ssh.link(&t).single);
+        ssh.exec(&t, &["id"], OP).unwrap();
+        // Cada operação é uma conexão: a partir da sexta na janela, espera.
+        ssh.per_op_window = Duration::from_secs(1);
+        let started = Instant::now();
+        for _ in 0..6 {
+            ssh.exec(&t, &["id"], OP).unwrap();
+        }
+        assert!(started.elapsed() > Duration::from_millis(500), "{:?}", started.elapsed());
+        ssh.ssh = fake(&dir, "ssh-off", "echo 'ssh: connect to host x port 22: Connection timed out' >&2; exit 255");
+        assert!(ssh.exec(&t, &["id"], OP).unwrap_err().contains("Tempo esgotado"));
+        assert!(!ssh.connected(&t));
+        assert_eq!(ssh.link(&t).state, "pausado");
+        assert!(ssh.connect(&t).unwrap_err().starts_with("Servidor não responde, pausado."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn desconectar_tudo_interrompe_e_bloqueia_ate_religar() {
         let dir = temp("block");
-        let slow = fake(&dir, "ssh", "sleep 30");
-        let ssh = Arc::new(ssh_in(&dir, &slow, &slow, true));
+        let ssh = Arc::new(ssh_in(&dir, &fake_link(&dir, "", "exec sleep 30"), "", true));
         let t = target(5);
-        // Um socket "aberto" deste servidor.
-        let sock = ssh.control_path(&t).unwrap();
-        std::fs::write(&sock, "").unwrap();
-        assert!(ssh.connected(&t));
+        confirmed(&ssh, &[5]);
+        ssh.connect(&t).unwrap();
         let running = {
             let (ssh, t) = (ssh.clone(), t.clone());
             std::thread::spawn(move || ssh.exec(&t, &["true"], Limits { timeout: Duration::from_secs(20), max_bytes: 1024 }))
         };
         std::thread::sleep(Duration::from_millis(300));
         let started = Instant::now();
-        // O "ssh -O exit" falso também é lento; o tempo dele é limitado.
-        ssh.disconnect_all(std::slice::from_ref(&t)).unwrap();
+        ssh.disconnect_all().unwrap();
         let err = running.join().unwrap().unwrap_err();
         assert!(err.contains("Desconectar tudo"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(12));
-        assert!(!ssh.connected(&t));
+        assert!(!ssh.connected(&t) && !ssh.control_path(&t).unwrap().exists());
         assert!(ssh.blocked());
-        assert!(ssh.exec(&t, &["true"], Limits { timeout: Duration::from_secs(1), max_bytes: 10 }).unwrap_err().contains("bloqueadas"));
-        assert!(ssh.scan(&t).unwrap_err().contains("bloqueadas"));
+        assert!(ssh.exec(&t, &["true"], OP).unwrap_err().contains("bloqueadas"));
+        assert!(ssh.scan(&t, None).unwrap_err().contains("bloqueadas"));
+        assert!(ssh.connect(&t).unwrap_err().contains("bloqueadas"));
         // Continua bloqueado para outra instância (o app reaberto).
-        assert!(ssh_in(&dir, &slow, &slow, false).blocked());
+        assert!(ssh_in(&dir, "ssh", "", false).blocked());
+        // Religar libera, mas não conecta.
         ssh.unblock().unwrap();
         assert!(!ssh.blocked());
+        assert_eq!(ssh.exec(&t, &["true"], OP).unwrap_err(), NOT_CONNECTED);
+        assert_eq!(dials(&dir), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

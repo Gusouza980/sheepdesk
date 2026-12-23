@@ -495,8 +495,7 @@ esac
         let dir = temp("real-files");
         let ssh = ssh_in(&dir, "ssh", "ssh-keyscan", true);
         let t = Target { id: 78, host: "127.0.0.1".into(), port, user: "sheepdesk-ro".into(), key_path: key };
-        let scan = ssh.scan(&t).unwrap();
-        ssh.trust(t.id, &scan.keys.iter().map(|k| k.fingerprint.clone()).collect::<Vec<_>>()).unwrap();
+        crate::ssh::tests::trust_and_connect(&ssh, &t);
         let roots = vec!["/srv/loja".to_string(), "/srv/linkraiz".to_string()];
 
         let l = list(&ssh, &t, &roots, "/srv/loja", "").unwrap();
@@ -526,7 +525,7 @@ esac
         assert!(read(&ssh, &t, &roots, "/srv/loja", "link-fora", 0).unwrap_err().contains("fora da pasta liberada"));
         assert!(list(&ssh, &t, &roots, "/srv/linkraiz", "").unwrap_err().contains("não pode ser liberado"));
         assert!(list(&ssh, &t, &roots, "/srv/loja", "fechada").unwrap_err().starts_with("Sem permissão"));
-        ssh.close_all(std::slice::from_ref(&t));
+        ssh.close_all(crate::ssh::End::Internal);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
