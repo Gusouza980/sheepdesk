@@ -20,6 +20,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("20261218000000_prs_pelo_celular", include_str!("../../supabase/migrations/20261218000000_prs_pelo_celular.sql")),
     ("20261219000000_push_correcao_tarefas", include_str!("../../supabase/migrations/20261219000000_push_correcao_tarefas.sql")),
     ("20261222000000_versao_do_esquema", include_str!("../../supabase/migrations/20261222000000_versao_do_esquema.sql")),
+    ("20261223000000_duas_etapas", include_str!("../../supabase/migrations/20261223000000_duas_etapas.sql")),
 ];
 
 /// A versão do esquema que este app espera.
@@ -260,4 +261,4 @@ impl Remote {
 
 #[cfg(test)]
 #[path = "remote_server_tests.rs"]
-mod tests;
+pub(super) mod tests;

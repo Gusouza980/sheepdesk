@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { remaining } from "./FullAccessBar";
 import { IconX } from "./Icons";
+import RemoteMfa, { Mfa, RemoteCode } from "./RemoteMfa";
 import RemoteServer, { ServerStatus } from "./RemoteServer";
 
 type ProjectFull = {
@@ -15,6 +16,9 @@ type ProjectFull = {
 
 type Status = ServerStatus & {
   email: string;
+  needs_code: boolean;
+  relogin_why: "two_steps" | "ended" | null;
+  mfa: Mfa;
   enabled: boolean;
   machine_name: string;
   projects: number[];
@@ -58,6 +62,8 @@ export default function RemoteModal({ projects, onClose }: Props) {
   const [hours, setHours] = useState<number | null>(null);
   const [lists, setLists] = useState<Record<number, string>>({});
   const [audit, setAudit] = useState<{ path: string; lines: string[] } | null>(null);
+  /** Pediu para ligar o Acesso total sem a verificação em duas etapas: confirma antes. */
+  const [askFull, setAskFull] = useState(false);
   const [, setTick] = useState(0);
   const errorBox = useRef<HTMLDivElement>(null);
 
@@ -96,6 +102,14 @@ export default function RemoteModal({ projects, onClose }: Props) {
     setPassword("");
   }
 
+  // Sessão encerrada: o e-mail e o nome do computador já vêm preenchidos.
+  const why = status?.relogin_why;
+  useEffect(() => {
+    if (!why || !status) return;
+    setEmail((v) => v || status.email);
+    setName((v) => v || status.machine_name);
+  }, [why]);
+
   function fullOf(id: number): ProjectFull {
     return status?.ai_full[String(id)] ?? NONE;
   }
@@ -127,6 +141,11 @@ export default function RemoteModal({ projects, onClose }: Props) {
     }
   }
 
+  function goToMfa() {
+    setAskFull(false);
+    document.getElementById("remote-mfa")?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
   const chosenHours = hours ?? status?.full_hours ?? 8;
 
   return (
@@ -150,6 +169,8 @@ export default function RemoteModal({ projects, onClose }: Props) {
             <span className="spinner" />
           ) : !status.server_url ? (
             <RemoteServer status={status} busy={busy} run={run} />
+          ) : status.needs_code ? (
+            <RemoteCode busy={busy} run={run} />
           ) : !status.signed_in ? (
             <>
               <RemoteServer status={status} busy={busy} run={run} />
@@ -158,7 +179,25 @@ export default function RemoteModal({ projects, onClose }: Props) {
                   Entre com o usuário que você criou no seu projeto Supabase (em Authentication, Users). É o mesmo e-mail e
                   senha que você usa na PWA.
                 </p>
-                {status.relogin && (
+                {status.relogin_why === "two_steps" && (
+                  <div className="banner warning small" role="alert">
+                    O acesso remoto parou: a conta {status.email} passou a pedir verificação em duas etapas. Se foi você que
+                    ativou, entre com a senha e o código. Se não foi, alguém tem a sua senha: remova o autenticador no painel do
+                    Supabase e troque a senha (o guia mostra como).
+                  </div>
+                )}
+                {status.relogin_why === "ended" && (
+                  <div className="banner warning small" role="alert">
+                    O acesso remoto parou: a sessão deste computador foi encerrada. Entre de novo. Se não foi você que saiu em
+                    todos os aparelhos, troque a senha.
+                  </div>
+                )}
+                {status.relogin_why && (
+                  <p className="muted small">
+                    Entrando com a mesma conta, os projetos liberados voltam. "Aceitar pedidos" e o Acesso total voltam desligados.
+                  </p>
+                )}
+                {status.relogin && !status.relogin_why && (
                   <div className="banner info small">
                     Se este for o mesmo projeto e a mesma conta de antes, os projetos liberados voltam como estavam. Senão, você
                     começa do zero.
@@ -250,6 +289,8 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 )}
               </div>
 
+              <RemoteMfa mfa={status.mfa} busy={busy} run={run} onError={setError} />
+
               <div className="full-access">
                 <div className="row between">
                   <strong>Acesso total</strong>
@@ -258,16 +299,55 @@ export default function RemoteModal({ projects, onClose }: Props) {
                       type="checkbox"
                       checked={status.full}
                       disabled={busy || !status.linux}
-                      onChange={(e) => void run("remote_set_full", { enabled: e.target.checked, hours: chosenHours })}
+                      onChange={(e) => {
+                        if (e.target.checked && status.mfa !== "on" && !askFull) setAskFull(true);
+                        else {
+                          setAskFull(false);
+                          void run("remote_set_full", { enabled: e.target.checked, hours: chosenHours });
+                        }
+                      }}
                     />
                     Ligado
                   </label>
                 </div>
+                {askFull && !status.full && (
+                  <div className="banner danger small" role="alert">
+                    <span>
+                      Sem a verificação em duas etapas, quem descobrir a sua senha roda comandos neste computador. Ative antes de
+                      ligar.
+                    </span>
+                    <div className="row">
+                      <button type="button" className="primary" disabled={busy} onClick={goToMfa}>
+                        Ativar a verificação
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          setAskFull(false);
+                          void run("remote_set_full", { enabled: true, hours: chosenHours });
+                        }}
+                      >
+                        Ligar mesmo assim
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {status.full && status.mfa === "off" && (
+                  <div className="banner danger small" role="alert">
+                    <span>O Acesso total está protegido só pela senha. Ative a verificação em duas etapas.</span>
+                    <button type="button" className="primary" onClick={goToMfa}>
+                      Ver como
+                    </button>
+                  </div>
+                )}
                 <p className="small">
                   Deixa o celular mandar pedidos para a IA rodar aqui, neste computador, nos projetos marcados abaixo. Com
                   "Pedir à IA no computador", ela trabalha na pasta real, na branch atual, com terminal e sem jaula, sem pedir
                   aprovação a cada comando (o celular pode pedir que ela pergunte): é como se você tivesse digitado o pedido
-                  aqui. Quem tiver o seu celular desbloqueado ou a senha da sua conta do acesso remoto passa a poder executar
+                  aqui. Quem tiver o seu celular desbloqueado ou a senha da sua conta do acesso remoto (e o código, com
+                  a verificação em duas etapas) passa a poder executar
                   comandos neste computador. Só sudo, curl | sh, rm -rf fora do projeto, ~/.ssh e afins ficam sempre
                   bloqueados. Só dá para ligar ou desligar aqui, no computador. Tudo fica no registro de auditoria.
                 </p>

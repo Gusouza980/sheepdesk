@@ -5869,6 +5869,40 @@ textarea.http-body:not(.xterm-helper-textarea) {
   overflow-wrap: anywhere;
 }
 
+/* Verificação em duas etapas */
+.mfa-enroll {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+}
+
+.mfa-enroll > .stack {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.mfa-qr {
+  width: 200px;
+  height: 200px;
+  flex: none;
+  border-radius: 8px;
+}
+
+.mfa-secret {
+  font-family: var(--mono);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.mfa-code {
+  font-family: var(--mono);
+  font-size: 20px;
+  letter-spacing: 0.3em;
+  max-width: 200px;
+}
+
 /* Acesso total: faixa no topo enquanto estiver ligado ou a IA trabalhar pelo celular */
 .full-bar {
   display: flex;

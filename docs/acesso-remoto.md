@@ -83,6 +83,71 @@ Mudou uma variável? Recrie o container (no EasyPanel, publique de novo) e recar
 
 Abra o endereço, entre com o mesmo e-mail e senha e adicione à tela de início. No iPhone, os avisos só funcionam assim.
 
+## 7. Ative a verificação em duas etapas
+
+Opcional, mas **recomendada, sobretudo antes de ligar o Acesso total**: com ele, quem descobrir a sua senha roda comandos no seu computador. Com a verificação, entrar pede também o código de um aplicativo autenticador.
+
+1. No painel do Supabase, em **Authentication › Multi-Factor**, confira se **TOTP (App Authenticator)** está **Enabled**. É o padrão; só mude se alguém o desligou.
+2. Confira se o banco está em dia (**Banco em dia** em Acesso remoto). É o banco que exige a segunda etapa.
+3. No SheepDesk, em **Acesso remoto › Verificação em duas etapas**, clique em **Ativar**, leia o QR code (ou digite o código) e confirme com os 6 números.
+4. No celular, entre de novo com a senha e o código.
+
+Use um autenticador **com backup** (Google Authenticator com conta, 1Password, Bitwarden, Ente Auth). O Supabase não dá códigos de recuperação por padrão.
+
+Também dá para ativar pela página do celular. Nesse caso o computador para e só volta quando você entrar de novo nele: não faça isso longe de casa.
+
+Ao entrar de novo no computador, os projetos liberados voltam, mas **Aceitar pedidos** e **Acesso total** voltam desligados.
+
+### Perdeu o autenticador
+
+Quem tem acesso ao painel do Supabase resolve:
+
+1. Em **Authentication › Users**, abra o seu usuário e use **Remove MFA factors**. Ou, no SQL Editor:
+
+   ```sql
+   delete from auth.mfa_factors
+    where user_id = (select id from auth.users where email = 'voce@exemplo.com');
+   ```
+
+2. Entre só com a senha e ative de novo, no autenticador novo.
+
+Por isso, proteja também a conta do Supabase com senha forte e duas etapas: quem entra no painel passa por cima de tudo.
+
+### Alguém ativou no meu lugar
+
+Quem tiver só a senha de uma conta **sem** verificação pode ativar a dele e trancar você fora. O Auth do Supabase não impede isso. Quando acontece, o SheepDesk do computador perde a sessão, para o que estiver rodando, desliga o Acesso total e mostra o aviso. O invasor continua podendo usar a fila do banco, mas nenhum computador a atende. Para retomar a conta:
+
+1. Não entre de novo no computador ainda.
+2. No SQL Editor, tire o autenticador dele, encerre as sessões e troque a senha:
+
+   ```sql
+   delete from auth.mfa_factors
+    where user_id = (select id from auth.users where email = 'voce@exemplo.com');
+   delete from auth.sessions
+    where user_id = (select id from auth.users where email = 'voce@exemplo.com');
+   update auth.users
+      set encrypted_password = extensions.crypt('UMA-SENHA-NOVA-E-FORTE', extensions.gen_salt('bf'))
+    where email = 'voce@exemplo.com';
+   ```
+
+   Depois, apague essa consulta do histórico do editor: ela tem a sua senha.
+3. **Espere uma hora** antes de ligar **Aceitar pedidos**: um token que ele já tenha vale até vencer (1 hora, por padrão).
+4. Entre com a senha nova, ative a verificação e leia o registro de auditoria em Acesso remoto. Se o Acesso total estava ligado, considere que ele pode ter rodado comandos antes.
+
+A melhor defesa é ativar a verificação antes.
+
+### O que ela protege e o que não protege
+
+Só com a senha, numa conta com verificação ativa:
+
+- **Não dá** para ler nem gravar nada do SheepDesk, mandar pedidos, remover o autenticador, cadastrar outro, nem trocar a senha ou o e-mail.
+- **Ainda dá** para ver os dados básicos do usuário (e-mail, datas, que há um autenticador), gravar metadados que o SheepDesk ignora, tentar códigos e **desconectar todos os aparelhos**. O computador para, por segurança, e você entra de novo. Se acontecer sem motivo, troque a senha.
+- Tentar códigos no chute tem limite por endereço de rede no Supabase hospedado (15 por minuto), mas não bloqueia a conta. Em instalação própria do Supabase, esse limite só existe se `GOTRUE_RATE_LIMIT_HEADER` estiver definido. Continue usando senha forte e troque-a se vazar.
+
+Ela também não protege um celular desbloqueado com a página aberta, nem alguém com acesso ao seu computador ou ao painel do Supabase: uma sessão que já passou pelas duas etapas continua valendo.
+
+No plano Pro, **Limit duration of AAL1 sessions**, na mesma tela do painel, encerra logins parados antes do código. O SheepDesk funciona com ou sem isso.
+
 ## Quando uma versão nova mudar o banco
 
 O app e a página conferem a versão do banco. Se faltar algo, abra **Acesso remoto** no computador, clique em **Copiar SQL de atualização** (traz só o que falta) e rode no SQL Editor. A página no celular apenas avisa: o SQL sai do app.
@@ -102,10 +167,21 @@ Até a versão 0.15.0, o projeto Supabase vinha fixo no código. Se ele é seu, 
 5. Ligue de novo **Aceitar pedidos** e, se usar, o **Acesso total**: os dois voltam desligados.
 6. Confira se o cadastro público está desligado. A URL e a chave antigas continuam no histórico do Git e nas versões antigas do app. A chave é pública por natureza, mas você pode criar outra em **Settings › API Keys** e revogar a antiga depois de atualizar tudo.
 
+### Da versão 11 do banco para a 12 (verificação em duas etapas)
+
+1. Atualize o SheepDesk no computador.
+2. Em **Acesso remoto**, copie o SQL de atualização e rode no SQL Editor. Deve mostrar `12`.
+3. Publique a PWA nova. Só depois ative a verificação: a página antiga não sabe pedir o código.
+
+Se o seu projeto **já tinha** um autenticador cadastrado neste usuário, publique a PWA nova antes de rodar o SQL.
+
 Se o projeto que você usava era de outra pessoa, siga o guia desde o início com um projeto seu.
 
 ## Para quem desenvolve
 
 - Uma migração nova em `supabase/migrations/` precisa recriar `sheepdesk_schema_version()` com o próximo número, entrar em `MIGRATIONS` (`src-tauri/src/remote_server.rs`) e subir `SCHEMA` em `web/app.js`. Um teste confere os três.
-- Para testar o SQL num banco descartável: `SHEEPDESK_SQL_DIR=/tmp cargo test --manifest-path src-tauri/Cargo.toml grava_o_sql -- --ignored` grava os dois arquivos.
+- **Toda tabela nova** precisa de RLS, da política do dono e da política restritiva `<tabela>_mfa`, que chama `sheepdesk_mfa_ok()`. **Toda função** deve ser `security invoker`: uma `security definer` ignora as políticas e furaria a exigência. O teste `tudo_no_banco_exige_a_segunda_etapa` recusa o que faltar.
+- Uma sessão sem a segunda etapa recebe HTTP 403 com `code: "PT403"`. Consulta que não acharia nenhuma linha pode devolver lista vazia, sem o erro: não conclua nada a partir de uma lista vazia.
+- O teste completo roda contra Auth, PostgREST e Postgres locais, com o SQL instalado e o cadastro aberto: `SHEEPDESK_TEST_URL=http://127.0.0.1:PORTA SHEEPDESK_TEST_KEY=sb_publishable_teste cargo test --manifest-path src-tauri/Cargo.toml duas_etapas_contra -- --ignored`. Ele lista tabelas e funções pela própria API, então o que for novo também precisa entrar nele.
+- Para testar o SQL num banco descartável: `SHEEPDESK_SQL_DIR=/tmp cargo test --manifest-path src-tauri/Cargo.toml grava_o_sql -- --ignored` grava os três arquivos (instalação, atualização da versão 10 e da anterior).
 - As regras da URL e da chave existem em dois lugares: `remote_server.rs` (app) e `web/40-sheepdesk-config.sh` (PWA). Mude os dois.

@@ -97,7 +97,7 @@ fn token_guardado_so_vale_para_o_endereco_dele() {
 }
 
 /// Supabase falso: `reply` recebe a linha do pedido e devolve (código, corpo). Anota tudo o que chega.
-fn fake(reply: impl Fn(&str) -> (u16, String) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+pub(in crate::remote) fn fake(reply: impl Fn(&str) -> (u16, String) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<String>>> = Default::default();
@@ -146,7 +146,7 @@ fn project(id: &'static str, known: bool) -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 #[derive(Clone)]
-struct NoHost;
+pub(in crate::remote) struct NoHost;
 impl ai::AiHost for NoHost {
     fn repo(&self, _: i64) -> Result<crate::git::Repo, String> {
         Err("sem projeto".into())
@@ -160,7 +160,7 @@ impl ai::AiHost for NoHost {
 }
 
 /// Um app que lê `config` do disco, com cofre próprio do teste.
-fn app(name: &str, config: Value) -> Remote {
+pub(in crate::remote) fn app(name: &str, config: Value) -> Remote {
     let dir = std::env::temp_dir().join(format!("sheepdesk-server-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -324,6 +324,35 @@ fn grava_o_sql() {
     let dir = std::path::PathBuf::from(std::env::var("SHEEPDESK_SQL_DIR").unwrap());
     std::fs::write(dir.join("instalacao.sql"), schema_sql(0)).unwrap();
     std::fs::write(dir.join("atualizacao.sql"), schema_sql(UNVERSIONED)).unwrap();
+    std::fs::write(dir.join("atualizacao-anterior.sql"), schema_sql(SCHEMA - 1)).unwrap();
+}
+
+/// Inventário da exigência das duas etapas: tabela, função ou visão nova sem a regra quebra aqui.
+#[test]
+fn tudo_no_banco_exige_a_segunda_etapa() {
+    // Sem os comentários, que citam os mesmos comandos.
+    let sql: String = MIGRATIONS.iter().flat_map(|m| m.1.lines()).map(|l| l.split("--").next().unwrap()).collect::<Vec<_>>().join("\n").to_lowercase();
+    let name = |rest: &str| rest.trim_start().trim_start_matches("public.").split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap().to_string();
+    let tables: BTreeSet<String> = sql.split("create table").skip(1).map(name).collect();
+    assert_eq!(tables.len(), 10, "tabela nova: inclua a política <tabela>_mfa e suba este número: {tables:?}");
+    for t in &tables {
+        assert!(sql.contains(&format!("alter table public.{t} enable row level security;")), "{t} sem RLS");
+        let rule = format!("create policy {t}_mfa on public.{t} as restrictive for all to authenticated\n  using ((select public.sheepdesk_mfa_ok())) with check ((select public.sheepdesk_mfa_ok()));");
+        assert!(sql.contains(&rule), "{t} não exige a segunda etapa (falta a política {t}_mfa)");
+    }
+    // Função comum passa pelas políticas; `security definer` as ignora, então só a própria regra pode ser.
+    for (at, _) in sql.match_indices("function public.").filter(|(at, _)| sql[..*at].ends_with("create ") || sql[..*at].ends_with("or replace ")) {
+        let text = &sql[at + "function ".len()..];
+        let header = &text[..text.find(" as $$").unwrap()];
+        let f = name(header);
+        assert_eq!(header.contains("security definer"), f == "sheepdesk_mfa_ok", "{f} ignora as políticas: use security invoker");
+        assert!(header.contains("security invoker") || header.contains("returns trigger") || f == "sheepdesk_mfa_ok", "{f}: diga security invoker");
+        assert!(header.contains("set search_path = ''"), "{f} sem search_path fixo");
+    }
+    // Nada disso existe hoje; se passar a existir, precisa da mesma regra (visão ignora o RLS por padrão).
+    for new in ["create view", "create or replace view", "materialized view", "storage.", "supabase_realtime", "disable row level security", "drop policy", "alter policy", "alter function", "to anon"] {
+        assert!(!sql.contains(new), "\"{new}\": confira a segunda etapa e atualize este teste");
+    }
 }
 
 /// O caminho inteiro contra um Supabase local (Auth + PostgREST), já com o SQL instalado:

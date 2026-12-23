@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="style.css">
   <script src="config.js" defer></script>
   <script src="ui.js" defer></script>
+  <script src="mfa.js" defer></script>
   <script src="app.js" defer></script>
   <script src="push.js" defer></script>
   <script src="prs.js" defer></script>
@@ -36,6 +37,16 @@
       <label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="username" inputmode="email" required></label>
       <label class="field"><span>Senha</span><input name="password" type="password" autocomplete="current-password" required></label>
       <button class="primary">Entrar</button>
+    </form>
+    <form id="code" hidden>
+      <div class="login-head">
+        <h2>Código do autenticador</h2>
+        <p class="muted">Abra o aplicativo autenticador e digite os 6 números do SheepDesk.</p>
+      </div>
+      <label class="field"><span>Código de 6 números</span><input name="code" class="code-input" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" placeholder="000000" required></label>
+      <button class="primary">Entrar</button>
+      <button id="code-back" type="button" class="ghost">Voltar</button>
+      <p class="hint">Perdeu o autenticador? O dono do projeto remove a verificação pelo painel do Supabase. O guia do acesso remoto mostra como.</p>
     </form>
     <main id="machines" aria-live="off" hidden></main>
     <section id="screen" aria-live="off" hidden></section>

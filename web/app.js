@@ -8,7 +8,7 @@ const URL_BASE = CONFIG.url || "", KEY = CONFIG.key || "";
 const READY = !!(URL_BASE && KEY);
 const STORE = "sheepdesk-session";
 // A versão do banco que esta página espera (um teste do app confere com as migrações).
-const SCHEMA = 11;
+const SCHEMA = 12;
 
 let session = savedSession();
 let timer, refreshing, sending = false, lastPaint = "", latest = [];
@@ -102,6 +102,18 @@ async function token(grant, body) {
     error.status = res.status;
     throw error;
   }
+  // Conta com autenticador: sem o código, esta sessão não serve e não é guardada.
+  if (MFA.needsCode(data)) {
+    if (session) signOut();
+    MFA.wait(data.access_token, data.user);
+    const error = new Error("Digite o código do autenticador.");
+    error.needsCode = true;
+    throw error;
+  }
+  saveSession(data);
+}
+
+function saveSession(data) {
   session = { access: data.access_token, refresh: data.refresh_token, until: Date.now() + (data.expires_in - 120) * 1000, url: URL_BASE };
   localStorage.setItem(STORE, JSON.stringify(session));
 }
@@ -116,6 +128,7 @@ function signOut() {
   lastPaint = "";
   if (sheet) hideSheet();
   PR.signedOut();
+  MFA.signedOut();
   $("machines").replaceChildren();
   render();
 }
@@ -126,6 +139,7 @@ async function access() {
   refreshing ??= token("refresh_token", { refresh_token: session?.refresh })
     .catch((e) => {
       if (e.status === 400 || e.status === 401) signOut();
+      else if (e.needsCode) render();
       throw e;
     })
     .finally(() => (refreshing = null));
@@ -134,14 +148,17 @@ async function access() {
 }
 
 async function rest(path, method = "GET", body) {
+  const bearer = await access();
   const res = await fetch(`${URL_BASE}/rest/v1/${path}`, {
     method,
-    headers: { apikey: KEY, authorization: `Bearer ${await access()}`, "content-type": "application/json", prefer: "return=representation" },
+    headers: { apikey: KEY, authorization: `Bearer ${bearer}`, "content-type": "application/json", prefer: "return=representation" },
     body: body && JSON.stringify(body),
   });
   if (!res.ok) {
     if (res.status === 401 && session) session.until = 0;
     const data = await res.json().catch(() => ({}));
+    // A conta tem segunda etapa e esta sessão não passou por ela.
+    if (data.code === "PT403") MFA.stepUp(bearer);
     if (data.code === "23505") throw new Error("Já tem uma ação em andamento neste projeto. Espere ela terminar.");
     // A tabela não existe: o SQL de instalação ainda não foi executado neste projeto.
     const error = new Error(data.code === "PGRST205" ? "O banco deste projeto ainda não tem as tabelas do SheepDesk." : data.message || `Erro ${res.status}`);
@@ -1052,7 +1069,10 @@ function paint(machines) {
     return section;
   });
   if (!nodes.length) nodes.push(empty("Nenhum computador conectado", "No SheepDesk do computador, abra Acesso remoto e entre com esta mesma conta."));
-  else if (typeof PUSH !== "undefined") nodes.push(PUSH.card());
+  else {
+    nodes.push(MFA.card());
+    if (typeof PUSH !== "undefined") nodes.push(PUSH.card());
+  }
   $("machines").replaceChildren(...nodes);
   focusProject();
   $("machines").setAttribute("aria-busy", "false");
@@ -1127,6 +1147,7 @@ async function tick() {
     await loadTalks(machines).catch(() => {});
     notifyDone(machines);
     if (typeof PUSH !== "undefined") PUSH.load();
+    MFA.load();
     if (session) paint(machines);
     if ($("error").dataset.poll) { delete $("error").dataset.poll; showError(); }
   } catch (e) {
@@ -1138,12 +1159,15 @@ async function tick() {
 
 function render() {
   $("setup").hidden = READY;
+  const waiting = READY && !session && !!MFA.waiting();
+  $("code").hidden = !waiting;
+  if (waiting && document.activeElement !== $("code").code) $("code").code.focus();
   if (!READY) {
     showSetup();
     $("login").hidden = $("machines").hidden = $("logout").hidden = true;
     return;
   }
-  $("login").hidden = !!session;
+  $("login").hidden = !!session || waiting;
   $("machines").hidden = $("logout").hidden = !session;
   // prs.js carrega depois deste arquivo: na primeira chamada ele ainda não existe.
   if (session && typeof PR !== "undefined" && PR.route.name !== "home") PR.show();
@@ -1162,11 +1186,32 @@ $("login").onsubmit = async (event) => {
     form.reset();
     render();
   } catch (e) {
-    showError(e.message);
+    if (e.needsCode) { form.reset(); render(); }
+    else showError(e.message);
   }
   button.disabled = false;
   button.classList.remove("busy");
 };
+$("code").onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.target, button = form.querySelector(".primary");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.classList.add("busy");
+  showError();
+  try {
+    await MFA.confirm(form.code.value);
+    render();
+  } catch (e) {
+    if (e.restart) render();
+    showError(e.message);
+  }
+  form.reset();
+  if (!form.hidden) form.code.focus();
+  button.disabled = false;
+  button.classList.remove("busy");
+};
+$("code-back").onclick = () => { MFA.forget(); $("code").reset(); showError(); render(); };
 $("logout").onclick = async () => {
   showError();
   const b = $("logout");

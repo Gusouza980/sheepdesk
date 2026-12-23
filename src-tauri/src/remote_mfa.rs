@@ -1,0 +1,463 @@
+//! Verificação em duas etapas da conta do acesso remoto (TOTP, pelo MFA do Supabase Auth):
+//! ativar, desativar, pedir o código no login e parar tudo quando a sessão deste computador deixa
+//! de valer. Quem exige a segunda etapa é o banco (`sheepdesk_mfa_ok`); aqui ela só é cumprida.
+//!
+//! O segredo do autenticador passa direto do Auth para a tela: não é guardado, anotado na
+//! auditoria nem repetido em mensagem de erro. Sessão só com senha, numa conta com segunda etapa,
+//! fica na memória até o código chegar e nunca vai para o cofre.
+//!
+//! Submódulo de `remote`.
+
+use super::*;
+
+/// Código com que o banco recusa uma sessão sem a segunda etapa.
+const REFUSED: &str = "PT403";
+const NAME: &str = "SheepDesk";
+/// Senha digitada e código nunca enviado: a espera acaba.
+const PATIENCE: Duration = Duration::from_secs(600);
+const START_OVER: &str = "O login expirou antes do código. Digite o e-mail e a senha de novo.";
+const ENDED: &str = "A sessão deste computador terminou. Entre de novo em Acesso remoto.";
+const TWO_STEPS: &str = "Esta conta pede verificação em duas etapas. Entre de novo em Acesso remoto, com o código do autenticador.";
+
+/// Por que a sessão deste computador deixou de valer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Lost {
+    /// A conta tem segunda etapa e esta sessão não passou por ela.
+    TwoSteps,
+    /// O Auth encerrou a sessão (saída em outro aparelho, segunda etapa ativada, usuário apagado).
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Mfa {
+    #[default]
+    Unknown,
+    On,
+    Off,
+}
+
+/// Login com a senha aceita, esperando o código.
+#[derive(Clone)]
+struct Waiting {
+    server: Server,
+    access: String,
+    factors: Vec<String>,
+    email: String,
+    name: String,
+    since: Instant,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct State {
+    lost: Arc<Mutex<Option<Lost>>>,
+    known: Arc<Mutex<Mfa>>,
+    waiting: Arc<Mutex<Option<Waiting>>>,
+}
+
+/// Erro do Auth, com o código que diz o que fazer.
+#[derive(Debug)]
+pub(super) struct AuthError {
+    status: u16,
+    code: String,
+    text: String,
+}
+
+impl AuthError {
+    /// A sessão acabou de vez: insistir não adianta. O resto (rede, 429, 5xx) é passageiro.
+    fn is_final(&self) -> bool {
+        matches!(self.status, 400 | 401 | 403)
+            && matches!(
+                self.code.as_str(),
+                "refresh_token_not_found" | "refresh_token_already_used" | "session_not_found" | "session_expired" | "user_not_found" | "user_banned" | "invalid_grant"
+            )
+    }
+}
+
+impl From<AuthError> for String {
+    fn from(e: AuthError) -> String {
+        match e.code.as_str() {
+            "invalid_credentials" => "E-mail ou senha incorretos.".into(),
+            "mfa_verification_failed" => "Código incorreto ou vencido. Digite o que aparece agora no autenticador. Se continuar, confira se a data e a hora do celular estão no automático.".into(),
+            "mfa_challenge_expired" | "mfa_ip_address_mismatch" => "A verificação expirou ou a conexão mudou no meio. Digite o código que aparece agora.".into(),
+            "mfa_verification_rejected" => "O projeto recusou a verificação. Entre de novo.".into(),
+            "mfa_totp_enroll_not_enabled" | "mfa_totp_verify_not_enabled" => "A verificação por aplicativo está desligada neste projeto. No painel do Supabase, em Authentication › Multi-Factor, deixe TOTP (App Authenticator) como Enabled.".into(),
+            "too_many_enrolled_mfa_factors" => "Esta conta já tem autenticadores demais. Remova os antigos no painel do Supabase.".into(),
+            "insufficient_aal" => TWO_STEPS.into(),
+            // Auth antigo: o mesmo código para senha errada e renovação vencida.
+            "invalid_grant" if e.text.contains("credentials") => "E-mail ou senha incorretos.".into(),
+            _ if e.status == 429 => "Tentativas demais. Espere um minuto e tente de novo.".into(),
+            _ if e.is_final() => ENDED.into(),
+            _ => e.text,
+        }
+    }
+}
+
+/// O que a tela precisa para cadastrar o autenticador. Não é guardado em lugar nenhum.
+#[derive(Serialize)]
+pub struct Enroll {
+    factor: String,
+    secret: String,
+    /// O QR code, linha a linha, em 0 e 1: a tela desenha os quadrados, sem SVG nem HTML de fora.
+    qr: Vec<String>,
+}
+
+/// Chamada ao Auth. O erro nunca traz o corpo enviado.
+pub(super) fn auth(server: &Server, method: &str, path: &str, token: Option<&str>, body: Value) -> Result<Value, AuthError> {
+    let failed = |text: String| AuthError { status: 0, code: String::new(), text };
+    let agent = crate::http::agent_with(Some(TIMEOUT));
+    let url = format!("{}/auth/v1/{path}", server.url);
+    let bearer = format!("Bearer {}", token.unwrap_or(&server.key));
+    let sent = match method {
+        "GET" | "DELETE" => {
+            let request = if method == "GET" { agent.get(url) } else { agent.delete(url) };
+            let request = request.header("apikey", &server.key);
+            if token.is_some() { request.header("authorization", bearer).call() } else { request.call() }
+        }
+        _ => {
+            let request = agent.post(url).header("apikey", &server.key).header("content-type", "application/json");
+            let request = if token.is_some() { request.header("authorization", bearer) } else { request };
+            request.send(body.to_string())
+        }
+    };
+    let mut res = sent.map_err(|e| failed(format!("Sem conexão com o servidor: {e}")))?;
+    let status = res.status();
+    let text = res.body_mut().read_to_string().map_err(|e| failed(e.to_string()))?;
+    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(value);
+    }
+    let pick = |keys: &[&str]| keys.iter().find_map(|k| value[*k].as_str()).map(str::to_string);
+    Err(AuthError {
+        status: status.as_u16(),
+        // O nome do campo mudou entre versões do Auth.
+        code: pick(&["error_code", "code", "error"]).unwrap_or_default(),
+        text: pick(&["msg", "error_description", "message"]).unwrap_or_else(|| format!("O servidor recusou (código {})", status.as_u16())),
+    })
+}
+
+/// O nível da sessão, lido do próprio token (só para decidir a tela: quem confere é o servidor).
+fn two_steps_done(access: &str) -> bool {
+    let claims = access.split('.').nth(1).and_then(|p| crate::webpush::b64url_decode(p).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    claims.is_some_and(|c| c["aal"] == "aal2")
+}
+
+fn verified(user: &Value) -> impl Iterator<Item = &Value> {
+    user["factors"].as_array().into_iter().flatten().filter(|f| f["status"] == "verified")
+}
+
+fn totp_ids(user: &Value) -> Vec<String> {
+    verified(user).filter(|f| f["factor_type"] == "totp").filter_map(|f| f["id"].as_str()).filter(|i| ai::valid_id(i)).map(str::to_string).collect()
+}
+
+fn check_code(text: &str) -> Result<String, String> {
+    let code: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(code)
+    } else {
+        Err("O código tem 6 números. Digite o que aparece agora no autenticador.".into())
+    }
+}
+
+/// Confere o código com o Auth e devolve a sessão nova, já com as duas etapas.
+fn verify(server: &Server, access: &str, factors: &[String], code: &str) -> Result<Value, AuthError> {
+    let mut last = AuthError { status: 0, code: String::new(), text: "Esta conta não tem autenticador cadastrado".into() };
+    for factor in factors {
+        let challenge = auth(server, "POST", &format!("factors/{factor}/challenge"), Some(access), json!({}))?;
+        match auth(server, "POST", &format!("factors/{factor}/verify"), Some(access), json!({ "challenge_id": challenge["id"], "code": code })) {
+            Ok(value) => return Ok(value),
+            // Com mais de um autenticador, o código pode ser do outro.
+            Err(e) if e.code == "mfa_verification_failed" => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+fn qr_rows(uri: &str) -> Result<Vec<String>, String> {
+    let qr = qrcodegen::QrCode::encode_text(uri, qrcodegen::QrCodeEcc::Medium).map_err(|_| "Não consegui montar o QR code. Use o código para digitar.")?;
+    Ok((0..qr.size()).map(|y| (0..qr.size()).map(|x| if qr.get_module(x, y) { '1' } else { '0' }).collect()).collect())
+}
+
+impl Remote {
+    pub(super) fn mfa_known(&self) -> Mfa {
+        *self.mfa.known.lock().unwrap()
+    }
+
+    pub(super) fn waiting_code(&self) -> bool {
+        self.mfa.waiting.lock().unwrap().as_ref().is_some_and(|w| w.since.elapsed() < PATIENCE)
+    }
+
+    /// Uma sessão que já foi recusada não é usada de novo.
+    pub(super) fn check_lost(&self) -> Result<(), String> {
+        match *self.mfa.lost.lock().unwrap() {
+            None => Ok(()),
+            Some(Lost::TwoSteps) => Err(TWO_STEPS.into()),
+            Some(Lost::Ended) => Err(ENDED.into()),
+        }
+    }
+
+    /// Conta e projeto limpos: nada do que se sabia da sessão anterior vale.
+    pub(super) fn mfa_forget(&self) {
+        *self.mfa.lost.lock().unwrap() = None;
+        *self.mfa.known.lock().unwrap() = Mfa::Unknown;
+        *self.mfa.waiting.lock().unwrap() = None;
+    }
+
+    /// Renovação recusada: se for de vez, a sessão acabou.
+    pub(super) fn refresh_failed(&self, error: AuthError) -> String {
+        if error.is_final() {
+            *self.mfa.lost.lock().unwrap() = Some(Lost::Ended);
+        }
+        error.into()
+    }
+
+    /// Resposta do banco: recusou `token` por falta da segunda etapa?
+    pub(super) fn note_refusal(&self, status: u16, body: &Value, token: &str) {
+        if status == 403 && body["code"] == REFUSED {
+            let session = self.session.lock().unwrap();
+            if !self.stale() && session.access == token {
+                *self.mfa.lost.lock().unwrap() = Some(Lost::TwoSteps);
+            }
+        }
+    }
+
+    /// Toda sessão recebida do Auth passa por aqui antes de ser guardada: sem a segunda etapa, numa
+    /// conta que a tem, não serve, mesmo que o banco ainda não a exija (versão antiga).
+    pub(super) fn note_session(&self, value: &Value) -> Result<(), String> {
+        let done = two_steps_done(value["access_token"].as_str().unwrap_or(""));
+        let has = verified(&value["user"]).next().is_some();
+        if has && !done {
+            *self.mfa.lost.lock().unwrap() = Some(Lost::TwoSteps);
+            return Err(TWO_STEPS.into());
+        }
+        *self.mfa.lost.lock().unwrap() = None;
+        *self.mfa.known.lock().unwrap() = if has || done { Mfa::On } else { Mfa::Off };
+        Ok(())
+    }
+
+    /// No laço principal: com a sessão recusada, para o acesso remoto em vez de insistir. Desliga
+    /// "Aceitar pedidos" e o Acesso total, interrompe a IA e apaga a sessão do cofre. As liberações
+    /// ficam guardadas para quando o dono entrar de novo.
+    pub(super) fn stop_if_lost(&self) -> bool {
+        let Some(why) = *self.mfa.lost.lock().unwrap() else { return false };
+        let config = self.config();
+        if config.machine_id.is_empty() || config.relogin {
+            return false;
+        }
+        let mut session = self.session.lock().unwrap();
+        // Alguém entrou de novo enquanto isto esperava a trava.
+        if self.mfa.lost.lock().unwrap().is_none() {
+            return false;
+        }
+        let _ = self.update(|c| {
+            c.relogin = true;
+            c.relogin_why = Some(why);
+            let kept = std::mem::take(c);
+            *c = Self::sane(kept);
+        });
+        self.full.stop.fetch_add(1, Ordering::SeqCst);
+        self.cancel_pr(None);
+        let _ = self.secrets.delete(TOKEN);
+        *session = Session::default();
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        *self.mfa.known.lock().unwrap() = Mfa::Unknown;
+        *self.error.lock().unwrap() = None;
+        self.audit("-", "-", "Acesso remoto", if why == Lost::TwoSteps { "parado: a conta passou a pedir verificação em duas etapas" } else { "parado: a sessão deste computador foi encerrada" }, "automático");
+        true
+    }
+
+    /// Depois da senha: se a conta tem segunda etapa, guarda o login na memória e espera o código.
+    pub(super) fn wait_for_code(&self, server: &Server, value: &Value, email: &str, name: &str) -> Result<bool, String> {
+        *self.mfa.waiting.lock().unwrap() = None;
+        let access = value["access_token"].as_str().unwrap_or("").to_string();
+        if two_steps_done(&access) || verified(&value["user"]).next().is_none() {
+            return Ok(false);
+        }
+        let factors = totp_ids(&value["user"]);
+        if factors.is_empty() {
+            let _ = auth(server, "POST", "logout?scope=local", Some(&access), json!({}));
+            return Err("Esta conta usa uma segunda etapa que o SheepDesk não atende (só aplicativo autenticador). Remova-a no painel do Supabase.".into());
+        }
+        *self.mfa.waiting.lock().unwrap() = Some(Waiting { server: server.clone(), access, factors, email: email.into(), name: name.into(), since: Instant::now() });
+        Ok(true)
+    }
+
+    fn sign_in_code<H: ai::AiHost>(&self, host: &H, code: &str) -> Result<(), String> {
+        let code = check_code(code)?;
+        let waiting = self.mfa.waiting.lock().unwrap().clone();
+        let current = self.config().server;
+        let Some(w) = waiting.filter(|w| w.since.elapsed() < PATIENCE && current.as_ref() == Some(&w.server)) else {
+            *self.mfa.waiting.lock().unwrap() = None;
+            return Err(START_OVER.into());
+        };
+        let value = match verify(&w.server, &w.access, &w.factors, &code) {
+            Ok(value) => value,
+            Err(e) if e.is_final() || e.code == "mfa_verification_rejected" => {
+                *self.mfa.waiting.lock().unwrap() = None;
+                return Err(START_OVER.into());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        *self.mfa.waiting.lock().unwrap() = None;
+        self.enter(host, &w.server, &value, &w.email, &w.name)
+    }
+
+    fn cancel_code(&self) {
+        let waiting = self.mfa.waiting.lock().unwrap().take();
+        if let Some(w) = waiting {
+            let _ = auth(&w.server, "POST", "logout?scope=local", Some(&w.access), json!({}));
+        }
+    }
+
+    fn account(&self) -> Result<(Server, String, Value), String> {
+        let (server, token) = self.access()?;
+        let user = auth(&server, "GET", "user", Some(&token), Value::Null).map_err(|e| self.refresh_failed(e))?;
+        Ok((server, token, user))
+    }
+
+    /// Pergunta ao Auth se a conta tem segunda etapa (ao abrir a tela).
+    pub(super) fn read_mfa(&self) -> Result<Mfa, String> {
+        let (_, token, user) = self.account()?;
+        let has = verified(&user).next().is_some();
+        if has && !two_steps_done(&token) {
+            *self.mfa.lost.lock().unwrap() = Some(Lost::TwoSteps);
+            return Err(TWO_STEPS.into());
+        }
+        let found = if has { Mfa::On } else { Mfa::Off };
+        *self.mfa.known.lock().unwrap() = found;
+        Ok(found)
+    }
+
+    fn mfa_enroll(&self) -> Result<Enroll, String> {
+        // Sem a regra no banco, a segunda etapa só trancaria as telas.
+        if !matches!(self.read_schema()?, server::Schema::Current | server::Schema::Newer(_)) {
+            return Err("Atualize o banco antes: é ele que exige a segunda etapa. Copie o SQL de atualização, aqui em Acesso remoto, e rode no SQL Editor do Supabase.".into());
+        }
+        let (server, token, user) = self.account()?;
+        if verified(&user).next().is_some() {
+            *self.mfa.known.lock().unwrap() = Mfa::On;
+            return Err("A verificação em duas etapas já está ativa nesta conta.".into());
+        }
+        // Cadastros começados e não confirmados, daqui ou do celular.
+        for f in user["factors"].as_array().into_iter().flatten().filter(|f| f["status"] == "unverified" && f["friendly_name"] == NAME) {
+            if let Some(id) = f["id"].as_str().filter(|i| ai::valid_id(i)) {
+                auth(&server, "DELETE", &format!("factors/{id}"), Some(&token), Value::Null).map_err(String::from)?;
+            }
+        }
+        let made = auth(&server, "POST", "factors", Some(&token), json!({ "factor_type": "totp", "friendly_name": NAME, "issuer": NAME })).map_err(String::from)?;
+        let factor = made["id"].as_str().filter(|i| ai::valid_id(i)).ok_or("O servidor não devolveu o cadastro")?.to_string();
+        let secret = made["totp"]["secret"].as_str().unwrap_or("");
+        let uri = made["totp"]["uri"].as_str().unwrap_or("");
+        if secret.is_empty() || secret.len() > 128 || !secret.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7')) || !uri.starts_with("otpauth://totp/") || uri.len() > 1000 {
+            return Err("O servidor devolveu um cadastro que não entendi".into());
+        }
+        Ok(Enroll { factor, secret: secret.into(), qr: qr_rows(uri)? })
+    }
+
+    /// Troca a sessão pela que o Auth devolve depois de um código certo.
+    fn step_up(&self, factors: &[String], code: &str) -> Result<(Server, String), String> {
+        let code = check_code(code)?;
+        let (server, token) = self.access()?;
+        // Ninguém renova o token no meio: o Auth troca o de renovação ao verificar.
+        let mut session = self.session.lock().unwrap();
+        if self.stale() || self.config.lock().unwrap().server.as_ref() != Some(&server) {
+            return Err(CHANGED.into());
+        }
+        let value = verify(&server, &token, factors, &code).map_err(|e| self.refresh_failed(e))?;
+        self.keep(&server, &mut session, &value)?;
+        Ok((server, session.access.clone()))
+    }
+
+    fn mfa_activate(&self, factor: &str, code: &str) -> Result<(), String> {
+        if !ai::valid_id(factor) {
+            return Err("Cadastro inválido. Comece de novo.".into());
+        }
+        self.step_up(&[factor.to_string()], code)?;
+        self.audit("-", "-", "Verificação em duas etapas", "ativada", "computador");
+        Ok(())
+    }
+
+    fn mfa_discard(&self, factor: &str) -> Result<(), String> {
+        let (server, token, user) = self.account()?;
+        // Só um cadastro não confirmado: tirar um que vale exige o código.
+        let pending = user["factors"].as_array().into_iter().flatten().any(|f| f["id"] == factor && f["status"] == "unverified");
+        if pending && ai::valid_id(factor) {
+            auth(&server, "DELETE", &format!("factors/{factor}"), Some(&token), Value::Null).map_err(String::from)?;
+        }
+        Ok(())
+    }
+
+    fn mfa_disable(&self, code: &str) -> Result<(), String> {
+        let code = check_code(code)?;
+        let (_, _, user) = self.account()?;
+        let factors = totp_ids(&user);
+        if !factors.is_empty() {
+            let (server, token) = self.step_up(&factors, &code)?;
+            for factor in &factors {
+                auth(&server, "DELETE", &format!("factors/{factor}"), Some(&token), Value::Null).map_err(String::from)?;
+            }
+            self.audit("-", "-", "Verificação em duas etapas", "desativada", "computador");
+            // O próximo token já vem com o nível certo.
+            self.session.lock().unwrap().valid_until = None;
+        }
+        self.read_mfa().map(|_| ())
+    }
+}
+
+/// Segundo passo do login: o código do autenticador.
+#[tauri::command]
+pub async fn remote_sign_in_code(app: tauri::State<'_, App>, code: String) -> Result<Status, String> {
+    blocking(app, move |a| {
+        a.remote.sign_in_code(&a, &code)?;
+        Ok(status_of(&a.remote))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_sign_in_cancel(app: tauri::State<'_, App>) -> Result<Status, String> {
+    blocking(app, move |a| {
+        a.remote.cancel_code();
+        Ok(status_of(&a.remote))
+    })
+    .await
+}
+
+/// Começa o cadastro do autenticador. Ainda não vale: falta confirmar com um código.
+#[tauri::command]
+pub async fn remote_mfa_enroll(app: tauri::State<'_, App>) -> Result<Enroll, String> {
+    blocking(app, move |a| a.remote.mfa_enroll()).await
+}
+
+#[tauri::command]
+pub async fn remote_mfa_activate(app: tauri::State<'_, App>, factor: String, code: String) -> Result<Status, String> {
+    blocking(app, move |a| {
+        a.remote.mfa_activate(&factor, &code)?;
+        Ok(status_of(&a.remote))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_mfa_discard(app: tauri::State<'_, App>, factor: String) -> Result<Status, String> {
+    blocking(app, move |a| {
+        a.remote.mfa_discard(&factor)?;
+        Ok(status_of(&a.remote))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_mfa_disable(app: tauri::State<'_, App>, code: String) -> Result<Status, String> {
+    blocking(app, move |a| {
+        a.remote.mfa_disable(&code)?;
+        Ok(status_of(&a.remote))
+    })
+    .await
+}
+
+#[cfg(test)]
+#[path = "remote_mfa_tests.rs"]
+mod tests;

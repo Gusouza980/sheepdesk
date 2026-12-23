@@ -172,7 +172,7 @@ function renderSheet(keep) {
 function refreshSheet() {
   if (!sheet) return;
   const a = document.activeElement;
-  if (a?.tagName === "TEXTAREA" && $("sheet").contains(a)) return;
+  if ((a?.tagName === "TEXTAREA" || a?.classList.contains("code-input")) && $("sheet").contains(a)) return;
   if (typeof dictating !== "undefined" && dictating && $("sheet").contains(dictating.btn)) return;
   renderSheet(true);
 }

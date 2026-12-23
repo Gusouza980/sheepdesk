@@ -20,6 +20,8 @@ mod full;
 mod pr;
 #[path = "remote_push.rs"]
 mod push;
+#[path = "remote_mfa.rs"]
+pub(crate) mod mfa;
 #[path = "remote_server.rs"]
 mod server;
 use server::Server;
@@ -40,6 +42,8 @@ struct Config {
     /// Há liberações guardadas de antes de o projeto ser configurável (ou de antes da troca de
     /// endereço sem ter entrado): falta entrar de novo para saber se são deste projeto.
     relogin: bool,
+    /// Por que é preciso entrar de novo, quando foi a sessão que deixou de valer.
+    relogin_why: Option<mfa::Lost>,
     enabled: bool,
     email: String,
     machine_id: String,
@@ -95,6 +99,8 @@ pub struct Remote {
     push: push::State,
     /// O que se sabe da versão do banco, e quando foi conferido.
     schema: Arc<Mutex<(server::Schema, Option<Instant>)>>,
+    /// Verificação em duas etapas: o que se sabe da conta, login esperando o código, sessão recusada.
+    mfa: mfa::State,
     /// Sobe a cada saída da conta ou troca de projeto. Um trabalho começado antes (`pin`) perde o
     /// acesso: nada de um projeto vai parar no outro.
     epoch: Arc<AtomicU64>,
@@ -289,6 +295,7 @@ impl Remote {
             pr: Default::default(),
             push: Default::default(),
             schema: Default::default(),
+            mfa: Default::default(),
             epoch: Default::default(),
             pin: None,
         }
@@ -341,26 +348,14 @@ impl Remote {
         std::fs::write(&self.path, text).map_err(|e| e.to_string())
     }
 
-    fn token_request(server: &Server, grant: &str, body: Value) -> Result<Value, String> {
-        let mut res = crate::http::agent_with(Some(TIMEOUT))
-            .post(format!("{}/auth/v1/token?grant_type={grant}", server.url))
-            .header("apikey", &server.key)
-            .header("content-type", "application/json")
-            .send(body.to_string())
-            .map_err(|e| format!("Sem conexão com o servidor: {e}"))?;
-        let ok = res.status().is_success();
-        let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if !ok {
-            let message = ["msg", "error_description", "message"].iter().find_map(|k| value[k].as_str());
-            return Err(message.unwrap_or("O servidor recusou o login").to_string());
-        }
-        Ok(value)
+    fn token_request(server: &Server, grant: &str, body: Value) -> Result<Value, mfa::AuthError> {
+        mfa::auth(server, "POST", &format!("token?grant_type={grant}"), None, body)
     }
 
     fn keep(&self, server: &Server, session: &mut Session, value: &Value) -> Result<(), String> {
         let access = value["access_token"].as_str().ok_or("Resposta de login sem token")?;
         let refresh = value["refresh_token"].as_str().ok_or("Resposta de login sem token")?;
+        self.note_session(value)?;
         // O token vai para o cofre junto do endereço a que pertence: nunca é enviado a outro.
         self.secrets.set(TOKEN, &format!("{} {refresh}", server.url))?;
         session.access = access.to_string();
@@ -377,12 +372,13 @@ impl Remote {
             return Err(CHANGED.into());
         }
         let server = self.config.lock().unwrap().server.clone().ok_or(server::NOT_CONFIGURED)?;
+        self.check_lost()?;
         if session.valid_until.is_some_and(|t| t > Instant::now()) {
             return Ok((server, session.access.clone()));
         }
         let saved = self.secrets.get(TOKEN).unwrap_or_default();
         let refresh = token_of(&saved, &server.url).ok_or("Entre na sua conta para usar o acesso remoto")?;
-        let value = Self::token_request(&server, "refresh_token", json!({ "refresh_token": refresh }))?;
+        let value = Self::token_request(&server, "refresh_token", json!({ "refresh_token": refresh })).map_err(|e| self.refresh_failed(e))?;
         self.keep(&server, &mut session, &value)?;
         Ok((server, session.access.clone()))
     }
@@ -431,7 +427,9 @@ impl Remote {
         }
         // Erro que não é JSON (um proxy no caminho) segue como texto.
         let fallback = if status.is_success() { Value::Null } else { Value::String(text.clone()) };
-        Ok((status.as_u16(), serde_json::from_str(&text).unwrap_or(fallback)))
+        let value = serde_json::from_str(&text).unwrap_or(fallback);
+        self.note_refusal(status.as_u16(), &value, &token);
+        Ok((status.as_u16(), value))
     }
 
     fn finish(&self, command: &str, status: &str, result: Option<String>) {
@@ -645,6 +643,8 @@ pub fn start(app: App) {
         let mut beat: Option<Instant> = None;
         let mut shown = String::new();
         loop {
+            // A sessão deste computador foi recusada: para tudo e espera o dono entrar de novo.
+            app.remote.stop_if_lost();
             let remote = app.remote.pinned();
             // O prazo do Acesso total vale com ou sem internet.
             if remote.check_expiry() {
@@ -699,6 +699,10 @@ pub struct Status {
     pwa_url: String,
     /// Falta entrar de novo para reaproveitar as liberações guardadas.
     relogin: bool,
+    relogin_why: Option<mfa::Lost>,
+    /// Senha aceita: falta o código do autenticador.
+    needs_code: bool,
+    mfa: mfa::Mfa,
     schema: server::Schema,
     schema_required: u32,
     signed_in: bool,
@@ -735,6 +739,9 @@ fn status_of(remote: &Remote) -> Status {
         server_key,
         pwa_url: config.pwa,
         relogin: config.relogin,
+        relogin_why: config.relogin_why,
+        needs_code: remote.waiting_code(),
+        mfa: remote.mfa_known(),
         schema: remote.schema.lock().unwrap().0,
         schema_required: server::SCHEMA,
         signed_in: !config.machine_id.is_empty() && !config.relogin,
@@ -789,6 +796,7 @@ pub async fn remote_check_server(app: State<'_, App>) -> Result<server::Check, S
         let mut found = server::check(&config.server.ok_or(server::NOT_CONFIGURED)?)?;
         if !config.machine_id.is_empty() && !config.relogin {
             found.schema = remote.read_schema()?;
+            remote.read_mfa()?;
         }
         Ok(found)
     })
@@ -821,19 +829,32 @@ impl Remote {
             let kept = std::mem::take(c);
             *c = Self::sane(kept);
         })?;
+        self.mfa_forget();
         *self.schema.lock().unwrap() = Default::default();
         *self.error.lock().unwrap() = None;
         Ok(())
     }
 
-    /// Entra na conta do projeto configurado e cadastra este computador. Com liberações guardadas
+    /// Entra na conta do projeto configurado (com segunda etapa, só depois do código) e cadastra este computador. Com liberações guardadas
     /// (`relogin`), só as mantém se o computador delas existir neste projeto, nesta conta.
     fn sign_in<H: ai::AiHost>(&self, host: &H, email: &str, password: &str, name: &str) -> Result<(), String> {
+        let server = self.config().server.ok_or(server::NOT_CONFIGURED)?;
+        let value = Self::token_request(&server, "password", json!({ "email": email, "password": password }))?;
+        if self.wait_for_code(&server, &value, email, name)? {
+            return Ok(());
+        }
+        self.enter(host, &server, &value, email, name)
+    }
+
+    /// Guarda a sessão recém-aberta e cadastra (ou reencontra) este computador.
+    fn enter<H: ai::AiHost>(&self, host: &H, server: &Server, value: &Value, email: &str, name: &str) -> Result<(), String> {
         {
             let mut session = self.session.lock().unwrap();
-            let server = self.config().server.ok_or(server::NOT_CONFIGURED)?;
-            let value = Self::token_request(&server, "password", json!({ "email": email, "password": password }))?;
-            self.keep(&server, &mut session, &value)?;
+            // O projeto foi trocado enquanto o login respondia.
+            if self.config().server.as_ref() != Some(server) {
+                return Err(CHANGED.into());
+            }
+            self.keep(server, &mut session, value)?;
         }
         let remote = self.pinned();
         let done = (|| -> Result<(), String> {
@@ -846,6 +867,7 @@ impl Remote {
                 if rows[0]["id"].as_str() == Some(old.machine_id.as_str()) {
                     return remote.update(|c| {
                         c.relogin = false;
+                        c.relogin_why = None;
                         c.email = email.into();
                         c.machine_name = name.into();
                     });
@@ -895,6 +917,7 @@ impl Remote {
         self.push.watch.lock().unwrap().clear();
         *self.full.last_stop.lock().unwrap() = None;
         self.update(|c| *c = Config { server: c.server.take(), pwa: std::mem::take(&mut c.pwa), ..Default::default() })?;
+        self.mfa_forget();
         *self.schema.lock().unwrap() = Default::default();
         *self.error.lock().unwrap() = None;
         Ok(())
@@ -1172,7 +1195,7 @@ pub async fn remote_set_full(app: State<'_, App>, enabled: bool, hours: u32) -> 
             return Err("Prazo inválido".into());
         }
         if enabled {
-            if remote.config().machine_id.is_empty() {
+            if remote.config().machine_id.is_empty() || remote.config().relogin {
                 return Err("Entre na sua conta antes de ligar o Acesso total".into());
             }
             if !cfg!(target_os = "linux") {
@@ -1381,6 +1404,7 @@ mod tests {
             pr: Default::default(),
             push: Default::default(),
             schema: Default::default(),
+            mfa: Default::default(),
             epoch: Default::default(),
             pin: None,
         }
