@@ -1767,7 +1767,7 @@ pub mod tests {
         // Destino por último, depois de "--"; usuário e porta separados.
         assert_eq!(&a[a.len() - 2..], ["--", "app.exemplo.com"]);
         assert!(joined.contains("-p 2222 -l sheepdesk-ro"));
-        assert!(joined.contains(&format!("UserKnownHostsFile={}", dir.join("app-ssh/known_hosts").display())));
+        assert!(joined.contains(&format!("UserKnownHostsFile={}", dir.join("app-ssh/known_hosts").display()).replace('\\', "/")));
         // Hostil nunca chega a virar argumento.
         let mut bad = target(7);
         bad.host = "-oProxyCommand=touch /tmp/x".into();
