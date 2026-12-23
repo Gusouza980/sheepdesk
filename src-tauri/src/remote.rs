@@ -27,13 +27,13 @@ pub(crate) mod mfa;
 mod digests;
 pub use digests::DigestPhone;
 #[path = "remote_server.rs"]
-mod server;
+pub(crate) mod server;
 use server::Server;
 
 const TOKEN: &str = "remote-refresh-token";
 const CHANGED: crate::i18n::Msg = msg!("A conta ou o projeto do acesso remoto mudou", "The remote access account or project changed");
 /// As chamadas são pequenas: se uma demora mais que isso, a conexão morreu.
-const TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// O que fica em disco. O token de sessão vai para o cofre do sistema, não para cá.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -275,7 +275,7 @@ fn without_credentials(text: &str) -> String {
 
 /// O refresh token guardado, só se for deste endereço. O formato antigo (sem endereço) não diz de
 /// qual projeto é, então não é usado em nenhum.
-fn token_of<'a>(saved: &'a str, url: &str) -> Option<&'a str> {
+pub(crate) fn token_of<'a>(saved: &'a str, url: &str) -> Option<&'a str> {
     saved.split_once(' ').filter(|(origin, token)| *origin == url && !token.is_empty()).map(|(_, token)| token)
 }
 
@@ -335,6 +335,11 @@ impl Remote {
 
     fn stale(&self) -> bool {
         self.pin.is_some_and(|p| p != self.epoch.load(Ordering::SeqCst))
+    }
+
+    /// O acesso remoto pessoal já usa este projeto Supabase?
+    pub(crate) fn uses(&self, other: &Server) -> bool {
+        self.config.lock().unwrap().server.as_ref().is_some_and(|s| s.same_project(other))
     }
 
     /// Com o acesso ligado, fechar a janela precisa manter o app vivo.
@@ -799,6 +804,9 @@ pub async fn remote_set_server(app: State<'_, App>, url: String, key: String, pw
         let clear = [&url, &key, &pwa].iter().all(|t| t.trim().is_empty());
         let server = if clear { None } else { Some(Server::parse(&url, &key)?) };
         let pwa = if pwa.trim().is_empty() { String::new() } else { server::check_url(&pwa, ts!("Endereço da PWA", "PWA address"))? };
+        if server.as_ref().is_some_and(|s| a.org.uses(s)) {
+            return Err(crate::org::SAME_PROJECT.into());
+        }
         a.remote.set_server(&a, server, pwa)?;
         Ok(status_of(&a.remote))
     })

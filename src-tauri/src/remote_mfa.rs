@@ -6,7 +6,7 @@
 //! auditoria nem repetido em mensagem de erro. Sessão só com senha, numa conta com segunda etapa,
 //! fica na memória até o código chegar e nunca vai para o cofre.
 //!
-//! Submódulo de `remote`.
+//! Submódulo de `remote`. A conexão da organização (`crate::org`) usa as mesmas peças do Auth.
 
 use super::*;
 
@@ -14,15 +14,15 @@ use super::*;
 const REFUSED: &str = "PT403";
 const NAME: &str = "SheepDesk";
 /// Senha digitada e código nunca enviado: a espera acaba.
-const PATIENCE: Duration = Duration::from_secs(600);
-const START_OVER: crate::i18n::Msg = msg!("O login expirou antes do código. Digite o e-mail e a senha de novo.", "The login expired before the code. Enter the email and password again.");
+pub(crate) const PATIENCE: Duration = Duration::from_secs(600);
+pub(crate) const START_OVER: crate::i18n::Msg = msg!("O login expirou antes do código. Digite o e-mail e a senha de novo.", "The login expired before the code. Enter the email and password again.");
 const ENDED: crate::i18n::Msg = msg!("A sessão deste computador terminou. Entre de novo em Acesso remoto.", "This computer's session ended. Sign in again in Remote access.");
 const TWO_STEPS: crate::i18n::Msg = msg!("Esta conta pede verificação em duas etapas. Entre de novo em Acesso remoto, com o código do autenticador.", "This account requires two-step verification. Sign in again in Remote access, with the code from the authenticator.");
 
 /// Por que a sessão deste computador deixou de valer.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Lost {
+pub(crate) enum Lost {
     /// A conta tem segunda etapa e esta sessão não passou por ela.
     TwoSteps,
     /// O Auth encerrou a sessão (saída em outro aparelho, segunda etapa ativada, usuário apagado).
@@ -31,7 +31,7 @@ pub(super) enum Lost {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Mfa {
+pub(crate) enum Mfa {
     #[default]
     Unknown,
     On,
@@ -58,15 +58,15 @@ pub(super) struct State {
 
 /// Erro do Auth, com o código que diz o que fazer.
 #[derive(Debug)]
-pub(super) struct AuthError {
-    status: u16,
-    code: String,
-    text: String,
+pub(crate) struct AuthError {
+    pub status: u16,
+    pub code: String,
+    pub text: String,
 }
 
 impl AuthError {
     /// A sessão acabou de vez: insistir não adianta. O resto (rede, 429, 5xx) é passageiro.
-    fn is_final(&self) -> bool {
+    pub(crate) fn is_final(&self) -> bool {
         matches!(self.status, 400 | 401 | 403)
             && matches!(
                 self.code.as_str(),
@@ -104,7 +104,7 @@ pub struct Enroll {
 }
 
 /// Chamada ao Auth. O erro nunca traz o corpo enviado.
-pub(super) fn auth(server: &Server, method: &str, path: &str, token: Option<&str>, body: Value) -> Result<Value, AuthError> {
+pub(crate) fn auth(server: &Server, method: &str, path: &str, token: Option<&str>, body: Value) -> Result<Value, AuthError> {
     let failed = |text: String| AuthError { status: 0, code: String::new(), text };
     let agent = crate::http::agent_with(Some(TIMEOUT));
     let url = format!("{}/auth/v1/{path}", server.url);
@@ -116,7 +116,8 @@ pub(super) fn auth(server: &Server, method: &str, path: &str, token: Option<&str
             if token.is_some() { request.header("authorization", bearer).call() } else { request.call() }
         }
         _ => {
-            let request = agent.post(url).header("apikey", &server.key).header("content-type", "application/json");
+            let request = if method == "PUT" { agent.put(url) } else { agent.post(url) };
+            let request = request.header("apikey", &server.key).header("content-type", "application/json");
             let request = if token.is_some() { request.header("authorization", bearer) } else { request };
             request.send(body.to_string())
         }
@@ -138,20 +139,20 @@ pub(super) fn auth(server: &Server, method: &str, path: &str, token: Option<&str
 }
 
 /// O nível da sessão, lido do próprio token (só para decidir a tela: quem confere é o servidor).
-fn two_steps_done(access: &str) -> bool {
+pub(crate) fn two_steps_done(access: &str) -> bool {
     let claims = access.split('.').nth(1).and_then(|p| crate::webpush::b64url_decode(p).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     claims.is_some_and(|c| c["aal"] == "aal2")
 }
 
-fn verified(user: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn verified(user: &Value) -> impl Iterator<Item = &Value> {
     user["factors"].as_array().into_iter().flatten().filter(|f| f["status"] == "verified")
 }
 
-fn totp_ids(user: &Value) -> Vec<String> {
+pub(crate) fn totp_ids(user: &Value) -> Vec<String> {
     verified(user).filter(|f| f["factor_type"] == "totp").filter_map(|f| f["id"].as_str()).filter(|i| ai::valid_id(i)).map(str::to_string).collect()
 }
 
-fn check_code(text: &str) -> Result<String, String> {
+pub(crate) fn check_code(text: &str) -> Result<String, String> {
     let code: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
         Ok(code)
@@ -161,7 +162,7 @@ fn check_code(text: &str) -> Result<String, String> {
 }
 
 /// Confere o código com o Auth e devolve a sessão nova, já com as duas etapas.
-fn verify(server: &Server, access: &str, factors: &[String], code: &str) -> Result<Value, AuthError> {
+pub(crate) fn verify(server: &Server, access: &str, factors: &[String], code: &str) -> Result<Value, AuthError> {
     let mut last = AuthError { status: 0, code: String::new(), text: ts!("Esta conta não tem autenticador cadastrado", "This account has no authenticator registered").into() };
     for factor in factors {
         let challenge = auth(server, "POST", &format!("factors/{factor}/challenge"), Some(access), json!({}))?;
@@ -178,6 +179,33 @@ fn verify(server: &Server, access: &str, factors: &[String], code: &str) -> Resu
 fn qr_rows(uri: &str) -> Result<Vec<String>, String> {
     let qr = qrcodegen::QrCode::encode_text(uri, qrcodegen::QrCodeEcc::Medium).map_err(|_| ts!("Não consegui montar o QR code. Use o código para digitar.", "Could not build the QR code. Use the code to type in."))?;
     Ok((0..qr.size()).map(|y| (0..qr.size()).map(|x| if qr.get_module(x, y) { '1' } else { '0' }).collect()).collect())
+}
+
+/// Começa o cadastro de um autenticador na conta `user`, que ainda não tem nenhum confirmado.
+pub(crate) fn begin_enroll(server: &Server, token: &str, user: &Value) -> Result<Enroll, String> {
+    // Cadastros começados e não confirmados, daqui ou do celular.
+    for f in user["factors"].as_array().into_iter().flatten().filter(|f| f["status"] == "unverified" && f["friendly_name"] == NAME) {
+        if let Some(id) = f["id"].as_str().filter(|i| ai::valid_id(i)) {
+            auth(server, "DELETE", &format!("factors/{id}"), Some(token), Value::Null).map_err(String::from)?;
+        }
+    }
+    let made = auth(server, "POST", "factors", Some(token), json!({ "factor_type": "totp", "friendly_name": NAME, "issuer": NAME })).map_err(String::from)?;
+    let factor = made["id"].as_str().filter(|i| ai::valid_id(i)).ok_or(ts!("O servidor não devolveu o cadastro", "The server did not return the registration"))?.to_string();
+    let secret = made["totp"]["secret"].as_str().unwrap_or("");
+    let uri = made["totp"]["uri"].as_str().unwrap_or("");
+    if secret.is_empty() || secret.len() > 128 || !secret.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7')) || !uri.starts_with("otpauth://totp/") || uri.len() > 1000 {
+        return Err(ts!("O servidor devolveu um cadastro que não entendi", "The server returned a registration that could not be understood").into());
+    }
+    Ok(Enroll { factor, secret: secret.into(), qr: qr_rows(uri)? })
+}
+
+/// Desiste de um cadastro não confirmado. Um que já vale só sai com o código.
+pub(crate) fn drop_pending(server: &Server, token: &str, user: &Value, factor: &str) -> Result<(), String> {
+    let pending = user["factors"].as_array().into_iter().flatten().any(|f| f["id"] == factor && f["status"] == "unverified");
+    if pending && ai::valid_id(factor) {
+        auth(server, "DELETE", &format!("factors/{factor}"), Some(token), Value::Null).map_err(String::from)?;
+    }
+    Ok(())
 }
 
 impl Remote {
@@ -340,20 +368,7 @@ impl Remote {
             *self.mfa.known.lock().unwrap() = Mfa::On;
             return Err(ts!("A verificação em duas etapas já está ativa nesta conta.", "Two-step verification is already active on this account.").into());
         }
-        // Cadastros começados e não confirmados, daqui ou do celular.
-        for f in user["factors"].as_array().into_iter().flatten().filter(|f| f["status"] == "unverified" && f["friendly_name"] == NAME) {
-            if let Some(id) = f["id"].as_str().filter(|i| ai::valid_id(i)) {
-                auth(&server, "DELETE", &format!("factors/{id}"), Some(&token), Value::Null).map_err(String::from)?;
-            }
-        }
-        let made = auth(&server, "POST", "factors", Some(&token), json!({ "factor_type": "totp", "friendly_name": NAME, "issuer": NAME })).map_err(String::from)?;
-        let factor = made["id"].as_str().filter(|i| ai::valid_id(i)).ok_or(ts!("O servidor não devolveu o cadastro", "The server did not return the registration"))?.to_string();
-        let secret = made["totp"]["secret"].as_str().unwrap_or("");
-        let uri = made["totp"]["uri"].as_str().unwrap_or("");
-        if secret.is_empty() || secret.len() > 128 || !secret.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7')) || !uri.starts_with("otpauth://totp/") || uri.len() > 1000 {
-            return Err(ts!("O servidor devolveu um cadastro que não entendi", "The server returned a registration that could not be understood").into());
-        }
-        Ok(Enroll { factor, secret: secret.into(), qr: qr_rows(uri)? })
+        begin_enroll(&server, &token, &user)
     }
 
     /// Troca a sessão pela que o Auth devolve depois de um código certo.
@@ -381,12 +396,7 @@ impl Remote {
 
     fn mfa_discard(&self, factor: &str) -> Result<(), String> {
         let (server, token, user) = self.account()?;
-        // Só um cadastro não confirmado: tirar um que vale exige o código.
-        let pending = user["factors"].as_array().into_iter().flatten().any(|f| f["id"] == factor && f["status"] == "unverified");
-        if pending && ai::valid_id(factor) {
-            auth(&server, "DELETE", &format!("factors/{factor}"), Some(&token), Value::Null).map_err(String::from)?;
-        }
-        Ok(())
+        drop_pending(&server, &token, &user, factor)
     }
 
     fn mfa_disable(&self, code: &str) -> Result<(), String> {

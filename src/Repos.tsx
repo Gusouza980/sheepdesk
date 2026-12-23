@@ -20,7 +20,7 @@ type Repo = {
 };
 type Listing = { repos: Repo[]; local: Record<string, number> };
 type ForgeProvider = "github" | "gitlab";
-type Request = {
+export type CloneRequest = {
   owner: string;
   name: string;
   parent: string;
@@ -29,6 +29,8 @@ type Request = {
   profile: number | null;
   new_profile: string | null;
   provider?: ForgeProvider;
+  /** Projeto da equipe: o endereço cadastrado, de qualquer servidor Git. */
+  url?: string;
 };
 type Cloned = { path: string; project: number | null; warning: string | null };
 type Job = { full: string; line: string; error: string; result: Cloned | null; running: boolean };
@@ -48,7 +50,9 @@ const subscribe = (listener: () => void) => {
 };
 export const useCloneJob = () => useSyncExternalStore(subscribe, () => job);
 
-async function start(request: Request, finished: (result: Cloned) => void) {
+/** Clona e guarda a pasta escolhida para a próxima vez. */
+export async function startClone(request: CloneRequest, finished: (result: Cloned) => void) {
+  localStorage.setItem(PARENT, request.parent);
   const onProgress = new Channel<string>();
   onProgress.onmessage = (line) => job?.running && set({ ...job, line });
   set({ full: full(request), line: tr.common.preparing, error: "", result: null, running: true });
@@ -186,7 +190,7 @@ export default function Repos(props: Props) {
         </button>
       </div>
 
-      {current && <Progress job={current} openProject={props.openProject} />}
+      {current && <CloneProgress job={current} openProject={props.openProject} />}
       {error && (
         <div role="alert" className="banner danger">
           <IconAlert size={17} />
@@ -248,8 +252,7 @@ export default function Repos(props: Props) {
           close={() => setCloning(null)}
           confirm={(request) => {
             setCloning(null);
-            localStorage.setItem(PARENT, request.parent);
-            start(request, () => {
+            void startClone(request, () => {
               props.changed();
               load();
             });
@@ -260,7 +263,7 @@ export default function Repos(props: Props) {
   );
 }
 
-function Progress({ job, openProject }: { job: Job; openProject: (id: number) => void }) {
+export function CloneProgress({ job, openProject }: { job: Job; openProject: (id: number) => void }) {
   const value = percent(job.line);
   if (job.running) {
     return (
@@ -307,12 +310,12 @@ function Progress({ job, openProject }: { job: Job; openProject: (id: number) =>
   );
 }
 
-function CloneDialog(props: {
-  repo: Repo;
-  provider: ForgeProvider;
+export function CloneDialog(props: {
+  repo: { owner: string; name: string };
+  provider?: ForgeProvider;
   projects: Project[];
   close: () => void;
-  confirm: (request: Request) => void;
+  confirm: (request: CloneRequest) => void;
 }) {
   const [parent, setParent] = useState(() => suggestedParent(props.projects));
   const [folder, setFolder] = useState(props.repo.name);

@@ -32,6 +32,7 @@ mod investigate;
 mod logdirs;
 mod logs;
 mod migrations;
+mod org;
 mod profiles;
 mod redis;
 mod remote;
@@ -101,6 +102,7 @@ struct App {
     composing: compose_run::Running,
     handle: AppHandle,
     remote: remote::Remote,
+    org: org::Org,
     digest: digest::State,
 }
 
@@ -1337,6 +1339,7 @@ pub fn run() {
                 awake: Default::default(),
                 secrets: secrets::Secrets::new(app.config().identifier.clone(), data_dir.clone()),
                 remote: remote::Remote::new(&data_dir, secrets::Secrets::new(app.config().identifier.clone(), data_dir.clone())),
+                org: org::Org::new(&data_dir, secrets::Secrets::new(app.config().identifier.clone(), data_dir.clone())),
                 data_dir,
                 jobs: Default::default(),
                 composing: Default::default(),
@@ -1395,6 +1398,33 @@ pub fn run() {
             remote::remote_set_full_project,
             remote::remote_stop_all,
             remote::remote_audit,
+            org::org_status,
+            org::org_refresh,
+            org::org_set_server,
+            org::org_check,
+            org::org_schema_sql,
+            org::org_read_invite,
+            org::org_join,
+            org::org_founder_sql,
+            org::org_founder_join,
+            org::org_sign_in,
+            org::org_sign_in_code,
+            org::org_sign_in_cancel,
+            org::org_sign_out,
+            org::org_accept,
+            org::org_select,
+            org::org_do,
+            org::org_invite,
+            org::org_about_me,
+            org::org_change_password,
+            org::org_mfa_enroll,
+            org::org_mfa_activate,
+            org::org_mfa_discard,
+            org::org_mfa_disable,
+            org::org_local,
+            org::org_link,
+            org::org_unlink,
+            org::org_repo_of,
             servers::servers_list,
             servers::server_save,
             servers::server_delete,

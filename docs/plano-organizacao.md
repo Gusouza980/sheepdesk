@@ -1,6 +1,7 @@
 # Plano: modo organização
 
-Estado: proposta para discussão. Nada implementado.
+Estado: etapas 0 (idiomas) e 1 (base) implementadas. A etapa 1 foi testada com Postgres, Auth e PostgREST locais e
+ainda não em um projeto Supabase hospedado. Montagem: [organizacao.md](organizacao.md).
 
 ## Decisões já tomadas
 - Público: **times em geral**, em um app distribuído publicamente. Nada pode presumir o jeito de trabalhar de um time
@@ -43,8 +44,7 @@ Exigências que vêm de ser público:
   precisa atualizar; atualizar o banco não pode derrubar quem não atualizou.
 - **Plataformas:** Linux e Windows com o mesmo nível de teste. Sem build de macOS, muitos times ficam de fora.
 - **GitHub Enterprise e GitLab próprio**, não só os serviços públicos. Bitbucket e Azure DevOps ficam para depois.
-- **Idioma:** a interface hoje é só em português. Para alcançar times fora do Brasil, separar os textos antes de
-  criar as telas novas sai bem mais barato que depois.
+- **Idioma:** português e inglês, feito na etapa 0.
 - **Limites do Supabase:** medir quanto um time consome e dizer a partir de qual tamanho o plano gratuito não basta.
 - **Privacidade e responsabilidade:** documento claro do que é guardado, exportar e apagar os dados de uma pessoa,
   e licença do app definida.
@@ -53,7 +53,8 @@ Exigências que vêm de ser público:
 - **Organização, membros e papéis:** administrador (infra e membros), tech lead (padrões, aprovação de skills,
   regras) e desenvolvedor. Uma pessoa pode liderar um time e ser dev em outro.
 - **Times:** agrupam pessoas e repositórios.
-- **Convite:** por e-mail e com validade; só convidado consegue criar conta.
+- **Convite:** ligado a um e-mail, com validade e uso único; só convidado consegue criar conta. O app não manda
+  e-mail: gera um texto para enviar por fora (ver "Como ficou a etapa 1").
 - **Projetos da equipe:** identificados pelo endereço do repositório (normalizado, SSH e HTTPS), nunca pela pasta.
   Cada membro liga a própria pasta local ou clona pelo app.
 - **Segurança:** RLS por organização e time, verificação em duas etapas exigível, remoção de membro com efeito
@@ -128,11 +129,32 @@ ranking nem número por pessoa.
   pelo servidor exigiria uma Edge Function; fica para depois.
 - Comentários na linha são diferentes no GitHub e no GitLab: criar uma camada comum antes das telas.
 
+## Como ficou a etapa 1
+O que foi decidido ao implementar, e o que mudou em relação à proposta:
+
+- **Cadastro ligado, com gancho.** O gancho só roda se o cadastro público estiver ligado, então ele fica ligado e
+  quem barra é o gancho. Se ele for desligado por engano, uma conta estranha existe, mas não vê nem faz nada: o que
+  dá acesso é ser membro, e só se vira membro entregando um código de convite.
+- **Código no lugar do e-mail.** O e-mail padrão do Supabase não chega a quem está fora do projeto. O código tem 128
+  bits, vale de 1 a 30 dias, serve uma vez, só para aquele e-mail, e o banco guarda apenas o hash.
+- **Primeiro administrador pelo SQL Editor.** Só o dono do projeto Supabase consegue; é também a recuperação quando
+  não sobra nenhum administrador.
+- **Papéis:** administrador, tech lead (times e projetos de toda a organização, sem mexer em pessoas) e
+  desenvolvedor. Além disso, qualquer um pode liderar um time: cuida dos desenvolvedores e dos projetos dele.
+- **Papel lido do banco a cada pedido,** nunca do token: remover alguém vale na hora.
+- **Gravar só por funções do banco.** As tabelas são de leitura, com RLS; cada mudança passa por uma função que
+  confere o papel e registra na auditoria.
+- **Projeto sem time fica fechado.** Ao excluir um time, os projetos só dele não abrem para todos.
+- **Porta fora da identidade do repositório:** o mesmo servidor usa portas diferentes em SSH e HTTPS.
+- **Uma conexão por computador.** O banco aceita várias organizações no mesmo projeto Supabase e o app alterna entre
+  elas; organizações em projetos diferentes, só uma por vez.
+- **Sem laço em segundo plano:** o app lê a organização ao abrir a tela, ao atualizar e depois de cada mudança.
+
 ## Etapas
 | Etapa | Entrega | Por que nesta ordem |
 |---|---|---|
-| 0 | Idiomas: separar os textos do app, do celular, dos avisos e das mensagens do Rust; detectar e escolher o idioma | Toda tela criada depois já nasce nos dois |
-| 1 | Base: organização, papéis, convite, times e projetos | Tudo depende disso |
+| 0 (feita) | Idiomas: separar os textos do app, do celular, dos avisos e das mensagens do Rust; detectar e escolher o idioma | Toda tela criada depois já nasce nos dois |
+| 1 (feita) | Base: organização, papéis, convite, times e projetos | Tudo depende disso |
 | 2 | Fila de revisão, pré-review, review na linha e checklist do dev | Maior dor e uso diário |
 | 3 | Biblioteca de skills, regras do time e kit do repositório | Reaproveita o gerenciador de skills |
 | 4 | Entrada de gente nova, passar o bastão e daily | Valor alto, depende do kit |
@@ -157,8 +179,8 @@ Chat, substituir GitHub/GitLab/Jira, monitorar a atividade das pessoas, cobranç
 1. Código aberto ou fechado? O repositório é público hoje; torná-lo privado quebra a atualização automática, que
    baixa das releases dele, e pede outro lugar para os instaladores e outra forma de assinar o Windows e as builds.
 2. macOS entra quando?
-3. Como criar o convite com o cadastro público desligado (gancho do Auth antes de criar usuário, ou função no
-   servidor): verificar no Supabase antes de desenhar.
+
+Resolvida: o convite usa o gancho "Before User Created" do Supabase Auth, que existe no plano gratuito.
 
 ## Antes de publicar para outros
 Validar com dois ou três times diferentes (um no GitHub, um no GitLab, um com Windows), porque um time só esconde

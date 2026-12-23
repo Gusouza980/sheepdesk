@@ -35,7 +35,7 @@ pub(super) const NOT_INSTALLED: crate::i18n::Msg = msg!("O banco do seu projeto 
 /// O projeto do usuário. A chave é a pública (publishable ou anon): quem protege os dados são o
 /// login e as regras de RLS. Chave secreta nunca chega aqui.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct Server {
+pub(crate) struct Server {
     pub url: String,
     pub key: String,
 }
@@ -43,6 +43,11 @@ pub(super) struct Server {
 impl Server {
     pub fn parse(url: &str, key: &str) -> Result<Self, String> {
         Ok(Server { url: check_url(url, ts!("URL do projeto", "Project URL"))?, key: check_key(key)? })
+    }
+
+    /// Mesmo endereço, ou endereços diferentes (domínio próprio) com a mesma chave.
+    pub fn same_project(&self, other: &Server) -> bool {
+        self.url == other.url || self.key == other.key
     }
 
     /// Servidor falso dos testes, sem conferência.
@@ -187,7 +192,7 @@ pub struct Check {
     pub(super) schema: Schema,
 }
 
-fn get(server: &Server, path: &str, body: Option<&str>) -> Result<(u16, Value), String> {
+pub(crate) fn get(server: &Server, path: &str, body: Option<&str>) -> Result<(u16, Value), String> {
     let agent = crate::http::agent_with(Some(TIMEOUT));
     let url = format!("{}{path}", server.url);
     let sent = match body {
@@ -201,7 +206,7 @@ fn get(server: &Server, path: &str, body: Option<&str>) -> Result<(u16, Value), 
 }
 
 /// Códigos do PostgREST/Postgres para "isso não existe neste banco".
-fn missing(body: &Value) -> bool {
+pub(crate) fn missing(body: &Value) -> bool {
     matches!(body["code"].as_str(), Some("PGRST202" | "PGRST205" | "42P01" | "42883"))
 }
 
@@ -262,4 +267,4 @@ impl Remote {
 
 #[cfg(test)]
 #[path = "remote_server_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

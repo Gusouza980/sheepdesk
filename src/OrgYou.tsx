@@ -1,0 +1,187 @@
+// "O que a equipe vê sobre você", a conta e os ajustes da organização.
+import { FormEvent, useEffect, useState } from "react";
+import { IconEyeOff, IconShield } from "./Icons";
+import OrgSetup from "./OrgSetup";
+import type { OrgProps } from "./OrgPeople";
+import RemoteMfa from "./RemoteMfa";
+import { AboutMe, Audit, Run, day, orgApi, roleName, when } from "./org";
+import { tr } from "./i18n";
+
+export function AuditList({ audit, empty }: { audit: Audit[]; empty: string }) {
+  if (audit.length === 0) return <p className="muted small org-p">{empty}</p>;
+  return (
+    <ul className="org-audit">
+      {audit.map((a) => (
+        <li key={a.id}>
+          <time className="muted small">{when(a.at)}</time>
+          <span>{tr.org.event(a.event, a.actor_name || tr.org.bySql, a.target, a.details)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function OrgYou({ status, view, role, busy, act, run, onError }: OrgProps & { run: Run; onError: (text: string) => void }) {
+  const me = view.members.find((m) => m.user_id === status.user_id);
+  const [about, setAbout] = useState<AboutMe | null>(null);
+  const [failed, setFailed] = useState("");
+  const [name, setName] = useState(me?.name ?? "");
+  const [passwords, setPasswords] = useState<{ current: string; next: string } | null>(null);
+  const [changed, setChanged] = useState(false);
+  const lastAdmin = role === "admin" && view.members.filter((m) => m.role === "admin").length === 1;
+
+  useEffect(() => {
+    setFailed("");
+    orgApi.aboutMe().then(setAbout, (e) => setFailed(String(e)));
+  }, [view]);
+
+  async function rename(e: FormEvent) {
+    e.preventDefault();
+    await act({ kind: "update_me", name });
+  }
+
+  return (
+    <div className="stack">
+      <section className="card">
+        <div className="stack">
+          <strong className="card-title">{tr.org.aboutTitle}</strong>
+          <p className="muted small org-p">{tr.org.aboutText}</p>
+        </div>
+        {failed && <div className="banner danger small">{failed}</div>}
+        {!about && !failed && <p className="muted small org-p">{tr.org.aboutLoading}</p>}
+        {about && (
+          <div className="org-about">
+            <div>
+              <h3>{tr.org.aboutAll}</h3>
+              <dl className="org-facts small">
+                <dt>{tr.common.name}</dt><dd>{about.profile.name}</dd>
+                <dt>{tr.org.email}</dt><dd>{about.profile.email}</dd>
+                <dt>{tr.org.role}</dt><dd>{roleName(about.profile.role)}</dd>
+                <dt>{tr.org.joinedAt}</dt><dd>{day(about.profile.joined_at)}</dd>
+              </dl>
+            </div>
+            <div>
+              <h3>{tr.org.aboutTeamsWho}</h3>
+              <dl className="org-facts small">
+                <dt>{tr.org.aboutTeams}</dt>
+                <dd>{about.teams.length ? about.teams.map((t) => t.name + (t.role === "lead" ? ` (${tr.org.leader})` : "")).join(", ") : tr.common.none}</dd>
+              </dl>
+              <p className="muted small org-p"><IconShield size={12} /> {tr.org.aboutMfa}</p>
+              <p className="muted small org-p">{tr.org.aboutOwner}</p>
+            </div>
+            <div className="org-wide">
+              <h3>{tr.org.aboutAudit} <span className="muted">({tr.org.aboutAuditWho})</span></h3>
+              <AuditList audit={about.audit} empty={tr.org.aboutAuditEmpty} />
+            </div>
+            <div className="org-wide org-never">
+              <h3><IconEyeOff size={13} /> {tr.org.aboutNever}</h3>
+              <p className="muted small org-p">{tr.org.aboutNeverList}</p>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <div className="org-two">
+        <div className="card remote-form">
+          <strong className="card-title">{tr.org.account}</strong>
+          <form onSubmit={rename}>
+          <label>
+            {tr.org.yourName}
+            <div className="row">
+              <input className="grow" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
+              <button type="submit" disabled={busy || name.trim() === me?.name}>{tr.common.save}</button>
+            </div>
+          </label>
+          </form>
+          {passwords ? (
+            <form
+              className="org-password"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (await run("org_change_password", { current: passwords.current, new: passwords.next })) {
+                  setPasswords(null);
+                  setChanged(true);
+                }
+              }}
+            >
+              <label>
+                {tr.org.currentPassword}
+                <input required autoFocus type="password" autoComplete="current-password" value={passwords.current} onChange={(e) => setPasswords({ ...passwords, current: e.target.value })} />
+              </label>
+              <label>
+                {tr.org.newPassword}
+                <input required minLength={6} type="password" autoComplete="new-password" value={passwords.next} onChange={(e) => setPasswords({ ...passwords, next: e.target.value })} />
+              </label>
+              <div className="row end">
+                <button type="button" className="ghost" disabled={busy} onClick={() => setPasswords(null)}>{tr.common.cancel}</button>
+                <button type="submit" className="primary" disabled={busy}>{busy ? tr.common.saving : tr.org.changePassword}</button>
+              </div>
+            </form>
+          ) : (
+            <div className="org-exit">
+              <span className="muted small">{changed ? tr.org.passwordChanged : status.email}</span>
+              <button type="button" disabled={busy} onClick={() => { setChanged(false); setPasswords({ current: "", next: "" }); }}>{tr.org.changePassword}</button>
+            </div>
+          )}
+          <div className="org-exit">
+            <span className="muted small">{tr.org.signOutText}</span>
+            <button type="button" disabled={busy} onClick={() => void run("org_sign_out")}>{tr.org.signOut}</button>
+          </div>
+          <div className="org-exit">
+            <span className="muted small">{lastAdmin ? tr.org.leaveLastAdmin : tr.org.leaveText}</span>
+            <button type="button" className="stop" disabled={busy || lastAdmin} onClick={() => window.confirm(tr.org.leaveConfirm(view.organization.name)) && void act({ kind: "leave" })}>
+              {tr.org.leaveOrg}
+            </button>
+          </div>
+        </div>
+        <RemoteMfa scope="org" mfa={status.mfa} busy={busy} run={run} onError={onError} />
+      </div>
+    </div>
+  );
+}
+
+export function OrgSettings({ status, view, busy, act, run }: OrgProps & { run: Run }) {
+  const { organization } = view;
+  const [name, setName] = useState(organization.name);
+  const pending = status.admin?.without_mfa.length ?? 0;
+  const strangers = status.admin?.strangers ?? 0;
+  const locked = !organization.require_mfa && status.mfa !== "on";
+
+  return (
+    <div className="stack">
+      <form
+        className="card remote-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act({ kind: "update", name, require_mfa: organization.require_mfa });
+        }}
+      >
+        <label>
+          {tr.org.orgName}
+          <div className="row">
+            <input className="grow" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
+            <button type="submit" disabled={busy || name.trim() === organization.name}>{tr.common.save}</button>
+          </div>
+        </label>
+        <div className="field">
+          <label className="check">
+            <input type="checkbox" checked={organization.require_mfa} disabled={busy || locked} onChange={(e) => void act({ kind: "update", name: organization.name, require_mfa: e.target.checked })} />
+            {tr.org.requireMfa}
+          </label>
+          <span className="muted small">
+            {tr.org.requireMfaText} {locked ? tr.org.requireMfaSelf : pending > 0 && tr.org.requireMfaPending(pending)}
+          </span>
+        </div>
+      </form>
+      <section className="card">
+        <div className="stack">
+          <strong className="card-title">{tr.org.setup}</strong>
+          <p className="muted small org-p">{tr.org.setupHealth}</p>
+        </div>
+        {strangers > 0 && <div className="banner warning small">{tr.org.strangers(strangers)}</div>}
+        <OrgSetup health status={status} busy={busy} run={run} />
+        <p className="muted small org-p">{tr.org.recovery}</p>
+      </section>
+    </div>
+  );
+}

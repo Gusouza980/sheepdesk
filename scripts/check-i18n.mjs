@@ -24,6 +24,7 @@ const ALLOWED = {
   "LanguageSettings.tsx": ["Português"],
   // Nome do arquivo do guia.
   "RemoteServer.tsx": ["acesso-remoto"],
+  "org.ts": ["organizacao"],
 };
 
 /** Atributos que não aparecem na tela. */

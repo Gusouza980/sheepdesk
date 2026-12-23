@@ -42,21 +42,28 @@ function Qr({ rows }: { rows: string[] }) {
   );
 }
 
+/** De quem é a conta: do acesso remoto pessoal ou da organização. São projetos Supabase diferentes. */
+export type Scope = "remote" | "org";
+const texts = (scope: Scope) =>
+  scope === "org"
+    ? { on: tr.org.mfaOn, remove: tr.org.mfaRemove, offer: tr.org.mfaOffer, lost: tr.org.mfaLost }
+    : { on: tr.remote.signingInFromYourPhoneOr, remove: tr.remote.withoutItPasswordAloneIsOnce, offer: tr.remote.recommendedWithItLeakedPasswordIs, lost: tr.remote.lostYourAuthenticatorProjectOwnerCan };
+
 /** Segundo passo do login: a senha já foi aceita. */
-export function RemoteCode({ busy, run }: { busy: boolean; run: Run }) {
+export function RemoteCode({ scope = "remote", busy, run }: { scope?: Scope; busy: boolean; run: Run }) {
   const [code, setCode] = useState("");
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!(await run("remote_sign_in_code", { code }))) setCode("");
+    if (!(await run(`${scope}_sign_in_code`, { code }))) setCode("");
   }
   return (
     <form className="stack remote-form" onSubmit={submit}>
       <strong>{tr.remote.twoStepVerification}</strong>
       <p className="muted small">{tr.remote.openYourAuthenticatorAppAndEnter}</p>
       <CodeField value={code} onChange={setCode} />
-      <p className="muted small">{tr.remote.lostYourAuthenticatorProjectOwnerCan}</p>
+      <p className="muted small">{texts(scope).lost}</p>
       <div className="row end">
-        <button type="button" className="ghost" disabled={busy} onClick={() => void run("remote_sign_in_cancel")}>
+        <button type="button" className="ghost" disabled={busy} onClick={() => void run(`${scope}_sign_in_cancel`)}>
           {tr.common.back}
         </button>
         <button type="submit" className="primary" disabled={busy || code.length !== 6}>
@@ -68,7 +75,7 @@ export function RemoteCode({ busy, run }: { busy: boolean; run: Run }) {
 }
 
 /** Ativar e desativar a verificação em duas etapas da conta. */
-export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy: boolean; run: Run; onError: (text: string) => void }) {
+export default function RemoteMfa({ scope = "remote", mfa, busy, run, onError }: { scope?: Scope; mfa: Mfa; busy: boolean; run: Run; onError: (text: string) => void }) {
   const [enroll, setEnroll] = useState<Enroll | null>(null);
   const [starting, setStarting] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -81,7 +88,7 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
     setCopied(false);
     onError("");
     try {
-      setEnroll(await invoke<Enroll>("remote_mfa_enroll"));
+      setEnroll(await invoke<Enroll>(`${scope}_mfa_enroll`));
     } catch (e) {
       onError(String(e));
     } finally {
@@ -91,19 +98,19 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
 
   async function activate(e: FormEvent) {
     e.preventDefault();
-    if (enroll && (await run("remote_mfa_activate", { factor: enroll.factor, code }))) setEnroll(null);
+    if (enroll && (await run(`${scope}_mfa_activate`, { factor: enroll.factor, code }))) setEnroll(null);
     setCode("");
   }
 
   async function cancel() {
     const factor = enroll?.factor;
     setEnroll(null);
-    if (factor) await run("remote_mfa_discard", { factor });
+    if (factor) await run(`${scope}_mfa_discard`, { factor });
   }
 
   async function disable(e: FormEvent) {
     e.preventDefault();
-    if (await run("remote_mfa_disable", { code })) setRemoving(false);
+    if (await run(`${scope}_mfa_disable`, { code })) setRemoving(false);
     setCode("");
   }
 
@@ -117,7 +124,7 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
   }
 
   return (
-    <div className="card stack" id="remote-mfa">
+    <div className="card stack" id={`${scope}-mfa`}>
       <div className="row between">
         <strong>{tr.remote.twoStepVerification}</strong>
         <span className="small">{mfa === "on" ? tr.remote.on2 : mfa === "off" ? tr.remote.off2 : tr.remote.verifying}</span>
@@ -125,7 +132,7 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
       {mfa === "on" && !removing && (
         <>
           <p className="muted small">
-            {tr.remote.signingInFromYourPhoneOr}
+            {texts(scope).on}
           </p>
           <div className="row end">
             <button type="button" className="ghost" disabled={busy} onClick={() => { setCode(""); setRemoving(true); }}>
@@ -136,7 +143,7 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
       )}
       {mfa === "on" && removing && (
         <form className="stack remote-form" onSubmit={disable}>
-          <p className="small">{tr.remote.withoutItPasswordAloneIsOnce}</p>
+          <p className="small">{texts(scope).remove}</p>
           <CodeField value={code} onChange={setCode} />
           <div className="row end">
             <button type="button" className="ghost" disabled={busy} onClick={() => setRemoving(false)}>
@@ -151,7 +158,7 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
       {mfa !== "on" && !enroll && (
         <>
           <p className="muted small">
-            {tr.remote.recommendedWithItLeakedPasswordIs}
+            {texts(scope).offer}
           </p>
           <div className="row end">
             <button type="button" className="primary" disabled={busy || starting || mfa === "unknown"} onClick={() => void start()}>

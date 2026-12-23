@@ -29,6 +29,15 @@ pub struct Repos {
 
 /// Lê o `origin` direto do arquivo, para não chamar o git uma vez por projeto.
 fn origin_of(config: &str, gitlab_host: &str) -> Option<(String, String)> {
+    let raw = origin_url(config)?;
+    if let Some((owner, name)) = github::parse_remote(raw) {
+        return Some(("github".into(), format!("{owner}/{name}").to_lowercase()));
+    }
+    let (_, owner, name) = gitlab::parse_remote(raw, gitlab_host)?;
+    Some(("gitlab".into(), format!("{owner}/{name}").to_lowercase()))
+}
+
+pub fn origin_url(config: &str) -> Option<&str> {
     let mut inside = false;
     for line in config.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -36,14 +45,7 @@ fn origin_of(config: &str, gitlab_host: &str) -> Option<(String, String)> {
         } else if inside {
             if let Some((key, value)) = line.split_once('=') {
                 if key.trim() == "url" {
-                    let raw = value.trim();
-                    if let Some((owner, name)) = github::parse_remote(raw) {
-                        return Some(("github".into(), format!("{owner}/{name}").to_lowercase()));
-                    }
-                    if let Some((_, owner, name)) = gitlab::parse_remote(raw, gitlab_host) {
-                        return Some(("gitlab".into(), format!("{owner}/{name}").to_lowercase()));
-                    }
-                    return None;
+                    return Some(value.trim());
                 }
             }
         }
@@ -107,6 +109,10 @@ pub struct CloneRequest {
     /// `"github"` (padrão) ou `"gitlab"`.
     #[serde(default)]
     provider: Option<String>,
+    /// Projeto da equipe: o endereço cadastrado, de qualquer servidor Git. Vale no lugar de
+    /// `owner`, `name` e `provider`.
+    #[serde(default)]
+    url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -150,7 +156,7 @@ fn clone_command(
         }
     }
     args.extend(["clone", "--progress", "--", url, target].map(String::from));
-    let quiet = ["GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"];
+    let quiet = ["GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "SSH_ASKPASS_REQUIRE=never"];
     let mut command = match runner {
         Runner::Native => {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -277,10 +283,33 @@ fn prepare(parent: &str) -> Result<Folder, String> {
     Ok(Folder { runner: repo.runner().clone(), dir: repo.dir().to_string(), host: location.host_dir })
 }
 
+/// De onde clonar um projeto da equipe. O endereço veio de outra pessoa: só passa no formato de
+/// repositório por HTTP ou SSH. O token da conta conectada só vai para o servidor dela; nos demais
+/// (ou sem conta conectada), vale o login que o Git desta máquina já usa.
+fn shared_source(a: &App, url: &str) -> Result<(String, String, Option<String>, &'static str, &'static str), String> {
+    let base = a.gitlab_base_url();
+    let repo = crate::org::repo::parse(url, Some(&base))?;
+    let connecting = ts!("Conectando ao repositório...", "Connecting to the repository...");
+    if let Some((owner, name)) = github::parse_remote(&repo.url) {
+        if let Some(token) = a.github_for(None, Some(&owner))?.0.token() {
+            return Ok((format!("https://github.com/{owner}/{name}.git"), "https://github.com".into(), Some(token.into()), "x-access-token", connecting));
+        }
+    } else if gitlab::normalize_base_url(&base).is_ok_and(|(_, host)| host.split(':').next() == Some(repo.host())) {
+        if let Some((_, owner, name)) = gitlab::parse_remote(&repo.url, &base) {
+            if let Some(token) = a.gitlab_for(None, None, Some(&owner))?.0.token() {
+                return Ok((format!("{base}/{owner}/{name}.git"), base, Some(token.into()), "oauth2", connecting));
+            }
+        }
+    }
+    Ok((repo.url, String::new(), None, "", connecting))
+}
+
 fn clone(a: &App, request: &CloneRequest, cancel: &AtomicBool, progress: &dyn Fn(&str)) -> Result<Cloned, String> {
     let CloneRequest { owner, name, parent, folder, .. } = request;
     let provider = request.provider.as_deref().unwrap_or("github");
-    let (url, host_base, token, git_user, connecting_msg) = if provider == "gitlab" {
+    let (url, host_base, token, git_user, connecting_msg) = if let Some(url) = &request.url {
+        shared_source(a, url)?
+    } else if provider == "gitlab" {
         let (client, _) = a.gitlab_for(None, None, Some(owner))?;
         let base_url = client.base_url().to_string();
         let url = format!("{base_url}/{owner}/{name}.git");

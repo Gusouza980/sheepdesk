@@ -98,7 +98,7 @@ fn token_guardado_so_vale_para_o_endereco_dele() {
 }
 
 /// Supabase falso: `reply` recebe a linha do pedido e devolve (código, corpo). Anota tudo o que chega.
-pub(in crate::remote) fn fake(reply: impl Fn(&str) -> (u16, String) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+pub(crate) fn fake(reply: impl Fn(&str) -> (u16, String) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<String>>> = Default::default();

@@ -171,6 +171,10 @@ As próximas versões o próprio app oferece para instalar.
 
 Veja e controle os seus projetos pelo celular usando **o seu próprio** projeto Supabase e uma página que **você** publica. Não há servidor compartilhado: sem configurar, fica desligado e nada é enviado. A página do celular funciona em português e inglês. O passo a passo está em [docs/acesso-remoto.md](docs/acesso-remoto.md).
 
+## Organização (opcional)
+
+Reúna a sua equipe: membros, papéis, times e projetos compartilhados, em um projeto Supabase da **própria organização**. Um passo a passo confere cada item da montagem, e só entra quem tem convite. Cada pessoa vê exatamente o que a equipe vê sobre ela. O guia está em [docs/organizacao.md](docs/organizacao.md).
+
 ## Privacidade e segurança
 
 - O SheepDesk roda localmente. Projetos, tarefas e configurações ficam na sua máquina. Com o acesso remoto ligado, o que o celular usa passa pelo seu projeto Supabase.

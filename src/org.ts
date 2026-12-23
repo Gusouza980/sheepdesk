@@ -1,0 +1,103 @@
+import { invoke } from "@tauri-apps/api/core";
+import { language, locale, tr } from "./i18n";
+import type { Mfa } from "./RemoteMfa";
+
+export type Role = "admin" | "lead" | "dev";
+export type TeamRole = "lead" | "dev";
+export type Schema =
+  | { state: "unknown" | "missing" | "current" }
+  | { state: "outdated" | "newer" | "app_too_old"; version: number };
+
+export type Member = { user_id: string; name: string; email: string; role: Role; joined_at: string };
+export type Team = { id: string; name: string; members: { user_id: string; role: TeamRole }[] };
+export type TeamProject = { id: string; name: string; repo_key: string; clone_url: string; everyone: boolean; teams: string[] };
+export type Invite = { id: string; email: string; role: Role; team_id: string | null; team_role: TeamRole; expires_at: string; expired: boolean };
+export type Audit = { id: number; at: string; actor_name: string; event: string; target: string; details: Record<string, never> };
+
+export type View = {
+  organization: { id: string; name: string; require_mfa: boolean; created_at: string };
+  members: Member[];
+  teams: Team[];
+  projects: TeamProject[];
+  invites: Invite[];
+  audit: Audit[];
+};
+
+export type Membership = { id: string; name: string; role: Role; mfa_required: boolean };
+
+export type OrgStatus = {
+  server_url: string;
+  server_key: string;
+  signed_in: boolean;
+  email: string;
+  user_id: string;
+  needs_code: boolean;
+  relogin: "two_steps" | "ended" | null;
+  mfa: Mfa;
+  schema: Schema;
+  schema_required: number;
+  orgs: Membership[];
+  org: string;
+  view: View | null;
+  admin: { without_mfa: string[]; strangers: number } | null;
+  read_at: number;
+  offline: string | null;
+  founder: string | null;
+};
+
+export type Checks = {
+  schema: Schema;
+  signups: boolean;
+  email_login: boolean;
+  confirm_email: boolean;
+  anonymous: boolean;
+  hook: "on" | "off" | "other" | "unknown" | null;
+  hook_name: string;
+};
+
+export type Local = { project: string; linked: number | null; differs: boolean; matches: number[] };
+export type AboutMe = { profile: Omit<Member, "user_id">; teams: { name: string; role: TeamRole }[]; audit: Audit[] };
+
+/** Executa um comando que devolve o estado novo; `false` se falhou (o erro já aparece na tela). */
+export type Run = (command: string, args?: Record<string, unknown>) => Promise<boolean>;
+
+/** As mudanças que o banco confere: uma por função dele. */
+export type Action =
+  | { kind: "update"; name: string; require_mfa: boolean }
+  | { kind: "update_me"; name: string }
+  | { kind: "revoke_invite"; invite: string }
+  | { kind: "set_role"; user: string; role: Role }
+  | { kind: "remove_member"; user: string }
+  | { kind: "leave" }
+  | { kind: "save_team"; team: string | null; name: string }
+  | { kind: "delete_team"; team: string }
+  | { kind: "set_team_member"; team: string; user: string; role: TeamRole | null }
+  | { kind: "save_project"; project: string | null; name: string; address: string; everyone: boolean; teams: string[] }
+  | { kind: "delete_project"; project: string };
+
+export const orgApi = {
+  check: () => invoke<Checks>("org_check"),
+  schemaSql: () => invoke<string>("org_schema_sql"),
+  founderSql: (org: string, email: string) => invoke<string>("org_founder_sql", { org, email }),
+  readInvite: (text: string) => invoke<{ url: string; email: string }>("org_read_invite", { text }),
+  invite: (args: { email: string; role: Role; team: string | null; teamRole: TeamRole; days: number }) =>
+    invoke<{ text: string; email: string; expires_at: string; status: OrgStatus }>("org_invite", args),
+  aboutMe: () => invoke<AboutMe>("org_about_me"),
+  local: () => invoke<Local[]>("org_local"),
+  link: (project: string, local: number, force: boolean) => invoke("org_link", { project, local, force }),
+  unlink: (project: string) => invoke("org_unlink", { project }),
+  repoOf: (local: number) => invoke<{ address: string; name: string; alias: boolean }>("org_repo_of", { local }),
+};
+
+export const roleName = (role: Role) => tr.org[role];
+export const guideUrl = () => `https://github.com/Gusouza980/sheepdesk/blob/main/docs/${language() === "en" ? "organization" : "organizacao"}.md`;
+
+/** A página do painel do Supabase para este projeto. Projeto próprio (sem ref no endereço): a inicial. */
+export function dashboard(server: string, page: string) {
+  const ref = /^https:\/\/([a-z0-9]+)\.supabase\.co$/.exec(server)?.[1];
+  return ref ? `https://supabase.com/dashboard/project/${ref}/${page}` : "https://supabase.com/dashboard";
+}
+
+export const when = (at: string | number) =>
+  new Date(typeof at === "number" ? at * 1000 : at).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" });
+export const day = (at: string) => new Date(at).toLocaleDateString(locale());

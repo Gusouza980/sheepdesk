@@ -13,6 +13,7 @@ import { http } from "./messages/http";
 import { infra } from "./messages/infra";
 import { logs } from "./messages/logs";
 import { online } from "./messages/online";
+import { org } from "./messages/org";
 import { pulls } from "./messages/pulls";
 import { quality } from "./messages/quality";
 import { remote } from "./messages/remote";
@@ -44,6 +45,7 @@ export const tr = {
   infra,
   logs,
   online,
+  org,
   pulls,
   quality,
   remote,

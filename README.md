@@ -171,6 +171,10 @@ After that, the app itself offers new versions as they come out.
 
 See and control your projects from your phone using **your own** Supabase project and a page that **you** host. There's no shared server: until you set it up, it stays off and nothing is sent. The phone page works in English and Portuguese. The step-by-step guide is in [docs/remote-access.md](docs/remote-access.md).
 
+## Organization (optional)
+
+Bring your team together: members, roles, teams, and shared projects, in a Supabase project that belongs to **your organization**. A walkthrough checks each setup step, and only invited people can join. Everyone can see exactly what the team sees about them. The guide is in [docs/organization.md](docs/organization.md).
+
 ## Privacy and security
 
 - SheepDesk runs locally. Projects, tasks, and settings stay on your machine. With remote access on, what your phone uses goes through your Supabase project.

@@ -55,6 +55,7 @@ const RunSnippetModal = lazy(() => import("./SnippetsModal").then((m) => ({ defa
 const CompareModal = lazy(() => import("./CompareModal"));
 const TimesheetModal = lazy(() => import("./TimesheetModal"));
 const ServersScreen = lazy(() => import("./ServersScreen"));
+const OrgScreen = lazy(() => import("./OrgScreen"));
 const OnlinePanel = lazy(() => import("./OnlinePanel"));
 import {
   IconAlert,
@@ -95,6 +96,7 @@ import {
   IconTasks,
   IconTerminal,
   IconTrash,
+  IconUsers,
   IconX,
   IconZap,
   SheepLogo,
@@ -127,7 +129,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
   const [screen, setScreen] = useState<
-    "digest" | "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | "servers" | null
+    "digest" | "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | "servers" | "org" | null
   >(null);
   const digestScreen = screen === "digest";
   const [digestNeed, setDigestNeed] = useState(0);
@@ -142,6 +144,7 @@ export default function App() {
   const unifiedLogs = screen === "unified-logs";
   const snippetsScreen = screen === "snippets";
   const serversScreen = screen === "servers";
+  const orgScreen = screen === "org";
   const [servers, setServers] = useState<Server[]>([]);
   const [serversBlocked, setServersBlocked] = useState(false);
   const reloadServers = useCallback(() => {
@@ -637,6 +640,7 @@ export default function App() {
       { id: "nav:ai-usage", group: tr.app.screen, label: tr.app.aiUsageCosts, icon: <IconSparkles size={15} />, run: () => openAiHub("usage") },
       { id: "nav:repos", group: tr.app.screen, label: tr.app.repositoriesGithubAndGitlab, icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
       { id: "nav:terminals", group: tr.app.screen, label: tr.app.generalTerminals, icon: <IconTerminal size={15} />, run: () => setScreen("terminals") },
+      { id: "nav:org", group: tr.app.screen, label: tr.org.title, icon: <IconUsers size={15} />, run: () => setScreen("org") },
       { id: "nav:settings", group: tr.app.screen, label: tr.common.aiIntegrations, icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
       { id: "nav:language", group: tr.app.system, label: tr.system.languageCommand, icon: <IconGlobe size={15} />, run: () => setScreen("settings") },
       { id: "act:compare", group: tr.app.tools, label: tr.app.compareSchemasDbEnv, icon: <IconColumns size={15} />, run: () => setCompareOpen(true) },
@@ -875,6 +879,10 @@ export default function App() {
             <IconSparkles size={16} />
             <span className="grow">{tr.common.aiIntegrations}</span>
           </button>
+          <button className={"nav" + (orgScreen ? " active" : "")} onClick={() => setScreen("org")}>
+            <IconUsers size={16} />
+            <span className="grow">{tr.org.title}</span>
+          </button>
           <button className="nav" onClick={() => setRemoteOpen(true)}>
             <IconZap size={16} />
             <span className="grow">{tr.common.remoteAccess}</span>
@@ -990,6 +998,8 @@ export default function App() {
                       ? tr.app.unifiedLogs2
                       : serversScreen
                         ? tr.common.servers
+                      : orgScreen
+                        ? tr.org.title
                       : snippetsScreen
                         ? tr.app.snippetsRunbooks
                         : aiHub
@@ -1042,6 +1052,8 @@ export default function App() {
                 <span>{tr.app.realTimeTimelineCombiningMultipleServices}</span>
               ) : serversScreen ? (
                 <span>{tr.app.onlineProjectsLogsAndStatusOver}</span>
+              ) : orgScreen ? (
+                <span>{tr.org.subtitle}</span>
               ) : snippetsScreen ? (
                 <span>{tr.app.reusableParameterizedCommandsWithQuickLaunch}</span>
               ) : aiHub ? (
@@ -1242,6 +1254,19 @@ export default function App() {
 
             {settings && <AiSettings onImported={() => { reload(true); store.reload(); }} />}
           </Suspense>
+
+          {data && orgScreen && (
+            <Suspense fallback={null}>
+              <OrgScreen
+                projects={data.projects}
+                openProject={(id) => {
+                  setTab("containers");
+                  openProject(id);
+                }}
+                changed={() => reload(true)}
+              />
+            </Suspense>
+          )}
 
           {data && repos && (
             <Repos

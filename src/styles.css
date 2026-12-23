@@ -7080,3 +7080,73 @@ input.new-task {
 .changes > .panel-head {
   flex-wrap: wrap;
 }
+
+/* Organização */
+.org-narrow { max-width: 720px; }
+.org-h2 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+.org-narrow p, .org-p { margin: 0; }
+.org-choices { display: grid; gap: 10px; margin-top: 6px; }
+.org-choice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 16px;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+  background: var(--panel);
+  border-radius: var(--r-lg);
+}
+.org-choice .stack { margin: 0; gap: 4px; }
+.org-choice svg { flex: none; margin-top: 2px; color: var(--accent); }
+.org-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.org-step { position: relative; display: flex; gap: 14px; padding-bottom: 22px; min-width: 0; }
+.org-step:last-child { padding-bottom: 0; }
+.org-step > .stack { margin: 0; gap: 10px; min-width: 0; }
+.org-step p { margin: 0; }
+.org-step:not(:last-child)::before { content: ""; position: absolute; left: 10px; top: 24px; bottom: 2px; width: 1px; background: var(--line2); }
+.org-step .step-n { color: var(--muted); margin-top: 1px; }
+.org-step.is-ok .step-n { color: var(--accent); }
+.org-step.is-missing .step-n, .org-step.is-unknown .step-n { color: var(--warn); }
+.org-step-state { color: var(--muted); }
+.org-step.is-ok .org-step-state { color: var(--accent); }
+.org-step.is-missing .org-step-state, .org-step.is-unknown .org-step-state { color: var(--warn); }
+.org-step.is-wait > .stack { color: var(--muted); }
+.org-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.org-checks li { display: flex; gap: 8px; align-items: flex-start; }
+.org-checks li > span > .muted { display: block; }
+.org-checks svg { flex: none; margin-top: 2px; }
+.org-checks .is-ok svg { color: var(--accent); }
+.org-checks .is-warn svg { color: var(--warn); }
+.org-checks .is-bad svg { color: var(--danger); }
+.org-facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; }
+.org-facts dt { color: var(--text-2); }
+.org-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.org-invite-text { font-size: 12px; overflow-wrap: anywhere; resize: vertical; }
+.org-who { min-width: 220px; overflow-wrap: anywhere; }
+.org-here { margin-top: 4px; }
+.org-here svg { vertical-align: -2px; }
+.org-team { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.org-team li { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.org-team .grow { min-width: 0; overflow-wrap: anywhere; }
+.org-lead { min-height: 24px; padding: 0 8px; font-size: 11.5px; color: var(--muted); background: transparent; }
+.org-lead.on { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.org-main > .stack { gap: 14px; margin-top: 2px; }
+.org-two > * { margin-top: 0; }
+.org-visibility { max-height: none; overflow: visible; background: transparent; border: 1px solid var(--line); border-radius: var(--r-md); margin: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.org-visibility legend { padding: 0 6px; font-size: 12.5px; color: var(--text-2); }
+.org-visibility-teams { display: flex; flex-direction: column; gap: 8px; padding-left: 24px; }
+.org-audit { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.org-audit li { display: grid; grid-template-columns: 120px 1fr; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.org-audit li:last-child { border-bottom: 0; }
+.org-about, .org-two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.org-about h3 { margin: 0 0 8px; font-size: 13px; }
+.org-about h3 svg { vertical-align: -2px; }
+.org-about .org-p { margin-top: 10px; }
+.org-wide { grid-column: 1 / -1; min-width: 0; }
+.org-never { padding: 12px 14px; border-radius: var(--r-md); background: var(--panel-2); }
+.org-exit { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.org-password { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.org-exit button { flex: none; }
+@media (max-width: 1100px) { .org-about, .org-two { grid-template-columns: 1fr; } }
