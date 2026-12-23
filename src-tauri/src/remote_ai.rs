@@ -1550,7 +1550,8 @@ impl Remote {
     }
 }
 
-#[cfg(test)]
+// Usa `ssh`, scripts e permissões do Unix.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

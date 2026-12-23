@@ -779,7 +779,8 @@ pub async fn server_db_query(app: State<'_, App>, id: i64, db: String, sql: Stri
     .await
 }
 
-#[cfg(test)]
+// Usa `ssh`, scripts e permissões do Unix.
+#[cfg(all(test, unix))]
 pub mod tests {
     use super::*;
     use crate::ssh::tests::{fake, ssh_in, target, temp};

@@ -51,7 +51,7 @@ const SnippetsScreen = lazy(() => import("./SnippetsModal"));
 const RunSnippetModal = lazy(() => import("./SnippetsModal").then((m) => ({ default: m.RunSnippetModal })));
 const CompareModal = lazy(() => import("./CompareModal"));
 const TimesheetModal = lazy(() => import("./TimesheetModal"));
-const ServersScreen = lazy(() => import("./Servers"));
+const ServersScreen = lazy(() => import("./ServersScreen"));
 const OnlinePanel = lazy(() => import("./OnlinePanel"));
 import {
   IconAlert,

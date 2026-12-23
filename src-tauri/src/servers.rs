@@ -1345,7 +1345,8 @@ pub fn shutdown(app: &App) {
     ssh_of(app).close_all(ssh::End::Internal);
 }
 
-#[cfg(test)]
+// Usa `ssh`, scripts e permissões do Unix.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::ssh::tests::{fake, ssh_in, temp};

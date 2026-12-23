@@ -307,7 +307,8 @@ pub fn read(ssh: &Ssh, t: &Target, roots: &[String], root: &str, rel: &str, offs
     Ok(view)
 }
 
-#[cfg(test)]
+// Usa `ssh`, scripts e permissões do Unix.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::ssh::tests::{fake, ssh_in, target, temp};
