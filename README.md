@@ -20,7 +20,7 @@
 
 ## O que é
 
-O SheepDesk é um painel local para quem desenvolve em vários projetos com Docker Compose. Você aponta para as pastas dos seus projetos e passa a subir o ambiente, ler logs, mexer no banco, fazer commit, revisar PR, cronometrar tarefas e acompanhar o uso das suas IAs sem sair da mesma janela.
+O SheepDesk é um painel local para quem desenvolve em vários projetos, com ou sem Docker Compose. Você aponta para as pastas dos seus projetos e passa a subir o ambiente, ler logs, mexer no banco, fazer commit, revisar PR, cronometrar tarefas e acompanhar o uso das suas IAs sem sair da mesma janela.
 
 Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mudar nada nos seus projetos.
 
@@ -120,11 +120,16 @@ Para code review, resumo de PR, explicação de erros e mensagem de commit você
 - Exportar e importar as suas configurações
 - Ícone na bandeja e atualização automática do app
 
+### 🛰️ Servidores online e celular
+
+- **Servidores por SSH, somente leitura**: logs (inclusive pastas de log diários), status, arquivos, banco e investigação por IA
+- **Pelo celular**: serviços, Git, pedidos à IA, PRs e code review, tarefas e avisos, com verificação em duas etapas opcional
+
 ## É para você?
 
-**Provavelmente sim**, se você mantém mais de um projeto com `docker compose`, alterna entre clientes ou produtos, usa Windows com WSL ou Linux, ou trabalha com Claude Code, Codex ou Cursor e quer enxergar tudo isso junto.
+**Provavelmente sim**, se você mantém mais de um projeto, alterna entre clientes ou produtos, usa Windows com WSL ou Linux, ou trabalha com Claude Code, Codex ou Cursor e quer enxergar tudo isso junto.
 
-**Provavelmente não**, se você não usa Docker Compose, se procura gerenciar servidores de produção ou Kubernetes, ou se usa macOS (ainda não há build).
+**Provavelmente não**, se você procura administrar servidores (o acesso a eles é só de leitura) ou Kubernetes, ou se usa macOS (ainda não há build).
 
 ## Instalação
 
@@ -145,7 +150,7 @@ sudo apt install ./SheepDesk_*_amd64.deb
 
 **Você vai precisar de:**
 
-- Docker com `docker compose` (no Linux, funcionando sem `sudo`; no Windows, nativo ou dentro do WSL)
+- Opcional, para projetos com containers: Docker com `docker compose` (no Linux, funcionando sem `sudo`; no Windows, nativo ou dentro do WSL)
 - Git
 - Opcional, para os recursos de IA: Claude Code, Codex ou Cursor instalados e logados, ou uma chave de API
 
