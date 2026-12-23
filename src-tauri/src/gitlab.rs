@@ -256,17 +256,29 @@ fn valid_cli_host(host: &str) -> Option<&str> {
     Some(h)
 }
 
-/// Token do `glab` (GitLab CLI) para o host informado, se configurado.
-pub fn glab_token(host: &str) -> Option<String> {
+/// Variáveis com que o `glab` responde o mesmo token para qualquer servidor.
+const GLAB_ENV: [&str; 3] = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
+
+/// Token do `glab` (GitLab CLI) para o host informado, se configurado. Fora dos servidores
+/// confiáveis, só vale o login feito para aquele host: o token do ambiente não é usado.
+pub fn glab_token(host: &str, trusted: bool) -> Option<String> {
     let host = valid_cli_host(host)?;
+    let from_env = !trusted && GLAB_ENV.iter().any(|v| std::env::var_os(v).is_some());
     let trim = |t: String| Some(t.trim().to_string()).filter(|t| !t.is_empty());
-    if let Ok(token) = Runner::Native.run(None, "glab", &["config", "get", "token", "--host", host]) {
-        return trim(token);
+    if !from_env {
+        if let Ok(token) = Runner::Native.run(None, "glab", &["config", "get", "token", "--host", host]) {
+            return trim(token);
+        }
     }
     if cfg!(windows) {
         let distro = crate::runner::default_distro().ok()?;
+        let script = if trusted {
+            "glab config get token --host \"$1\"".to_string()
+        } else {
+            format!("unset {}; glab config get token --host \"$1\"", GLAB_ENV.join(" "))
+        };
         return Runner::Wsl(distro)
-            .run(None, "bash", &["-lc", "glab config get token --host \"$1\"", "--", host])
+            .run(None, "bash", &["-lc", &script, "--", host])
             .ok()
             .and_then(trim);
     }

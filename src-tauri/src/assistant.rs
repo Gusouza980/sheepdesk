@@ -171,6 +171,36 @@ pub fn forget_project(db: &Connection, project: i64) -> Result<(), String> {
     db.execute("DELETE FROM ai_results WHERE project_id = ?1", [project]).map(|_| ()).map_err(err)
 }
 
+/// `(é o endereço configurado, é o gitlab.com)`. O servidor pode vir do remoto de um repositório
+/// de outra pessoa, então token guardado no app não pode ir para qualquer um.
+fn gitlab_trust(host: &str, configured: &str) -> (bool, bool) {
+    let host = host.to_ascii_lowercase();
+    (host == configured.to_ascii_lowercase(), matches!(host.as_str(), "gitlab.com" | "www.gitlab.com"))
+}
+
+/// O token geral vale só para o endereço configurado.
+fn gitlab_general_token(secrets: &crate::secrets::Secrets, host: &str, configured: &str) -> Option<String> {
+    if !gitlab_trust(host, configured).0 {
+        return None;
+    }
+    secrets.get(GITLAB)
+}
+
+/// O token do grupo (ou do grupo pai) e o nome dele, só no endereço configurado ou no gitlab.com.
+fn gitlab_group_token(secrets: &crate::secrets::Secrets, host: &str, configured: &str, namespace: &str) -> Option<(String, String)> {
+    if gitlab_trust(host, configured) == (false, false) {
+        return None;
+    }
+    let mut group = namespace.trim().to_ascii_lowercase();
+    while !group.is_empty() {
+        if let Some(token) = secrets.get(&format!("gitlab:group:{group}")) {
+            return Some((token, group));
+        }
+        group = group.rsplit_once('/').map_or_else(String::new, |(parent, _)| parent.to_string());
+    }
+    None
+}
+
 impl App {
     pub(crate) fn settings(&self) -> Result<Settings, String> {
         load_settings(&self.db.lock().unwrap())
@@ -241,6 +271,7 @@ impl App {
         let settings = self.settings()?;
         let (default_base, default_host) = gitlab::normalize_base_url(&settings.gitlab_url)
             .unwrap_or_else(|_| ("https://gitlab.com".into(), "gitlab.com".into()));
+        let default_host_name = default_host.clone();
         let (base_url, host) = match host_or_base_override.map(str::trim).filter(|s| !s.is_empty()) {
             Some(ov) if ov.contains("://") => {
                 if let Ok((b, h)) = gitlab::normalize_base_url(ov) {
@@ -259,21 +290,12 @@ impl App {
             }
             _ => (default_base, default_host),
         };
-        if let Some(ns) = group {
-            let mut cand = ns.trim().to_ascii_lowercase();
-            while !cand.is_empty() {
-                let key = format!("gitlab:group:{cand}");
-                if let Some(t) = self.secrets.get(&key) {
-                    return Ok((GitLab::new(base_url, Some(t), false), format!("grupo:{cand}")));
-                }
-                cand = match cand.rsplit_once('/') {
-                    Some((parent, _)) => parent.to_string(),
-                    None => String::new(),
-                };
-            }
+        let (configured, official) = gitlab_trust(&host, &default_host_name);
+        if let Some((token, group)) = group.and_then(|ns| gitlab_group_token(&self.secrets, &host, &default_host_name, ns)) {
+            return Ok((GitLab::new(base_url, Some(token), false), format!("grupo:{group}")));
         }
-        let from_token = || self.secrets.get(GITLAB).map(|t| (Some(t), "token".to_string(), false));
-        let from_glab = || gitlab::glab_token(&host).map(|t| (Some(t), "glab".to_string(), true));
+        let from_token = || gitlab_general_token(&self.secrets, &host, &default_host_name).map(|t| (Some(t), "token".to_string(), false));
+        let from_glab = || gitlab::glab_token(&host, configured || official).map(|t| (Some(t), "glab".to_string(), true));
         let from_git = || gitlab::git_token(runner.unwrap_or(&Runner::Native), &host).map(|t| (Some(t), "git".to_string(), false));
 
         let (token, source, use_bearer) = match settings.gitlab_auth.as_str() {
@@ -3507,6 +3529,24 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::sync::Mutex::new(crate::db::open(&dir.join("db.sqlite")).unwrap())
+    }
+
+    #[test]
+    fn token_do_gitlab_nao_vai_para_servidor_desconhecido() {
+        let dir = std::env::temp_dir().join(format!("sheepdesk-assist-glhost-{}", std::process::id()));
+        let secrets = crate::secrets::Secrets::new("dev.sheepdesk.test".into(), dir);
+        secrets.set(GITLAB, "glpat-geral").unwrap();
+        secrets.set("gitlab:group:acme", "glpat-grupo").unwrap();
+        let configured = "gitlab.acme.test";
+        let general = |host| gitlab_general_token(&secrets, host, configured);
+        let group = |host| gitlab_group_token(&secrets, host, configured, "Acme/back").map(|(t, _)| t);
+
+        assert_eq!(general("GitLab.Acme.Test").as_deref(), Some("glpat-geral"));
+        assert_eq!(general("gitlab.com"), None);
+        assert_eq!(general("gitlab.estranho.test"), None);
+        assert_eq!(group("gitlab.acme.test").as_deref(), Some("glpat-grupo"));
+        assert_eq!(group("gitlab.com").as_deref(), Some("glpat-grupo"));
+        assert_eq!(group("gitlab.estranho.test"), None);
     }
 
     fn finding(severity: &str, title: &str) -> review::Finding {
