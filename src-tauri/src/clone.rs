@@ -294,6 +294,10 @@ fn shared_source(a: &App, url: &str) -> Result<(String, String, Option<String>, 
         if let Some(token) = a.github_for(None, Some(&owner))?.0.token() {
             return Ok((format!("https://github.com/{owner}/{name}.git"), "https://github.com".into(), Some(token.into()), "x-access-token", connecting));
         }
+    } else if let Some((host, (owner, name))) = a.enterprise_host().and_then(|h| github::parse_remote_at(&repo.url, &h).map(|r| (h, r))) {
+        if let Some(token) = a.enterprise(None, &host)?.0.token() {
+            return Ok((format!("https://{host}/{owner}/{name}.git"), format!("https://{host}"), Some(token.into()), "x-access-token", connecting));
+        }
     } else if gitlab::normalize_base_url(&base).is_ok_and(|(_, host)| host.split(':').next() == Some(repo.host())) {
         if let Some((_, owner, name)) = gitlab::parse_remote(&repo.url, &base) {
             if let Some(token) = a.gitlab_for(None, None, Some(&owner))?.0.token() {

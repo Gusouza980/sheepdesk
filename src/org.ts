@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { language, locale, tr } from "./i18n";
 import type { Mfa } from "./RemoteMfa";
+import type { Dismissed, Policy, ReviewState } from "./team";
+import type { Severity } from "./ai";
 
 export type Role = "admin" | "lead" | "dev";
 export type TeamRole = "lead" | "dev";
@@ -21,6 +23,8 @@ export type View = {
   projects: TeamProject[];
   invites: Invite[];
   audit: Audit[];
+  /** Vazio enquanto o banco da organização está na versão 1. */
+  review?: ReviewState | null;
 };
 
 export type Membership = { id: string; name: string; role: Role; mfa_required: boolean };
@@ -56,7 +60,10 @@ export type Checks = {
 };
 
 export type Local = { project: string; linked: number | null; differs: boolean; matches: number[] };
-export type AboutMe = { profile: Omit<Member, "user_id">; teams: { name: string; role: TeamRole }[]; audit: Audit[] };
+export type AboutMe = { profile: Omit<Member, "user_id">; teams: { name: string; role: TeamRole }[]; audit: Audit[];
+  claims?: { project: string; number: number; since: string }[];
+  pre_reviews?: { project: string; branch: string; at: string; open_counts: Record<Severity, number>; dismissed: Dismissed[] }[];
+};
 
 /** Executa um comando que devolve o estado novo; `false` se falhou (o erro já aparece na tela). */
 export type Run = (command: string, args?: Record<string, unknown>) => Promise<boolean>;
@@ -73,7 +80,13 @@ export type Action =
   | { kind: "delete_team"; team: string }
   | { kind: "set_team_member"; team: string; user: string; role: TeamRole | null }
   | { kind: "save_project"; project: string | null; name: string; address: string; everyone: boolean; teams: string[] }
-  | { kind: "delete_project"; project: string };
+  | { kind: "delete_project"; project: string }
+  /** Tudo vazio: o projeto volta a usar o padrão da organização. */
+  | ({ kind: "save_review_settings"; project: string | null } & { [K in keyof Policy]: Policy[K] | null })
+  | { kind: "save_rule"; rule: string | null; project: string | null; body: string; source_url: string | null; active: boolean }
+  | { kind: "delete_rule"; rule: string }
+  | { kind: "claim_review"; project: string; number: number; take: boolean }
+  | { kind: "release_review"; project: string; number: number };
 
 export const orgApi = {
   check: () => invoke<Checks>("org_check"),
@@ -92,8 +105,16 @@ export const orgApi = {
 export const roleName = (role: Role) => tr.org[role];
 export const guideUrl = () => `https://github.com/Gusouza980/sheepdesk/blob/main/docs/${language() === "en" ? "organization" : "organizacao"}.md`;
 
-/** A página do painel do Supabase para este projeto. Projeto próprio (sem ref no endereço): a inicial. */
-export function dashboard(server: string, page: string) {
+/** Supabase no próprio servidor? Pelo endereço, a menos que a pessoa tenha dito (há domínio próprio no hospedado). */
+export function isSelfHosted(server: string) {
+  if (!server || /^https:\/\/[a-z0-9]+\.supabase\.co$/.test(server)) return false;
+  return localStorage.getItem(`org-hosting:${server}`) !== "hosted";
+}
+export const saySelfHosted = (server: string, own: boolean) => localStorage.setItem(`org-hosting:${server}`, own ? "own" : "hosted");
+
+/** A página do painel do Supabase. No próprio servidor, o Studio abre no mesmo endereço, com o projeto "default". */
+export function dashboard(server: string, page: string, own: boolean) {
+  if (own) return `${server}/project/default/${page}`;
   const ref = /^https:\/\/([a-z0-9]+)\.supabase\.co$/.exec(server)?.[1];
   return ref ? `https://supabase.com/dashboard/project/${ref}/${page}` : "https://supabase.com/dashboard";
 }

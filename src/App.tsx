@@ -1264,6 +1264,8 @@ export default function App() {
                   openProject(id);
                 }}
                 changed={() => reload(true)}
+                startWithAi={(launch) => openAiHub("sessions", launch)}
+                openSettings={() => setScreen("settings")}
               />
             </Suspense>
           )}

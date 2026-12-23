@@ -10,6 +10,8 @@ export type OrgProps = {
   role: Role;
   busy: boolean;
   act: (action: Action) => Promise<boolean>;
+  /** Como `act`, para quem mostra o erro ali mesmo (diálogos): devolve o texto dele, ou "". */
+  attempt: (action: Action) => Promise<string>;
 };
 const ROLES: Role[] = ["admin", "lead", "dev"];
 const what = (role: Role) => ({ admin: tr.org.adminDoes, lead: tr.org.leadDoes, dev: tr.org.devDoes })[role];

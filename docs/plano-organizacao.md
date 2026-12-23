@@ -1,7 +1,8 @@
 # Plano: modo organização
 
-Estado: etapas 0 (idiomas) e 1 (base) implementadas. A etapa 1 foi testada com Postgres, Auth e PostgREST locais e
-ainda não em um projeto Supabase hospedado. Montagem: [organizacao.md](organizacao.md).
+Estado: etapas 0 (idiomas), 1 (base) e 2 (revisão de código) implementadas. A etapa 1 está em uso em um Supabase no
+próprio servidor (Coolify), e ainda não foi testada em um projeto hospedado. A etapa 2 foi testada com Postgres, Auth e
+PostgREST locais e com GitHub e GitLab simulados, ainda não com repositórios reais. Montagem: [organizacao.md](organizacao.md).
 
 ## Decisões já tomadas
 - Público: **times em geral**, em um app distribuído publicamente. Nada pode presumir o jeito de trabalhar de um time
@@ -150,12 +151,25 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
   elas; organizações em projetos diferentes, só uma por vez.
 - **Sem laço em segundo plano:** o app lê a organização ao abrir a tela, ao atualizar e depois de cada mudança.
 
+## Como ficou a etapa 2
+- **Uma camada para os dois serviços** (`forge_review.rs`): fila, conversas, veredito e envio com a mesma cara. No GitHub o
+  envio é uma chamada só; no GitLab são rascunhos publicados juntos, apagados se algo falhar no meio.
+- **A vez é calculada, não guardada:** aguardando, nova rodada, mudanças pedidas ou aprovado saem do que o GitHub ou o
+  GitLab dizem. Nada disso vai para o banco da organização.
+- **O banco guarda quatro coisas:** configuração, regras, quem está revisando e o resultado do pré-review.
+- **Token só para servidor configurado.** O endereço do projeto é escrito por outra pessoa, então não decide para onde vai
+  um login.
+- **Regras são dado, não ordem:** entram no pedido à IA delimitadas, como critério.
+- **O obrigatório vale dentro do app.** Quem abre o PR por fora não é impedido; a fila mostra "sem pré-review".
+- **Ficou para depois:** sugestão de revisor pela carga, problemas que se repetem por repositório, regras no
+  `CLAUDE.md`/`AGENTS.md` por PR (hoje é copiar e colar), comentar em linha removida, avisos fora da tela e a fila no celular.
+
 ## Etapas
 | Etapa | Entrega | Por que nesta ordem |
 |---|---|---|
 | 0 (feita) | Idiomas: separar os textos do app, do celular, dos avisos e das mensagens do Rust; detectar e escolher o idioma | Toda tela criada depois já nasce nos dois |
 | 1 (feita) | Base: organização, papéis, convite, times e projetos | Tudo depende disso |
-| 2 | Fila de revisão, pré-review, review na linha e checklist do dev | Maior dor e uso diário |
+| 2 (feita) | Fila de revisão, pré-review, review na linha e checklist do dev | Maior dor e uso diário |
 | 3 | Biblioteca de skills, regras do time e kit do repositório | Reaproveita o gerenciador de skills |
 | 4 | Entrada de gente nova, passar o bastão e daily | Valor alto, depende do kit |
 | 5 | Tarefas da equipe, colisões, entrega, incidentes e métricas | Só depois de o time usar o resto |

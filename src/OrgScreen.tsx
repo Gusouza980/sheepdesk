@@ -1,26 +1,36 @@
 // Tela "Organização". Sem organização configurada, só apresenta as opções e não usa a rede.
 import { invoke } from "@tauri-apps/api/core";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import type { InitialLaunch } from "./AiSessionsTab";
 import type { Project } from "./api";
 import { IconRefresh } from "./Icons";
 import OrgEntry from "./OrgEntry";
 import { NameField } from "./OrgFields";
 import { InviteDialog, OrgInvites, OrgMembers, OrgTeams } from "./OrgPeople";
 import OrgProjects from "./OrgProjects";
+import TeamQueue from "./TeamQueue";
+import TeamRules from "./TeamRules";
 import { AuditList, OrgSettings, OrgYou } from "./OrgYou";
 import RemoteMfa, { RemoteCode } from "./RemoteMfa";
-import { Action, OrgStatus, Run, roleName, when } from "./org";
+import { Action, Local, orgApi, OrgStatus, Run, roleName, when } from "./org";
 import { tr } from "./i18n";
 
-type Tab = "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
-type Props = { projects: Project[]; openProject: (id: number) => void; changed: () => void };
+type Tab = "review" | "rules" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
+type Props = {
+  projects: Project[];
+  openProject: (id: number) => void;
+  changed: () => void;
+  startWithAi: (launch: InitialLaunch) => void;
+  openSettings: () => void;
+};
 
-export default function OrgScreen({ projects, openProject, changed }: Props) {
+export default function OrgScreen({ projects, openProject, changed, startWithAi, openSettings }: Props) {
   const [status, setStatus] = useState<OrgStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<Tab>("members");
+  const [tab, setTab] = useState<Tab>("review");
   const [inviting, setInviting] = useState(false);
+  const [local, setLocal] = useState<Local[]>([]);
 
   const run: Run = useCallback(async (command, args) => {
     setBusy(true);
@@ -38,6 +48,17 @@ export default function OrgScreen({ projects, openProject, changed }: Props) {
     }
   }, []);
   const act = useCallback((action: Action) => run("org_do", { action }), [run]);
+  const attempt = useCallback(async (action: Action) => {
+    setBusy(true);
+    try {
+      setStatus(await invoke<OrgStatus>("org_do", { action }));
+      return "";
+    } catch (e) {
+      return String(e);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
 
   useEffect(() => {
     // Primeiro o que já se sabe, sem rede. Só com conta conectada vai buscar o resto.
@@ -49,6 +70,11 @@ export default function OrgScreen({ projects, openProject, changed }: Props) {
       (e) => setError(String(e)),
     );
   }, [run]);
+
+  // Que pasta daqui é de cada projeto: para abrir o arquivo e corrigir com a IA.
+  useEffect(() => {
+    if (status?.view) orgApi.local().then(setLocal, () => {});
+  }, [status?.view, projects]);
 
   const problem = error && (
     <div className="banner danger" role="alert">
@@ -115,9 +141,11 @@ export default function OrgScreen({ projects, openProject, changed }: Props) {
     );
   }
 
-  const props = { status, view, role: current.role, busy, act };
+  const props = { status, view, role: current.role, busy, act, attempt };
   const admin = current.role === "admin";
   const tabs: { id: Tab; label: string; count?: number }[] = [
+    { id: "review", label: tr.team.tabReview },
+    { id: "rules", label: tr.team.tabRules, count: view.review?.rules.filter((r) => r.active).length },
     { id: "members", label: tr.org.tabMembers, count: view.members.length },
     { id: "teams", label: tr.org.tabTeams, count: view.teams.length },
     { id: "projects", label: tr.org.tabProjects, count: view.projects.length },
@@ -125,7 +153,7 @@ export default function OrgScreen({ projects, openProject, changed }: Props) {
     { id: "you", label: tr.org.tabYou },
     ...(admin ? ([{ id: "settings", label: tr.org.tabSettings }] as const) : []),
   ];
-  const shown = tabs.some((t) => t.id === tab) ? tab : "members";
+  const shown = tabs.some((t) => t.id === tab) ? tab : "review";
 
   return (
     <div className="stack">
@@ -170,6 +198,8 @@ export default function OrgScreen({ projects, openProject, changed }: Props) {
 
       {/* A chave recomeça os campos ao trocar de organização. */}
       <div key={status.org} className="org-main">
+        {shown === "review" && <TeamQueue {...props} projects={projects} local={local} refresh={() => run("org_refresh")} startWithAi={startWithAi} openSettings={openSettings} />}
+        {shown === "rules" && <TeamRules {...props} />}
         {shown === "members" && <OrgMembers {...props} invite={() => setInviting(true)} />}
         {shown === "teams" && <OrgTeams {...props} />}
         {shown === "projects" && <OrgProjects {...props} projects={projects} openProject={openProject} changed={changed} onError={setError} />}

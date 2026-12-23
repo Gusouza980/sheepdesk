@@ -4,6 +4,7 @@ import { ai } from "./ai";
 import { GitBranch } from "./api";
 import { IconAlert, IconPullRequest, IconSparkles, IconX } from "./Icons";
 import { notify } from "./notifications";
+import PreReview from "./PreReview";
 import { tr } from "./i18n";
 
 type Props = {
@@ -29,6 +30,7 @@ export default function CreatePrModal({ projectId, headBranch, branches, provide
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [blocked, setBlocked] = useState(false);
 
   async function generate() {
     setGenerating(true);
@@ -109,6 +111,8 @@ export default function CreatePrModal({ projectId, headBranch, branches, provide
           {isGitLab ? tr.pulls.createAsDraftDraftMr : tr.pulls.createAsDraftDraftPr}
         </label>
 
+        <PreReview projectId={projectId} branch={headBranch} base={base} onBlock={setBlocked} />
+
         {error && (
           <div className="banner danger" role="alert">
             <IconAlert size={16} />
@@ -120,7 +124,8 @@ export default function CreatePrModal({ projectId, headBranch, branches, provide
           <button type="button" disabled={saving} onClick={close}>
             {tr.common.cancel}
           </button>
-          <button className="primary" disabled={saving || !title.trim() || headBranch === base}>
+          {blocked && !draft && <span className="small warn grow">{tr.team.onlyDraft}</span>}
+          <button className="primary" disabled={saving || (blocked && !draft) || !title.trim() || headBranch === base}>
             <IconPullRequest size={14} />
             {saving ? tr.common.publishing : isGitLab ? tr.pulls.createMr : tr.pulls.createPullRequest}
           </button>

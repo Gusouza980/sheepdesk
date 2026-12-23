@@ -20,6 +20,22 @@ pub struct Local {
     matches: Vec<i64>,
 }
 
+impl Local {
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// A pasta ligada, ou a que é do mesmo repositório.
+    pub fn folder(&self) -> Option<i64> {
+        self.linked.or_else(|| self.matches.first().copied())
+    }
+
+    /// A pasta é deste projeto?
+    pub fn is(&self, id: i64) -> bool {
+        self.linked == Some(id) || self.matches.contains(&id)
+    }
+}
+
 /// (id, repositório) dos projetos da equipe no último estado lido.
 pub fn shared(snapshot: &Value) -> Vec<(String, String)> {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();

@@ -19,6 +19,8 @@ export type Settings = {
   github_auth: string;
   github_orgs: string[];
   use_git_login: boolean;
+  /** Servidor do GitHub Enterprise. Vazio: só o github.com. */
+  github_enterprise: string;
   gitlab_url: string;
   gitlab_auth: string;
   gitlab_groups: string[];
@@ -40,6 +42,7 @@ export type SettingsView = {
   review_format: string;
   has_github_token: boolean;
   has_gitlab_token: boolean;
+  has_enterprise_token: boolean;
 };
 export type CliStatus = { installed: boolean; place: string | null; logged_in: boolean | null; detail: string };
 export type RateLimit = { remaining: number | null; limit: number | null; reset: number | null };
@@ -155,6 +158,7 @@ export const ai = {
   models: (provider: string) => invoke<string[]>("ai_models", { provider }),
   login: (provider: string, cols: number, rows: number, onOutput: Channel<ArrayBuffer | null>) =>
     invoke<number>("ai_login", { provider, cols, rows, onOutput }),
+  enterpriseStatus: () => invoke<GitHubStatus | null>("github_enterprise_status"),
   githubStatus: () => invoke<GitHubStatus>("github_status"),
   gitlabStatus: () => invoke<GitHubStatus>("gitlab_status"),
   pulls: (id: number) => invoke<Pulls>("pulls", { id }),

@@ -137,6 +137,7 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
     ("db.rs", "espaço inicial, gravado no banco", &["INSERT OR IGNORE INTO workspaces"]),
     ("digest.rs", "comparação que aceita os dois idiomas", &["não existe", "limite de consultas", "não encontrado", "permissão negada", "não foi possível falar"]),
     ("digest.rs", "ação gravada no uso de IA; público do resumo", &["resumo do dia", "computador"]),
+    ("forge_review.rs", "comparação que aceita os dois idiomas", &["Não encontrado no Git"]),
     ("github.rs", "marcador na descrição do PR", &["<!-- sheepdesk:resumo -->", "<!-- /sheepdesk:resumo -->"]),
     ("investigate.rs", "instruções à IA (a resposta segue o idioma)", &[
         "Chamada #{n} ({name}).", "Você está investigando um bug", "Lista as fontes de log liberadas", "Últimas N linhas de uma fonte", "Índice da fonte (veja",
@@ -208,7 +209,7 @@ fn tests_start(source: &str) -> usize {
     for line in source.split_inclusive('\n') {
         if line.starts_with("#[cfg(") && line.contains("test") {
             mark = mark.or(Some(at));
-        } else if ["mod ", "pub mod "].iter().any(|m| line.starts_with(m)) && line.trim_end().ends_with('{') {
+        } else if ["mod ", "pub mod ", "pub(crate) mod "].iter().any(|m| line.starts_with(m)) && line.trim_end().ends_with('{') {
             if let Some(start) = mark {
                 return start;
             }

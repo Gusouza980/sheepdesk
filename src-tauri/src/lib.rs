@@ -21,6 +21,7 @@ mod docker_ext;
 mod editor;
 mod envfile;
 mod files;
+mod forge_review;
 mod git;
 mod github;
 mod gitlab;
@@ -49,6 +50,7 @@ mod snippets;
 mod sqlguard;
 mod ssh;
 mod tasks;
+mod team_review;
 mod terminal;
 mod tests_runner;
 mod timesheet;
@@ -1425,6 +1427,18 @@ pub fn run() {
             org::org_link,
             org::org_unlink,
             org::org_repo_of,
+            team_review::team_queue,
+            team_review::team_pull,
+            team_review::team_since,
+            team_review::team_draft_save,
+            team_review::team_cancel,
+            team_review::team_ai_review,
+            team_review::team_send_review,
+            team_review::team_reply,
+            team_review::team_fix_prompt,
+            team_review::pre_review_state,
+            team_review::pre_review_run,
+            team_review::pre_review_dismiss,
             servers::servers_list,
             servers::server_save,
             servers::server_delete,
@@ -1599,6 +1613,7 @@ pub fn run() {
             assistant::ai_models,
             assistant::ai_login,
             assistant::github_status,
+            assistant::github_enterprise_status,
             assistant::gitlab_status,
             assistant::pulls,
             assistant::global_pulls_inbox,

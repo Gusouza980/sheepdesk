@@ -271,8 +271,8 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
     let sql = sql();
     let name = |rest: &str| rest.trim_start().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')).next().unwrap().to_string();
     let tables: BTreeSet<String> = sql.split("create table ").skip(1).map(name).collect();
-    assert_eq!(tables.len(), 8, "tabela nova: suba este número e inclua-a no teste de isolamento: {tables:?}");
-    let revoke = sql.split("revoke all on public.").nth(1).unwrap().split(';').next().unwrap();
+    assert_eq!(tables.len(), 12, "tabela nova: suba este número e inclua-a no teste de isolamento: {tables:?}");
+    let revoke: String = sql.split("revoke all on public.").skip(1).map(|p| p.split(';').next().unwrap()).collect();
     for t in &tables {
         assert!(t.starts_with("public."), "{t}");
         assert!(sql.contains(&format!("alter table {t} enable row level security;")), "{t} sem RLS");
@@ -286,25 +286,27 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
     assert!(!sql.contains("to anon") || sql.matches("to anon").count() == 1, "sem login, só a versão");
 
     let mut functions = BTreeSet::new();
-    for text in sql.split("create function ").skip(1) {
+    for text in sql.replace("create or replace function ", "create function ").split("create function ").skip(1) {
         let f = name(text);
         let header = &text[..text.find(" as $$").unwrap()];
         assert!(header.contains("set search_path = ''"), "{f} sem search_path fixo");
         functions.insert(f);
     }
     let public: Vec<&String> = functions.iter().filter(|f| f.starts_with("public.")).collect();
-    assert_eq!(public.len(), 19, "função nova: suba este número e confira as permissões: {public:?}");
-    let revoked = sql.split("revoke execute on function\n").nth(1).unwrap().split(';').next().unwrap();
+    assert_eq!(public.len(), 26, "função nova: suba este número e confira as permissões: {public:?}");
+    let revoked: String = sql.split("revoke execute on function\n").skip(1).map(|p| p.split(';').next().unwrap()).collect();
     for f in &public {
         assert!(revoked.contains(&format!("{f}(")), "{f} fica executável por todos");
     }
     assert!(sql.contains("revoke execute on all functions in schema sheepdesk_org from public, anon, authenticated, service_role;"));
     // Quem muda alguma coisa confere o papel antes.
-    for text in sql.split("create function public.").skip(1) {
+    for text in sql.replace("create or replace function ", "create function ").split("create function public.").skip(1) {
         let f = name(text);
         let body = &text[..text.find("end $$;").or_else(|| text.find("\n$$;")).unwrap()];
-        let free = ["sheepdesk_org_before_user_created", "sheepdesk_org_accept_invite", "sheepdesk_org_me", "sheepdesk_org_snapshot", "sheepdesk_org_schema"];
-        assert!(body.contains("sheepdesk_org.require_role(p_org") || free.contains(&f.as_str()), "{f} não confere o papel");
+        let free = ["sheepdesk_org_before_user_created", "sheepdesk_org_accept_invite", "sheepdesk_org_me", "sheepdesk_org_snapshot", "sheepdesk_org_schema", "sheepdesk_org_review_state"];
+        // As três conferem o papel lá dentro; as duas últimas também o projeto.
+        let checks = ["require_role(p_org", "require_project(p_org", "require_standards(p_org"];
+        assert!(checks.iter().any(|c| body.contains(&format!("sheepdesk_org.{c}"))) || free.contains(&f.as_str()), "{f} não confere o papel");
     }
 }
 

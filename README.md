@@ -173,7 +173,7 @@ See and control your projects from your phone using **your own** Supabase projec
 
 ## Organization (optional)
 
-Bring your team together: members, roles, teams, and shared projects, in a Supabase project that belongs to **your organization**. A walkthrough checks each setup step, and only invited people can join. Everyone can see exactly what the team sees about them. The guide is in [docs/organization.md](docs/organization.md).
+Bring your team together: members, roles, teams, and shared projects, in a Supabase project that belongs to **your organization**. A walkthrough checks each setup step, and only invited people can join. The team gets one review queue across all its repositories, line comments sent as ordinary GitHub or GitLab reviews, a checklist of what was asked, and team rules that everyone's AI follows. Everyone can see exactly what the team sees about them. The guide is in [docs/organization.md](docs/organization.md).
 
 ## Privacy and security
 

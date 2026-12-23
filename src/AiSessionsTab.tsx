@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import OtherWorktrees from "./OtherWorktrees";
+import PreReview from "./PreReview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { SEVERITY_NAMES, type SettingsView, type Severity } from "./ai";
@@ -1583,6 +1584,7 @@ function ReviewWorktreeModal({
     });
   }
 
+  const [prBlocked, setPrBlocked] = useState(false);
   async function handleCreatePr(e: React.FormEvent) {
     e.preventDefault();
     if (!prTitle.trim() || creatingPr) return;
@@ -2421,6 +2423,8 @@ function ReviewWorktreeModal({
               />
             </label>
 
+            {!createdPr && <PreReview projectId={session.project_id} branch={session.branch} base={baseBranch} onBlock={setPrBlocked} />}
+
             <div className="row wrap" style={{ gap: 16 }}>
               <label className="check">
                 <input
@@ -2450,7 +2454,7 @@ function ReviewWorktreeModal({
               <button
                 type="submit"
                 className="primary"
-                disabled={creatingPr || !prTitle.trim() || session.branch === baseBranch}
+                disabled={creatingPr || (prBlocked && !prDraft) || !prTitle.trim() || session.branch === baseBranch}
               >
                 {creatingPr ? <span className="spinner" /> : <IconPullRequest size={14} />}
                 {creatingPr ? tr.aiSessions.creatingPrMr : tr.aiSessions.createPullRequestMr}

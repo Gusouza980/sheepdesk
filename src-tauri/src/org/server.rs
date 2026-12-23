@@ -5,7 +5,10 @@ use super::*;
 
 /// As migrações de `supabase-org/migrations/`, em ordem. Nada daqui entra no SQL do acesso remoto
 /// pessoal, nem o contrário: são dois projetos Supabase.
-pub(super) const MIGRATIONS: &[(&str, &str)] = &[("20261226000000_base", include_str!("../../../supabase-org/migrations/20261226000000_base.sql"))];
+pub(super) const MIGRATIONS: &[(&str, &str)] = &[
+    ("20261226000000_base", include_str!("../../../supabase-org/migrations/20261226000000_base.sql")),
+    ("20261227000000_review", include_str!("../../../supabase-org/migrations/20261227000000_review.sql")),
+];
 
 /// A versão do banco da organização que este app conhece.
 pub(super) const SCHEMA: u32 = MIGRATIONS.len() as u32;
@@ -23,7 +26,7 @@ pub(super) fn schema_sql() -> String {
         "-- SheepDesk, ORGANIZATION database: paste into the SQL editor of the team's Supabase project and run.\n-- Do not use it in your personal remote access project.\n-- Installs or updates. Runs all or nothing, and can be run again without problems.\n\n"
     ));
     let raise = |text: &str| format!("    raise exception '{}';\n", text.replace('\'', "''"));
-    sql += "do $sheepdesk$\ndeclare\n  v integer := 0;\nbegin\n";
+    sql += "do $sheepdesk$\ndeclare\n  v integer := 0;\n  v_owner name;\nbegin\n";
     sql += "  perform pg_advisory_xact_lock(hashtextextended('sheepdesk-org-schema', 0));\n";
     sql += "  if to_regclass('public.machines') is not null or to_regclass('public.remote_projects') is not null then\n";
     sql += &raise(ts!(
@@ -42,7 +45,19 @@ pub(super) fn schema_sql() -> String {
         "Este projeto Supabase é antigo demais (precisa de Postgres 15 e da verificação em duas etapas no Auth). Nada foi alterado. Atualize-o no painel.",
         "This Supabase project is too old (it needs Postgres 15 and two-step verification in Auth). Nothing was changed. Upgrade it in the dashboard."
     ));
-    sql += "  end if;\n";
+    // Só o dono altera o que já existe, e o papel do editor muda entre versões do Studio instalado
+    // no próprio servidor (`postgres` ou `supabase_admin`). Atualiza sempre como o dono original.
+    sql += &format!("  end if;\n  if v between 1 and {} then\n", SCHEMA - 1);
+    sql += "    select t.tableowner into v_owner from pg_catalog.pg_tables t where t.schemaname = 'public' and t.tablename = 'organizations';\n";
+    sql += "    if v_owner <> current_user then\n      begin\n        execute format('set local role %I', v_owner);\n      exception when insufficient_privilege then\n";
+    sql += &format!(
+        "        raise exception '{}', v_owner, current_user, v_owner;\n",
+        ts!(
+            "As tabelas do SheepDesk são do papel % e este editor usa o papel %. Nada foi alterado. Rode este SQL no terminal do banco: psql -U % -d postgres",
+            "SheepDesk''s tables belong to role % and this editor uses role %. Nothing was changed. Run this SQL in the database terminal: psql -U % -d postgres"
+        )
+    );
+    sql += "      end;\n    end if;\n  end if;\n";
     for (i, (name, text)) in MIGRATIONS.iter().enumerate() {
         let tag = format!("$migration_{}$", i + 1);
         sql += &format!("\n  -- {name}\n  if v < {} then\n    execute {tag}\n{}\n{tag};\n  end if;\n", i + 1, text.trim_end());
@@ -107,6 +122,12 @@ pub(super) fn text_of(message: &str) -> Option<String> {
             "bad_days" => ts!("A validade do convite é de 1 a 30 dias.", "The invitation can be valid for 1 to 30 days."),
             "bad_repo" => ts!("O banco não aceitou o endereço deste repositório.", "The database did not accept this repository's address."),
             "name_taken" => ts!("Já existe um com esse nome.", "There is already one with that name."),
+            "bad_settings" => ts!("O banco não aceitou essa configuração de revisão.", "The database did not accept this review setting."),
+            "bad_rule" => ts!("A regra precisa ter de 1 a 600 letras.", "The rule must have 1 to 600 characters."),
+            "too_many_rules" => ts!("A organização já tem 200 regras. Apague ou junte algumas: com regras demais, a IA segue pior todas elas.", "The organization already has 200 rules. Delete or merge some: with too many, the AI follows all of them worse."),
+            "not_reviewer" => ts!("Neste projeto, só tech leads, administradores e quem lidera o time revisam.", "In this project, only tech leads, administrators, and whoever leads the team review."),
+            "claimed" => ts!("Outra pessoa já está revisando este PR.", "Someone else is already reviewing this PR."),
+            "bad_pre_review" => ts!("O banco não aceitou o resultado do pré-review.", "The database did not accept the pre-review result."),
             "project_exists" => ts!("Este repositório já está cadastrado na organização. Se você não o vê, peça a um administrador para ligá-lo ao seu time.", "This repository is already registered in the organization. If you don't see it, ask an administrator to link it to your team."),
             _ => return Some(tr!("O banco da organização recusou ({code}).", "The organization's database refused ({code}).")),
         }

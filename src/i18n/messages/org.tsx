@@ -229,7 +229,7 @@ export const org = messages(
     activityEmpty: "Nada registrado ainda.",
     activityHelp: "As 200 ações administrativas mais recentes. O registro é feito pelo banco e ninguém o altera pelo app.",
     bySql: "SQL Editor",
-    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number }) => {
+    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean }) => {
       const role = (r?: string) => (r === "admin" ? "administrador" : r === "lead" ? "tech lead" : r === "dev" ? "desenvolvedor" : (r ?? ""));
       switch (event) {
         case "org.created": return `${who} criou a organização ${target}`;
@@ -253,6 +253,11 @@ export const org = messages(
         case "project.created": return `${who} cadastrou o projeto ${target} (${d.repo})`;
         case "project.updated": return `${who} editou o projeto ${target} (${d.repo})`;
         case "project.deleted": return `${who} tirou o projeto ${target} da organização`;
+        case "review.settings": return target ? `${who} mudou como o projeto ${target} é revisado` : `${who} mudou como a organização revisa`;
+        case "review.settings_reset": return `${who} voltou o projeto ${target} para a revisão padrão da organização`;
+        case "rule.created": return `${who} criou a regra "${target}"`;
+        case "rule.updated": return `${who} editou a regra "${target}"${d.active === false ? " (desligada)" : ""}`;
+        case "rule.deleted": return `${who} excluiu a regra "${target}"`;
         default: return `${who}: ${event} ${target}`;
       }
     },
@@ -497,6 +502,11 @@ export const org = messages(
         case "project.created": return `${who} registered the project ${target} (${d.repo})`;
         case "project.updated": return `${who} edited the project ${target} (${d.repo})`;
         case "project.deleted": return `${who} removed the project ${target} from the organization`;
+        case "review.settings": return target ? `${who} changed how the project ${target} is reviewed` : `${who} changed how the organization reviews`;
+        case "review.settings_reset": return `${who} set the project ${target} back to the organization's default review`;
+        case "rule.created": return `${who} created the rule "${target}"`;
+        case "rule.updated": return `${who} edited the rule "${target}"${d.active === false ? " (off)" : ""}`;
+        case "rule.deleted": return `${who} deleted the rule "${target}"`;
         default: return `${who}: ${event} ${target}`;
       }
     },

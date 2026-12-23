@@ -29,6 +29,8 @@ pub const SCHEMA: &str = "
 /// Nome das chaves de integrações no cofre.
 const GITHUB: &str = "github";
 const GITLAB: &str = "gitlab";
+/// O token do servidor do GitHub Enterprise: separado do github.com, um nunca é enviado ao outro.
+const ENTERPRISE: &str = "github:enterprise";
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Action {
@@ -62,6 +64,8 @@ pub struct Settings {
     pub github_orgs: Vec<String>,
     /// Usar no GitHub a mesma credencial guardada pelo Git.
     pub use_git_login: bool,
+    /// Servidor do GitHub Enterprise ("github.empresa.com"). Vazio: só o github.com.
+    pub github_enterprise: String,
     /// Endereço da instância GitLab (padrão https://gitlab.com).
     pub gitlab_url: String,
     /// Modo de autenticação do GitLab: "auto", "glab", "token" ou "git".
@@ -93,6 +97,7 @@ impl Default for Settings {
             github_auth: "auto".into(),
             github_orgs: Vec::new(),
             use_git_login: false,
+            github_enterprise: String::new(),
             gitlab_url: "https://gitlab.com".into(),
             gitlab_auth: "auto".into(),
             gitlab_groups: Vec::new(),
@@ -208,6 +213,21 @@ impl App {
         Ok((GitHub::new(token), source))
     }
 
+    /// O servidor do GitHub Enterprise configurado, se houver.
+    pub(crate) fn enterprise_host(&self) -> Option<String> {
+        self.settings().ok().and_then(|s| github::enterprise_host(&s.github_enterprise).ok().flatten())
+    }
+
+    /// Cliente do GitHub Enterprise. Só logins daquele servidor: nada do github.com serve aqui.
+    pub(crate) fn enterprise(&self, runner: Option<&Runner>, host: &str) -> Result<(GitHub, String), String> {
+        let settings = self.settings()?;
+        let from_token = || self.secrets.get(ENTERPRISE).map(|t| (Some(t), "token".to_string()));
+        let from_gh = || github::gh_token_at(host).map(|t| (Some(t), "gh".to_string()));
+        let from_git = || settings.use_git_login.then(|| github::git_token_at(runner.unwrap_or(&Runner::Native), host)).flatten().map(|t| (Some(t), "git".to_string()));
+        let (token, source) = from_token().or_else(from_gh).or_else(from_git).unwrap_or((None, "anonimo".into()));
+        Ok((GitHub::enterprise(host, token), source))
+    }
+
     pub(crate) fn gitlab(&self, runner: Option<&Runner>) -> Result<(GitLab, String), String> {
         self.gitlab_for(runner, None, None)
     }
@@ -276,7 +296,7 @@ impl App {
     }
 
     /// Repositório (GitHub ou GitLab) do projeto, a partir do remoto `origin`.
-    fn forge_of(&self, project: i64) -> Result<(Forge, String, String, String), String> {
+    pub(crate) fn forge_of(&self, project: i64) -> Result<(Forge, String, String, String), String> {
         self.forge_for(&self.repo(project)?)
     }
 
@@ -286,6 +306,10 @@ impl App {
             let (client, source) = self.github_for(Some(repo.runner()), Some(&owner))?;
             return Ok((Forge::GitHub(client), source, owner, name));
         }
+        if let Some((host, (owner, name))) = self.enterprise_host().and_then(|h| github::parse_remote_at(&url, &h).map(|r| (h, r))) {
+            let (client, source) = self.enterprise(Some(repo.runner()), &host)?;
+            return Ok((Forge::GitHub(client), source, owner, name));
+        }
         let base_cfg = self.gitlab_base_url();
         if let Some((host, owner, name)) = gitlab::parse_remote(&url, &base_cfg) {
             let override_base = gitlab::origin_base(&url);
@@ -293,7 +317,7 @@ impl App {
             let (client, source) = self.gitlab_for(Some(repo.runner()), Some(target), Some(&owner))?;
             return Ok((Forge::GitLab(client), source, owner, name));
         }
-        Err(ts!("O remoto `origin` não é do GitHub nem do GitLab. Configure o endereço do GitLab em IA e integrações se for self-hosted.", "The `origin` remote is not on GitHub or GitLab. Set the GitLab address in AI and integrations if it is self-hosted.").into())
+        Err(ts!("O remoto `origin` não é do GitHub nem do GitLab. Se é um servidor próprio (GitHub Enterprise ou GitLab), configure o endereço em IA e integrações.", "The `origin` remote is not on GitHub or GitLab. If it is your own server (GitHub Enterprise or GitLab), set its address in AI and integrations.").into())
     }
 
     /// Abre um Pull Request / Merge Request para uma branch específica do projeto.
@@ -314,6 +338,10 @@ impl App {
         let base = base.trim();
         if head.is_empty() || head == base {
             return Err(ts!("Troque para uma branch diferente da branch base para abrir o PR.", "Switch to a branch other than the base branch to open the PR.").into());
+        }
+        // Rascunho não pede revisão: passa sempre.
+        if !draft {
+            self.check_pre_review(id, head, base)?;
         }
         let (client, source, owner, name) = self.forge_of(id)?;
         client
@@ -403,20 +431,20 @@ impl App {
     }
 }
 
-enum Forge {
+pub(crate) enum Forge {
     GitHub(GitHub),
     GitLab(GitLab),
 }
 
 impl Forge {
-    fn quick(self) -> Self {
+    pub(crate) fn quick(self) -> Self {
         match self {
             Forge::GitHub(c) => Forge::GitHub(c.with_timeout(DIGEST_CALL)),
             Forge::GitLab(c) => Forge::GitLab(c.with_timeout(DIGEST_CALL)),
         }
     }
 
-    fn merged_pulls(&self, owner: &str, repo: &str, since: i64) -> Result<Vec<github::MergedPull>, String> {
+    pub(crate) fn merged_pulls(&self, owner: &str, repo: &str, since: i64) -> Result<Vec<github::MergedPull>, String> {
         match self {
             Forge::GitHub(c) => c.merged_pulls(owner, repo, since),
             Forge::GitLab(c) => c.merged_pulls(owner, repo, since),
@@ -424,7 +452,7 @@ impl Forge {
     }
 
     /// O CI do PR está quebrado: a última execução de algum workflow (ou o último pipeline) falhou.
-    fn ci_failing(&self, owner: &str, repo: &str, pull: &Pull) -> Result<bool, String> {
+    pub(crate) fn ci_failing(&self, owner: &str, repo: &str, pull: &Pull) -> Result<bool, String> {
         let runs = match self {
             Forge::GitHub(c) => c.workflow_runs(owner, repo, Some(&pull.head))?,
             Forge::GitLab(c) => c.pull_pipelines(owner, repo, pull.number)?.into_iter().take(1).collect(),
@@ -433,7 +461,7 @@ impl Forge {
         Ok(runs.iter().any(|r| seen.insert(r.name.as_str()) && is_ci_failure(r.conclusion.as_deref())))
     }
 
-    fn changes_requested(&self, owner: &str, repo: &str, pull: &Pull) -> Result<bool, String> {
+    pub(crate) fn changes_requested(&self, owner: &str, repo: &str, pull: &Pull) -> Result<bool, String> {
         match self {
             Forge::GitHub(c) => c.changes_requested(owner, repo, pull),
             Forge::GitLab(_) if pull.requested_reviewers.is_empty() => Ok(false),
@@ -443,7 +471,7 @@ impl Forge {
 
     /// O PR ainda espera a revisão de `me`. O GitHub tira da lista quem revisou; no GitLab a
     /// pessoa continua lá, então vale o estado dela (na dúvida, está esperando).
-    fn review_waiting(&self, owner: &str, repo: &str, number: u64, me: &str) -> bool {
+    pub(crate) fn review_waiting(&self, owner: &str, repo: &str, number: u64, me: &str) -> bool {
         let Forge::GitLab(c) = self else { return true };
         c.reviewers(owner, repo, number)
             .ok()
@@ -451,63 +479,63 @@ impl Forge {
             .is_none_or(|(_, state)| matches!(state.as_str(), "unreviewed" | "review_started" | ""))
     }
 
-    fn provider_id(&self) -> &'static str {
+    pub(crate) fn provider_id(&self) -> &'static str {
         match self {
             Forge::GitHub(_) => "github",
             Forge::GitLab(_) => "gitlab",
         }
     }
 
-    fn token(&self) -> Option<&str> {
+    pub(crate) fn token(&self) -> Option<&str> {
         match self {
             Forge::GitHub(c) => c.token(),
             Forge::GitLab(c) => c.token(),
         }
     }
 
-    fn rate_limit(&self) -> Option<github::RateLimit> {
+    pub(crate) fn rate_limit(&self) -> Option<github::RateLimit> {
         match self {
             Forge::GitHub(c) => c.rate_limit(),
             Forge::GitLab(c) => c.rate_limit(),
         }
     }
 
-    fn user(&self) -> Result<String, String> {
+    pub(crate) fn user(&self) -> Result<String, String> {
         match self {
             Forge::GitHub(c) => c.user(),
             Forge::GitLab(c) => c.user(),
         }
     }
 
-    fn open_pulls(&self, owner: &str, repo: &str) -> Result<Vec<Pull>, String> {
+    pub(crate) fn open_pulls(&self, owner: &str, repo: &str) -> Result<Vec<Pull>, String> {
         match self {
             Forge::GitHub(c) => c.open_pulls(owner, repo),
             Forge::GitLab(c) => c.open_pulls(owner, repo),
         }
     }
 
-    fn pull(&self, owner: &str, repo: &str, number: u64) -> Result<Pull, String> {
+    pub(crate) fn pull(&self, owner: &str, repo: &str, number: u64) -> Result<Pull, String> {
         match self {
             Forge::GitHub(c) => c.pull(owner, repo, number),
             Forge::GitLab(c) => c.pull(owner, repo, number),
         }
     }
 
-    fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String> {
+    pub(crate) fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String> {
         match self {
             Forge::GitHub(c) => c.default_branch(owner, repo),
             Forge::GitLab(c) => c.default_branch(owner, repo),
         }
     }
 
-    fn files(&self, owner: &str, repo: &str, number: u64) -> Result<Vec<PullFile>, String> {
+    pub(crate) fn files(&self, owner: &str, repo: &str, number: u64) -> Result<Vec<PullFile>, String> {
         match self {
             Forge::GitHub(c) => c.files(owner, repo, number),
             Forge::GitLab(c) => c.files(owner, repo, number),
         }
     }
 
-    fn comment(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {
+    pub(crate) fn comment(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {
         match self {
             Forge::GitHub(c) => c.comment(owner, repo, number, body),
             Forge::GitLab(c) => c.comment(owner, repo, number, body),
@@ -515,7 +543,7 @@ impl Forge {
     }
 
     /// Como `comment`, devolvendo o endereço do comentário (https) quando a API informa.
-    fn post_comment(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<Option<String>, String> {
+    pub(crate) fn post_comment(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<Option<String>, String> {
         match self {
             Forge::GitHub(c) => c.post_comment(owner, repo, number, body),
             Forge::GitLab(c) => c.post_comment(owner, repo, number, body),
@@ -523,63 +551,63 @@ impl Forge {
     }
 
     /// Nome para mostrar ("GitHub" ou "GitLab").
-    fn label(&self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             Forge::GitHub(_) => "GitHub",
             Forge::GitLab(_) => "GitLab",
         }
     }
 
-    fn set_body(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {
+    pub(crate) fn set_body(&self, owner: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {
         match self {
             Forge::GitHub(c) => c.set_body(owner, repo, number, body),
             Forge::GitLab(c) => c.set_body(owner, repo, number, body),
         }
     }
 
-    fn create_pull(&self, owner: &str, repo: &str, title: &str, body: &str, head: &str, base: &str, draft: bool) -> Result<Pull, String> {
+    pub(crate) fn create_pull(&self, owner: &str, repo: &str, title: &str, body: &str, head: &str, base: &str, draft: bool) -> Result<Pull, String> {
         match self {
             Forge::GitHub(c) => c.create_pull(owner, repo, title, body, head, base, draft),
             Forge::GitLab(c) => c.create_pull(owner, repo, title, body, head, base, draft),
         }
     }
 
-    fn workflow_runs(&self, owner: &str, repo: &str, branch: Option<&str>) -> Result<Vec<github::WorkflowRun>, String> {
+    pub(crate) fn workflow_runs(&self, owner: &str, repo: &str, branch: Option<&str>) -> Result<Vec<github::WorkflowRun>, String> {
         match self {
             Forge::GitHub(c) => c.workflow_runs(owner, repo, branch),
             Forge::GitLab(c) => c.workflow_runs(owner, repo, branch),
         }
     }
 
-    fn run_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<Vec<github::WorkflowJob>, String> {
+    pub(crate) fn run_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<Vec<github::WorkflowJob>, String> {
         match self {
             Forge::GitHub(c) => c.run_jobs(owner, repo, run_id),
             Forge::GitLab(c) => c.run_jobs(owner, repo, run_id),
         }
     }
 
-    fn job_log(&self, owner: &str, repo: &str, job_id: u64) -> Result<String, String> {
+    pub(crate) fn job_log(&self, owner: &str, repo: &str, job_id: u64) -> Result<String, String> {
         match self {
             Forge::GitHub(c) => c.job_log(owner, repo, job_id),
             Forge::GitLab(c) => c.job_log(owner, repo, job_id),
         }
     }
 
-    fn rerun_failed_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<(), String> {
+    pub(crate) fn rerun_failed_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<(), String> {
         match self {
             Forge::GitHub(c) => c.rerun_failed_jobs(owner, repo, run_id),
             Forge::GitLab(c) => c.rerun_failed_jobs(owner, repo, run_id),
         }
     }
 
-    fn open_issues(&self, owner: &str, repo: &str, assignee: Option<&str>) -> Result<Vec<github::Issue>, String> {
+    pub(crate) fn open_issues(&self, owner: &str, repo: &str, assignee: Option<&str>) -> Result<Vec<github::Issue>, String> {
         match self {
             Forge::GitHub(c) => c.open_issues(owner, repo, assignee),
             Forge::GitLab(c) => c.open_issues(owner, repo, assignee),
         }
     }
 
-    fn create_release(
+    pub(crate) fn create_release(
         &self,
         owner: &str,
         repo: &str,
@@ -618,6 +646,7 @@ pub struct SettingsView {
     review_format: &'static str,
     has_github_token: bool,
     has_gitlab_token: bool,
+    has_enterprise_token: bool,
 }
 
 #[tauri::command]
@@ -641,6 +670,7 @@ pub async fn ai_settings(app: State<'_, App>) -> Result<SettingsView, String> {
             review_format: review::REVIEW_FORMAT.get(),
             has_github_token: a.secrets.get(GITHUB).is_some(),
             has_gitlab_token: a.secrets.get(GITLAB).is_some(),
+            has_enterprise_token: a.secrets.get(ENTERPRISE).is_some(),
         })
     })
     .await
@@ -671,6 +701,10 @@ pub async fn ai_save_settings(app: State<'_, App>, mut settings: Settings) -> Re
         let current = a.settings()?;
         settings.github_orgs = current.github_orgs;
         settings.gitlab_groups = current.gitlab_groups;
+        settings.github_enterprise = github::enterprise_host(&settings.github_enterprise)?.unwrap_or_default();
+        if !current.github_enterprise.is_empty() && current.github_enterprise != settings.github_enterprise {
+            a.secrets.delete(ENTERPRISE)?;
+        }
         let previous = current.compatible_url;
         // A chave vale para um endereço: trocou o endereço, ela não é reaproveitada.
         if !previous.is_empty() && previous != settings.compatible_url {
@@ -714,7 +748,7 @@ pub async fn ai_set_org_token(app: State<'_, App>, org: String, value: String) -
 #[tauri::command]
 pub async fn ai_set_key(app: State<'_, App>, name: String, value: String) -> Result<(), String> {
     blocking(app, move |a| {
-        if name != GITHUB && name != GITLAB && ai::provider(&name)?.kind == Kind::Cli {
+        if name != GITHUB && name != GITLAB && name != ENTERPRISE && ai::provider(&name)?.kind == Kind::Cli {
             return Err(ts!("Este provedor usa o login da própria ferramenta", "This provider uses the tool's own login").into());
         }
         let value = value.trim();
@@ -1147,6 +1181,24 @@ pub async fn github_status(app: State<'_, App>) -> Result<GitHubStatus, String> 
     .await
 }
 
+/// O login no GitHub Enterprise. `None`: nenhum servidor configurado.
+#[tauri::command]
+pub async fn github_enterprise_status(app: State<'_, App>) -> Result<Option<GitHubStatus>, String> {
+    blocking(app, |a| {
+        let Some(host) = a.enterprise_host() else { return Ok(None) };
+        let (client, source) = a.enterprise(None, &host)?;
+        let (login, error) = match source.as_str() {
+            "anonimo" => (None, None),
+            _ => match client.user() {
+                Ok(login) => (Some(login), None),
+                Err(e) => (None, Some(e)),
+            },
+        };
+        Ok(Some(GitHubStatus { source, login, error, rate_limit: None }))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn gitlab_status(app: State<'_, App>) -> Result<GitHubStatus, String> {
     blocking(app, |a| {
@@ -1341,7 +1393,7 @@ fn badges(db: &Connection, project: i64) -> Result<HashMap<u64, Badge>, String> 
     Ok(all)
 }
 
-fn with_context(err: String, owner: &str, name: &str, source: &str) -> String {
+pub(crate) fn with_context(err: String, owner: &str, name: &str, source: &str) -> String {
     if ["Não encontrado no Git", "Not found on Git"].iter().any(|p| err.starts_with(p)) {
         tr!("{err}\n({owner}/{name} · autenticação usada: {source})", "{err}\n({owner}/{name} · authentication used: {source})")
     } else {
@@ -1417,18 +1469,19 @@ fn job_key(id: i64, number: u64, kind: &str) -> String {
 }
 
 #[derive(Serialize, Clone)]
-struct Progress<'a> {
-    key: &'a str,
-    stage: &'a str,
+pub(crate) struct Progress<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) stage: &'a str,
     /// Caracteres já respondidos pelo modelo.
-    chars: usize,
+    pub(crate) chars: usize,
 }
 
 struct Run<'a> {
     /// Para onde vai o andamento (a janela do app e, pelo acesso remoto, também o celular).
     emit: &'a dyn Fn(&str, usize),
     db: &'a std::sync::Mutex<Connection>,
-    project_id: i64,
+    /// O projeto deste computador, para somar o uso. Um PR da equipe pode não ter um.
+    project_id: Option<i64>,
     action_label: &'a str,
     cancel: &'a AtomicBool,
     context: ai::Context,
@@ -1453,7 +1506,7 @@ impl Run<'_> {
             .map(|(p, m)| (p.as_str(), m.as_str()));
         crate::ai_usage::ask_tracked(
             self.db,
-            Some(self.project_id),
+            self.project_id,
             &self.action.provider,
             &self.action.model,
             &self.action.effort,
@@ -1485,6 +1538,57 @@ fn run_review(run: &Run, skill: &str, header: &str, batches: &[String]) -> Resul
         answers.push(run.ask(&part(ts!("Revisando o código", "Reviewing the code"), i, batches.len()), &system, &user)?);
     }
     Ok(review::combine(&answers))
+}
+
+/// Um review fora dos PRs deste computador (PR da equipe, ou a branch antes de virar PR). `rules`
+/// são as regras do time, que vão junto do que é analisado, como dado.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn review_files(
+    a: &App,
+    project: Option<i64>,
+    pull: &Pull,
+    files: &[PullFile],
+    rules: &str,
+    emit: &dyn Fn(&str, usize),
+    cancel: &AtomicBool,
+) -> Result<(Stored, Review), String> {
+    let settings = a.settings()?;
+    review_files_with(&a.db, &settings, a.ai_context(&settings), project, pull, files, rules, emit, cancel)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn review_files_with(
+    db: &std::sync::Mutex<Connection>,
+    settings: &Settings,
+    context: ai::Context,
+    project: Option<i64>,
+    pull: &Pull,
+    files: &[PullFile],
+    rules: &str,
+    emit: &dyn Fn(&str, usize),
+    cancel: &AtomicBool,
+) -> Result<(Stored, Review), String> {
+    let plan = review::plan(files, review::BATCH);
+    if plan.batches.is_empty() {
+        return Err(ts!("Não há texto para analisar (só binários ou arquivos gerados).", "There is no text to analyze (only binary or generated files).").into());
+    }
+    let fallback = settings.fallback_enabled.then(|| (settings.fallback.provider.clone(), settings.fallback.model.clone()));
+    let run = Run { emit, db, project_id: project, action_label: "review", cancel, context, action: settings.review.clone(), fallback };
+    let skill = crate::skills::resolve_skill(&db.lock().unwrap(), settings, project, "review");
+    let header = format!("{}{rules}", review::context(pull, files));
+    let found = run_review(&run, &skill, &header, &plan.batches)?;
+    let stored = Stored {
+        provider: ai::provider(&run.action.provider)?.name.to_string(),
+        model: run.action.model.clone(),
+        head_sha: pull.head_sha.clone(),
+        created_at: now(),
+        skipped: plan.skipped,
+        review: None,
+        markdown: None,
+        published_at: None,
+        edited: false,
+    };
+    Ok((stored, found))
 }
 
 fn run_summary(run: &Run, skill: &str, header: &str, batches: &[String]) -> Result<String, String> {
@@ -1542,7 +1646,7 @@ fn execute_with(
     let fallback = settings
         .fallback_enabled
         .then(|| (settings.fallback.provider.clone(), settings.fallback.model.clone()));
-    let run = Run { emit, db, project_id: id, action_label, cancel, context, action, fallback };
+    let run = Run { emit, db, project_id: Some(id), action_label, cancel, context, action, fallback };
     let (owner, name) = (owner.to_string(), name.to_string());
     let pull = client.pull(&owner, &name, number)?;
     let files = client.files(&owner, &name, number)?;
@@ -2430,7 +2534,10 @@ pub async fn github_create_pr(
 ) -> Result<Pull, String> {
     blocking(app, move |a| {
         let head = a.repo(id)?.status()?.head.branch;
-        a.create_pull_for_branch(id, &head, &base, &title, &body, draft)
+        let pull = a.create_pull_for_branch(id, &head, &base, &title, &body, draft)?;
+        // O PR já existe: se o banco da equipe não responder, a tela de revisão diz "não feito".
+        let _ = a.share_pre_review(id, &head);
+        Ok(pull)
     })
     .await
 }
@@ -3349,7 +3456,7 @@ pub async fn ai_project_chat(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::docker::Overrides;
 
@@ -3359,7 +3466,7 @@ mod tests {
 
     /// GitHub/GitLab/IA de mentira: responde pela primeira rota cujo trecho aparece na linha do
     /// pedido e anota "MÉTODO caminho corpo". Status 0 na rota = 200.
-    fn fake_server(routes: Vec<(&'static str, u16, String)>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    pub(crate) fn fake_server(routes: Vec<(&'static str, u16, String)>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
@@ -3395,7 +3502,7 @@ mod tests {
         (base, seen)
     }
 
-    fn temp_db(name: &str) -> std::sync::Mutex<Connection> {
+    pub(crate) fn temp_db(name: &str) -> std::sync::Mutex<Connection> {
         let dir = std::env::temp_dir().join(format!("sheepdesk-assist-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -3556,7 +3663,7 @@ mod tests {
         assert_eq!(target_text(&forge, "grupo", "app", 12), "MR !12 de grupo/app no GitLab");
     }
 
-    fn sse(text: &str) -> String {
+    pub(crate) fn sse(text: &str) -> String {
         let chunk = serde_json::json!({ "choices": [{ "delta": { "content": text } }] });
         format!("data: {chunk}\n\ndata: [DONE]\n\n")
     }

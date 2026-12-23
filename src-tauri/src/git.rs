@@ -391,6 +391,22 @@ impl Repo {
         self.git(&["diff", "--no-color", "--no-ext-diff", "-M", &range])
     }
 
+    /// O que a branch muda em relação à base, com os nomes de arquivo sem escape. A base remota, quando
+    /// existe, é a que o PR usa: a local pode estar atrasada.
+    pub fn diff_branch(&self, base: &str, branch: &str) -> Result<String, String> {
+        self.check_name(base)?;
+        self.check_name(branch)?;
+        let remote = format!("refs/remotes/origin/{base}");
+        let base = if self.git(&["show-ref", "--verify", "--quiet", &remote]).is_ok() { remote } else { base.to_string() };
+        let range = format!("{base}...refs/heads/{branch}");
+        self.git(&["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", &range, "--"])
+    }
+
+    /// Há mudança rastreada sem commit?
+    pub fn dirty(&self) -> Result<bool, String> {
+        Ok(!self.git(&["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty())
+    }
+
     pub fn stash_list(&self) -> Result<Vec<StashEntry>, String> {
         let raw = self.git(&["stash", "list", short_date(), "--format=%gd%x09%ad%x09%gs"])?;
         Ok(parse_stashes(&raw))

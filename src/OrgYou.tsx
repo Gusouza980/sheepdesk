@@ -69,6 +69,21 @@ export function OrgYou({ status, view, role, busy, act, run, onError }: OrgProps
               <p className="muted small org-p"><IconShield size={12} /> {tr.org.aboutMfa}</p>
               <p className="muted small org-p">{tr.org.aboutOwner}</p>
             </div>
+            {about.claims && about.pre_reviews && (
+              <div className="org-wide">
+                <h3>{tr.team.aboutReview} <span className="muted">({tr.team.aboutReviewWho})</span></h3>
+                {about.claims.length + about.pre_reviews.length === 0 && <p className="muted small org-p">{tr.team.aboutReviewEmpty}</p>}
+                <ul className="team-plain small">
+                  {about.claims.map((c) => <li key={`${c.project}:${c.number}`}>{tr.team.aboutClaim(c.project, c.number, when(c.since))}</li>)}
+                  {about.pre_reviews.map((p) => (
+                    <li key={`${p.project}:${p.branch}`}>
+                      {tr.team.aboutPre(p.project, p.branch, when(p.at), Object.values(p.open_counts).reduce((a, b) => a + b, 0), p.dismissed.length)}
+                      {p.dismissed.map((d, i) => <div key={i} className="muted">{d.title}: {d.reason}</div>)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="org-wide">
               <h3>{tr.org.aboutAudit} <span className="muted">({tr.org.aboutAuditWho})</span></h3>
               <AuditList audit={about.audit} empty={tr.org.aboutAuditEmpty} />

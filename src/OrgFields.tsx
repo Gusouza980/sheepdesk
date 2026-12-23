@@ -37,17 +37,17 @@ export function PasswordField({ value, onChange, fresh }: Field & { fresh?: bool
   );
 }
 
-export function ServerFields(props: { url: string; setUrl: (v: string) => void; apiKey: string; setKey: (v: string) => void }) {
+export function ServerFields(props: { url: string; setUrl: (v: string) => void; apiKey: string; setKey: (v: string) => void; own?: boolean }) {
   return (
     <>
       <label>
-        {tr.org.projectUrl}
-        <input required value={props.url} onChange={(e) => props.setUrl(e.target.value)} placeholder="https://abcdefgh.supabase.co" spellCheck={false} autoComplete="off" />
+        {props.own ? tr.selfHosted.urlLabel : tr.org.projectUrl}
+        <input required value={props.url} onChange={(e) => props.setUrl(e.target.value)} placeholder={props.own ? "https://supabase.example.com" : "https://abcdefgh.supabase.co"} spellCheck={false} autoComplete="off" />
       </label>
       <label>
-        {tr.org.publicKey}
-        <input required value={props.apiKey} onChange={(e) => props.setKey(e.target.value)} placeholder="sb_publishable_..." spellCheck={false} autoComplete="off" />
-        <span className="muted small">{tr.org.publicKeyHint}</span>
+        {props.own ? tr.selfHosted.anonLabel : tr.org.publicKey}
+        <input required value={props.apiKey} onChange={(e) => props.setKey(e.target.value)} placeholder={props.own ? "eyJhbGciOi..." : "sb_publishable_..."} spellCheck={false} autoComplete="off" />
+        <span className="muted small">{props.own ? tr.selfHosted.anonHint : tr.org.publicKeyHint}</span>
       </label>
     </>
   );

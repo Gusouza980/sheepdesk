@@ -51,7 +51,7 @@ fn check_namespace(value: &str, label: &str) -> Result<(), String> {
     }
 }
 
-fn project_id(owner: &str, repo: &str) -> Result<String, String> {
+pub(crate) fn project_id(owner: &str, repo: &str) -> Result<String, String> {
     check_namespace(owner, ts!("Grupo ou dono", "Group or owner"))?;
     check_slug(repo, ts!("Repositório", "Repository"))?;
     Ok(percent_encode(&format!("{owner}/{repo}")))
@@ -304,7 +304,7 @@ pub fn percent_encode(s: &str) -> String {
 }
 
 /// Converte data ISO-8601 (`YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`) em segundos desde a época Unix.
-fn parse_iso_epoch_secs(iso: &str) -> Option<i64> {
+pub(crate) fn parse_iso_epoch_secs(iso: &str) -> Option<i64> {
     let trimmed = iso.trim();
     let (dt, offset_secs) = if let Some(s) = trimmed.strip_suffix('Z') {
         (s, 0i64)
@@ -370,7 +370,7 @@ fn repository(v: &Value) -> Repository {
     }
 }
 
-fn pull(v: &Value) -> Pull {
+pub(crate) fn pull(v: &Value) -> Pull {
     let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
     let title = text("/title");
     let author = {
@@ -470,7 +470,7 @@ fn pull_file(v: &Value) -> PullFile {
     PullFile { filename, previous_filename, status, additions, deletions, patch }
 }
 
-fn parse_pull_files(value: &Value) -> Result<Vec<PullFile>, String> {
+pub(crate) fn parse_pull_files(value: &Value) -> Result<Vec<PullFile>, String> {
     let items = value.as_array().ok_or(ts!("Resposta inesperada do GitLab ao listar diffs", "Unexpected response from GitLab while listing diffs"))?;
     Ok(items.iter().map(pull_file).collect())
 }
@@ -690,7 +690,7 @@ impl GitLab {
         RATE_LIMITS.lock().unwrap().get(&self.auth_key()).cloned()
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    pub(crate) fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
         let url = format!("{}/api/v4{path}", self.base_url);
         let auth = self.auth_key();
         let cached = if method == "GET" {
@@ -1092,7 +1092,7 @@ impl GitLab {
         Ok(release_info(&self.base_url, owner, repo, tag, &v))
     }
 
-    fn require_token(&self) -> Result<(), String> {
+    pub(crate) fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
             None => Err(ts!("Para publicar no Merge Request, conecte o GitLab em IA e integrações.", "To publish to the Merge Request, connect GitLab in AI and integrations.").into()),

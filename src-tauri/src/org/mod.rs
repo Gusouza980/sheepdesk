@@ -10,6 +10,7 @@ mod invite;
 mod links;
 pub mod repo;
 mod server;
+mod standards;
 
 use crate::i18n::Msg;
 use crate::remote::mfa::{self, AuthError, Enroll, Lost, Mfa};
@@ -26,6 +27,7 @@ use tauri::State;
 
 pub use links::SCHEMA as LINKS_SCHEMA;
 pub use links::forget_project;
+pub use standards::{local_of, project_of, release_review, save_pre_review, team_projects, Policy, TeamProject};
 
 const TOKEN: &str = "org-refresh-token";
 pub const SAME_PROJECT: Msg = msg!("O acesso remoto pessoal e a organização não podem usar o mesmo projeto Supabase: quem administra a organização leria os seus dados pessoais. Use um projeto para cada um.", "Personal remote access and the organization cannot use the same Supabase project: whoever manages the organization would be able to read your personal data. Use one project for each.");
@@ -167,7 +169,7 @@ fn auth_fail(e: AuthError) -> Fail {
         "user_already_exists" | "email_exists" => EXISTS.into(),
         "weak_password" => ts!("Senha fraca para as regras deste projeto. Use uma mais longa, misturando letras, números e símbolos.", "Password too weak for this project's rules. Use a longer one, mixing letters, numbers, and symbols.").into(),
         "signup_disabled" | "email_provider_disabled" => ts!("O cadastro está fechado neste projeto. Quem administra a organização precisa ligá-lo (só convidados conseguem usar).", "Sign-up is closed in this project. Whoever manages the organization needs to turn it on (only invited people can use it).").into(),
-        "captcha_failed" => ts!("Este projeto pede CAPTCHA no login, e o app não tem como responder. Quem administra precisa desligá-lo em Authentication › Attack Protection.", "This project requires CAPTCHA at sign-in, which the app cannot answer. Whoever manages it needs to turn it off in Authentication › Attack Protection.").into(),
+        "captcha_failed" => ts!("Este projeto pede CAPTCHA no login, e o app não tem como responder. Quem administra precisa desligá-lo: em supabase.com, em Authentication › Attack Protection; no próprio servidor, na variável GOTRUE_SECURITY_CAPTCHA_ENABLED.", "This project requires CAPTCHA at sign-in, which the app cannot answer. Whoever manages it needs to turn it off: on supabase.com, in Authentication › Attack Protection; on your own server, in the GOTRUE_SECURITY_CAPTCHA_ENABLED variable.").into(),
         "insufficient_aal" => server::text_of("sheepdesk_org:needs_code").unwrap_or_default(),
         code if e.is_final() && !(code == "invalid_grant" && e.text.contains("credentials")) => ENDED.into(),
         _ => e.into(),
@@ -399,6 +401,10 @@ impl Org {
         let mut view = View { owner: owner(&config), read_at: now(), orgs, ..Default::default() };
         if let Some(org) = chosen.filter(|o| !o.mfa_required) {
             view.snapshot = Some(self.rpc("sheepdesk_org_snapshot", json!({ "p_org": org.id }))?).filter(|s| s["organization"].is_object());
+            // Banco ainda na versão 1: a revisão funciona só com o que o Git informa.
+            if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(1))) {
+                snapshot["review"] = self.rpc("sheepdesk_org_review_state", json!({ "p_org": org.id }))?;
+            }
             if org.role == "admin" {
                 view.admin = Some(self.rpc("sheepdesk_org_admin_info", json!({ "p_org": org.id }))?);
             }
@@ -677,6 +683,12 @@ pub enum Action {
     SetTeamMember { team: String, user: String, role: Option<String> },
     SaveProject { project: Option<String>, name: String, address: String, everyone: bool, teams: Vec<String> },
     DeleteProject { project: String },
+    /// Sem projeto: o padrão da organização. Com projeto e sem `reviewers`: volta ao padrão.
+    SaveReviewSettings { project: Option<String>, reviewers: Option<String>, pre_review: Option<String>, block_severity: Option<String>, max_lines: Option<u32> },
+    SaveRule { rule: Option<String>, project: Option<String>, body: String, source_url: Option<String>, active: bool },
+    DeleteRule { rule: String },
+    ClaimReview { project: String, number: u64, take: bool },
+    ReleaseReview { project: String, number: u64 },
 }
 
 impl Action {
@@ -697,6 +709,16 @@ impl Action {
                 ("sheepdesk_org_save_project", json!({ "p_org": org, "p_project": project, "p_name": name, "p_repo_key": repo.key, "p_clone_url": repo.url, "p_everyone": everyone, "p_teams": teams }))
             }
             Action::DeleteProject { project } => ("sheepdesk_org_delete_project", json!({ "p_org": org, "p_project": project })),
+            Action::SaveReviewSettings { project, reviewers, pre_review, block_severity, max_lines } => (
+                "sheepdesk_org_save_review_settings",
+                json!({ "p_org": org, "p_project": project, "p_reviewers": reviewers, "p_pre_review": pre_review, "p_block": block_severity, "p_max_lines": max_lines }),
+            ),
+            Action::SaveRule { rule, project, body, source_url, active } => {
+                ("sheepdesk_org_save_rule", json!({ "p_org": org, "p_rule": rule, "p_project": project, "p_body": body, "p_source": source_url, "p_active": active }))
+            }
+            Action::DeleteRule { rule } => ("sheepdesk_org_delete_rule", json!({ "p_org": org, "p_rule": rule })),
+            Action::ClaimReview { project, number, take } => ("sheepdesk_org_claim_review", json!({ "p_org": org, "p_project": project, "p_number": number, "p_take": take })),
+            Action::ReleaseReview { project, number } => ("sheepdesk_org_release_review", json!({ "p_org": org, "p_project": project, "p_number": number })),
         })
     }
 }

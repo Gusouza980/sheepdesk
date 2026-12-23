@@ -33,11 +33,19 @@ fn repo_prefix(path: &str) -> Option<String> {
     Some(format!("/repos/{}/{}", parts.next()?, parts.next()?))
 }
 
+/// O endereço do GraphQL, que no GitHub Enterprise não fica junto do resto da API.
+pub const GRAPHQL: &str = "/graphql";
+
 /// Dono e nome do repositório a partir do endereço do remoto.
 pub fn parse_remote(url: &str) -> Option<(String, String)> {
+    parse_remote_at(url, "github.com")
+}
+
+/// Como `parse_remote`, para o servidor `host` (GitHub Enterprise).
+pub fn parse_remote_at(url: &str, wanted: &str) -> Option<(String, String)> {
     let url = url.trim().trim_end_matches('/');
     let url = url.strip_suffix(".git").unwrap_or(url);
-    let path = if let Some(rest) = url.strip_prefix("git@github.com:") {
+    let path = if let Some((_, rest)) = url.strip_prefix("git@").and_then(|r| r.split_once(':')).filter(|(host, _)| !url.contains("://") && host.eq_ignore_ascii_case(wanted)) {
         rest
     } else {
         let rest = url.split_once("://")?.1;
@@ -45,7 +53,8 @@ pub fn parse_remote(url: &str) -> Option<(String, String)> {
         let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
         let (host, path) = rest.split_once('/')?;
         let host = host.split(':').next()?;
-        if !matches!(host.to_ascii_lowercase().as_str(), "github.com" | "www.github.com" | "ssh.github.com") {
+        let host = host.to_ascii_lowercase();
+        if host != wanted && !(wanted == "github.com" && matches!(host.as_str(), "www.github.com" | "ssh.github.com")) {
             return None;
         }
         path
@@ -55,22 +64,54 @@ pub fn parse_remote(url: &str) -> Option<(String, String)> {
     (valid(owner) && valid(name)).then(|| (owner.to_string(), name.to_string()))
 }
 
+/// O servidor do GitHub Enterprise configurado: vazio, "github.empresa.com" ou o endereço inteiro.
+pub fn enterprise_host(input: &str) -> Result<Option<String>, String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let host = text.strip_prefix("https://").unwrap_or(text).trim_end_matches('/').to_ascii_lowercase();
+    let host = host.strip_suffix("/api/v3").unwrap_or(&host).to_string();
+    let label = |l: &str| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !host.contains('.') || host.len() > 253 || !host.split('.').all(label) {
+        return Err(ts!("Endereço do GitHub Enterprise inválido. Use só o servidor, com https (ex.: github.empresa.com).", "Invalid GitHub Enterprise address. Use just the server, over https (e.g. github.company.com).").into());
+    }
+    if matches!(host.as_str(), "github.com" | "www.github.com" | "api.github.com") {
+        return Err(ts!("O github.com já funciona sem isso. Aqui vai só o servidor do GitHub Enterprise da empresa.", "github.com already works without this. This is only for your company's GitHub Enterprise server.").into());
+    }
+    Ok(Some(host))
+}
+
 /// Token do `gh`, se ele estiver instalado e conectado.
 pub fn gh_token() -> Option<String> {
+    gh_token_at("github.com")
+}
+
+/// `host` já passou por `enterprise_host`: não tem como virar opção nem comando.
+pub fn gh_token_at(host: &str) -> Option<String> {
     let trim = |t: String| Some(t.trim().to_string()).filter(|t| !t.is_empty());
-    if let Ok(token) = Runner::Native.run(None, "gh", &["auth", "token"]) {
+    let mut args = vec!["auth", "token"];
+    if host != "github.com" {
+        args.extend(["--hostname", host]);
+    }
+    if let Ok(token) = Runner::Native.run(None, "gh", &args) {
         return trim(token);
     }
     if cfg!(windows) {
         let distro = crate::runner::default_distro().ok()?;
-        return Runner::Wsl(distro).run(None, "bash", &["-lc", "gh auth token"]).ok().and_then(trim);
+        return Runner::Wsl(distro).run(None, "bash", &["-lc", &format!("gh {}", args.join(" "))]).ok().and_then(trim);
     }
     None
 }
 
 /// Senha que o próprio Git já usa para o github.com. Só com a opção ligada pelo usuário.
 pub fn git_token(runner: &Runner) -> Option<String> {
-    let input = "protocol=https\nhost=github.com\n\n";
+    git_token_at(runner, "github.com")
+}
+
+pub fn git_token_at(runner: &Runner, host: &str) -> Option<String> {
+    let input = format!("protocol=https\nhost={host}\n\n");
+    let input = input.as_str();
     // Sem janelas de login: se não houver credencial guardada, simplesmente falha.
     let args = ["-c", "credential.interactive=false", "credential", "fill"];
     let output = match runner {
@@ -447,6 +488,19 @@ impl GitHub {
         GitHub { agent: http::agent(), base: http::base("SHEEPDESK_GITHUB_API", "https://api.github.com"), token }
     }
 
+    /// Um servidor do GitHub Enterprise. Na nuvem com domínio próprio (ghe.com), a API tem endereço à parte.
+    pub fn enterprise(host: &str, token: Option<String>) -> Self {
+        let default = if host.ends_with(".ghe.com") { format!("https://api.{host}") } else { format!("https://{host}/api/v3") };
+        GitHub { agent: http::agent(), base: http::base("SHEEPDESK_GITHUB_API", &default), token }
+    }
+
+    fn address(&self, path: &str) -> String {
+        match self.base.strip_suffix("/v3").filter(|_| path == GRAPHQL) {
+            Some(api) => format!("{api}{path}"),
+            None => format!("{}{path}", self.base),
+        }
+    }
+
     /// O mesmo cliente, com um prazo para cada chamada inteira.
     pub fn with_timeout(mut self, total: std::time::Duration) -> Self {
         self.agent = http::agent_with(Some(total));
@@ -467,8 +521,8 @@ impl GitHub {
         RATE_LIMITS.lock().unwrap().get(&self.auth_key()).cloned()
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
-        let url = format!("{}{path}", self.base);
+    pub(crate) fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let url = self.address(path);
         let auth = self.auth_key();
         let cached = if method == "GET" {
             ETAG_CACHE.lock().unwrap().get(&(auth.clone(), url.clone())).cloned()
@@ -813,7 +867,7 @@ impl GitHub {
         parse_gist_content(&v, filename)
     }
 
-    fn require_token(&self) -> Result<(), String> {
+    pub(crate) fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
             None => Err(ts!("Para publicar no PR, conecte o GitHub em IA e integrações.", "To publish to the PR, connect GitHub in AI and integrations.").into()),
@@ -906,6 +960,28 @@ pub fn merge_body(current: &str, summary: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_enterprise_so_no_proprio_servidor() {
+        let host = |t: &str| enterprise_host(t);
+        assert_eq!(host(" https://GHE.empresa.com/api/v3/ ").unwrap().as_deref(), Some("ghe.empresa.com"));
+        assert_eq!(host("").unwrap(), None);
+        for bad in ["github.com", "http://ghe.empresa.com", "ghe.empresa.com:8443", "--hostname", "a b.com", "ghe.com;id", "ghe..com", "localhost"] {
+            assert!(host(bad).is_err(), "{bad}");
+        }
+        let at = |url: &str| parse_remote_at(url, "ghe.empresa.com");
+        for url in ["git@ghe.empresa.com:o/r.git", "https://ghe.empresa.com/o/r", "ssh://git@ghe.empresa.com/o/r.git"] {
+            assert_eq!(at(url), Some(("o".into(), "r".into())), "{url}");
+        }
+        for url in ["git@github.com:o/r.git", "https://ghe.empresa.com.mau.com/o/r", "https://mau.com/ghe.empresa.com/o/r", "https://ghe.empresa.com@mau.com/o/r"] {
+            assert_eq!(at(url), None, "{url}");
+        }
+        assert_eq!(parse_remote("git@ghe.empresa.com:o/r.git"), None);
+        assert_eq!(GitHub::enterprise("ghe.empresa.com", None).address(GRAPHQL), "https://ghe.empresa.com/api/graphql");
+        assert_eq!(GitHub::enterprise("ghe.empresa.com", None).address("/user"), "https://ghe.empresa.com/api/v3/user");
+        assert_eq!(GitHub::enterprise("time.ghe.com", None).address(GRAPHQL), "https://api.time.ghe.com/graphql");
+        assert_eq!(GitHub::new(None).address(GRAPHQL), "https://api.github.com/graphql");
+    }
 
     #[test]
     fn reconhece_o_repositorio_do_remoto() {

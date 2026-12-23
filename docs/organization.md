@@ -17,7 +17,9 @@ The rest of this page is for whoever manages the organization.
   not to one person.
 
 ## Setup
-Open **Organization › Set it up for my team**. The app checks each step and shows what is missing.
+Open **Organization › Set it up for my team**. The app checks each step and shows what is missing. At the top, choose
+where Supabase runs: on **supabase.com** (the steps below) or on **your server**
+([its own steps](#supabase-on-your-own-server)).
 
 1. **Project.** In Project Settings › API Keys, copy the URL and the **publishable** key. The secret one is refused.
 2. **Tables.** Copy the SQL, paste it into the SQL Editor, and run it. It is all or nothing and safe to run again.
@@ -34,6 +36,32 @@ Open **Organization › Set it up for my team**. The app checks each step and sh
    works only on that computer. If you close the app first, copy and run it again.
 
 Then turn on two-step verification in **You** and, if you like, require it from everyone in **Settings**.
+
+### Supabase on your own server
+Self-hosted Studio (Coolify, Docker Compose) has neither the Sign In / Providers page nor Hooks. Those settings are
+variables of the sign-in service. Steps 2 and 5 are the same as above, in Studio's SQL Editor.
+
+1. **Address and key.** Use the public address of your Supabase, the same one where Studio opens. It must be **https**.
+   The key is the public one (anon): in Coolify, the `SERVICE_SUPABASEANON_KEY` variable. Never use `service_role`.
+2. **Sign-up.** In Environment Variables: `ENABLE_EMAIL_AUTOCONFIRM=true`. The others are already right in the Coolify
+   template: `DISABLE_SIGNUP=false`, `ENABLE_EMAIL_SIGNUP=true`, and `ENABLE_ANONYMOUS_USERS=false`.
+3. **Invited people only.** In **Edit Compose File**, under the `environment` of `supabase-auth`, add:
+
+   ```yaml
+   - GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED=true
+   - GOTRUE_HOOK_BEFORE_USER_CREATED_URI=pg-functions://postgres/public/sheepdesk_org_before_user_created
+   ```
+
+   If Coolify refuses with *The Database Name field is required*, fill in **Database Name** with `postgres`.
+4. **Apply it with Redeploy**, or Stop, then Start. *Restart current version* does not apply the new file.
+5. **Check** in the `supabase-auth` terminal. Both lines must show up:
+
+   ```sh
+   printenv | grep GOTRUE_HOOK
+   ```
+
+Don't turn on CAPTCHA (`GOTRUE_SECURITY_CAPTCHA_ENABLED`): the app has no way to answer it. Updates, backups, and https are
+up to whoever maintains the server.
 
 ## Inviting
 In **Members › Invite**, enter the email, role, team, and validity. The app shows a text **only once**: send it through
@@ -57,12 +85,51 @@ A project is the repository address: SSH and HTTPS, with or without `.git`, are 
 person links their own folder or clones from the app, and that link stays on their computer. To clone, the app uses the
 GitHub or GitLab account set up in it; on other servers, it uses the login the machine's Git already has.
 
+## Code review
+GitHub or GitLab stays the source of truth: a review sent from the app is an ordinary review, under the person's login,
+and people who don't use SheepDesk see it and answer as usual. The app never approves or merges on its own.
+
+Each person uses their own login. A self-hosted server (GitHub Enterprise or GitLab) must be set in **AI and
+integrations**: the app doesn't send a token to a server you haven't set up, even if a project's address points to it.
+
+- **Queue** (Review tab): the open PRs and MRs of every project, split by whose turn it is, longest wait first. It shows
+  CI, rounds, open comments, the pre-review, and hints such as database, sign-in, and missing tests. It reads the 50 most
+  recent per repository (30 on GitLab).
+- **Reviewing:** open the PR, press **I'm reviewing** (only the team sees it, in SheepDesk), and comment by clicking a line
+  number. **Propose with AI** brings suggestions, and only what you accept is sent. **Preview and send** shows the exact
+  text and asks for the verdict. The draft stays on this computer.
+- **New round:** if the author pushed commits after your review, **Since your review** shows only the difference. After a
+  rebase, on GitHub, this isn't possible: the app says so and shows everything.
+- **What was asked:** each open comment becomes an item. The author opens the file at the line, fixes it with AI, replies,
+  and marks it as resolved.
+- **Pre-review:** when creating a PR from the app, the author's AI reviews the branch first. The author fixes each finding
+  or says why it doesn't apply.
+- **Rules** (Rules tab): short texts that everyone's AI uses. A comment becomes one with **Make it a team rule**.
+
+### Settings
+In the **Rules** tab, for the whole organization or per project. Administrators and tech leads can change them, and so can
+a team's leader for projects that belong only to that team.
+
+| Option | Default | What it does |
+|---|---|---|
+| Who approves or requests changes | Anyone | Also: only those who lead, or owners by folder (`CODEOWNERS`) |
+| Author's pre-review | Recommended | Off, recommended, or required. Required: without it, drafts only |
+| Findings that hold the PR | None | From which level the author must fix or explain |
+| Large PR from | 600 lines | Just a notice |
+
+These options cover what is done through SheepDesk. To really enforce them, use branch protection on GitHub or GitLab. On
+GitLab, the "changes requested" state depends on the version, the plan, and the person being a reviewer of the MR; if it
+isn't registered, the comments still go and the app says so.
+
 ## Who sees what
 - **Every member:** each person's name, email, role, and join date.
 - **The team, administrators, and tech leads:** who is in the team and its projects.
 - **Administrators:** invitations, activity, and who has no two-step verification.
+- **Whoever sees the project:** its rules, who is reviewing each PR (gone after 14 days), and the pre-review result: how many
+  findings stayed open and the ones the author marked as not applicable, with title, file, line, and reason (gone after 90
+  days). The app doesn't send the diff or the text of the findings. Don't write code in rules and reasons.
 - **Supabase project owner:** the whole database.
-- **Never sent:** folders, code, `.env`, tasks, time, AI conversations, terminals, databases, and servers.
+- **Never sent:** how much time or AI each person uses, folders, code, `.env`, tasks, time, AI conversations, terminals, databases, and servers.
 
 Anyone can check in **You › What the team sees about you**.
 
@@ -99,7 +166,15 @@ Their name and email stay in the activity log; to erase them, use the SQL Editor
 
 ## Updating
 When a SheepDesk version needs new tables, the administrator sees a notice. Copy the SQL in **Settings** and run it
-again: only what is missing goes in. Slightly older apps keep working.
+again in the SQL Editor: only what is missing goes in, and the data stays. If anything fails, nothing changes. Slightly
+older apps keep working.
+
+**Version 2** adds code review. With the database on version 1, the queue and reviews already work; rules, settings, "I'm
+reviewing", and what the author shares from the pre-review wait for the update.
+
+On your own Supabase server, the SQL Editor may use a different role from the one that created the tables. The SQL switches
+to the owner by itself. If it can't, it says which role that is and changes nothing: run the same SQL in the database
+terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
 
 ## Limits
 - A computer connects to one organization at a time. Several organizations in the same Supabase project show up in a

@@ -120,6 +120,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     db.execute_batch(crate::servers::SCHEMA).map_err(err)?;
     db.execute_batch(crate::investigate::SCHEMA).map_err(err)?;
     db.execute_batch(crate::org::LINKS_SCHEMA).map_err(err)?;
+    db.execute_batch(crate::team_review::SCHEMA).map_err(err)?;
     Ok(db)
 }
 
@@ -171,6 +172,7 @@ pub fn remove(db: &Connection, id: i64) -> Result<(), String> {
     crate::snippets::forget_project(db, id)?;
     crate::servers::forget_project(db, id)?;
     crate::org::forget_project(db, id)?;
+    crate::team_review::forget_project(db, id)?;
     db.execute("DELETE FROM projects WHERE id = ?1", [id]).map(|_| ()).map_err(err)
 }
 

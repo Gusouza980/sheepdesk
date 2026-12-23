@@ -3,8 +3,11 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
 import { IconAlert, IconCheck, IconCopy, IconExternalLink, IconRefresh } from "./Icons";
 import { NameField, PasswordField, ServerFields } from "./OrgFields";
-import { Checks, OrgStatus, Run, dashboard, orgApi } from "./org";
+import { Checks, OrgStatus, Run, dashboard, guideUrl, isSelfHosted, orgApi, saySelfHosted } from "./org";
 import { tr } from "./i18n";
+
+const HOOK_LINES = (name: string) => `- GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED=true\n- GOTRUE_HOOK_BEFORE_USER_CREATED_URI=pg-functions://postgres/public/${name}`;
+const VERIFY = "printenv | grep GOTRUE_HOOK";
 
 type State = "ok" | "missing" | "wait" | "unknown";
 
@@ -24,7 +27,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
   );
 }
 
-function Item({ ok, label, why, warn }: { ok: boolean; label: string; why: string; warn?: boolean }) {
+function Item({ ok, label, why, warn }: { ok: boolean; label: ReactNode; why: string; warn?: boolean }) {
   return (
     <li className={ok ? "is-ok" : warn ? "is-warn" : "is-bad"}>
       {ok ? <IconCheck size={14} /> : <IconAlert size={14} />}
@@ -50,6 +53,11 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
   const [password, setPassword] = useState("");
   const [editing, setEditing] = useState(false);
   const configured = !!status.server_url;
+  const [own, setOwn] = useState(() => isSelfHosted(status.server_url));
+  const host = (next: boolean) => {
+    setOwn(next);
+    saySelfHosted(status.server_url, next);
+  };
 
   const check = useCallback(async () => {
     setChecking(true);
@@ -67,7 +75,10 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
   useEffect(() => {
     setChecks(null);
     setProblem("");
-    if (status.server_url) void check();
+    if (status.server_url) {
+      setOwn(isSelfHosted(status.server_url));
+      void check();
+    }
   }, [status.server_url, status.server_key, check]);
 
   async function copy(step: number, text: Promise<string>, done: string) {
@@ -89,9 +100,15 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
 
   const said = (step: number) => notice?.step === step && <div className="banner success small">{notice.text}</div>;
   const go = (page: string) => (
-    <button type="button" className="ghost" onClick={() => void openUrl(dashboard(status.server_url, page))}>
+    <button type="button" className="ghost" onClick={() => void openUrl(dashboard(status.server_url, page, own))}>
       <IconExternalLink size={14} />
-      {tr.org.openSupabase}
+      {own ? tr.selfHosted.openStudio : tr.org.openSupabase}
+    </button>
+  );
+  const guide = (
+    <button type="button" className="ghost" onClick={() => void openUrl(guideUrl())}>
+      <IconExternalLink size={14} />
+      {tr.org.openGuide}
     </button>
   );
   const again = (
@@ -109,6 +126,16 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
           {configured && again}
         </div>
       )}
+      <div className="stack org-hosting">
+        <div className="row">
+          <span className="small">{tr.selfHosted.where}</span>
+          <div className="segmented" role="group" aria-label={tr.selfHosted.where}>
+            <button type="button" className={own ? "" : "active"} aria-pressed={!own} onClick={() => host(false)}>{tr.selfHosted.hosted}</button>
+            <button type="button" className={own ? "active" : ""} aria-pressed={own} onClick={() => host(true)}>{tr.selfHosted.own}</button>
+          </div>
+        </div>
+        <p className="muted small org-p">{own ? tr.selfHosted.ownHint : tr.selfHosted.hostedHint}</p>
+      </div>
       <ol className="org-steps">
         {!health && (
           <Step n={1} title={tr.org.step1} state={!configured ? "missing" : checks ? "ok" : checking ? "unknown" : "missing"}>
@@ -118,7 +145,15 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
                 <button type="button" className="ghost" disabled={busy} onClick={() => setEditing(true)}>{tr.common.edit}</button>
               </div>
             ) : (<>
-            <p className="muted small">{tr.org.step1Text}</p>
+            <p className="muted small">{own ? tr.selfHosted.step1Text : tr.org.step1Text}</p>
+            {own && (
+              <dl className="org-facts small">
+                <dt>{tr.selfHosted.addressLabel}</dt>
+                <dd>{tr.selfHosted.addressText}</dd>
+                <dt>{tr.selfHosted.keyLabel}</dt>
+                <dd>{tr.selfHosted.keyText}</dd>
+              </dl>
+            )}
             <form
               className="stack remote-form"
               onSubmit={(e: FormEvent) => {
@@ -126,12 +161,14 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
                 void run("org_set_server", { url, key }).then((done) => done && setEditing(false));
               }}
             >
-              <ServerFields url={url} setUrl={setUrl} apiKey={key} setKey={setKey} />
+              <ServerFields own={own} url={url} setUrl={setUrl} apiKey={key} setKey={setKey} />
               <div className="row end">
-                <button type="button" className="ghost" onClick={() => void openUrl("https://supabase.com/dashboard")}>
-                  <IconExternalLink size={14} />
-                  {tr.org.openSupabase}
-                </button>
+                {own ? guide : (
+                  <button type="button" className="ghost" onClick={() => void openUrl("https://supabase.com/dashboard")}>
+                    <IconExternalLink size={14} />
+                    {tr.org.openSupabase}
+                  </button>
+                )}
                 <button
                   type="submit"
                   className="primary"
@@ -153,7 +190,7 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
           {schema?.state === "current" && <p className="muted small">{tr.org.schemaCurrent(status.schema_required)}</p>}
           {!tables && schema?.state !== "app_too_old" && (
             <>
-              <p className="muted small">{tr.org.step2Text}</p>
+              <p className="muted small">{own ? tr.selfHosted.step2Text : tr.org.step2Text}</p>
               {said(2)}
               <div className="row">
                 <button type="button" className="primary" onClick={() => void copy(2, orgApi.schemaSql(), tr.org.sqlCopied)}>
@@ -171,19 +208,19 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
           {signup && !checks.anonymous ? (
             <p className="muted small">{tr.org.signupOk}</p>
           ) : (
-            <p className="muted small">{tr.org.step3Text}</p>
+            <p className="muted small">{own ? tr.selfHosted.step3Text : tr.org.step3Text}</p>
           )}
           {checks && (!signup || checks.anonymous) && (
             <ul className="org-checks small">
-              <Item ok={checks.signups} label={tr.org.allowSignups} why={tr.org.allowSignupsWhy} />
-              <Item ok={checks.email_login} label={tr.org.emailOn} why={tr.org.emailOnWhy} />
-              <Item ok={!checks.confirm_email} label={tr.org.confirmOff} why={tr.org.confirmOffWhy} />
-              <Item ok={!checks.anonymous} warn label={tr.org.anonymousOff} why={tr.org.anonymousOffWhy} />
+              <Item ok={checks.signups} label={own ? <code>DISABLE_SIGNUP=false</code> : tr.org.allowSignups} why={own ? tr.selfHosted.signupsWhy : tr.org.allowSignupsWhy} />
+              <Item ok={checks.email_login} label={own ? <code>ENABLE_EMAIL_SIGNUP=true</code> : tr.org.emailOn} why={own ? tr.selfHosted.emailWhy : tr.org.emailOnWhy} />
+              <Item ok={!checks.confirm_email} label={own ? <code>ENABLE_EMAIL_AUTOCONFIRM=true</code> : tr.org.confirmOff} why={own ? tr.selfHosted.confirmWhy : tr.org.confirmOffWhy} />
+              <Item ok={!checks.anonymous} warn label={own ? <code>ENABLE_ANONYMOUS_USERS=false</code> : tr.org.anonymousOff} why={own ? tr.selfHosted.anonymousWhy : tr.org.anonymousOffWhy} />
             </ul>
           )}
           {(!signup || checks?.anonymous) && (
             <div className="row">
-              {go("auth/providers")}
+              {own ? guide : go("auth/providers")}
               {again}
             </div>
           )}
@@ -194,21 +231,42 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
             <p className="muted small">{tr.org.hookOn}</p>
           ) : (
             <>
-              <p className="muted small">{tr.org.step4Text}</p>
-              <div className="row small">
-                <span className="muted">{tr.org.hookFunction}</span>
-                <code>{checks?.hook_name}</code>
-                <button type="button" className="ghost" onClick={() => void copy(4, Promise.resolve(checks?.hook_name ?? ""), tr.common.copied2)}>
-                  <IconCopy size={14} />
-                  {tr.common.copy}
-                </button>
-              </div>
+              <p className="muted small">{own ? tr.selfHosted.step4Text : tr.org.step4Text}</p>
+              {own ? (
+                <>
+                  <pre className="org-lines">{HOOK_LINES(checks?.hook_name ?? "")}</pre>
+                  <ul className="org-notes small muted">
+                    <li>{tr.selfHosted.apply}</li>
+                    <li>{tr.selfHosted.databaseName}</li>
+                    <li>
+                      {tr.selfHosted.verify} <code>{VERIFY}</code>. {tr.selfHosted.verifyResult}
+                    </li>
+                  </ul>
+                </>
+              ) : (
+                <div className="row small">
+                  <span className="muted">{tr.org.hookFunction}</span>
+                  <code>{checks?.hook_name}</code>
+                  <button type="button" className="ghost" onClick={() => void copy(4, Promise.resolve(checks?.hook_name ?? ""), tr.common.copied2)}>
+                    <IconCopy size={14} />
+                    {tr.common.copy}
+                  </button>
+                </div>
+              )}
               {said(4)}
               <div className="banner warning small">
-                {checks?.hook === "other" ? tr.org.hookOther : checks?.hook === "unknown" ? tr.org.hookUnknown : tr.org.hookOff}
+                {checks?.hook === "other" ? (own ? tr.selfHosted.hookOther : tr.org.hookOther) : checks?.hook === "unknown" ? (own ? tr.selfHosted.hookUnknown : tr.org.hookUnknown) : tr.org.hookOff}
               </div>
               <div className="row">
-                {go("auth/hooks")}
+                {own ? (
+                  <>
+                    <button type="button" className="primary" onClick={() => void copy(4, Promise.resolve(HOOK_LINES(checks?.hook_name ?? "")), tr.selfHosted.linesCopied)}>
+                      <IconCopy size={14} />
+                      {tr.selfHosted.copyLines}
+                    </button>
+                    {guide}
+                  </>
+                ) : go("auth/hooks")}
                 {again}
               </div>
             </>
@@ -217,7 +275,7 @@ export default function OrgSetup({ status, busy, run, health }: { status: OrgSta
 
         {!health && (
           <Step n={5} title={tr.org.step5} state={ready ? "missing" : "wait"}>
-            <p className="muted small">{tr.org.step5Text}</p>
+            <p className="muted small">{own ? tr.selfHosted.step5Text : tr.org.step5Text}</p>
             <form
               className="stack remote-form"
               onSubmit={(e) => {

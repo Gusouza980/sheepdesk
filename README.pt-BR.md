@@ -173,7 +173,7 @@ Veja e controle os seus projetos pelo celular usando **o seu próprio** projeto 
 
 ## Organização (opcional)
 
-Reúna a sua equipe: membros, papéis, times e projetos compartilhados, em um projeto Supabase da **própria organização**. Um passo a passo confere cada item da montagem, e só entra quem tem convite. Cada pessoa vê exatamente o que a equipe vê sobre ela. O guia está em [docs/organizacao.md](docs/organizacao.md).
+Reúna a sua equipe: membros, papéis, times e projetos compartilhados, em um projeto Supabase da **própria organização**. Um passo a passo confere cada item da montagem, e só entra quem tem convite. O time ganha uma fila única de revisão, comentários na linha enviados como reviews comuns do GitHub ou GitLab, a lista do que foi pedido e regras que a IA de todos segue. Cada pessoa vê exatamente o que a equipe vê sobre ela. O guia está em [docs/organizacao.md](docs/organizacao.md).
 
 ## Privacidade e segurança
 

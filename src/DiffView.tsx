@@ -4,17 +4,32 @@ import { tr } from "./i18n";
 
 const LIMIT = 2000;
 
-const cell = (line: Line | null, which: "old" | "new", start?: boolean) => (
+const cell = (line: Line | null, which: "old" | "new", start?: boolean, comment?: (line: number) => void) => (
   <>
     <span className={"num " + (line?.kind ?? "blank")} data-change={start || undefined}>
-      {line?.[which] ?? ""}
+      {comment && line?.new != null ? (
+        <button type="button" className="line-comment" title={tr.team.commentLine(line.new)} aria-label={tr.team.commentLine(line.new)} onClick={() => comment(line.new!)}>
+          {line.new}
+        </button>
+      ) : (
+        (line?.[which] ?? "")
+      )}
     </span>
     <code className={line?.kind ?? "blank"} dangerouslySetInnerHTML={{ __html: line?.html || " " }} />
   </>
 );
 
-/** Os trechos de um diff. `notes` pendura conteúdo abaixo de uma linha da versão nova. */
-export default function DiffView({ parsed, split, notes }: { parsed: Parsed; split: boolean; notes?: Map<number, ReactNode> }) {
+type Props = {
+  parsed: Parsed;
+  split: boolean;
+  /** Conteúdo abaixo de uma linha da versão nova. */
+  notes?: Map<number, ReactNode>;
+  /** O número da linha nova vira botão para comentar. */
+  onComment?: (line: number) => void;
+};
+
+/** Os trechos de um diff. */
+export default function DiffView({ parsed, split, notes, onComment }: Props) {
   const [showAll, setShowAll] = useState(false);
   let budget = showAll ? Infinity : LIMIT;
 
@@ -47,7 +62,7 @@ export default function DiffView({ parsed, split, notes }: { parsed: Parsed; spl
                     return (
                       <Fragment key={j}>
                         {cell(row.left, "old", start)}
-                        {cell(row.right, "new")}
+                        {cell(row.right, "new", false, onComment)}
                         {note(row.right?.new)}
                       </Fragment>
                     );
@@ -60,7 +75,7 @@ export default function DiffView({ parsed, split, notes }: { parsed: Parsed; spl
                       >
                         {line.old ?? ""}
                       </span>
-                      {cell(line, "new")}
+                      {cell(line, "new", false, onComment)}
                       {note(line.new)}
                     </Fragment>
                   ))}

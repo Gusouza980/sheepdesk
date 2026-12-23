@@ -159,6 +159,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
           useGit={(use_git_login) => save({ use_git_login })}
           changed={reload}
         />
+        <EnterpriseCard key={view.settings.github_enterprise} view={view} setHost={(github_enterprise) => save({ github_enterprise }, tr.aiSettings.addressSaved)} changed={reload} />
       </section>
 
       <section className="settings-section">
@@ -711,6 +712,59 @@ function GitHubCard({
         </form>
       </div>
 
+      {error && <div className="error small">{error}</div>}
+    </section>
+  );
+}
+
+/** O servidor do GitHub Enterprise da empresa, com o login dele. */
+function EnterpriseCard({ view, setHost, changed }: { view: SettingsView; setHost: (host: string) => void; changed: () => void }) {
+  const saved = view.settings.github_enterprise ?? "";
+  const [host, setInput] = useState(saved);
+  const [token, setToken] = useState("");
+  const [status, setStatus] = useState<GitHubStatus | null>(null);
+  const [error, setError] = useState("");
+
+  const check = useCallback(() => {
+    setStatus(null);
+    if (saved) ai.enterpriseStatus().then(setStatus, (e) => setError(String(e)));
+  }, [saved]);
+  useEffect(check, [check, language(), view.has_enterprise_token, view.settings.use_git_login]);
+
+  async function store(value: string) {
+    setError("");
+    try {
+      await ai.setKey("github:enterprise", value);
+      setToken("");
+      changed();
+      check();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="row">
+        {saved && <span className={"dot " + (!status ? "wait" : status.login ? "on" : "partial")} />}
+        <strong className="grow">
+          GitHub Enterprise{saved && `: ${!status ? tr.common.checking2 : status.login ? tr.aiSettings.connectedAs(status.login) : tr.aiSettings.enterpriseNoLogin}`}
+        </strong>
+        {status?.login && <span className="pill ok-pill">{SOURCES[status.source as keyof typeof SOURCES] ?? status.source}</span>}
+      </div>
+      <p className="muted small flat">{tr.aiSettings.enterpriseText}</p>
+      {status?.error && <div className="error small wrap">{status.error}</div>}
+      <form className="row" onSubmit={(e) => { e.preventDefault(); setHost(host); }}>
+        <input className="grow mono" aria-label={tr.aiSettings.enterpriseServer} placeholder="github.example.com" value={host} onChange={(e) => setInput(e.target.value)} spellCheck={false} autoComplete="off" />
+        <button disabled={host.trim() === saved}>{tr.aiSettings.saveAddress}</button>
+      </form>
+      {saved && (
+        <form className="row" onSubmit={(e) => { e.preventDefault(); if (token.trim()) void store(token); }}>
+          <input className="grow mono" type="password" autoComplete="off" aria-label={tr.aiSettings.enterpriseToken} placeholder={tr.aiSettings.enterpriseToken} value={token} onChange={(e) => setToken(e.target.value)} />
+          <button disabled={!token.trim()}>{tr.aiSettings.store}</button>
+          {view.has_enterprise_token && <button type="button" onClick={() => void store("")}>{tr.aiSettings.removeToken}</button>}
+        </form>
+      )}
       {error && <div className="error small">{error}</div>}
     </section>
   );

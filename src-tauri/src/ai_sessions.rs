@@ -1554,14 +1554,16 @@ pub async fn ai_session_create_pr(
             push_session_branch(&repo, &session.worktree_path, &branch)?;
         }
 
-        a.create_pull_for_branch(
+        let pull = a.create_pull_for_branch(
             session.project_id,
             &branch,
             &base_branch,
             &clean_title,
             body.trim(),
             draft,
-        )
+        )?;
+        let _ = a.share_pre_review(session.project_id, &branch);
+        Ok(pull)
     })
     .await
 }

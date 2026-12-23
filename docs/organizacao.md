@@ -16,7 +16,9 @@ O resto desta página é para quem administra.
 - Quem é dono do projeto Supabase enxerga todo o banco. Deixe-o em uma conta da organização, não de uma pessoa.
 
 ## Montar
-Abra **Organização › Montar para a minha equipe**. O app confere cada passo e mostra o que falta.
+Abra **Organização › Montar para a minha equipe**. O app confere cada passo e mostra o que falta. No alto, escolha onde o
+Supabase está: em **supabase.com** (os passos abaixo) ou no **seu servidor**
+([passos próprios](#supabase-no-próprio-servidor)).
 
 1. **Projeto.** Em Project Settings › API Keys, copie a URL e a chave **publishable**. A secreta é recusada.
 2. **Tabelas.** Copie o SQL, cole no SQL Editor e execute. Ele roda tudo ou nada e pode ser repetido.
@@ -33,6 +35,32 @@ Abra **Organização › Montar para a minha equipe**. O app confere cada passo 
    computador. Se fechar o app antes, copie e rode de novo.
 
 Depois, ative a verificação em duas etapas em **Você** e, se quiser, exija de todos em **Ajustes**.
+
+### Supabase no próprio servidor
+O Studio instalado (Coolify, Docker Compose) não tem as telas de Sign In / Providers nem de Hooks. Esses ajustes são
+variáveis do serviço de login. Os passos 2 e 5 são iguais aos de cima, no SQL Editor do Studio.
+
+1. **Endereço e chave.** Use o endereço público do Supabase, o mesmo em que o Studio abre. Precisa ser **https**. A
+   chave é a pública (anon): no Coolify, a variável `SERVICE_SUPABASEANON_KEY`. Nunca use a `service_role`.
+2. **Cadastro.** Em Environment Variables: `ENABLE_EMAIL_AUTOCONFIRM=true`. As outras já vêm certas no modelo do
+   Coolify: `DISABLE_SIGNUP=false`, `ENABLE_EMAIL_SIGNUP=true` e `ENABLE_ANONYMOUS_USERS=false`.
+3. **Só convidados.** Em **Edit Compose File**, no `environment` do `supabase-auth`, acrescente:
+
+   ```yaml
+   - GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED=true
+   - GOTRUE_HOOK_BEFORE_USER_CREATED_URI=pg-functions://postgres/public/sheepdesk_org_before_user_created
+   ```
+
+   Se o Coolify recusar com *The Database Name field is required*, preencha **Database Name** com `postgres`.
+4. **Aplique com Redeploy**, ou Stop e depois Start. *Restart current version* não aplica o arquivo novo.
+5. **Confira** no terminal do `supabase-auth`. As duas linhas precisam aparecer:
+
+   ```sh
+   printenv | grep GOTRUE_HOOK
+   ```
+
+Não ligue CAPTCHA (`GOTRUE_SECURITY_CAPTCHA_ENABLED`): o app não tem como responder. Atualizações, backup e https são por
+conta de quem mantém o servidor.
 
 ## Convidar
 Em **Membros › Convidar**, informe e-mail, papel, time e validade. O app mostra um texto **uma única vez**: envie por
@@ -56,12 +84,50 @@ O projeto é o endereço do repositório: SSH e HTTPS, com ou sem `.git`, são o
 liga a própria pasta ou clona pelo app, e essa ligação fica só no computador dela. Para clonar, o app usa a conta do
 GitHub ou GitLab configurada nele; em outro servidor, vale o login que o Git da máquina já usa.
 
+## Revisão de código
+O GitHub ou o GitLab continua sendo a verdade: o review enviado pelo app é um review comum, com o login da pessoa, e
+quem não usa o SheepDesk vê e responde normalmente. O app não aprova nem mescla sozinho.
+
+Cada pessoa usa o próprio login. Servidor próprio (GitHub Enterprise ou GitLab) precisa estar em **IA e integrações**: o
+app não manda token a um servidor que você não configurou, mesmo que ele esteja no cadastro de um projeto.
+
+- **Fila** (aba Revisão): os PRs e MRs abertos de todos os projetos, separados por quem tem a vez, com o que espera há
+  mais tempo primeiro. Mostra CI, rodadas, comentários abertos, pré-review e sinais como banco, login e falta de teste.
+  Lê os 50 mais recentes por repositório (30 no GitLab).
+- **Revisar:** abra o PR, toque em **Estou revisando** (só a equipe vê, no SheepDesk) e comente tocando no número da
+  linha. **Propor com IA** traz sugestões, e só vai o que você aceitar. **Ver prévia e enviar** mostra o texto exato e
+  pede o veredito. O rascunho fica neste computador.
+- **Nova rodada:** se o autor enviou commits depois do seu review, **Desde o seu review** mostra só a diferença. Depois de
+  um rebase, no GitHub, isso não é possível, e o app avisa e mostra tudo.
+- **O que foi pedido:** cada comentário em aberto vira um item. O autor abre o arquivo na linha, corrige com IA, responde
+  e marca como resolvido.
+- **Pré-review:** ao criar um PR pelo app, a IA do autor revisa a branch antes. Ele corrige ou diz por que não se aplica.
+- **Regras** (aba Regras): textos curtos que a IA de todos usa. Um comentário vira regra em **Virar regra do time**.
+
+### Configurar
+Na aba **Regras**, para toda a organização ou por projeto. Mudam: administradores, tech leads e, nos projetos só do seu
+time, quem o lidera.
+
+| Opção | Padrão | O que faz |
+|---|---|---|
+| Quem aprova ou pede mudanças | Qualquer pessoa | Também: só quem lidera, ou donos por pasta (`CODEOWNERS`) |
+| Pré-review do autor | Recomendado | Desligado, recomendado ou obrigatório. Obrigatório: sem ele, só rascunho |
+| Apontamentos que seguram o PR | Nenhum | A partir de que nível o autor precisa corrigir ou explicar |
+| PR grande a partir de | 600 linhas | Só um aviso |
+
+Estas opções valem para o que é feito pelo SheepDesk. Para impedir de verdade, use a proteção de branch do GitHub ou do
+GitLab. No GitLab, o estado "mudanças pedidas" depende da versão, do plano e de a pessoa ser revisora do MR; se ele não
+for registrado, os comentários vão do mesmo jeito e o app avisa.
+
 ## Quem vê o quê
 - **Todos os membros:** nome, e-mail, papel e data de entrada de cada um.
 - **Do time, administradores e tech leads:** quem está no time e os projetos dele.
 - **Administradores:** convites, atividade e quem está sem duas etapas.
+- **Quem vê o projeto:** as regras dele, quem está revisando cada PR (some em 14 dias) e o resultado do pré-review: quantos
+  apontamentos ficaram abertos e os que o autor marcou como não se aplica, com título, arquivo, linha e motivo (some em
+  90 dias). O app não envia o diff nem o texto dos apontamentos. Não escreva código nas regras e nos motivos.
 - **Dono do projeto Supabase:** o banco inteiro.
-- **Nunca enviado:** pastas, código, `.env`, tarefas, tempo, conversas com a IA, terminais, bancos e servidores.
+- **Nunca enviado:** quanto tempo ou IA cada um usa, pastas, código, `.env`, tarefas, tempo, conversas com a IA, terminais, bancos e servidores.
 
 Cada um confere em **Você › O que a equipe vê sobre você**.
 
@@ -98,7 +164,15 @@ O nome e o e-mail continuam na atividade; para apagá-los, use o SQL Editor na t
 
 ## Atualizar
 Quando uma versão do SheepDesk precisar de tabelas novas, o administrador vê um aviso. Copie o SQL em **Ajustes** e
-rode de novo: só entra o que falta. Apps um pouco mais antigos continuam funcionando.
+rode de novo no SQL Editor: só entra o que falta, e os dados ficam. Se algo falhar, nada muda. Apps um pouco mais antigos
+continuam funcionando.
+
+A **versão 2** acrescenta a revisão de código. Com o banco na versão 1, a fila e os reviews já funcionam; regras,
+configuração, "Estou revisando" e o que o autor compartilha do pré-review esperam a atualização.
+
+No Supabase do próprio servidor, o SQL Editor pode usar um papel diferente do que criou as tabelas. O SQL troca para o
+dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o mesmo SQL no terminal do banco
+(`supabase-db`), com `psql -U PAPEL -d postgres`.
 
 ## Limites
 - Um computador se conecta a uma organização por vez. Várias organizações no mesmo projeto Supabase aparecem em um

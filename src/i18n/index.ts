@@ -17,9 +17,11 @@ import { org } from "./messages/org";
 import { pulls } from "./messages/pulls";
 import { quality } from "./messages/quality";
 import { remote } from "./messages/remote";
+import { selfHosted } from "./messages/selfHosted";
 import { servers } from "./messages/servers";
 import { system } from "./messages/system";
 import { tasks } from "./messages/tasks";
+import { team } from "./messages/team";
 import { terminals } from "./messages/terminals";
 import { workspace } from "./messages/workspace";
 import { worktrees } from "./messages/worktrees";
@@ -49,9 +51,11 @@ export const tr = {
   pulls,
   quality,
   remote,
+  selfHosted,
   servers,
   system,
   tasks,
+  team,
   terminals,
   workspace,
   worktrees,
