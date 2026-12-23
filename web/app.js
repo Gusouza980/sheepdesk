@@ -8,7 +8,7 @@ const URL_BASE = CONFIG.url || "", KEY = CONFIG.key || "";
 const READY = !!(URL_BASE && KEY);
 const STORE = "sheepdesk-session";
 // A versão do banco que esta página espera (um teste do app confere com as migrações).
-const SCHEMA = 12;
+const SCHEMA = 13;
 
 let session = savedSession();
 let timer, refreshing, sending = false, lastPaint = "", latest = [];
@@ -70,7 +70,8 @@ function showSetup() {
 }
 
 // Confere a versão do banco ao entrar, de hora em hora, ou a cada minuto enquanto faltar algo.
-const schema = { at: 0, ok: false };
+// `version`: null enquanto não se sabe; 0 se o banco nem tem a função.
+const schema = { at: 0, ok: false, version: null };
 async function checkSchema() {
   if (Date.now() - schema.at < (schema.ok ? 3600_000 : 60_000)) return;
   schema.at = Date.now();
@@ -81,6 +82,7 @@ async function checkSchema() {
     if (e.code !== "PGRST202") { schema.at = 0; return; } // sem internet ou sessão: tenta no próximo ciclo
   }
   schema.ok = version === SCHEMA;
+  schema.version = Number(version) || 0;
   const box = $("schema");
   box.hidden = schema.ok;
   if (!schema.ok) box.textContent = version > SCHEMA
@@ -121,13 +123,14 @@ function saveSession(data) {
 function signOut() {
   session = null;
   fixSeen.clear();
-  Object.assign(schema, { at: 0, ok: false });
+  Object.assign(schema, { at: 0, ok: false, version: null });
   $("schema").hidden = true;
   localStorage.removeItem(STORE);
   clearTimeout(timer);
   lastPaint = "";
   if (sheet) hideSheet();
   PR.signedOut();
+  DIGEST.signedOut();
   MFA.signedOut();
   $("machines").replaceChildren();
   render();
@@ -1038,7 +1041,7 @@ function empty(title, text) {
 
 function paint(machines) {
   latest = machines;
-  // Numa tela de PRs ou de tarefas, quem desenha é prs.js.
+  // Numa tela de PRs, de tarefas ou do resumo do dia, quem desenha é prs.js.
   if (PR.tick()) return;
   // Quem está digitando (ou ditando) não pode perder o texto nem o foco por uma atualização.
   if (document.activeElement?.tagName === "TEXTAREA" && $("machines").contains(document.activeElement)) return;
@@ -1070,6 +1073,8 @@ function paint(machines) {
   });
   if (!nodes.length) nodes.push(empty("Nenhum computador conectado", "No SheepDesk do computador, abra Acesso remoto e entre com esta mesma conta."));
   else {
+    const digest = DIGEST.entry();
+    if (digest) nodes.unshift(digest);
     nodes.push(MFA.card());
     if (typeof PUSH !== "undefined") nodes.push(PUSH.card());
   }
@@ -1148,6 +1153,7 @@ async function tick() {
     notifyDone(machines);
     if (typeof PUSH !== "undefined") PUSH.load();
     MFA.load();
+    DIGEST.loadHome();
     if (session) paint(machines);
     if ($("error").dataset.poll) { delete $("error").dataset.poll; showError(); }
   } catch (e) {

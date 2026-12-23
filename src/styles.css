@@ -6871,3 +6871,59 @@ pre.tl-output {
 .row > .via-badge {
   align-self: center;
 }
+
+/* Resumo do dia */
+.dg { display: flex; flex-direction: column; gap: 24px; max-width: 1240px; width: 100%; }
+.dg p { margin: 0; }
+.dg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dg-head .grow { min-width: 280px; }
+.dg-big { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; }
+.dg-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; align-items: start; }
+.dg-col { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.dg-block { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dg-block h2 .muted { font-weight: 500; margin-left: 2px; }
+.dg-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+.dg-list > * + * { border-top: 1px solid var(--line); }
+.dg button.dg-item { display: flex; align-items: flex-start; justify-content: flex-start; gap: 12px; width: 100%; height: auto; padding: 12px; text-align: left; white-space: normal; font-weight: 400; background: transparent; border-width: 0; border-radius: 0; }
+.dg button.dg-item + .dg-item { border-top: 1px solid var(--line); }
+.dg button.dg-item:hover { background: var(--panel-2); }
+.dg button.dg-item:focus-visible, .dg button.dg-more:focus-visible { outline-offset: -2px; }
+.dg-ic { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--panel-3); color: var(--text-2); }
+.dg-ic.danger { background: var(--danger-bg); color: var(--danger); }
+.dg-ic.warn { background: var(--warn-bg); color: var(--warn); }
+.dg-ic.info { background: var(--info-bg); color: var(--info); }
+.dg-ic.ok { background: var(--accent-soft); color: var(--accent); }
+.dg-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dg-kind { display: flex; gap: 8px; min-width: 0; font-size: 12px; color: var(--muted); }
+.dg-kind b { flex: none; font-weight: 600; color: var(--text-2); }
+.dg-kind b.danger { color: var(--danger); }
+.dg-kind b.warn { color: var(--warn); }
+.dg-kind b.info { color: var(--info); }
+.dg-kind b.ok { color: var(--accent); }
+.dg-title { font-size: 14px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.dg-detail { font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; }
+.dg-detail.faint { color: var(--muted); }
+.dg-go { flex: none; align-self: center; color: var(--muted); }
+.dg button.dg-more { width: 100%; background: transparent; border-width: 1px 0 0; border-radius: 0; color: var(--accent); min-height: 40px; }
+.dg-done > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; min-width: 0; }
+.dg-intro { display: flex; flex-direction: column; gap: 8px; background: var(--panel-2); border-radius: var(--r-lg); padding: 14px 16px; }
+.dg-intro > p { max-width: 75ch; line-height: 1.6; }
+.dg-missing { border: 1px solid var(--warn-border); border-radius: var(--r-md); }
+.dg-missing summary { display: flex; align-items: center; gap: 8px; padding: 10px 14px; color: var(--warn); font-weight: 600; cursor: pointer; }
+.dg-missing ul, .dg-fetch ul { list-style: none; margin: 0; padding: 0 14px 10px; }
+.dg-missing li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; }
+.dg-fetch { font-size: 13px; }
+.dg-fetch summary { color: var(--muted); cursor: pointer; }
+.dg-fetch p { padding: 8px 0; }
+.dg-fetch ul { padding: 0; }
+.dg-fetch li { display: flex; justify-content: space-between; gap: 12px; min-height: 26px; }
+.dg-fetch li .small { flex: none; }
+.dg-adjust { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px 32px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 16px; }
+.dg-adjust > div { display: flex; flex-direction: column; gap: 6px; }
+.dg-adjust input[type="time"] { width: 110px; }
+.dg-adjust p .ghost { min-height: 24px; padding: 0 6px; font-size: 12px; color: var(--accent); }
+.dg-blocked { color: var(--warn); }
+@media (max-width: 1080px) { .dg-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; } }
+.dg-when { display: flex; align-items: center; gap: 8px; }
+.dg-turn { flex: none; color: var(--muted); transition: transform var(--ease); }
+.dg-missing[open] .dg-turn { transform: rotate(90deg); }

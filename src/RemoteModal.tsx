@@ -259,7 +259,8 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 <p className="muted small">
                   O celular avisa, mesmo com o app fechado, quando a IA termina ou falha, uma aprovação está esperando, um PR
                   passa a pedir a sua revisão ou o Acesso total expira ou é parado. Depois de ligar aqui, toque em "Ativar
-                  notificações" no celular (no iPhone, com o SheepDesk na tela de início).
+                  notificações" no celular (no iPhone, com o SheepDesk na tela de início). O horário do resumo do dia fica em
+                  Resumo do dia, no botão Ajustes.
                 </p>
                 {status.push && (
                   <div className="row between">

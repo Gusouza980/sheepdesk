@@ -193,6 +193,39 @@ pub struct ReleaseInfo {
     pub prerelease: bool,
 }
 
+/// Um PR/MR que já foi mesclado, para o resumo do dia.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergedPull {
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub at: i64,
+}
+
+fn merged_pull(v: &Value) -> Option<MergedPull> {
+    Some(MergedPull {
+        number: v["number"].as_u64()?,
+        title: v["title"].as_str().unwrap_or_default().to_string(),
+        author: v.pointer("/user/login").and_then(Value::as_str).unwrap_or_default().to_string(),
+        at: v["merged_at"].as_str().and_then(parse_iso_epoch_secs)?,
+    })
+}
+
+/// Quem pediu mudanças e ainda não voltou atrás: vale o último veredito de cada pessoa. Quem já
+/// foi chamado para revisar de novo (`asked_again`) não conta, porque a vez é dela.
+fn changes_pending(reviews: &Value, asked_again: &[String]) -> bool {
+    let mut last: std::collections::HashMap<String, bool> = Default::default();
+    for r in reviews.as_array().into_iter().flatten() {
+        let user = r.pointer("/user/login").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+        match r["state"].as_str() {
+            Some("CHANGES_REQUESTED") => last.insert(user, true),
+            Some("APPROVED" | "DISMISSED") => last.insert(user, false),
+            _ => None,
+        };
+    }
+    last.iter().any(|(user, changes)| *changes && !asked_again.iter().any(|a| a.eq_ignore_ascii_case(user)))
+}
+
 /// Converte data ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`) em segundos desde a época Unix.
 pub fn parse_iso_epoch_secs(iso: &str) -> Option<i64> {
     let s = iso.trim().strip_suffix('Z')?;
@@ -414,6 +447,12 @@ impl GitHub {
         GitHub { agent: http::agent(), base: http::base("SHEEPDESK_GITHUB_API", "https://api.github.com"), token }
     }
 
+    /// O mesmo cliente, com um prazo para cada chamada inteira.
+    pub fn with_timeout(mut self, total: std::time::Duration) -> Self {
+        self.agent = http::agent_with(Some(total));
+        self
+    }
+
     /// Cliente apontado para outro endereço (testes com um servidor falso).
     #[cfg(test)]
     pub fn with_base(base: &str, token: Option<String>) -> Self {
@@ -573,6 +612,18 @@ impl GitHub {
     pub fn open_pulls(&self, owner: &str, repo: &str) -> Result<Vec<Pull>, String> {
         let list = self.call("GET", &format!("/repos/{owner}/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=50"), None)?;
         Ok(list.as_array().map(|a| a.iter().map(pull).collect()).unwrap_or_default())
+    }
+
+    /// PRs mesclados desde `since` (epoch), entre os 50 fechados mais recentes.
+    pub fn merged_pulls(&self, owner: &str, repo: &str, since: i64) -> Result<Vec<MergedPull>, String> {
+        let list = self.call("GET", &format!("/repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50"), None)?;
+        Ok(list.as_array().into_iter().flatten().filter_map(merged_pull).filter(|m| m.at >= since).collect())
+    }
+
+    /// Alguém pediu mudanças neste PR e ainda não aprovou depois.
+    pub fn changes_requested(&self, owner: &str, repo: &str, pull: &Pull) -> Result<bool, String> {
+        let list = self.call("GET", &format!("/repos/{owner}/{repo}/pulls/{}/reviews?per_page=100", pull.number), None)?;
+        Ok(changes_pending(&list, &pull.requested_reviewers))
     }
 
     pub fn pull(&self, owner: &str, repo: &str, number: u64) -> Result<Pull, String> {
@@ -872,6 +923,25 @@ mod tests {
         assert_eq!(parse_remote("https://github.com.evil.test/a/b"), None);
         assert_eq!(parse_remote("https://github.com/a/b/c"), None);
         assert_eq!(parse_remote(r"C:\repos\x.git"), None);
+    }
+
+    #[test]
+    fn mudancas_pedidas_vale_o_ultimo_veredito() {
+        let r = |user: &str, state: &str| serde_json::json!({ "user": { "login": user }, "state": state });
+        let pending = |list: Vec<Value>, again: &[&str]| changes_pending(&Value::Array(list), &again.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(pending(vec![r("ana", "CHANGES_REQUESTED")], &[]));
+        assert!(pending(vec![r("ana", "CHANGES_REQUESTED"), r("ana", "COMMENTED")], &[]), "comentar não aprova");
+        assert!(!pending(vec![r("ana", "CHANGES_REQUESTED"), r("ana", "APPROVED")], &[]));
+        assert!(!pending(vec![r("ana", "CHANGES_REQUESTED")], &["Ana"]), "chamada para revisar de novo: a vez é dela");
+        assert!(pending(vec![r("bia", "APPROVED"), r("ana", "CHANGES_REQUESTED")], &["bia"]));
+        assert!(!pending(vec![], &[]));
+    }
+
+    #[test]
+    fn so_conta_como_mesclado_quem_foi_mesclado() {
+        assert_eq!(merged_pull(&serde_json::json!({ "number": 3, "title": "a", "merged_at": null })), None, "fechado sem mesclar");
+        let m = merged_pull(&serde_json::json!({ "number": 3, "title": "a", "user": { "login": "bia" }, "merged_at": "1970-01-02T00:00:00Z" })).unwrap();
+        assert_eq!((m.number, m.author.as_str(), m.at), (3, "bia", 86400));
     }
 
     #[test]

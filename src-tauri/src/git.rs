@@ -559,6 +559,52 @@ impl Repo {
         Ok(parse_log(&raw))
     }
 
+    /// Só o estado da pasta (sem log nem lista de branches): barato o bastante para vários projetos.
+    pub fn head(&self) -> Result<Head, String> {
+        self.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"]).map(|raw| parse_status(&raw))
+    }
+
+    /// As branches locais e a distância até a remota de cada uma, pelo que o último fetch trouxe.
+    pub fn tracking(&self) -> Result<Vec<Tracking>, String> {
+        self.git(&["for-each-ref", "--format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(upstream:track,nobracket)%09%(committerdate:unix)", "refs/heads"])
+            .map(|t| parse_tracking(&t))
+    }
+
+    /// Quantos commits da branch não estão em nenhuma branch remota conhecida.
+    pub fn unpublished(&self, branch: &str) -> Result<u32, String> {
+        self.git(&["rev-list", "--count", &format!("refs/heads/{branch}"), "--not", "--remotes"])?.trim().parse().map_err(|_| "Resposta inesperada do git".to_string())
+    }
+
+    pub fn has_remote(&self) -> bool {
+        self.git(&["remote"]).is_ok_and(|t| !t.trim().is_empty())
+    }
+
+    /// E-mail e nome que o git usa nos commits deste repositório (vazios se não configurados).
+    pub fn identity(&self) -> (String, String) {
+        let read = |key: &str| self.git(&["config", "--get", key]).map(|t| t.trim().to_string()).unwrap_or_default();
+        (read("user.email"), read("user.name"))
+    }
+
+    /// Commits de todas as branches, locais e remotas já buscadas, desde `since` (epoch).
+    pub fn activity(&self, since: i64, limit: usize) -> Result<Vec<Activity>, String> {
+        let since = format!("--since=@{since}");
+        let count = limit.to_string();
+        self.git(&["log", "--branches", "--remotes", "--no-merges", &since, "-n", &count, "--format=%h%x1f%ae%x1f%an%x1f%ct%x1f%s"]).map(|t| parse_activity(&t))
+    }
+
+    /// Quando foi o último `git fetch` (ou pull). `None`: nunca, ou não deu para saber.
+    pub fn last_fetch(&self) -> Option<i64> {
+        let path = self.git(&["rev-parse", "--git-path", "FETCH_HEAD"]).ok()?.trim().to_string();
+        match self.runner {
+            Runner::Native => {
+                let when = std::fs::metadata(Path::new(&self.dir).join(path)).ok()?.modified().ok()?;
+                Some(when.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+            }
+            // Dentro da distro o caminho não existe para o Windows: pergunta a ela.
+            Runner::Wsl(_) => self.runner.run(Some(&self.dir), "stat", &["-c", "%Y", &path]).ok()?.trim().parse().ok(),
+        }
+    }
+
     fn check_log_ref(&self, r: &str) -> Result<(), String> {
         check_ref(r)?;
         if r == "HEAD" {
@@ -785,6 +831,59 @@ pub fn parse_status(raw: &str) -> Head {
         }
     }
     head
+}
+
+/// Uma branch local comparada com a remota que ela acompanha (sem consultar a rede).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tracking {
+    pub name: String,
+    pub current: bool,
+    pub upstream: Option<String>,
+    /// A branch remota não existe mais (PR mesclado e branch apagada, por exemplo).
+    pub gone: bool,
+    pub ahead: u32,
+    pub behind: u32,
+    /// Quando foi o último commit dela (epoch).
+    pub at: i64,
+}
+
+/// Um commit de qualquer branch, com quem fez.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    pub hash: String,
+    pub email: String,
+    pub author: String,
+    pub at: i64,
+    pub subject: String,
+}
+
+/// `for-each-ref` com HEAD, nome, upstream, "ahead N, behind M" (ou "gone") e a data.
+fn parse_tracking(text: &str) -> Vec<Tracking> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.splitn(5, '\t');
+            let (mark, name, upstream, track, at) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+            let count = |key: &str| track.split(", ").find_map(|p| p.strip_prefix(key)?.trim().parse().ok()).unwrap_or(0);
+            Some(Tracking {
+                name: name.into(),
+                current: mark == "*",
+                upstream: (!upstream.is_empty()).then(|| upstream.into()),
+                gone: track == "gone",
+                ahead: count("ahead"),
+                behind: count("behind"),
+                at: at.trim().parse().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+fn parse_activity(text: &str) -> Vec<Activity> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.splitn(5, '\x1f');
+            Some(Activity { hash: f.next()?.into(), email: f.next()?.into(), author: f.next()?.into(), at: f.next()?.parse().ok()?, subject: f.next()?.into() })
+        })
+        .collect()
 }
 
 /// Saída de `diff --numstat -z`. Binários vêm como `-`; renomeados, com os dois nomes à parte.
@@ -1196,6 +1295,17 @@ fn main() {
         assert!(check_rel_path("C:\\Windows\\win.ini").is_err());
         assert!(check_rel_path("-malicioso.txt").is_err());
         assert!(check_rel_path("a\0b.txt").is_err());
+    }
+
+    #[test]
+    fn le_a_distancia_das_branches_e_quem_fez_os_commits() {
+        let t = parse_tracking("*\tmain\torigin/main\tbehind 5\t1700000000\n \tfeature/x\torigin/feature/x\tahead 2, behind 1\t1700000001\n \tvelha\torigin/velha\tgone\t10\n \tlocal\t\t\t20\n");
+        assert_eq!((t[0].current, t[0].ahead, t[0].behind), (true, 0, 5));
+        assert_eq!((t[1].name.as_str(), t[1].ahead, t[1].behind, t[1].at), ("feature/x", 2, 1, 1700000001));
+        assert!(t[2].gone && t[2].ahead == 0);
+        assert_eq!(t[3].upstream, None);
+        let a = parse_activity("abc\x1fana@x.com\x1fAna\x1f1700000000\x1ffeat: a\tb\nlinha quebrada\n");
+        assert_eq!(a, vec![Activity { hash: "abc".into(), email: "ana@x.com".into(), author: "Ana".into(), at: 1700000000, subject: "feat: a\tb".into() }]);
     }
 
     /// Fluxo completo com o git real e um remoto local: `cargo test -- --ignored`.

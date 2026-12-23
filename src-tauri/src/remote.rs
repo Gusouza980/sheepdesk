@@ -22,6 +22,9 @@ mod pr;
 mod push;
 #[path = "remote_mfa.rs"]
 pub(crate) mod mfa;
+#[path = "remote_digest.rs"]
+mod digests;
+pub use digests::DigestPhone;
 #[path = "remote_server.rs"]
 mod server;
 use server::Server;
@@ -97,6 +100,8 @@ pub struct Remote {
     pr: pr::State,
     /// Avisos no celular: o que já foi avisado, o teto por hora e quantos aparelhos.
     push: push::State,
+    /// Resumo do dia: o que está em andamento e o que a IA fez.
+    digest: digests::State,
     /// O que se sabe da versão do banco, e quando foi conferido.
     schema: Arc<Mutex<(server::Schema, Option<Instant>)>>,
     /// Verificação em duas etapas: o que se sabe da conta, login esperando o código, sessão recusada.
@@ -273,6 +278,11 @@ fn token_of<'a>(saved: &'a str, url: &str) -> Option<&'a str> {
     saved.split_once(' ').filter(|(origin, token)| *origin == url && !token.is_empty()).map(|(_, token)| token)
 }
 
+/// Senhas e tokens que apareçam num texto saem antes de ele ir a outro lugar.
+pub(crate) fn hide_secrets(text: &str) -> String {
+    full::redact(text)
+}
+
 fn tail(text: &str, max: usize) -> String {
     let skip = text.chars().count().saturating_sub(max);
     text.chars().skip(skip).collect()
@@ -294,6 +304,7 @@ impl Remote {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            digest: Default::default(),
             schema: Default::default(),
             mfa: Default::default(),
             epoch: Default::default(),
@@ -680,6 +691,7 @@ pub fn start(app: App) {
                 remote.poll_ai(&app)?;
                 remote.poll_sessions(&app)?;
                 remote.poll_pr(&app)?;
+                remote.digest_cycle(&app);
                 Ok(())
             })();
             let failed = result.is_err();
@@ -880,6 +892,7 @@ impl Remote {
                 remote.cleanup_all(host, None);
                 let _ = remote.push_delete_key();
                 remote.push_forget();
+                remote.digest_forget();
             }
             remote.update(|c| {
                 *c = Config { server: c.server.take(), pwa: std::mem::take(&mut c.pwa), email: email.into(), machine_id: id, machine_name: name.into(), ..Default::default() };
@@ -914,6 +927,7 @@ impl Remote {
         *session = Session::default();
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.push_forget();
+        self.digest_forget();
         self.push.watch.lock().unwrap().clear();
         *self.full.last_stop.lock().unwrap() = None;
         self.update(|c| *c = Config { server: c.server.take(), pwa: std::mem::take(&mut c.pwa), ..Default::default() })?;
@@ -982,6 +996,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                     c.pr.remove(&id);
                     c.tasks.remove(&id);
                 })?;
+                remote.digest_clear();
                 remote.cancel_pr(Some(id));
                 remote.cleanup_all(&a, Some(id));
                 // Apaga também os pedidos de PR do projeto (em cascata no banco).
@@ -1029,6 +1044,9 @@ pub async fn remote_set_git(app: State<'_, App>, id: i64, allowed: bool) -> Resu
                 c.git.remove(&id);
             }
         })?;
+        if !allowed {
+            remote.digest_clear();
+        }
         let git = if allowed { git_state(&a, id) } else { Value::Null };
         remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "git": git }))?;
         Ok(status_of(remote))
@@ -1055,6 +1073,7 @@ pub async fn remote_set_ai(app: State<'_, App>, id: i64, allowed: bool) -> Resul
             }
         })?;
         if !allowed {
+            remote.digest_clear();
             remote.cleanup_all(&a, Some(id));
         }
         remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "ai_enabled": allowed, "ai_modes": full::modes_json(&remote.config(), id) }))?;
@@ -1084,6 +1103,7 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
             let info = remote.pr_info(id, a.remote_task_counts(id).ok());
             remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "pr_enabled": true, "pr_info": info }))?;
         } else {
+            remote.digest_clear();
             remote.cancel_pr(Some(id));
             remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "pr_enabled": false, "pr_info": null }))?;
             // Sem PRs, também não há tarefas pelo celular (a coluna pode não existir num servidor antigo).
@@ -1140,6 +1160,8 @@ pub async fn remote_set_push(app: State<'_, App>, enabled: bool) -> Result<Statu
                 let _ = remote.update(|c| c.push = false);
                 return Err(e);
             }
+            // O resumo de hoje só sai se ainda não chegou a hora dele.
+            crate::digest::arm(&a.db.lock().unwrap(), &crate::digest::Clock::now()?)?;
         } else {
             remote.update(|c| c.push = false)?;
             remote.push_forget();
@@ -1403,6 +1425,7 @@ mod tests {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            digest: Default::default(),
             schema: Default::default(),
             mfa: Default::default(),
             epoch: Default::default(),
@@ -1562,11 +1585,24 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
-                let mut buffer = [0; 4096];
-                let n = stream.read(&mut buffer).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+                // Lê o pedido inteiro (cabeçalhos e corpo): fechar com dados por ler derruba a
+                // conexão, e o teste falhava de vez em quando.
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut request, mut length) = (String::new(), 0);
+                reader.read_line(&mut request).unwrap();
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
                 let reply = if request.starts_with("GET") { r#"[{"id":"vivo"},{"id":"orfao"}]"# } else { "[]" };
-                log.lock().unwrap().push(request.lines().next().unwrap_or("").to_string());
+                log.lock().unwrap().push(request.trim_end().to_string());
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
             }
         });

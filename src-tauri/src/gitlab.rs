@@ -1,6 +1,6 @@
 //! Integração com GitLab (gitlab.com e instâncias self-hosted) pela API v4.
 
-use crate::github::{Issue, Pull, PullFile, RateLimit, ReleaseInfo, Repository, WorkflowJob, WorkflowRun};
+use crate::github::{Issue, MergedPull, Pull, PullFile, RateLimit, ReleaseInfo, Repository, WorkflowJob, WorkflowRun};
 use crate::http;
 use crate::runner::Runner;
 use serde_json::{json, Value};
@@ -668,6 +668,12 @@ impl GitLab {
         }
     }
 
+    /// O mesmo cliente, com um prazo para cada chamada inteira.
+    pub fn with_timeout(mut self, total: std::time::Duration) -> Self {
+        self.agent = http::agent_with(Some(total));
+        self
+    }
+
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -853,6 +859,12 @@ impl GitLab {
         Ok(username.to_string())
     }
 
+    /// Cliente apontado para um servidor falso (testes).
+    #[cfg(test)]
+    pub fn with_base(base: &str, token: Option<String>) -> Self {
+        GitLab { agent: http::agent(), base_url: base.trim_end_matches('/').to_string(), token, use_bearer: false }
+    }
+
     /// Projetos dos quais o usuário é membro, mais ativos primeiro (até 500).
     pub fn repositories(&self) -> Result<Vec<Repository>, String> {
         let mut all = Vec::new();
@@ -879,6 +891,36 @@ impl GitLab {
             None,
         )?;
         Ok(list.as_array().map(|a| a.iter().map(pull).collect()).unwrap_or_default())
+    }
+
+    /// MRs mesclados desde `since` (epoch), entre os 50 mais recentes.
+    pub fn merged_pulls(&self, owner: &str, repo: &str, since: i64) -> Result<Vec<MergedPull>, String> {
+        let proj = project_id(owner, repo)?;
+        let list = self.call("GET", &format!("/projects/{proj}/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=50"), None)?;
+        Ok(list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                let p = pull(v);
+                Some(MergedPull { number: p.number, title: p.title, author: p.author, at: v["merged_at"].as_str().and_then(parse_iso_epoch_secs)? })
+            })
+            .filter(|m| m.at >= since)
+            .collect())
+    }
+
+    /// Os pipelines do MR, o mais novo primeiro (os "de merge request" não aparecem pela branch).
+    pub fn pull_pipelines(&self, owner: &str, repo: &str, number: u64) -> Result<Vec<WorkflowRun>, String> {
+        let proj = project_id(owner, repo)?;
+        self.call("GET", &format!("/projects/{proj}/merge_requests/{number}/pipelines?per_page=5"), None).map(|v| parse_pipelines(&v))
+    }
+
+    /// O estado de cada revisor do MR: (usuário, estado). O GitLab não tira da lista quem já revisou.
+    pub fn reviewers(&self, owner: &str, repo: &str, number: u64) -> Result<Vec<(String, String)>, String> {
+        let proj = project_id(owner, repo)?;
+        let list = self.call("GET", &format!("/projects/{proj}/merge_requests/{number}/reviewers"), None)?;
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        Ok(list.as_array().into_iter().flatten().map(|r| (text(&r["user"]["username"]), text(&r["state"]))).collect())
     }
 
     pub fn pull(&self, owner: &str, repo: &str, number: u64) -> Result<Pull, String> {

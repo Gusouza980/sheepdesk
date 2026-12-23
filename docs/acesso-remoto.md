@@ -148,6 +148,31 @@ Ela também não protege um celular desbloqueado com a página aberta, nem algu�
 
 No plano Pro, **Limit duration of AAL1 sessions**, na mesma tela do painel, encerra logins parados antes do código. O SheepDesk funciona com ou sem isso.
 
+## Resumo do dia no celular
+
+O **Resumo do dia** junta, numa tela só, o que precisa de você, o que aconteceu desde ontem e o que não dá para esquecer. No celular ele fica no topo da tela inicial. Cada item abre o PR, a tarefa ou o projeto.
+
+**O aviso.** Todo dia, às 8h, o celular recebe um aviso que abre o resumo. No computador, em **Resumo do dia › Ajustes**, dá para mudar o horário ou desligar. Ele precisa de **Avisos no celular** ligado em Acesso remoto e ativado no aparelho.
+
+- O aviso leva só contagens ("3 esperam você · 5 novidades"), nunca títulos, projetos ou branches.
+- Quem monta e envia é o computador. Se ele estava desligado no horário, o aviso sai quando o app abrir, no mesmo dia. É um por dia; o de ontem não chega atrasado.
+- Vale o relógio do computador. Ligar ou mudar para um horário que já passou só vale a partir de amanhã.
+
+**O que aparece.** Só o que cada projeto já libera para o celular, conferido no computador a cada envio:
+
+| Permissão do projeto | O que entra no resumo |
+|---|---|
+| PRs e code review | PRs para revisar, os seus PRs travados, PRs mesclados e tarefas |
+| Git | Trabalho sem commit ou sem push, branches atrasadas e a contagem de commits |
+| Git e PRs juntos | Também os autores e os títulos dos commits |
+| IA | Aprovações pendentes e tarefas da IA que terminaram ou falharam |
+
+O último resumo fica no seu Supabase por até 24 horas, para abrir mesmo com o computador desligado. Desligar uma dessas permissões apaga na hora o que está lá.
+
+**O que ele não faz.** Não abre SSH nem consulta servidores, e não faz `git fetch`: "branches atrasadas" e "commits de outras pessoas" valem até o último fetch, e a tela mostra a data. Quando um projeto falha ou demora, o resto aparece e a tela diz o que faltou. Os pedidos de revisão feitos a uma **equipe** do GitHub não contam, só os feitos a você.
+
+**"Por onde começar", com IA.** É opcional e vem desligado. Usa o provedor de resumos das suas configurações e envia só títulos, nomes de projeto e contagens. O parágrafo do celular é escrito só com o que o celular pode ver.
+
 ## Quando uma versão nova mudar o banco
 
 O app e a página conferem a versão do banco. Se faltar algo, abra **Acesso remoto** no computador, clique em **Copiar SQL de atualização** (traz só o que falta) e rode no SQL Editor. A página no celular apenas avisa: o SQL sai do app.
@@ -176,6 +201,14 @@ Até a versão 0.15.0, o projeto Supabase vinha fixo no código. Se ele é seu, 
 Se o seu projeto **já tinha** um autenticador cadastrado neste usuário, publique a PWA nova antes de rodar o SQL.
 
 Se o projeto que você usava era de outra pessoa, siga o guia desde o início com um projeto seu.
+
+### Da versão 12 do banco para a 13 (resumo do dia)
+
+1. No app, em **Acesso remoto**, clique em **Copiar SQL de atualização** e rode no SQL Editor (é o arquivo `supabase/migrations/20261224000000_resumo_do_dia.sql`).
+2. Publique a PWA nova.
+3. No celular, o resumo aparece na tela inicial, e "Resumo do dia" entra na lista de **Avisos no celular**. Quem já recebe avisos não precisa ativar de novo.
+
+Sem o SQL, tudo o que existia continua funcionando: só o resumo no celular e o aviso das manhãs ficam indisponíveis. O resumo no computador não depende do Supabase.
 
 ## Para quem desenvolve
 

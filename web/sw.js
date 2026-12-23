@@ -6,7 +6,7 @@
 "use strict";
 
 // As únicas telas que um aviso pode abrir (as mesmas rotas de prs.js).
-const ROUTE = /^#\/(p\/[0-9a-f-]{36}(\/(prs|pr\/\d{1,10}\/(resumo|arquivos|review)|tarefas\/(a-fazer|andamento|revisao|concluido)))?)?$/;
+const ROUTE = /^#\/(resumo|p\/[0-9a-f-]{36}(\/(prs|pr\/\d{1,10}\/(resumo|arquivos|review)|tarefas\/(a-fazer|andamento|revisao|concluido)))?)?$/;
 
 function safeLink(url) {
   return typeof url === "string" && ROUTE.test(url) ? url : "#/";

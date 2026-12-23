@@ -23,17 +23,23 @@ const prCache = new Map<number, { data: Pulls; at: number }>();
 
 type Props = {
   project: Project;
+  /** PR a abrir ao entrar. */
+  initialPull?: number;
+  onInitialOpened?: () => void;
   openSettings: () => void;
   tasksChanged: () => Promise<unknown>;
   onFixCiWithAi?: (launch: InitialLaunch) => void;
 };
 
-export default function PullRequests({ project, openSettings, tasksChanged, onFixCiWithAi }: Props) {
+export default function PullRequests({ project, initialPull, onInitialOpened, openSettings, tasksChanged, onFixCiWithAi }: Props) {
   const cached = prCache.get(project.id);
   const [data, setData] = useState<Pulls | null>(cached?.data ?? null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(!cached);
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState<number | null>(initialPull ?? null);
+  useEffect(() => {
+    if (initialPull) onInitialOpened?.();
+  }, []);
   const [creating, setCreating] = useState<{ head: string; branches: GitBranch[] } | null>(null);
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [search, setSearch] = useState("");

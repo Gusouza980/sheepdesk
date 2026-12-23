@@ -83,6 +83,7 @@ Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mu
 - Cronômetro por tarefa, que continua rodando com o app na bandeja
 - Prioridade, prazo e importação de issues
 - Iniciar a tarefa já criando a branch, e guardar os commits feitos nela
+- **Resumo do dia**: o que precisa de você agora em todos os projetos (revisões, PRs travados, tarefas vencendo, aprovações da IA), o que mudou desde ontem e o que ficou sem commit ou push
 - **Daily / Standup com IA** a partir do que você trabalhou
 
 ### 🤖 Central de IAs
@@ -123,7 +124,7 @@ Para code review, resumo de PR, explicação de erros e mensagem de commit você
 ### 🛰️ Servidores online e celular
 
 - **Servidores por SSH, somente leitura**: logs (inclusive pastas de log diários), status, arquivos, banco e investigação por IA
-- **Pelo celular**: serviços, Git, pedidos à IA, PRs e code review, tarefas e avisos, com verificação em duas etapas opcional
+- **Pelo celular**: serviços, Git, pedidos à IA, PRs e code review, tarefas, resumo do dia e avisos, com verificação em duas etapas opcional
 
 ## É para você?
 

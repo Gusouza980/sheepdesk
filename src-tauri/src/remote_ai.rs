@@ -818,6 +818,7 @@ impl Remote {
         }
         let round = if task.request.as_deref() == Some("followup") { task.turn + 1 } else { task.turn };
         self.push_watch(&task.id, local, fix.as_ref().map(|f| f.number), round.max(1) as u64, host.name(local));
+        self.digest_title(&task.id, task.followup.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&task.prompt));
         let watched = folder || task.commands;
         if watched {
             self.full.live.lock().unwrap().insert(task.id.clone(), full::Live { project: local, kind: if folder { "tarefa na pasta".into() } else { "tarefa com comandos".into() } });
@@ -2841,6 +2842,7 @@ mod tests {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            digest: Default::default(),
             schema: Default::default(),
             mfa: Default::default(),
             epoch: Default::default(),

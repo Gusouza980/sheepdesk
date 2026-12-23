@@ -11,6 +11,7 @@ mod compose_run;
 mod config_io;
 mod database;
 mod db;
+mod digest;
 mod docker;
 mod docker_ext;
 mod editor;
@@ -96,6 +97,7 @@ struct App {
     composing: compose_run::Running,
     handle: AppHandle,
     remote: remote::Remote,
+    digest: digest::State,
 }
 
 #[derive(Serialize)]
@@ -466,6 +468,7 @@ async fn add_project(app: State<'_, App>, name: String, path: String) -> Result<
 async fn remove_project(app: State<'_, App>, id: i64) -> Result<(), String> {
     blocking(app, move |a| {
         a.cache.lock().unwrap().remove(&id);
+        a.remote.digest_forget_project(id);
         db::remove(&a.db.lock().unwrap(), id)
     })
     .await
@@ -1314,6 +1317,7 @@ pub fn run() {
                 jobs: Default::default(),
                 composing: Default::default(),
                 handle: app.handle().clone(),
+                digest: Default::default(),
             };
             remote::start(state.clone());
             servers::start(&state);
@@ -1565,6 +1569,12 @@ pub fn run() {
             snippets::snippets_list,
             snippets::snippet_save,
             snippets::snippet_delete,
+            digest::digest_get,
+            digest::digest_intro,
+            digest::digest_setup,
+            digest::digest_save,
+            digest::digest_should_open,
+            digest::digest_opened,
             assistant::daily_context,
             assistant::ai_daily_standup,
             assistant::github_issues,

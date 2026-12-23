@@ -277,7 +277,10 @@ impl App {
 
     /// Repositório (GitHub ou GitLab) do projeto, a partir do remoto `origin`.
     fn forge_of(&self, project: i64) -> Result<(Forge, String, String, String), String> {
-        let repo = self.repo(project)?;
+        self.forge_for(&self.repo(project)?)
+    }
+
+    fn forge_for(&self, repo: &crate::git::Repo) -> Result<(Forge, String, String, String), String> {
         let url = repo.remote_url().map_err(|_| "O repositório não tem o remoto `origin`".to_string())?;
         if let Some((owner, name)) = github::parse_remote(&url) {
             let (client, source) = self.github_for(Some(repo.runner()), Some(&owner))?;
@@ -319,12 +322,135 @@ impl App {
     }
 }
 
+/// Prazo de cada chamada do resumo do dia: uma API lenta não pode segurar a tela.
+const DIGEST_CALL: std::time::Duration = std::time::Duration::from_secs(12);
+/// PRs do usuário conferidos por projeto (CI e pedidos de mudança custam uma chamada cada).
+const DIGEST_MINE_MAX: usize = 10;
+
+/// Um PR/MR do usuário que parou por causa do CI ou de um pedido de mudança.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BlockedPull {
+    pub number: u64,
+    pub title: String,
+    pub ci_failed: bool,
+    pub changes: bool,
+}
+
+/// Os PRs/MRs de um projeto, só com o que interessa ao resumo do dia.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PullScan {
+    /// O login do usuário no serviço.
+    pub me: String,
+    /// Esperando a revisão do usuário: número, título, autor e se é rascunho.
+    pub review: Vec<(u64, String, String, bool)>,
+    pub blocked: Vec<BlockedPull>,
+    /// Mesclados no período, e se eram do usuário.
+    pub merged: Vec<(github::MergedPull, bool)>,
+    /// O que não deu para conferir, em poucas palavras.
+    pub partial: Vec<&'static str>,
+}
+
+fn scan_pulls(client: &Forge, owner: &str, name: &str, since: i64) -> Result<PullScan, String> {
+    let me = client.user()?.trim().to_string();
+    if me.is_empty() {
+        return Err("O serviço não disse qual é a sua conta".into());
+    }
+    let mut out = PullScan { me: me.clone(), ..Default::default() };
+    let miss = |out: &mut PullScan, what: &'static str| {
+        if !out.partial.contains(&what) {
+            out.partial.push(what);
+        }
+    };
+    let mut mine = 0;
+    for p in client.open_pulls(owner, name)? {
+        if p.author.eq_ignore_ascii_case(&me) {
+            mine += 1;
+            if mine > DIGEST_MINE_MAX {
+                miss(&mut out, "os seus PRs mais antigos");
+                continue;
+            }
+            let ci_failed = client.ci_failing(owner, name, &p).unwrap_or_else(|_| {
+                miss(&mut out, "o CI");
+                false
+            });
+            let changes = client.changes_requested(owner, name, &p).unwrap_or_else(|_| {
+                miss(&mut out, "os pedidos de mudança");
+                false
+            });
+            if ci_failed || changes {
+                out.blocked.push(BlockedPull { number: p.number, title: p.title, ci_failed, changes });
+            }
+        } else if p.requested_reviewers.iter().any(|r| r.eq_ignore_ascii_case(&me)) && client.review_waiting(owner, name, p.number, &me) {
+            out.review.push((p.number, p.title, p.author, p.draft));
+        }
+    }
+    match client.merged_pulls(owner, name, since) {
+        Ok(list) => out.merged = list.into_iter().map(|m| { let own = m.author.eq_ignore_ascii_case(&me); (m, own) }).collect(),
+        Err(_) => miss(&mut out, "os PRs mesclados"),
+    }
+    Ok(out)
+}
+
+impl App {
+    /// Os PRs de um repositório para o resumo do dia. `None`: não é do GitHub nem do GitLab.
+    /// Sem login não consulta nada (o limite anônimo é pequeno e não dá para saber quem é você).
+    pub(crate) fn digest_pulls(&self, repo: &crate::git::Repo, since: i64) -> Result<Option<PullScan>, String> {
+        let Ok((client, _, owner, name)) = self.forge_for(repo) else { return Ok(None) };
+        if client.token().is_none() {
+            return Err(format!("{} {}", crate::digest::NO_LOGIN, client.label()));
+        }
+        scan_pulls(&client.quick(), &owner, &name, since).map(Some)
+    }
+}
+
 enum Forge {
     GitHub(GitHub),
     GitLab(GitLab),
 }
 
 impl Forge {
+    fn quick(self) -> Self {
+        match self {
+            Forge::GitHub(c) => Forge::GitHub(c.with_timeout(DIGEST_CALL)),
+            Forge::GitLab(c) => Forge::GitLab(c.with_timeout(DIGEST_CALL)),
+        }
+    }
+
+    fn merged_pulls(&self, owner: &str, repo: &str, since: i64) -> Result<Vec<github::MergedPull>, String> {
+        match self {
+            Forge::GitHub(c) => c.merged_pulls(owner, repo, since),
+            Forge::GitLab(c) => c.merged_pulls(owner, repo, since),
+        }
+    }
+
+    /// O CI do PR está quebrado: a última execução de algum workflow (ou o último pipeline) falhou.
+    fn ci_failing(&self, owner: &str, repo: &str, pull: &Pull) -> Result<bool, String> {
+        let runs = match self {
+            Forge::GitHub(c) => c.workflow_runs(owner, repo, Some(&pull.head))?,
+            Forge::GitLab(c) => c.pull_pipelines(owner, repo, pull.number)?.into_iter().take(1).collect(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        Ok(runs.iter().any(|r| seen.insert(r.name.as_str()) && is_ci_failure(r.conclusion.as_deref())))
+    }
+
+    fn changes_requested(&self, owner: &str, repo: &str, pull: &Pull) -> Result<bool, String> {
+        match self {
+            Forge::GitHub(c) => c.changes_requested(owner, repo, pull),
+            Forge::GitLab(_) if pull.requested_reviewers.is_empty() => Ok(false),
+            Forge::GitLab(c) => Ok(c.reviewers(owner, repo, pull.number)?.iter().any(|(_, state)| state == "requested_changes")),
+        }
+    }
+
+    /// O PR ainda espera a revisão de `me`. O GitHub tira da lista quem revisou; no GitLab a
+    /// pessoa continua lá, então vale o estado dela (na dúvida, está esperando).
+    fn review_waiting(&self, owner: &str, repo: &str, number: u64, me: &str) -> bool {
+        let Forge::GitLab(c) = self else { return true };
+        c.reviewers(owner, repo, number)
+            .ok()
+            .and_then(|list| list.into_iter().find(|(user, _)| user.eq_ignore_ascii_case(me)))
+            .is_none_or(|(_, state)| matches!(state.as_str(), "unreviewed" | "review_started" | ""))
+    }
+
     fn provider_id(&self) -> &'static str {
         match self {
             Forge::GitHub(_) => "github",
@@ -2651,6 +2777,8 @@ pub struct DailyCommit {
 
 #[derive(Debug, Serialize, Clone)]
 pub struct DailyTask {
+    #[serde(skip)]
+    pub project_id: i64,
     pub project: String,
     pub title: String,
     pub status: i64,
@@ -2667,7 +2795,8 @@ pub struct DailyContext {
     pub total_seconds_today: i64,
 }
 
-fn collect_daily_tasks(
+/// Tarefas em andamento, concluídas ou com tempo registrado entre `cutoff` e `now_ts`.
+pub(crate) fn collect_daily_tasks(
     db: &Connection,
     projects: &[crate::db::Project],
     now_ts: i64,
@@ -2677,7 +2806,7 @@ fn collect_daily_tasks(
     let mut stmt = db
         .prepare(
             "SELECT t.id, t.project_id, t.title, t.status, t.completed_at, t.branch,
-                    COALESCE((SELECT SUM(MAX(0, COALESCE(e.ended_at, ?1) - MAX(e.started_at, ?2)))
+                    COALESCE((SELECT SUM(MAX(0, MIN(COALESCE(e.ended_at, ?1), ?1) - MAX(e.started_at, ?2)))
                               FROM time_entries e
                               WHERE e.task_id = t.id AND COALESCE(e.ended_at, ?1) >= ?2), 0)
              FROM tasks t
@@ -2702,11 +2831,12 @@ fn collect_daily_tasks(
     let mut total_seconds_today = 0i64;
     for row in rows {
         let (_id, project_id, title, status, completed_at, branch, seconds_today) = row.map_err(err)?;
-        let completed_today = status == 3 && completed_at.is_some_and(|c| c >= cutoff);
+        let completed_today = status == 3 && completed_at.is_some_and(|c| c >= cutoff && c <= now_ts);
         if status == 1 || status == 2 || completed_today || seconds_today > 0 {
             total_seconds_today += seconds_today;
             let project = project_names.get(&project_id).copied().unwrap_or("Outros").to_string();
             tasks.push(DailyTask {
+                project_id,
                 project,
                 title,
                 status,
@@ -3300,6 +3430,66 @@ mod tests {
             assert!(post_review_comment(&db, &forge, "o", "r", 1, 12, &indexes, body, true).is_err(), "{indexes:?}");
         }
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn resumo_do_dia_le_os_prs_do_github() {
+        let pull = |n: u64, author: &str, reviewers: &[&str]| {
+            serde_json::json!({ "number": n, "title": format!("PR {n}"), "user": { "login": author }, "head": { "ref": format!("b{n}") }, "requested_reviewers": reviewers.iter().map(|r| serde_json::json!({ "login": r })).collect::<Vec<_>>() })
+        };
+        let run = |name: &str, conclusion: &str| serde_json::json!({ "name": name, "status": "completed", "conclusion": conclusion });
+        let runs = |list: Vec<serde_json::Value>| serde_json::json!({ "workflow_runs": list }).to_string();
+        let review = |user: &str, state: &str| serde_json::json!({ "user": { "login": user }, "state": state });
+        let (base, seen) = fake_server(vec![
+            ("/user ", 200, r#"{"login":"Eu"}"#.into()),
+            ("state=open", 200, serde_json::json!([pull(1, "ana", &["eu"]), pull(2, "ana", &["bia"]), pull(3, "eu", &[]), pull(4, "EU", &[]), pull(5, "eu", &["ana"])]).to_string()),
+            ("state=closed", 200, serde_json::json!([
+                { "number": 8, "title": "novo", "user": { "login": "eu" }, "merged_at": "2026-12-23T10:00:00Z" },
+                { "number": 7, "title": "velho", "user": { "login": "ana" }, "merged_at": "2026-12-01T10:00:00Z" },
+                { "number": 6, "title": "fechado", "user": { "login": "ana" }, "merged_at": null },
+            ]).to_string()),
+            // O PR 3 passou depois de ter falhado; no 4 o teste continua quebrado; o 5 não tem CI.
+            ("branch=b3", 200, runs(vec![run("testes", "success"), run("testes", "failure")])),
+            ("branch=b4", 200, runs(vec![run("lint", "success"), run("testes", "failure")])),
+            ("branch=b5", 403, "{}".into()),
+            ("pulls/3/reviews", 200, serde_json::json!([review("ana", "CHANGES_REQUESTED")]).to_string()),
+            ("pulls/4/reviews", 200, "[]".into()),
+            ("pulls/5/reviews", 200, serde_json::json!([review("ana", "CHANGES_REQUESTED")]).to_string()),
+        ]);
+        let forge = Forge::GitHub(GitHub::with_base(&base, Some("tok-resumo".into())));
+        let since = github::parse_iso_epoch_secs("2026-12-22T03:00:00Z").unwrap();
+        let s = scan_pulls(&forge, "o", "r", since).unwrap();
+        assert_eq!(s.review, vec![(1, "PR 1".to_string(), "ana".to_string(), false)]);
+        assert_eq!(s.blocked.iter().map(|b| (b.number, b.ci_failed, b.changes)).collect::<Vec<_>>(), vec![(3, false, true), (4, true, false)]);
+        assert_eq!(s.merged.iter().map(|(m, own)| (m.number, *own)).collect::<Vec<_>>(), vec![(8, true)]);
+        assert_eq!(s.partial, vec!["o CI"], "o que não deu para conferir é dito, e o resto aparece");
+        assert!(seen.lock().unwrap().iter().all(|l| l.starts_with("GET ")), "só leitura");
+        // Token recusado: erro, sem travar.
+        let (base, _) = fake_server(vec![("/user ", 401, "{}".into())]);
+        assert!(scan_pulls(&Forge::GitHub(GitHub::with_base(&base, Some("x".into()))), "o", "r", 0).unwrap_err().contains("recusou o token"));
+    }
+
+    #[test]
+    fn resumo_do_dia_le_os_mrs_do_gitlab() {
+        let mr = |n: u64, author: &str, reviewers: &[&str]| {
+            serde_json::json!({ "iid": n, "title": format!("MR {n}"), "author": { "username": author }, "source_branch": format!("b{n}"), "reviewers": reviewers.iter().map(|r| serde_json::json!({ "username": r })).collect::<Vec<_>>() })
+        };
+        let state = |user: &str, state: &str| serde_json::json!([{ "user": { "username": user }, "state": state }]).to_string();
+        let (base, _) = fake_server(vec![
+            ("/user ", 200, r#"{"username":"eu"}"#.into()),
+            ("state=opened", 200, serde_json::json!([mr(1, "ana", &["eu"]), mr(2, "ana", &["eu"]), mr(3, "eu", &["ana"]), mr(4, "eu", &[])]).to_string()),
+            ("state=merged", 200, serde_json::json!([{ "iid": 9, "title": "m", "author": { "username": "ana" }, "merged_at": "2026-12-23T10:00:00.000+03:00" }]).to_string()),
+            ("merge_requests/1/reviewers", 200, state("eu", "unreviewed")),
+            ("merge_requests/2/reviewers", 200, state("eu", "approved")),
+            ("merge_requests/3/reviewers", 200, state("ana", "requested_changes")),
+            ("merge_requests/3/pipelines", 200, r#"[{"id":2,"status":"success"},{"id":1,"status":"failed"}]"#.into()),
+            ("merge_requests/4/pipelines", 200, r#"[{"id":3,"status":"failed"}]"#.into()),
+        ]);
+        let s = scan_pulls(&Forge::GitLab(GitLab::with_base(&base, Some("tok".into()))), "g/sub", "r", 0).unwrap();
+        assert_eq!(s.review.iter().map(|r| r.0).collect::<Vec<_>>(), vec![1], "já aprovado não espera mais");
+        assert_eq!(s.blocked.iter().map(|b| (b.number, b.ci_failed, b.changes)).collect::<Vec<_>>(), vec![(3, false, true), (4, true, false)]);
+        assert_eq!(s.merged.len(), 1);
+        assert!(s.partial.is_empty(), "{:?}", s.partial);
     }
 
     #[test]

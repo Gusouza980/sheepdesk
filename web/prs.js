@@ -5,7 +5,7 @@
 
 const PR = (() => {
   // ---------------- Rotas ----------------
-  // #/p/<projeto>/prs · #/p/<projeto>/pr/<número>/<aba> · #/p/<projeto>/tarefas/<coluna>
+  // #/resumo (digest.js) · #/p/<projeto>/prs · #/p/<projeto>/pr/<número>/<aba> · #/p/<projeto>/tarefas/<coluna>
   const TABS = ["resumo", "arquivos", "review"];
   const COLS = ["a-fazer", "andamento", "revisao", "concluido"];
   const COL_NAMES = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
@@ -13,6 +13,7 @@ const PR = (() => {
 
   function parse(hash) {
     const h = String(hash || "").replace(/^#\/?/, "");
+    if (h === "resumo") return { name: "digest" };
     let m = h.match(/^p\/([\w-]{1,64})\/prs$/);
     if (m) return { name: "prs", pid: m[1] };
     m = h.match(/^p\/([\w-]{1,64})\/pr\/(\d{1,10})(?:\/(\w+))?$/);
@@ -24,7 +25,7 @@ const PR = (() => {
     if (m) return { name: "home", focus: m[1] };
     return { name: "home" };
   }
-  const hashOf = (r) => r.name === "prs" ? `#/p/${r.pid}/prs`
+  const hashOf = (r) => r.name === "digest" ? "#/resumo" : r.name === "prs" ? `#/p/${r.pid}/prs`
     : r.name === "pr" ? `#/p/${r.pid}/pr/${r.number}/${r.tab}`
     : r.name === "tasks" ? `#/p/${r.pid}/tarefas/${COLS[r.col]}` : "#/";
 
@@ -60,6 +61,37 @@ const PR = (() => {
     }
     if (sameScreen(next, route)) swap(next);
     else go(next);
+  }
+
+  // Atalhos do resumo do dia: a tela entra no histórico, e o Voltar traz o resumo de volta.
+  function goTo(hash) {
+    const next = parse(hash);
+    if (next.focus) { focusOn(next.focus); next.focus = null; }
+    go(next);
+  }
+  let wantTask = null; // tarefa a abrir assim que o quadro chegar
+  function openTask(pid, id, col) {
+    wantTask = { pid, id };
+    goTo(`#/p/${pid}/tarefas/${col}`);
+  }
+  // O quadro chegou: abre a folha da tarefa pedida, na coluna em que ela está agora.
+  function openWanted(w) {
+    if (!wantTask) return;
+    if (route.name !== "tasks" || route.pid !== wantTask.pid) { wantTask = null; return; }
+    const entry = cache.get(`tasks:${route.pid}`), data = entry?.result;
+    if (!data) return;
+    const col = (data.columns || []).findIndex((list) => list.some((t) => t.id === wantTask.id));
+    const live = entry.status === "loading" || (LIVE.includes(entry.status) && !expired(entry));
+    if (col < 0) {
+      if (live) return; // era o quadro antigo; o novo está vindo
+      wantTask = null;
+      toast("Esta tarefa não está mais no quadro.");
+      return;
+    }
+    const task = data.columns[col].find((t) => t.id === wantTask.id);
+    wantTask = null;
+    if (col !== route.col) swap({ ...route, col });
+    taskSheet(w, task, data);
   }
 
   function back() {
@@ -1340,6 +1372,7 @@ const PR = (() => {
   let lastScreen = "";
 
   function screenData() {
+    if (route.name === "digest") return DIGEST.snapshot() + Math.floor(Date.now() / 30000);
     const r = route;
     const pick = (k) => cache.get(k);
     const keys = r.name === "prs" ? [`list:${r.pid}`] : r.name === "pr" ? [detailKey(), `review:${r.pid}`, `list:${r.pid}`] : [`tasks:${r.pid}`];
@@ -1361,7 +1394,8 @@ const PR = (() => {
     const y = scrollY;
     const focusKey = root.contains(document.activeElement) ? document.activeElement?.dataset?.key : null;
     let nodes;
-    if (!w) {
+    if (route.name === "digest") nodes = DIGEST.screen();
+    else if (!w) {
       nodes = latest.length || !$("machines").querySelector(".loading")
         ? [topbar("Projeto", null, null), el("div", { className: "screen-body" }, [empty("Projeto não encontrado", "Ele não está mais liberado neste computador.")])]
         : [topbar("Carregando…", null, null), el("p", { className: "muted loading pad-y", textContent: "Carregando…" })];
@@ -1371,6 +1405,7 @@ const PR = (() => {
     root.replaceChildren(...nodes);
     scrollTo(0, y);
     if (focusKey) root.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+    if (w?.project.pr_enabled) openWanted(w);
   }
 
   // Entra numa tela (ou volta à inicial).
@@ -1389,7 +1424,7 @@ const PR = (() => {
     }
     lastScreen = "";
     if (fresh) scrollTo(0, 0);
-    kick();
+    if (route.name === "digest") DIGEST.kick(true); else kick();
     refresh(true);
     if (fresh) $("screen").querySelector(".topbar h2")?.focus?.({ preventScroll: true });
   }
@@ -1426,7 +1461,7 @@ const PR = (() => {
   // Chamado a cada atualização dos computadores (app.js).
   function tick() {
     if (route.name === "home") return false;
-    kick(5 * 60_000);
+    if (route.name === "digest") DIGEST.kick(); else kick(5 * 60_000);
     refresh();
     return true;
   }
@@ -1444,7 +1479,7 @@ const PR = (() => {
   document.addEventListener("visibilitychange", () => { if (!document.hidden && waiting.size) schedule(200); });
 
   return {
-    links, tick, show: () => show(true), signedOut, md, openLink,
+    links, tick, show: () => show(true), signedOut, md, openLink, topbar, refresh, go: goTo, openTask,
     get route() { return route; },
   };
 })();

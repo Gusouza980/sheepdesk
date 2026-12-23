@@ -69,7 +69,8 @@ fn o_sql_leva_todas_as_migracoes_ou_so_o_que_falta() {
         assert_eq!(full.matches(&format!("$migracao_{}$", i + 1)).count(), 2);
     }
     let update = schema_sql(UNVERSIONED);
-    assert!(update.contains("sheepdesk_schema_version") && !update.contains("create table"), "{update}");
+    assert!(update.contains("sheepdesk_schema_version") && update.contains("create table public.daily_digests"), "{update}");
+    assert_eq!(update.matches("create table").count(), 1, "só o que veio depois: {update}");
     assert!(update.contains("if v < 10 then\n    raise exception"));
 }
 
@@ -334,7 +335,7 @@ fn tudo_no_banco_exige_a_segunda_etapa() {
     let sql: String = MIGRATIONS.iter().flat_map(|m| m.1.lines()).map(|l| l.split("--").next().unwrap()).collect::<Vec<_>>().join("\n").to_lowercase();
     let name = |rest: &str| rest.trim_start().trim_start_matches("public.").split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap().to_string();
     let tables: BTreeSet<String> = sql.split("create table").skip(1).map(name).collect();
-    assert_eq!(tables.len(), 10, "tabela nova: inclua a política <tabela>_mfa e suba este número: {tables:?}");
+    assert_eq!(tables.len(), 11, "tabela nova: inclua a política <tabela>_mfa e suba este número: {tables:?}");
     for t in &tables {
         assert!(sql.contains(&format!("alter table public.{t} enable row level security;")), "{t} sem RLS");
         let rule = format!("create policy {t}_mfa on public.{t} as restrictive for all to authenticated\n  using ((select public.sheepdesk_mfa_ok())) with check ((select public.sheepdesk_mfa_ok()));");

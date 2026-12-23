@@ -594,6 +594,7 @@ mod tests {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            digest: Default::default(),
             schema: Default::default(),
             mfa: Default::default(),
             epoch: Default::default(),

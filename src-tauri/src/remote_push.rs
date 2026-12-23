@@ -28,6 +28,8 @@ pub(super) enum Kind {
     Aprovacao,
     PrRevisao,
     AcessoTotal,
+    /// Resumo do dia: só contagens.
+    Resumo,
     Teste,
 }
 
@@ -39,6 +41,7 @@ impl Kind {
             Kind::Aprovacao => "aprovacao",
             Kind::PrRevisao => "pr_revisao",
             Kind::AcessoTotal => "acesso_total",
+            Kind::Resumo => "resumo",
             Kind::Teste => "teste",
         }
     }
@@ -48,6 +51,7 @@ impl Kind {
             Kind::Aprovacao => "aprovação",
             Kind::PrRevisao => "PR pede revisão",
             Kind::AcessoTotal => "Acesso total",
+            Kind::Resumo => "resumo do dia",
             Kind::Teste => "teste",
         }
     }
@@ -69,6 +73,7 @@ pub(super) struct Notice {
 /// Rotas do app que um aviso pode abrir. Nada fora disto vai no aviso.
 pub(super) fn valid_link(link: &str) -> bool {
     link == "#/"
+        || link == "#/resumo"
         || link.strip_prefix("#/p/").is_some_and(|rest| {
             let mut parts = rest.split('/');
             let id = parts.next().unwrap_or("");
@@ -111,7 +116,7 @@ pub(super) struct State {
 }
 
 impl Remote {
-    fn vapid(&self) -> Result<webpush::Vapid, String> {
+    pub(super) fn vapid(&self) -> Result<webpush::Vapid, String> {
         #[cfg(test)]
         {
             let mut key = self.push.test_key.lock().unwrap();
@@ -197,7 +202,7 @@ impl Remote {
         }
         let remote = self.pinned();
         Some(std::thread::spawn(move || {
-            let outcome = remote.deliver(&notice);
+            let outcome = remote.deliver(&notice, TTL);
             let what = match &outcome {
                 Ok((0, 0)) => "nenhum aparelho".to_string(),
                 Ok((sent, gone)) => format!("enviado a {sent} aparelho(s){}", if *gone > 0 { format!(", {gone} removido(s)") } else { String::new() }),
@@ -209,7 +214,7 @@ impl Remote {
     }
 
     /// Cifra e entrega a cada aparelho que quer este tipo de aviso. Devolve (enviados, removidos).
-    fn deliver(&self, notice: &Notice) -> Result<(usize, usize), String> {
+    pub(super) fn deliver(&self, notice: &Notice, ttl: u32) -> Result<(usize, usize), String> {
         let vapid = self.vapid()?;
         let public = vapid.public_b64();
         let rows = self.rest("GET", "push_subscriptions?select=id,endpoint,p256dh,auth,server_key,prefs", Value::Null)?;
@@ -252,7 +257,7 @@ impl Remote {
                 endpoint,
                 audience: &origin,
                 body,
-                ttl: TTL,
+                ttl,
                 urgency: if notice.kind == Kind::Aprovacao { "high" } else { "normal" },
                 topic: Some(webpush::topic_of(&notice.tag)),
             };
@@ -293,6 +298,7 @@ impl Remote {
 
     pub(super) fn push_unwatch(&self, id: &str) {
         self.push.watch.lock().unwrap().remove(id);
+        self.digest_untitle(id);
     }
 
     /// A IA terminou (`ok`) ou falhou. A rodada separa os fins da mesma tarefa (ajustes,
@@ -300,6 +306,8 @@ impl Remote {
     pub(super) fn push_ai(&self, id: &str, ok: bool, round: Option<u64>) -> Option<std::thread::JoinHandle<()>> {
         let Watch { local, fix, round: started, name } = self.push.watch.lock().unwrap().get(id).cloned()?;
         let round = round.unwrap_or(started);
+        // Anotado para o resumo do dia mesmo com os avisos desligados.
+        self.digest_ai_end(id, round, local, ok, fix);
         let title = match (fix, ok) {
             (Some(_), true) => "Correção do PR pronta para revisar",
             (Some(_), false) => "A correção do PR falhou",
@@ -446,6 +454,7 @@ mod tests {
             full: Default::default(),
             pr: Default::default(),
             push: Default::default(),
+            digest: Default::default(),
             schema: Default::default(),
             mfa: Default::default(),
             epoch: Default::default(),
@@ -605,10 +614,10 @@ mod tests {
 
     #[test]
     fn links_so_para_telas_do_app() {
-        for ok in ["#/", &format!("#/p/{PROJ}"), &format!("#/p/{PROJ}/pr/12/resumo"), &format!("#/p/{PROJ}/tarefas/andamento"), &format!("#/p/{PROJ}/prs")] {
+        for ok in ["#/", "#/resumo", &format!("#/p/{PROJ}"), &format!("#/p/{PROJ}/pr/12/resumo"), &format!("#/p/{PROJ}/tarefas/andamento"), &format!("#/p/{PROJ}/prs")] {
             assert!(valid_link(ok), "{ok}");
         }
-        for bad in ["", "https://evil.com", "javascript:alert(1)", "#/p/x/pr/1/resumo", &format!("#/p/{PROJ}/pr/0/resumo"), &format!("#/p/{PROJ}/pr/1/<b>"), &format!("#/p/{PROJ}/../x"), "//evil.com"] {
+        for bad in ["", "#/resumo/x", "https://evil.com", "javascript:alert(1)", "#/p/x/pr/1/resumo", &format!("#/p/{PROJ}/pr/0/resumo"), &format!("#/p/{PROJ}/pr/1/<b>"), &format!("#/p/{PROJ}/../x"), "//evil.com"] {
             assert!(!valid_link(bad), "{bad}");
         }
     }

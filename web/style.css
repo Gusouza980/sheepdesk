@@ -519,3 +519,52 @@ progress.bar:indeterminate::-webkit-progress-bar { background: transparent; }
   progress.bar:indeterminate { animation: none; background: var(--amber-bg); }
   .pulse { animation: none; }
 }
+
+/* ---------------- Resumo do dia ---------------- */
+
+.dg { display: grid; gap: 24px; }
+.dg-head { display: grid; gap: 4px; }
+.dg-big { font-size: 24px; font-weight: 700; line-height: 1.25; text-wrap: balance; }
+.dg-head + .stack-sm { margin-top: -16px; }
+.dg-block { display: grid; gap: 12px; min-width: 0; }
+.dg-h { display: flex; align-items: baseline; gap: 8px; font-size: 17px; }
+.dg-count { color: var(--muted); font-weight: 500; font-size: 15px; font-variant-numeric: tabular-nums; }
+.dg-none { color: var(--muted); font-size: 15px; }
+.dg-card { overflow: hidden; }
+.dg-card ul { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.dg-card li + li { border-top: 1px solid var(--line); }
+.dg-item, .dg-entry { width: 100%; min-height: 64px; justify-content: flex-start; align-items: flex-start; gap: 12px; padding: 12px; text-align: left; font-weight: 400; white-space: normal; }
+.dg-item { border: 0; border-radius: 0; background: transparent; }
+.dg-item:active, .dg-entry:active { background: var(--raise); }
+.dg-item:focus-visible, .dg-more:focus-visible { outline-offset: -2px; }
+.dg-item > .icon:last-child, .dg-entry > .icon:last-child { color: var(--faint); align-self: center; }
+.dg-ic { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--raise); color: var(--muted); }
+.dg-ic .icon { width: 18px; height: 18px; }
+.dg-ic.red { color: var(--red); background: var(--red-bg); }
+.dg-ic.amber { color: var(--amber); background: var(--amber-bg); }
+.dg-ic.blue { color: var(--blue); background: var(--blue-bg); }
+.dg-ic.green { color: var(--green); background: var(--green-bg); }
+.dg-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.dg-kind { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; color: var(--muted); }
+.dg-kind b { flex: none; font-weight: 600; color: var(--text); }
+.dg-kind b.red { color: var(--red); } .dg-kind b.amber { color: var(--amber); } .dg-kind b.blue { color: var(--blue); } .dg-kind b.green { color: var(--green); }
+.dg-kind .icon { width: 16px; height: 16px; }
+.dg-title { font-size: 16px; font-weight: 600; line-height: 1.35; }
+.dg-detail { color: var(--muted); font-size: 14px; }
+.dg-line { color: var(--muted); font-size: 13px; }
+.dg-more { width: 100%; min-height: 48px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--green); font-weight: 500; }
+.dg-fold { overflow: hidden; }
+.dg-fold > .disc { border-top: 0; }
+.dg-fold .disc-title { font-size: 15px; font-weight: 600; }
+.dg-missing { border-color: var(--amber-line); }
+.dg-missing .disc-title { color: var(--amber); }
+.dg-done { display: grid; gap: 2px; min-width: 0; font-size: 15px; }
+.dg-pair > .muted { flex: none; }
+.dg-intro { display: grid; gap: 8px; background: var(--raise); border-radius: var(--r-lg); padding: 12px 16px; }
+.dg-intro p { overflow-wrap: anywhere; }
+.dg-foot { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 16px; }
+.dg-entry { align-items: center; display: flex; border-radius: var(--r-lg); }
+main > .dg-entry { margin-bottom: -8px; }
+.dg-line.faint { color: var(--faint); }
+.dg-missing .disc-title { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-missing .disc-meta { display: none; }

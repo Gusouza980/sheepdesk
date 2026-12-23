@@ -258,6 +258,7 @@ fn duas_etapas_contra_um_supabase_local() {
     seeds.insert("pr_requests", with(&p1, json!({ "kind": "list" })));
     seeds.insert("push_config", json!({ "machine_id": machine, "vapid_public_key": key }));
     seeds.insert("push_subscriptions", json!({ "endpoint": "https://push.exemplo.com/abcdef", "p256dh": key, "auth": "a".repeat(22), "server_key": key }));
+    seeds.insert("daily_digests", json!({ "machine_id": machine, "content": { "day": "2026-12-23" } }));
     for (table, body) in &seeds {
         let id = post(table, body.clone());
         if *table == "ai_sessions" {
@@ -282,10 +283,14 @@ fn duas_etapas_contra_um_supabase_local() {
     let tables: Vec<&String> = paths.iter().filter(|p| !p.starts_with("rpc/")).collect();
     let functions: Vec<&str> = paths.iter().filter_map(|p| p.strip_prefix("rpc/")).collect();
     println!("tabelas: {tables:?}\nfunções: {functions:?}");
-    assert!(tables.len() >= 10 && functions.len() >= 11);
-    let key_of = |t: &str| if t == "push_config" { "user_id" } else { "id" };
+    assert!(tables.len() >= 11 && functions.len() >= 12);
+    let key_of = |t: &str| match t {
+        "push_config" => "user_id",
+        "daily_digests" => "machine_id",
+        _ => "id",
+    };
     let args = |f: &str| match f {
-        "heartbeat" | "claim_command" | "claim_ai_task" | "claim_ai_session" | "claim_pr_request" => json!({ "p_machine": machine }),
+        "heartbeat" | "claim_command" | "claim_ai_task" | "claim_ai_session" | "claim_pr_request" | "request_digest" => json!({ "p_machine": machine }),
         "ai_mode_offered" => json!({ "p_project": p1, "p_machine": machine, "p_mode": "folder" }),
         "ai_live_elsewhere" => json!({ "p_project": p1, "p_table": "ai_sessions" }),
         "sheepdesk_mfa_ok" | "sheepdesk_schema_version" => json!({}),

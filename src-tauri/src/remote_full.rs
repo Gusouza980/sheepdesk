@@ -1416,6 +1416,7 @@ impl Remote {
             }
         };
         self.full.approvals.lock().unwrap().insert(id.clone());
+        self.digest_wait(&id, job.local);
         self.push_approval(job.local, &job.label);
         let path = format!("ai_approvals?id=eq.{id}");
         let read = |remote: &Remote| -> Option<(String, bool)> {
@@ -1453,6 +1454,7 @@ impl Remote {
             }
         };
         self.full.approvals.lock().unwrap().remove(&id);
+        self.digest_answered(&id);
         let decision = match (outcome.0, outcome.1) {
             (true, true) => "aprovado e lembrado",
             (true, false) => "aprovado",
@@ -1665,6 +1667,7 @@ impl Remote {
         self.full.live.lock().unwrap().insert(row.id.clone(), Live { project: local, kind: kind.into() });
         if row.direct() {
             self.push_watch(&row.id, local, None, 0, host.name(local));
+            self.digest_title(&row.id, &row.prompt);
         }
         let dir = self.session_dir(&row.id);
         let outcome = self.session_loop(host, local, &row, &dir);

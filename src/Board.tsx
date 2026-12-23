@@ -89,6 +89,9 @@ type Props = {
   projects: Project[];
   /** Definido no quadro de um projeto; ausente no quadro geral. */
   project?: Project;
+  /** Tarefa a abrir ao entrar. */
+  initialTask?: number;
+  onInitialOpened?: () => void;
   store: ReturnType<typeof useTasks>;
   /** Chamado quando o quadro cria ou troca de branch. */
   onGit: () => void;
@@ -96,7 +99,7 @@ type Props = {
   onStartWithAi?: (task: Task) => void;
 };
 
-export default function Board({ projects, project, store, onGit, openSettings, onStartWithAi }: Props) {
+export default function Board({ projects, project, initialTask, onInitialOpened, store, onGit, openSettings, onStartWithAi }: Props) {
   const [branching, setBranching] = useState<number | null>(null);
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -104,7 +107,10 @@ export default function Board({ projects, project, store, onGit, openSettings, o
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState<number | 0>(0);
   const [target, setTarget] = useState<number | 0>(0);
-  const [editing, setEditing] = useState<number | null>(null);
+  const [editing, setEditing] = useState<number | null>(initialTask ?? null);
+  useEffect(() => {
+    if (initialTask) onInitialOpened?.();
+  }, []);
   const [dragging, setDragging] = useState<number | null>(null);
 
   const scope = project?.id ?? filter;

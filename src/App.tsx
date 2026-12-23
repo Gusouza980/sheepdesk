@@ -23,6 +23,7 @@ import Board, { clock, elapsed, useTasks } from "./Board";
 import CommandPalette, { PaletteAction } from "./CommandPalette";
 import OverviewCockpit from "./OverviewCockpit";
 import Sparkline from "./Sparkline";
+import type { DigestItem } from "./DigestScreen";
 import type { AiHubTab } from "./AiHub";
 import type { InitialLaunch } from "./AiSessionsTab";
 import type { SnippetItem } from "./SnippetsModal";
@@ -31,6 +32,7 @@ import { dismissToast, notify, useToasts } from "./notifications";
 import { serversApi, type Server } from "./servers";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
+const DigestScreen = lazy(() => import("./DigestScreen"));
 const GitTab = lazy(() => import("./GitTab"));
 const HttpClient = lazy(() => import("./HttpClient"));
 const AiSettings = lazy(() => import("./AiSettings"));
@@ -86,6 +88,7 @@ import {
   IconSearch,
   IconShield,
   IconSparkles,
+  IconSun,
   IconStop,
   IconTag,
   IconTasks,
@@ -121,8 +124,12 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
   const [screen, setScreen] = useState<
-    "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | "servers" | null
+    "digest" | "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | "servers" | null
   >(null);
+  const digestScreen = screen === "digest";
+  const [digestNeed, setDigestNeed] = useState(0);
+  /** O PR ou a tarefa que um atalho do resumo pediu para abrir. */
+  const [jump, setJump] = useState<{ project: number; pull?: number; task?: number } | null>(null);
   const allTasks = screen === "tasks";
   const settings = screen === "settings";
   const repos = screen === "repos";
@@ -551,6 +558,51 @@ export default function App() {
   }
   const activeAiList = aiSessions().filter((s) => !s.exited);
   const waitingAiCount = activeAiList.filter((s) => s.waitingInput).length;
+  // O resumo do dia abre sozinho na primeira vez que o app é usado no dia: ao abrir, ou ao voltar
+  // para ele noutro dia. Nunca por cima do que o usuário está fazendo (tenta no próximo foco).
+  const hasProjects = (data?.projects.length ?? 0) > 0;
+  const onDigest = useRef(false);
+  onDigest.current = digestScreen;
+  useEffect(() => {
+    if (!hasProjects) return;
+    const busy = () =>
+      onDigest.current ||
+      !!document.querySelector(".overlay, .backdrop, .palette-overlay, .chat-drawer-backdrop") ||
+      /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? "");
+    const check = async () => {
+      if (busy()) return;
+      if ((await invoke<boolean>("digest_should_open").catch(() => false)) && !busy()) setScreen("digest");
+    };
+    void check();
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [hasProjects]);
+
+  const waitingItems: DigestItem[] = digestScreen
+    ? activeAiList
+        .filter((s) => s.waitingInput)
+        .map((s) => ({
+          kind: "approval",
+          project: s.projectId,
+          name: data?.projects.find((p) => p.id === s.projectId)?.name ?? "Terminais",
+          title: `A IA espera a sua resposta: ${s.title}`,
+          detail: "Sessão aberta neste computador",
+          lines: [],
+          at: null,
+          target: { type: "session" },
+        }))
+    : [];
+
+  function openDigestItem(item: DigestItem) {
+    const target = item.target;
+    if (target.type === "session") return openAiHub("sessions");
+    if (!data?.projects.some((p) => p.id === item.project)) return notify("Projeto não encontrado", item.name, "warn");
+    setJump(target.type === "pull" ? { project: item.project, pull: target.number } : target.type === "task" ? { project: item.project, task: target.id } : null);
+    setTab(target.type === "pull" ? "prs" : target.type === "task" ? "tasks" : target.type === "git" ? "git" : "containers");
+    openProject(item.project);
+  }
+
   const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
   /** Projetos que usam Docker: só eles contam em "no ar". */
   const dockerCount = data?.projects.filter(usesDocker).length ?? 0;
@@ -573,6 +625,7 @@ export default function App() {
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [
       { id: "nav:overview", group: "Tela", label: "Visão geral", icon: <IconOverview size={15} />, run: () => openProject(null) },
+      { id: "nav:digest", group: "Tela", label: "Resumo do dia", icon: <IconSun size={15} />, run: () => setScreen("digest") },
       { id: "nav:tasks", group: "Tela", label: "Todas as tarefas", icon: <IconTasks size={15} />, run: () => setScreen("tasks") },
       { id: "nav:pr-inbox", group: "Tela", label: "Inbox Global de PRs / MRs", icon: <IconPullRequest size={15} />, run: () => setScreen("pr-inbox") },
       { id: "nav:unified-logs", group: "Tela", label: "Logs unificados multi-serviço", icon: <IconLogs size={15} />, run: () => setScreen("unified-logs") },
@@ -749,6 +802,15 @@ export default function App() {
             <IconOverview size={16} />
             <span className="grow">Visão geral</span>
           </button>
+          <button className={"nav" + (digestScreen ? " active" : "")} onClick={() => setScreen("digest")}>
+            <IconSun size={16} />
+            <span className="grow">Resumo do dia</span>
+            {digestNeed > 0 && (
+              <span className="nav-badge" title="Itens que precisam de você, na última leitura">
+                {digestNeed}
+              </span>
+            )}
+          </button>
           <button className={"nav" + (allTasks ? " active" : "")} onClick={() => setScreen("tasks")}>
             <IconTasks size={16} />
             <span className="grow">Todas as tarefas</span>
@@ -914,6 +976,8 @@ export default function App() {
             <h1>
               {project
                 ? project.name
+                : digestScreen
+                  ? "Resumo do dia"
                 : allTasks
                   ? "Todas as tarefas"
                   : prInbox
@@ -966,6 +1030,8 @@ export default function App() {
                     </span>
                   )}
                 </>
+              ) : digestScreen ? (
+                <span>O que precisa de você agora, em todos os projetos</span>
               ) : prInbox ? (
                 <span>Pull Requests e Merge Requests abertos em todos os projetos conectados</span>
               ) : unifiedLogs ? (
@@ -1004,10 +1070,13 @@ export default function App() {
                 <span>{store.running.title}</span>
               </button>
             )}
-            <button onClick={() => reload(true)}>
-              <IconRefresh size={15} />
-              Atualizar
-            </button>
+            {/* O resumo do dia tem o seu próprio Atualizar. */}
+            {!digestScreen && (
+              <button onClick={() => reload(true)}>
+                <IconRefresh size={15} />
+                Atualizar
+              </button>
+            )}
             {project && (
               <button className={chatOpen ? "primary" : ""} onClick={() => setChatOpen((v) => !v)} title="Chat IA contextual do projeto">
                 <IconSparkles size={14} />
@@ -1124,6 +1193,17 @@ export default function App() {
                     setTab("terminals");
                   }
                 }}
+                onOpenSettings={() => setScreen("settings")}
+              />
+            )}
+
+            {data && digestScreen && (
+              <DigestScreen
+                waiting={waitingItems}
+                onOpen={openDigestItem}
+                onNeed={setDigestNeed}
+                onOpenStandup={() => setStandupOpen(true)}
+                onOpenRemote={() => setRemoteOpen(true)}
                 onOpenSettings={() => setScreen("settings")}
               />
             )}
@@ -1268,6 +1348,8 @@ export default function App() {
             <ProjectPage
               key={project.id}
               project={project}
+              jump={jump?.project === project.id ? jump : null}
+              jumped={() => setJump(null)}
               stats={stats}
               statsHistory={statsHistory}
               healthResults={healthResults}
@@ -1812,6 +1894,9 @@ function Ports({
 
 function ProjectPage(props: {
   project: Project;
+  /** PR ou tarefa a abrir ao entrar (atalho do resumo do dia). */
+  jump: { pull?: number; task?: number } | null;
+  jumped: () => void;
   stats: Record<string, ServiceStat>;
   statsHistory: Record<string, { cpu: number[]; memPct: number[] }>;
   healthResults: Record<number, HealthResult>;
@@ -2030,6 +2115,8 @@ function ProjectPage(props: {
         {tab === "prs" && (
           <PullRequests
             project={p}
+            initialPull={props.jump?.pull}
+            onInitialOpened={props.jumped}
             openSettings={props.openSettings}
             tasksChanged={props.store.reload}
             onFixCiWithAi={props.onFixCiWithAi}
@@ -2071,6 +2158,8 @@ function ProjectPage(props: {
         <Board
           projects={props.projects}
           project={p}
+          initialTask={props.jump?.task}
+          onInitialOpened={props.jumped}
           store={props.store}
           onGit={props.reload}
           openSettings={props.openSettings}

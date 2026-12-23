@@ -10,8 +10,11 @@ const PUSH = (() => {
     ["ia", "IA concluída ou com falha"],
     ["aprovacao", "Aprovação esperando"],
     ["pr_revisao", "PR pedindo sua revisão"],
+    ["resumo", "Resumo do dia"],
     ["acesso_total", "Acesso total expirou ou foi parado"],
   ];
+  // O banco de antes do resumo recusa a preferência dele.
+  const types = () => TYPES.filter(([key]) => key !== "resumo" || DIGEST.supported());
   const KEY_RE = /^B[A-Za-z0-9_-]{86}$/;
   const AUTH_RE = /^[A-Za-z0-9_-]{22}$/;
 
@@ -108,7 +111,7 @@ const PUSH = (() => {
       for (const r of rows.filter((r) => r.endpoint === json.endpoint)) await rest(`push_subscriptions?id=eq.${r.id}`, "DELETE");
       await rest("push_subscriptions", "POST", {
         endpoint: json.endpoint, p256dh, auth, server_key: key, label: deviceLabel(),
-        prefs: { ia: true, aprovacao: true, pr_revisao: true, acesso_total: true },
+        prefs: Object.fromEntries(types().map(([key]) => [key, true])),
       });
     }, "Avisos ativados neste aparelho");
   }
@@ -169,15 +172,15 @@ const PUSH = (() => {
     else if (s === "off") body.push(line("Ligue “Avisos no celular” no SheepDesk do computador, em Acesso remoto. Depois, volte aqui para ativar."));
     else if (s === "denied") body.push(line("As notificações estão bloqueadas para este site. Libere nas configurações do navegador e volte aqui."));
     else if (s === "ready") {
-      body.push(line("Receba um aviso mesmo com o app fechado quando a IA terminar, uma aprovação estiver esperando ou um PR pedir sua revisão."));
+      body.push(line("Receba um aviso mesmo com o app fechado quando a IA terminar, uma aprovação estiver esperando ou um PR pedir sua revisão, e o resumo do dia no horário escolhido."));
       const b = el("button", { type: "button", className: "primary big" + (st.busy === "activate" ? " busy" : ""), disabled: !!st.busy, onclick: activate }, [icon("bell"), el("span", { textContent: "Ativar notificações" })]);
       b.dataset.key = "push:activate";
       body.push(b);
-      body.push(line("O aviso traz só o tipo e o nome do projeto, nunca código, comando ou arquivo.", "hint"));
+      body.push(line("O aviso traz só o tipo e o nome do projeto (no resumo, só contagens), nunca código, comando ou arquivo.", "hint"));
     } else {
       body.push(el("div", { className: "row" }, [icon("bell"), el("span", { className: "grow", textContent: "Ativados neste aparelho" })]));
       const prefs = st.row.prefs || {};
-      body.push(el("div", { className: "push-prefs", attrs: { role: "group", "aria-label": "Quais avisos receber" } }, TYPES.map(([key, label]) => {
+      body.push(el("div", { className: "push-prefs", attrs: { role: "group", "aria-label": "Quais avisos receber" } }, types().map(([key, label]) => {
         const box = el("input", { type: "checkbox", checked: prefs[key] !== false, disabled: !!st.busy });
         box.dataset.key = `push:${key}`;
         box.onchange = () => setPref(key, box.checked);

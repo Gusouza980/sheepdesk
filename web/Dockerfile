@@ -1,6 +1,6 @@
 FROM nginx:alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY ui.js mfa.js app.js push.js prs.js sw.js style.css manifest.webmanifest icon-256.png icon-512.png /usr/share/nginx/html/
+COPY ui.js mfa.js app.js push.js digest.js prs.js sw.js style.css manifest.webmanifest icon-256.png icon-512.png /usr/share/nginx/html/
 # O projeto Supabase vem de SUPABASE_URL e SUPABASE_PUBLISHABLE_KEY, lidas quando o container sobe:
 # o script escreve config.js e o index.html (com o CSP daquele projeto).
 COPY index.html /usr/share/sheepdesk/index.html
