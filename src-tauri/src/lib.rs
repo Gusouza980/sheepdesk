@@ -1,3 +1,4 @@
+mod agent_skills;
 mod ai;
 mod ai_history;
 mod ai_sessions;
@@ -1610,6 +1611,20 @@ pub fn run() {
             ai_sessions::ai_playbook_get,
             ai_sessions::ai_playbook_save,
             ai_sessions::ai_session_run_playbook,
+            agent_skills::agent_skills_inventory,
+            agent_skills::agent_skills_usage,
+            agent_skills::agent_skill_detail,
+            agent_skills::agent_skill_file,
+            agent_skills::agent_skill_validate,
+            agent_skills::agent_skill_toggle,
+            agent_skills::agent_skill_create,
+            agent_skills::agent_skill_save,
+            agent_skills::agent_skill_share_plan,
+            agent_skills::agent_skill_share_apply,
+            agent_skills::agent_skill_remove,
+            agent_skills::agent_skills_trash,
+            agent_skills::agent_skill_restore,
+            agent_skills::agent_skill_purge,
             skills::ai_skills_list,
             skills::ai_skill_save,
             skills::ai_skill_delete,

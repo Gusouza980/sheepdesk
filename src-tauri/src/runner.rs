@@ -125,7 +125,7 @@ fn windows_to_mnt(path: &str) -> Option<String> {
 }
 
 /// Separa `\\wsl$\Distro\a\b` ou `\\wsl.localhost\Distro\a\b` em (distro, /a/b).
-fn parse_unc(path: &str) -> Option<(String, String)> {
+pub(crate) fn parse_unc(path: &str) -> Option<(String, String)> {
     let p = path.replace('/', "\\");
     let lower = p.to_ascii_lowercase();
     let prefix = [r"\\wsl$\", r"\\wsl.localhost\"].into_iter().find(|x| lower.starts_with(x))?;

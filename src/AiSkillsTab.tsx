@@ -51,7 +51,7 @@ export default function AiSkillsTab({ projects }: Props) {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  // Testar skill no projeto
+  // Testar prompt no projeto
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const [testProjectId, setTestProjectId] = useState<number>(() => projects[0]?.id ?? 0);
   const [testProvider, setTestProvider] = useState("");
@@ -141,7 +141,7 @@ export default function AiSkillsTab({ projects }: Props) {
       setCreating(false);
       await loadSkills();
       setSelectedId(saved.id);
-      notify("Skill salva", saved.name, "success");
+      notify("Prompt salvo", saved.name, "success");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -178,7 +178,7 @@ export default function AiSkillsTab({ projects }: Props) {
     try {
       await invoke("ai_skill_delete", { id: selected.id });
       await loadSkills();
-      notify("Skill removida", selected.name, "info");
+      notify("Prompt removido", selected.name, "info");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -216,9 +216,9 @@ export default function AiSkillsTab({ projects }: Props) {
       <div className="toolbar-card">
         <div className="row grow">
           <IconSparkles size={16} className="ok" />
-          <strong>Skills &amp; Prompts</strong>
+          <strong>Prompts do app</strong>
           <select
-            aria-label="Escopo das skills"
+            aria-label="Escopo dos prompts"
             value={scopeProjectId}
             onChange={(e) => {
               setCreating(false);
@@ -241,7 +241,7 @@ export default function AiSkillsTab({ projects }: Props) {
 
         <button type="button" className="primary" onClick={startNewSkill}>
           <IconPlus size={14} />
-          Nova Skill
+          Novo prompt
         </button>
       </div>
 
@@ -281,11 +281,11 @@ export default function AiSkillsTab({ projects }: Props) {
             ))}
 
           <div className="ai-skills-section-label muted small" style={{ marginTop: 10 }}>
-            Skills customizadas ({skills.filter((s) => !s.is_builtin).length})
+            Prompts personalizados ({skills.filter((s) => !s.is_builtin).length})
           </div>
           {skills.filter((s) => !s.is_builtin).length === 0 ? (
             <div className="muted small" style={{ padding: "8px 10px" }}>
-              Nenhuma skill customizada ainda. Clique em "Nova Skill" para criar workflows como Review Laravel, Escrever Testes ou Auditoria.
+              Nenhum prompt personalizado ainda. Clique em "Novo prompt" para criar fluxos como Review Laravel, Escrever Testes ou Auditoria.
             </div>
           ) : (
             skills
@@ -316,9 +316,9 @@ export default function AiSkillsTab({ projects }: Props) {
               <strong className="grow">
                 {creating
                   ? scopeProjectId === "global"
-                    ? "Nova skill global"
-                    : "Nova skill para o projeto"
-                  : selected?.name || "Editar skill"}
+                    ? "Novo prompt global"
+                    : "Novo prompt para o projeto"
+                  : selected?.name || "Editar prompt"}
               </strong>
               {!creating && selected?.is_builtin && (selected.has_project_override || (projectId == null && selected.customized)) && (
                 <button type="button" className="ghost" disabled={saving} onClick={handleRestoreDefault}>
@@ -349,7 +349,7 @@ export default function AiSkillsTab({ projects }: Props) {
                 <input
                   value={editDesc}
                   onChange={(e) => setEditDesc(e.target.value)}
-                  placeholder="Quando e como esta skill deve ser usada"
+                  placeholder="Quando e como este prompt deve ser usado"
                 />
               </label>
             </div>
@@ -392,7 +392,7 @@ export default function AiSkillsTab({ projects }: Props) {
               </button>
               <button type="submit" className="primary" disabled={saving}>
                 {saving ? <span className="spinner" /> : <IconCheck size={14} />}
-                Salvar Skill
+                Salvar prompt
               </button>
             </div>
           </form>
@@ -400,9 +400,9 @@ export default function AiSkillsTab({ projects }: Props) {
           {!creating && selected && projects.length > 0 && (
             <div className="panel stack">
               <div className="row wrap">
-                <strong className="grow">Testar skill no projeto</strong>
+                <strong className="grow">Testar prompt no projeto</strong>
                 <select
-                  aria-label="Projeto para executar a skill"
+                  aria-label="Projeto para executar o prompt"
                   value={testProjectId}
                   onChange={(e) => setTestProjectId(Number(e.target.value))}
                 >
@@ -415,7 +415,7 @@ export default function AiSkillsTab({ projects }: Props) {
                 {settingsView && (
                   <>
                     <select
-                      aria-label="Provedor para testar skill"
+                      aria-label="Provedor para testar o prompt"
                       value={testProvider}
                       onChange={(e) => {
                         const next = e.target.value;

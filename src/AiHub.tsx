@@ -2,9 +2,10 @@ import { Suspense, lazy, useCallback, useEffect, useState, useSyncExternalStore 
 import type { Project } from "./api";
 import type { InitialHandoff } from "./AiHistoryTab";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
-import { IconClock, IconCode, IconCpu, IconEnv, IconShield, IconSparkles, IconZap } from "./Icons";
+import { IconClock, IconCode, IconCpu, IconEdit, IconEnv, IconShield, IconSparkles, IconZap } from "./Icons";
 import { aiSessions, getVersion, subscribe } from "./terminals";
 
+const AgentSkillsTab = lazy(() => import("./AgentSkillsTab"));
 const AiHealthTab = lazy(() => import("./AiHealthTab"));
 const AiHistoryTab = lazy(() => import("./AiHistoryTab"));
 const AiRulesTab = lazy(() => import("./AiRulesTab"));
@@ -12,7 +13,7 @@ const AiSessionsTab = lazy(() => import("./AiSessionsTab"));
 const AiSkillsTab = lazy(() => import("./AiSkillsTab"));
 const AiUsageTab = lazy(() => import("./AiUsageTab"));
 
-export type AiHubTab = "sessions" | "usage" | "history" | "rules" | "skills" | "health";
+export type AiHubTab = "sessions" | "usage" | "history" | "rules" | "skills" | "prompts" | "health";
 
 type Props = {
   projects: Project[];
@@ -146,7 +147,17 @@ export default function AiHub({
             onClick={() => setTab("skills")}
           >
             <IconSparkles size={14} />
-            <span>Skills &amp; Prompts</span>
+            <span>Skills</span>
+          </button>
+
+          <button
+            type="button"
+            className={tab === "prompts" ? "active" : ""}
+            aria-current={tab === "prompts" ? "page" : undefined}
+            onClick={() => setTab("prompts")}
+          >
+            <IconEdit size={14} />
+            <span>Prompts do app</span>
           </button>
 
           <button
@@ -191,7 +202,9 @@ export default function AiHub({
 
         {tab === "rules" && <AiRulesTab projects={projects} />}
 
-        {tab === "skills" && <AiSkillsTab projects={projects} />}
+        {tab === "skills" && <AgentSkillsTab />}
+
+        {tab === "prompts" && <AiSkillsTab projects={projects} />}
 
         {tab === "health" && <AiHealthTab onOpenSettings={onOpenSettings} />}
       </Suspense>

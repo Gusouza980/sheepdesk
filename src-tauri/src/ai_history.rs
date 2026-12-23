@@ -197,7 +197,7 @@ fn match_project(cwd: &str, projects: &[Project]) -> Option<(i64, String)> {
     best.map(|(_, id, name)| (id, name.to_string()))
 }
 
-fn home_dirs() -> Vec<PathBuf> {
+pub(crate) fn home_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |p: PathBuf| {

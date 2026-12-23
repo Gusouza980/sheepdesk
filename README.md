@@ -94,6 +94,8 @@ Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mu
 - **Consumo e custos** por projeto, modelo, provedor e origem, com orçamentos
 - **Sessões em worktrees**: rode um agente numa branch isolada, veja o diff, rode os testes e então faça o merge ou abra o PR
 - **Instruções e MCP** dos seus agentes em um lugar
+- **Skills** do Claude Code, Codex e Cursor: veja quais cada IA enxerga, quanto ocupam e quais estão repetidas; ligue, desligue, crie, edite, copie de uma IA para outra e desfaça uma remoção
+- **Prompts do app**: as instruções que o próprio SheepDesk usa em review, resumo de PR e commit
 - **Saúde e perfis**: o que está instalado e conectado, e perfis de custo e qualidade
 
 <img src="docs/screenshots/ia-historico.png" alt="Histórico de sessões de Claude Code e Codex com opções de retomar e fazer handoff">
@@ -105,7 +107,7 @@ Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mu
 
 <img src="docs/screenshots/ia-configuracao.png" alt="Configuração de provedor, modelo e effort para cada ação de IA">
 
-Para code review, resumo de PR, explicação de erros e mensagem de commit você escolhe, separadamente, o provedor, a versão do modelo e o effort. As instruções de cada ação são skills editáveis.
+Para code review, resumo de PR, explicação de erros e mensagem de commit você escolhe, separadamente, o provedor, a versão do modelo e o effort. As instruções de cada ação são editáveis em **Prompts do app**.
 
 | Como conectar | Provedores |
 |---|---|
@@ -234,6 +236,23 @@ No GNOME, o ícone da bandeja exige a extensão AppIndicator; sem ela, abra o ap
 <summary><b>Token do GitHub</b></summary>
 
 O app usa, nesta ordem, o token guardado, o login do `gh` e, se você ligar a opção, a credencial do Git; sem nenhum, só repositórios públicos. No clone, o token é entregue ao git só durante a operação e não fica gravado no repositório; para `pull` e `push` depois, vale o login que o seu Git já tem.
+
+</details>
+
+<details>
+<summary><b>Skills das IAs</b></summary>
+
+| IA | Onde ela procura | Ligar e desligar |
+|---|---|---|
+| Claude Code | `.claude/skills` | `skillOverrides`, no `settings.json` do usuário ou no `.claude/settings.local.json` do projeto |
+| Codex | `.agents/skills` e `.codex/skills` | `[[skills.config]]`, sempre no `~/.codex/config.toml` |
+| Cursor | `.cursor/skills`, `.agents/skills`, `.claude/skills` e `.codex/skills` | não existe para uma skill só |
+
+As pastas valem tanto no seu usuário quanto em cada projeto cadastrado. A mudança vale para as próximas sessões; reinicie o Codex.
+
+O app muda só a entrada da skill e mantém o resto do arquivo, inclusive comentários. Antes de gravar, guarda uma cópia; se o arquivo for inválido ou tiver mudado desde a leitura, recusa. Skills removidas ou substituídas vão para uma lixeira do SheepDesk. Skills de plugin, sincronizadas e embutidas são só leitura. Nada que vem de uma skill é executado pelo app, e arquivos que parecem guardar senha ou chave não aparecem nem são copiados.
+
+O peso é uma estimativa. O último uso só aparece quando a IA registra: o Codex anota apenas as skills chamadas pelo nome, e o Cursor não tem registro que o app saiba ler.
 
 </details>
 
