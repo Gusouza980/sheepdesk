@@ -232,7 +232,7 @@ fn validate_agent(agent: &str) -> Result<&'static str, String> {
         "codex" => Ok("codex"),
         "cursor" => Ok("cursor-agent"),
         "gemini" => Ok("gemini"),
-        _ => Err(format!("Agente de IA desconhecido: {agent}")),
+        _ => Err(tr!("Agente de IA desconhecido: {agent}", "Unknown AI agent: {agent}")),
     }
 }
 
@@ -241,7 +241,7 @@ fn validate_permission_mode(mode: &str) -> Result<&'static str, String> {
         "plan" => Ok("plan"),
         "default" => Ok("default"),
         "auto" => Ok("auto"),
-        _ => Err(format!("Modo de permissão inválido: {mode}")),
+        _ => Err(tr!("Modo de permissão inválido: {mode}", "Invalid permission mode: {mode}")),
     }
 }
 
@@ -252,7 +252,7 @@ fn validate_session_status(status: &str) -> Result<&'static str, String> {
         "done" => Ok("done"),
         "merged" => Ok("merged"),
         "archived" => Ok("archived"),
-        _ => Err(format!("Status de sessão inválido: {status}")),
+        _ => Err(tr!("Status de sessão inválido: {status}", "Invalid session status: {status}")),
     }
 }
 
@@ -266,7 +266,7 @@ fn validate_model(model: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._:/[]".contains(&b));
     if !valid {
-        return Err(format!("Nome de modelo inválido: {model}"));
+        return Err(tr!("Nome de modelo inválido: {model}", "Invalid model name: {model}"));
     }
     Ok(model.to_string())
 }
@@ -289,7 +289,7 @@ fn validate_branch_name(name: &str, label: &str) -> Result<String, String> {
             .split('/')
             .any(|seg| seg.is_empty() || seg.starts_with('.') || seg.ends_with(".lock"));
     if invalid {
-        return Err(format!("{label} inválida: {name}"));
+        return Err(tr!("{label} inválida: {name}", "Invalid {label}: {name}"));
     }
     Ok(name.to_string())
 }
@@ -382,8 +382,8 @@ pub fn build_launch_command(
             }
             if has_prompt {
                 let effective_prompt = if mode == "plan" {
-                    format!(
-                        "Modo planejamento (não altere arquivos; analise o código e proponha um plano primeiro):\n\n{clean_prompt}"
+                    tr!(
+                        "Modo planejamento (não altere arquivos; analise o código e proponha um plano primeiro):\n\n{clean_prompt}", "Planning mode (do not change files; analyze the code and propose a plan first):\n\n{clean_prompt}"
                     )
                 } else {
                     clean_prompt
@@ -393,7 +393,7 @@ pub fn build_launch_command(
             } else if mode == "plan" {
                 parts.push("-i".into());
                 parts.push(shell_quote(
-                    "Modo planejamento (não altere arquivos; analise o código e proponha um plano primeiro).",
+                    ts!("Modo planejamento (não altere arquivos; analise o código e proponha um plano primeiro).", "Planning mode (do not change files; analyze the code and propose a plan first)."),
                 ));
             }
         }
@@ -436,7 +436,7 @@ fn slugify_branch(branch: &str) -> Result<String, String> {
         || trimmed.contains("..")
         || trimmed.contains(['\0', '\n', '\r'])
     {
-        return Err(format!("Branch inválida para caminho de worktree: {branch}"));
+        return Err(tr!("Branch inválida para caminho de worktree: {branch}", "Invalid branch for a worktree path: {branch}"));
     }
 
     let mut slug = String::with_capacity(trimmed.len());
@@ -454,7 +454,7 @@ fn slugify_branch(branch: &str) -> Result<String, String> {
     let slug: String = slug.chars().take(100).collect();
     let slug = slug.trim_end_matches('-').to_string();
     if slug.is_empty() {
-        return Err(format!("Branch inválida para caminho de worktree: {branch}"));
+        return Err(tr!("Branch inválida para caminho de worktree: {branch}", "Invalid branch for a worktree path: {branch}"));
     }
     Ok(slug)
 }
@@ -470,14 +470,14 @@ pub fn safe_worktree_path(repo_dir: &str, branch: &str) -> Result<String, String
             .split(['/', '\\'])
             .any(|seg| seg == "..")
     {
-        return Err(format!("Caminho de repositório inválido: {repo_dir}"));
+        return Err(tr!("Caminho de repositório inválido: {repo_dir}", "Invalid repository path: {repo_dir}"));
     }
 
     let (parent, repo_name, sep) = split_parent_and_name(repo_trimmed)
-        .ok_or_else(|| format!("Não foi possível determinar a pasta pai do repositório: {repo_dir}"))?;
+        .ok_or_else(|| tr!("Não foi possível determinar a pasta pai do repositório: {repo_dir}", "Could not determine the parent folder of the repository: {repo_dir}"))?;
 
     if repo_name == ".sheepdesk-worktrees" {
-        return Err("Não é permitido aninhar worktree dentro de .sheepdesk-worktrees".into());
+        return Err(ts!("Não é permitido aninhar worktree dentro de .sheepdesk-worktrees", "Nesting a worktree inside .sheepdesk-worktrees is not allowed").into());
     }
 
     let slug = slugify_branch(branch)?;
@@ -492,7 +492,7 @@ pub fn safe_worktree_path(repo_dir: &str, branch: &str) -> Result<String, String
         .split(['/', '\\'])
         .any(|seg| seg == ".." || seg == ".")
     {
-        return Err("Caminho de worktree inseguro".into());
+        return Err(ts!("Caminho de worktree inseguro", "Unsafe worktree path").into());
     }
     Ok(full)
 }
@@ -603,12 +603,12 @@ fn insert_session(db: &Connection, record: &AiSessionRecord) -> Result<(), Strin
 fn get_session(db: &Connection, id: &str) -> Result<AiSessionRecord, String> {
     let id = id.trim();
     if id.is_empty() {
-        return Err("Informe o identificador da sessão".into());
+        return Err(ts!("Informe o identificador da sessão", "Enter the session identifier").into());
     }
     db.query_row(&format!("{SELECT_SESSION} WHERE id = ?1"), [id], session_from_row)
         .optional()
         .map_err(err)?
-        .ok_or_else(|| "Sessão de IA não encontrada".to_string())
+        .ok_or_else(|| ts!("Sessão de IA não encontrada", "AI session not found").to_string())
 }
 
 fn list_sessions_db(db: &Connection, limit: usize) -> Result<Vec<AiSessionRecord>, String> {
@@ -631,7 +631,7 @@ fn update_session_status_db(
 ) -> Result<(), String> {
     let id = id.trim();
     if id.is_empty() {
-        return Err("Informe o identificador da sessão".into());
+        return Err(ts!("Informe o identificador da sessão", "Enter the session identifier").into());
     }
     let status = validate_session_status(status)?;
     let affected = db
@@ -641,7 +641,7 @@ fn update_session_status_db(
         )
         .map_err(err)?;
     if affected == 0 {
-        return Err("Sessão de IA não encontrada".into());
+        return Err(ts!("Sessão de IA não encontrada", "AI session not found").into());
     }
     Ok(())
 }
@@ -649,7 +649,7 @@ fn update_session_status_db(
 fn delete_session_db(db: &Connection, id: &str) -> Result<(), String> {
     let id = id.trim();
     if id.is_empty() {
-        return Err("Informe o identificador da sessão".into());
+        return Err(ts!("Informe o identificador da sessão", "Enter the session identifier").into());
     }
     db.execute("DELETE FROM ai_session_reviews WHERE session_id = ?1", [id])
         .map_err(err)?;
@@ -707,30 +707,30 @@ fn build_cross_review_fix_prompt(review: &Review, session: &AiSessionRecord) -> 
     if actionable.is_empty() {
         return String::new();
     }
-    let mut out = format!(
-        "Revise e corrija os seguintes pontos apontados no Cross-Review da branch `{}` (base `{}`):\n",
+    let mut out = tr!(
+        "Revise e corrija os seguintes pontos apontados no Cross-Review da branch `{}` (base `{}`):\n", "Review and fix the following points raised in the Cross-Review of the branch `{}` (base `{}`):\n",
         session.branch, session.base_branch
     );
     for (idx, f) in actionable.iter().enumerate() {
         let loc = match f.line {
             Some(line) if !f.file.is_empty() => format!("{}:{line}", f.file),
             _ if !f.file.is_empty() => f.file.clone(),
-            _ => "geral".into(),
+            _ => ts!("geral", "general").into(),
         };
-        out.push_str(&format!(
-            "\n{}. [{}] {} ({})\n   Problema: {}",
+        out.push_str(&tr!(
+            "\n{}. [{}] {} ({})\n   Problema: {}", "\n{}. [{}] {} ({})\n   Problem: {}",
             idx + 1,
-            f.severity.to_uppercase(),
+            review::severity_tag(&f.severity),
             f.title,
             loc,
             f.description
         ));
         if let Some(sug) = f.suggestion.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            out.push_str(&format!("\n   Sugestão: {sug}"));
+            out.push_str(&tr!("\n   Sugestão: {sug}", "\n   Suggestion: {sug}"));
         }
         out.push('\n');
     }
-    out.push_str("\nApós corrigir, execute os testes relevantes no worktree para confirmar que tudo passa.");
+    out.push_str(ts!("\nApós corrigir, execute os testes relevantes no worktree para confirmar que tudo passa.", "\nAfter fixing, run the relevant tests in the worktree to confirm everything passes."));
     out
 }
 
@@ -767,11 +767,11 @@ fn resolve_session_worktree(a: &App, id: &str) -> Result<(AiSessionRecord, Locat
         get_session(&db, id)?
     };
     if session.worktree_path.trim().is_empty() {
-        return Err("Esta sessão não possui um worktree configurado".into());
+        return Err(ts!("Esta sessão não possui um worktree configurado", "This session has no worktree configured").into());
     }
     let repo = a.repo(session.project_id)?;
     if !worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
-        return Err("O worktree desta sessão não existe mais no disco".into());
+        return Err(ts!("O worktree desta sessão não existe mais no disco", "This session's worktree no longer exists on disk").into());
     }
     let location = worktree_location(repo.runner(), &session.worktree_path);
     Ok((session, location))
@@ -784,12 +784,12 @@ fn validate_pr_request(
 ) -> Result<(String, String, String), String> {
     let title = title.trim();
     if title.is_empty() {
-        return Err("Informe o título do Pull Request.".into());
+        return Err(ts!("Informe o título do Pull Request.", "Enter the Pull Request title.").into());
     }
     let branch = validate_branch_name(branch, "Branch")?;
-    let base_branch = validate_branch_name(base_branch, "Branch base")?;
+    let base_branch = validate_branch_name(base_branch, ts!("Branch base", "Base branch"))?;
     if branch == base_branch {
-        return Err("A branch da sessão precisa ser diferente da branch base para abrir o PR.".into());
+        return Err(ts!("A branch da sessão precisa ser diferente da branch base para abrir o PR.", "The session branch must be different from the base branch to open the PR.").into());
     }
     Ok((title.to_string(), branch, base_branch))
 }
@@ -802,7 +802,7 @@ fn push_branch_ref(repo: &Repo, branch: &str) -> Result<(), String> {
         .filter(|r| !r.is_empty())
         .find(|r| *r == "origin")
         .or_else(|| remotes.lines().map(str::trim).find(|r| !r.is_empty()))
-        .ok_or("O repositório não tem remoto configurado")?;
+        .ok_or(ts!("O repositório não tem remoto configurado", "The repository has no remote configured"))?;
     repo.runner()
         .run(Some(repo.dir()), "git", &["push", "-u", remote, branch])?;
     Ok(())
@@ -852,7 +852,7 @@ fn truncate_utf8(mut text: String, max_bytes: usize) -> String {
         end -= 1;
     }
     text.truncate(end);
-    text.push_str("\n\n... (diff truncado em 200 KB)\n");
+    text.push_str(ts!("\n\n... (diff truncado em 200 KB)\n", "\n\n... (diff truncated at 200 KB)\n"));
     text
 }
 
@@ -901,7 +901,7 @@ fn create_session_sync(
     let permission_mode = permission_mode.trim().to_string();
     let model = validate_model(model)?;
     let branch = validate_branch_name(branch, "Branch")?;
-    let base_branch = validate_branch_name(base_branch, "Branch base")?;
+    let base_branch = validate_branch_name(base_branch, ts!("Branch base", "Base branch"))?;
     let prompt_clean = sanitize_prompt(prompt);
     let launch_command = build_launch_command(&agent, &model, &permission_mode, &prompt_clean)?;
 
@@ -1006,7 +1006,7 @@ pub async fn ai_arena_launch(
 ) -> Result<ArenaLaunchResult, String> {
     blocking(app, move |a| {
         if prompt.trim().is_empty() {
-            return Err("Informe a tarefa/prompt para os dois agentes da Arena.".into());
+            return Err(ts!("Informe a tarefa/prompt para os dois agentes da Arena.", "Enter the task/prompt for the two Arena agents.").into());
         }
         let tag = now_unix() % 100_000;
         let arena_id = format!("arena-{}-{}", now_unix(), ID_SEQ.fetch_add(1, Ordering::Relaxed));
@@ -1071,7 +1071,7 @@ pub async fn ai_sessions_list(app: State<'_, App>) -> Result<Vec<AiSessionView>,
             let project_name = project_names
                 .get(&s.project_id)
                 .cloned()
-                .unwrap_or_else(|| "Projeto removido".into());
+                .unwrap_or_else(|| ts!("Projeto removido", "Project removed").into());
 
             let runner = runner_cache
                 .entry(s.project_id)
@@ -1220,7 +1220,7 @@ fn merge_session_sync(a: &App, id: &str, remove_worktree: bool) -> Result<String
         get_session(&db, id)?
     };
     let branch = validate_branch_name(&session.branch, "Branch")?;
-    let base_branch = validate_branch_name(&session.base_branch, "Branch base")?;
+    let base_branch = validate_branch_name(&session.base_branch, ts!("Branch base", "Base branch"))?;
 
     let repo = a.repo(session.project_id)?;
     if worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
@@ -1228,7 +1228,7 @@ fn merge_session_sync(a: &App, id: &str, remove_worktree: bool) -> Result<String
         let dirty = wt_repo.status()?.head.files;
         if !dirty.is_empty() {
             return Err(
-                "O worktree tem alterações não commitadas. Faça commit ou descarte antes de fazer o merge."
+                ts!("O worktree tem alterações não commitadas. Faça commit ou descarte antes de fazer o merge.", "The worktree has uncommitted changes. Commit or discard them before merging.")
                     .into(),
             );
         }
@@ -1417,10 +1417,10 @@ pub async fn ai_session_run_playbook(
                         if !res.ok {
                             all_ok = false;
                         }
-                        logs.push(format!(
-                            "## Testes ({}) -> {} ({} passou, {} falhou)\n{}",
+                        logs.push(tr!(
+                            "## Testes ({}) -> {} ({} passou, {} falhou)\n{}", "## Tests ({}) -> {} ({} passed, {} failed)\n{}",
                             fw.label,
-                            if res.ok { "OK" } else { "FALHOU" },
+                            if res.ok { "OK" } else { ts!("FALHOU", "FAILED") },
                             res.passed,
                             res.failed,
                             res.output
@@ -1429,11 +1429,11 @@ pub async fn ai_session_run_playbook(
                     Err(e) => {
                         tests_ok = Some(false);
                         all_ok = false;
-                        logs.push(format!("## Testes ({}) -> ERRO\n{e}", fw.label));
+                        logs.push(tr!("## Testes ({}) -> ERRO\n{e}", "## Tests ({}) -> ERROR\n{e}", fw.label));
                     }
                 }
             } else {
-                logs.push("## Testes -> Nenhum framework detectado no worktree".into());
+                logs.push(ts!("## Testes -> Nenhum framework detectado no worktree", "## Tests -> No framework detected in the worktree").into());
             }
         }
 
@@ -1446,20 +1446,20 @@ pub async fn ai_session_run_playbook(
             match location.runner.run_combined(Some(&location.exec_dir), program, &[flag, cmd]) {
                 Ok(out) => {
                     command_ok = Some(true);
-                    logs.push(format!("## Comando (`{cmd}`) -> OK\n{out}"));
+                    logs.push(tr!("## Comando (`{cmd}`) -> OK\n{out}", "## Command (`{cmd}`) -> OK\n{out}"));
                 }
                 Err(e) => {
                     command_ok = Some(false);
                     all_ok = false;
-                    logs.push(format!("## Comando (`{cmd}`) -> FALHOU\n{e}"));
+                    logs.push(tr!("## Comando (`{cmd}`) -> FALHOU\n{e}", "## Command (`{cmd}`) -> FAILED\n{e}"));
                 }
             }
         }
 
         let summary = if all_ok {
-            "Playbook concluído sem falhas."
+            ts!("Playbook concluído sem falhas.", "Playbook finished with no failures.")
         } else {
-            "Playbook encontrou falhas nas verificações."
+            ts!("Playbook encontrou falhas nas verificações.", "The playbook found failures in the checks.")
         }
         .to_string();
 
@@ -1538,7 +1538,7 @@ pub async fn ai_session_create_pr(
     push_first: bool,
 ) -> Result<crate::github::Pull, String> {
     if title.trim().is_empty() {
-        return Err("Informe o título do Pull Request.".into());
+        return Err(ts!("Informe o título do Pull Request.", "Enter the Pull Request title.").into());
     }
 
     blocking(app, move |a| {
@@ -1597,7 +1597,7 @@ pub async fn ai_session_cross_review(
         let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session)?;
 
         if diff.trim().is_empty() && files.is_empty() {
-            return Err("Este worktree não possui alterações em relação à branch base para revisar.".into());
+            return Err(ts!("Este worktree não possui alterações em relação à branch base para revisar.", "This worktree has no changes to review against the base branch.").into());
         }
 
         let settings = a.settings()?;
@@ -1632,21 +1632,21 @@ pub async fn ai_session_cross_review(
                 ("branch", &session.branch),
                 ("base_branch", &session.base_branch),
                 ("agent", &session.agent),
-                ("files", if files_summary.is_empty() { "(nenhum)" } else { &files_summary }),
-                ("diff", if diff_slice.is_empty() { "(vazio)" } else { &diff_slice }),
+                ("files", if files_summary.is_empty() { ts!("(nenhum)", "(none)") } else { &files_summary }),
+                ("diff", if diff_slice.is_empty() { ts!("(vazio)", "(empty)") } else { &diff_slice }),
             ],
         );
 
         let system = format!("{rendered_skill}\n\n{}\n\n{}", review::REVIEW_FORMAT, review::GUARD);
-        let user_prompt = format!(
-            "Projeto: {}\nAgente autor no worktree: {}\nBranch: {} -> {}\nTarefa inicial: {}\n\n## Commits no worktree\n{}\n\n## Arquivos alterados\n{}\n\n## Diff completo\n{}",
+        let user_prompt = tr!(
+            "Projeto: {}\nAgente autor no worktree: {}\nBranch: {} -> {}\nTarefa inicial: {}\n\n## Commits no worktree\n{}\n\n## Arquivos alterados\n{}\n\n## Diff completo\n{}", "Project: {}\nAuthor agent in the worktree: {}\nBranch: {} -> {}\nInitial task: {}\n\n## Commits in the worktree\n{}\n\n## Changed files\n{}\n\n## Full diff\n{}",
             project.name,
             session.agent,
             session.base_branch,
             session.branch,
-            if session.prompt.trim().is_empty() { "(não informada)" } else { session.prompt.trim() },
-            if commits_summary.is_empty() { "(ainda sem commits — mudanças locais)" } else { &commits_summary },
-            if files_summary.is_empty() { "(nenhum)" } else { &files_summary },
+            if session.prompt.trim().is_empty() { ts!("(não informada)", "(not provided)") } else { session.prompt.trim() },
+            if commits_summary.is_empty() { ts!("(ainda sem commits — mudanças locais)", "(no commits yet — local changes)") } else { &commits_summary },
+            if files_summary.is_empty() { ts!("(nenhum)", "(none)") } else { &files_summary },
             diff_slice
         );
 

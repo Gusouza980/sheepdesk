@@ -18,6 +18,7 @@ import {
 import Markdown from "./Markdown";
 import { notify } from "./notifications";
 import { GENERAL, openTerminal } from "./terminals";
+import { locale, tr } from "./i18n";
 
 export type CliSessionSummary = {
   id: string;
@@ -86,9 +87,9 @@ function cliLabel(cli: string): string {
 
 function formatTokens(count: number): string {
   const n = Number.isFinite(count) ? Math.max(0, count) : 0;
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toLocaleString(locale(), { maximumFractionDigits: 1 })}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toLocaleString(locale(), { maximumFractionDigits: 1 })}M`;
+  if (n >= 1_000) return `${(n / 1_000).toLocaleString(locale(), { maximumFractionDigits: 1 })}k`;
   return String(Math.round(n));
 }
 
@@ -96,13 +97,13 @@ function formatDateTime(ts: number): { relative: string; full: string } {
   if (!ts) return { relative: "—", full: "" };
   const ms = ts < 1_000_000_000_000 ? ts * 1000 : ts;
   const date = new Date(ms);
-  const full = date.toLocaleString("pt-BR");
+  const full = date.toLocaleString(locale());
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return { relative: "agora", full };
-  if (diffSec < 3600) return { relative: `há ${Math.floor(diffSec / 60)} min`, full };
-  if (diffSec < 86400) return { relative: `há ${Math.floor(diffSec / 3600)} h`, full };
-  if (diffSec < 7 * 86400) return { relative: `há ${Math.floor(diffSec / 86400)} d`, full };
-  return { relative: date.toLocaleDateString("pt-BR"), full };
+  if (diffSec < 60) return { relative: tr.common.now, full };
+  if (diffSec < 3600) return { relative: tr.common.minAgo(Math.floor(diffSec / 60)), full };
+  if (diffSec < 86400) return { relative: tr.common.hAgo(Math.floor(diffSec / 3600)), full };
+  if (diffSec < 7 * 86400) return { relative: tr.aiHub.dAgo(Math.floor(diffSec / 86400)), full };
+  return { relative: date.toLocaleDateString(locale()), full };
 }
 
 function formatDuration(secs: number): string {
@@ -211,13 +212,13 @@ export default function AiHistoryTab({
     const targetProjectId = s.project_id ?? GENERAL;
     const pty = openTerminal({
       projectId: targetProjectId,
-      title: `${cliLabel(s.cli)} · Retomar`,
+      title: `${cliLabel(s.cli)} · ${tr.aiHub.resume}`,
       shell: "default",
       cwd: s.cwd || undefined,
       command: s.resume_command,
       agent: normalizeCliId(s.cli),
     });
-    notify("Sessão retomada no terminal", s.title || s.cwd, "info");
+    notify(tr.aiHub.sessionResumedInTerminal, s.title || s.cwd, "info");
     onFocusTerminal(targetProjectId, pty.key);
   }
 
@@ -229,21 +230,21 @@ export default function AiHistoryTab({
           <input
             type="search"
             className="grow"
-            aria-label="Buscar sessões por título ou pasta"
-            placeholder="Buscar por título, prompt ou pasta..."
+            aria-label={tr.aiHub.searchSessionsByTitleOrFolder}
+            placeholder={tr.aiHub.searchByTitlePromptOrFolder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
 
-        <div className="segmented" role="group" aria-label="Filtrar por CLI">
+        <div className="segmented" role="group" aria-label={tr.aiHub.filterByCli}>
           <button
             type="button"
             className={cliFilter === "all" ? "active" : ""}
             aria-pressed={cliFilter === "all"}
             onClick={() => setCliFilter("all")}
           >
-            Todas
+            {tr.common.all}
           </button>
           <button
             type="button"
@@ -280,11 +281,11 @@ export default function AiHistoryTab({
         </div>
 
         <select
-          aria-label="Filtrar histórico por projeto"
+          aria-label={tr.aiHub.filterHistoryByProject}
           value={projectFilter}
           onChange={(e) => setProjectFilter(e.target.value)}
         >
-          <option value="all">Todos os projetos</option>
+          <option value="all">{tr.common.allProjects}</option>
           {projects.map((p) => (
             <option key={p.id} value={String(p.id)}>
               {p.name}
@@ -294,7 +295,7 @@ export default function AiHistoryTab({
 
         <button type="button" className="ghost" disabled={loading} onClick={() => void loadSessions()}>
           <IconRefresh size={14} />
-          {loading ? "Atualizando..." : "Atualizar"}
+          {loading ? tr.common.refreshing : tr.common.refresh}
         </button>
 
         <button
@@ -306,21 +307,21 @@ export default function AiHistoryTab({
             setHandoffDraft({
               projectId: proj?.id ?? null,
               cwd: proj?.path ?? "",
-              title: proj ? `Handoff em ${proj.name}` : "Handoff avulso",
+              title: proj ? tr.aiHub.handoffIn(proj.name) : tr.aiHub.standaloneHandoff,
             });
           }}
         >
           <IconSparkles size={14} />
-          Novo Handoff
+          {tr.aiHub.newHandoff}
         </button>
       </div>
 
       {error && (
         <div className="banner danger" role="alert">
           <IconAlert size={16} />
-          <span className="grow">Não foi possível carregar o histórico de sessões: {error}</span>
+          <span className="grow">{tr.aiHub.couldNotLoadSessionHistory(error)}</span>
           <button type="button" className="ghost" onClick={() => void loadSessions()}>
-            Tentar novamente
+            {tr.common.tryAgain}
           </button>
         </div>
       )}
@@ -328,16 +329,16 @@ export default function AiHistoryTab({
       {loading && sessions.length === 0 ? (
         <div className="empty">
           <span className="spinner" />
-          <div className="muted">Lendo histórico local de sessões (Claude Code, Codex, Cursor e Gemini CLI)...</div>
+          <div className="muted">{tr.aiHub.readingLocalSessionHistoryClaudeCode}</div>
         </div>
       ) : filteredSessions.length === 0 ? (
         <div className="empty">
           <IconClock size={28} className="muted" />
-          <strong>Nenhuma sessão encontrada</strong>
+          <strong>{tr.aiHub.noSessionsFound}</strong>
           <p className="muted small">
             {sessions.length === 0
-              ? "Nenhuma conversa anterior do Claude Code, Codex, Cursor ou Gemini CLI foi detectada localmente."
-              : "Nenhuma sessão corresponde aos filtros aplicados."}
+              ? tr.aiHub.noPreviousClaudeCodeCodexCursor
+              : tr.aiHub.noSessionsMatchCurrentFilters}
           </p>
           {(query || cliFilter !== "all" || projectFilter !== "all") && (
             <button
@@ -349,7 +350,7 @@ export default function AiHistoryTab({
                 setProjectFilter("all");
               }}
             >
-              Limpar filtros
+              {tr.common.clearFilters}
             </button>
           )}
         </div>
@@ -369,7 +370,7 @@ export default function AiHistoryTab({
                   {s.model && <span className="chip mono small">{s.model}</span>}
                   <span className="tag">
                     <IconFolder size={12} />
-                    {s.project_name || "Pasta externa"}
+                    {s.project_name || tr.aiHub.externalFolder}
                   </span>
                   <span className="muted small row" style={{ marginLeft: "auto" }} title={date.full}>
                     <IconClock size={12} />
@@ -377,27 +378,27 @@ export default function AiHistoryTab({
                   </span>
                 </div>
 
-                <div className="card-title">{s.title || "Sessão sem título"}</div>
+                <div className="card-title">{s.title || tr.aiHub.untitledSession}</div>
 
                 <div className="row small" title={s.cwd}>
-                  <span className="mono muted ellipsis grow">{s.cwd || "Diretório não informado"}</span>
+                  <span className="mono muted ellipsis grow">{s.cwd || tr.aiHub.directoryNotProvided}</span>
                   {s.started_at > 0 && <span
                     className="chip mono small"
                     title={
                       s.started_at
-                        ? `Iniciada em ${formatDateTime(s.started_at).full}`
-                        : "Duração da sessão"
+                        ? tr.aiHub.started(formatDateTime(s.started_at).full)
+                        : tr.aiHub.sessionDuration
                     }
                   >
-                    Duração: {formatDuration(s.duration_secs)}
+                    {tr.aiHub.duration(formatDuration(s.duration_secs))}
                   </span>}
                   <span className="chip mono small">
-                    {s.messages_count} {s.messages_count === 1 ? "mensagem" : "mensagens"}
+                    {s.messages_count} {s.messages_count === 1 ? tr.aiHub.message : tr.aiHub.messages}
                   </span>
                 </div>
 
                 {totalTokens > 0 && <div className="row chips mono small">
-                  <span className="chip" title={`Entrada ${formatTokens(s.input_tokens)} · Saída ${formatTokens(s.output_tokens)} · Cache ${formatTokens(s.cache_read_tokens)}`}>
+                  <span className="chip" title={tr.aiHub.inputOutputCache({ tokens: formatTokens(s.input_tokens), tokens2: formatTokens(s.output_tokens), tokens3: formatTokens(s.cache_read_tokens) })}>
                     <IconCpu size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
                     {formatTokens(totalTokens)} tokens
                   </span>
@@ -413,11 +414,11 @@ export default function AiHistoryTab({
                     type="button"
                     className="start"
                     disabled={!s.resume_command}
-                    title={s.resume_command || "Comando --resume indisponível"}
+                    title={s.resume_command || tr.aiHub.resumeCommandUnavailable}
                     onClick={() => handleResume(s)}
                   >
                     <IconPlay size={14} />
-                    Retomar (--resume)
+                    {tr.aiHub.resumeResume}
                   </button>}
 
                   <button
@@ -442,11 +443,11 @@ export default function AiHistoryTab({
                       type="button"
                       className="ghost"
                       style={{ marginLeft: "auto" }}
-                      title={`Copiar comando: ${s.resume_command}`}
+                      title={tr.aiHub.copyCommand(s.resume_command)}
                       onClick={() => handleCopyCommand(s.id, s.resume_command)}
                     >
                       {copiedId === s.id ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                      {copiedId === s.id ? "Copiado" : "Copiar comando"}
+                      {copiedId === s.id ? tr.common.copied : tr.common.copyCommand}
                     </button>
                   )}
                 </div>
@@ -560,7 +561,7 @@ function HandoffModal({
       command: payload.target_command || undefined,
       agent: targetAgent,
     });
-    notify("Handoff aberto no terminal", `Iniciando ${cliLabel(targetAgent)}`, "success");
+    notify(tr.aiHub.handoffOpenedInTerminal, tr.aiHub.starting(cliLabel(targetAgent)), "success");
     close();
     onFocusTerminal(targetProjectId, pty.key);
   }
@@ -570,13 +571,13 @@ function HandoffModal({
       <div
         className="modal wide"
         role="dialog"
-        aria-label="Handoff entre agentes de IA"
+        aria-label={tr.aiHub.handoffBetweenAiAgents}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="row">
           <IconSparkles size={18} className="ok" />
-          <h2 className="grow">Handoff entre Agentes de IA</h2>
-          <button type="button" className="ghost" disabled={busy} aria-label="Fechar" onClick={close}>
+          <h2 className="grow">{tr.aiHub.handoffBetweenAiAgents2}</h2>
+          <button type="button" className="ghost" disabled={busy} aria-label={tr.common.close} onClick={close}>
             <IconX size={16} />
           </button>
         </div>
@@ -584,7 +585,7 @@ function HandoffModal({
         <div className="banner info">
           <div className="grow" style={{ minWidth: 0 }}>
             <div className="small">
-              <strong>Origem:</strong> {draft.title || "Sessão"}
+              <strong>{tr.aiHub.source}</strong> {draft.title || tr.aiHub.session}
               {draft.cli ? ` (${cliLabel(draft.cli)})` : ""}
             </div>
             {draft.cwd && <div className="mono small muted ellipsis">{draft.cwd}</div>}
@@ -592,7 +593,7 @@ function HandoffModal({
         </div>
 
         <label>
-          Agente destino
+          {tr.aiHub.targetAgent}
           <div className="row">
             {TARGET_AGENTS.map((a) => (
               <button
@@ -616,7 +617,7 @@ function HandoffModal({
               disabled={busy}
               onChange={(e) => setUseAiSummary(e.target.checked)}
             />
-            <span>Resumir contexto e diff com IA</span>
+            <span>{tr.aiHub.summarizeContextAndDiffWithAi}</span>
           </label>
 
           <button
@@ -627,14 +628,14 @@ function HandoffModal({
               onOpenSettings();
             }}
           >
-            Configurar provedor de IA
+            {tr.aiHub.setUpAiProvider}
           </button>
         </div>
 
         <div className="row">
           <button type="button" className="primary" disabled={busy} onClick={() => void buildHandoff()}>
             {busy ? <span className="spinner" /> : <IconSparkles size={14} />}
-            {busy ? "Gerando resumo de handoff..." : "Gerar Handoff"}
+            {busy ? tr.aiHub.generatingHandoffSummary : tr.aiHub.generateHandoff}
           </button>
         </div>
 
@@ -650,7 +651,7 @@ function HandoffModal({
                 onOpenSettings();
               }}
             >
-              Configurações de IA
+              {tr.aiHub.aiSettings}
             </button>
           </div>
         )}
@@ -658,13 +659,13 @@ function HandoffModal({
         {payload && (
           <div className="stack">
             <div className="row">
-              <strong className="small grow">Resumo de contexto gerado</strong>
+              <strong className="small grow">{tr.aiHub.contextSummaryGenerated}</strong>
               <button type="button" className="ghost small" onClick={() => setShowRaw((v) => !v)}>
-                {showRaw ? "Ver formatado" : "Ver Markdown"}
+                {showRaw ? tr.aiHub.viewFormatted : tr.aiHub.viewMarkdown}
               </button>
               <button type="button" className="ghost small" onClick={copySummary}>
                 {copiedSummary ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                {copiedSummary ? "Resumo copiado" : "Copiar resumo"}
+                {copiedSummary ? tr.aiHub.summaryCopied : tr.aiHub.copySummary}
               </button>
             </div>
 
@@ -674,7 +675,7 @@ function HandoffModal({
                 rows={9}
                 className="mono"
                 value={payload.summary_markdown}
-                aria-label="Resumo em Markdown"
+                aria-label={tr.aiHub.summaryInMarkdown}
               />
             ) : (
               <div className="handoff-summary panel">
@@ -684,10 +685,10 @@ function HandoffModal({
 
             <div>
               <div className="row">
-                <span className="small muted grow">Comando para o agente destino</span>
+                <span className="small muted grow">{tr.aiHub.commandForTargetAgent}</span>
                 <button type="button" className="ghost small" onClick={copyTargetCommand}>
                   {copiedCmd ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                  {copiedCmd ? "Copiado" : "Copiar comando"}
+                  {copiedCmd ? tr.common.copied : tr.common.copyCommand}
                 </button>
               </div>
               <code className="command">{payload.target_command}</code>
@@ -696,11 +697,11 @@ function HandoffModal({
             <div className="row" style={{ justifyContent: "flex-end" }}>
               <button type="button" className="ghost" onClick={copySummary}>
                 {copiedSummary ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                Copiar resumo
+                {tr.aiHub.copySummary}
               </button>
               <button type="button" className="start" onClick={openTargetInTerminal}>
                 <IconTerminal size={14} />
-                Abrir nova IA no terminal
+                {tr.aiHub.openNewAiInTerminal}
               </button>
             </div>
           </div>

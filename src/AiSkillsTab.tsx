@@ -5,6 +5,7 @@ import type { SettingsView } from "./ai";
 import { IconCheck, IconCopy, IconPlay, IconPlus, IconRefresh, IconRotateCcw, IconSparkles, IconTrash } from "./Icons";
 import Markdown from "./Markdown";
 import { notify } from "./notifications";
+import { tr } from "./i18n";
 
 export type SkillView = {
   id: string;
@@ -22,12 +23,12 @@ export type SkillView = {
 };
 
 const TEMPLATE_VARS = [
-  { token: "{{project}}", hint: "Nome do projeto" },
-  { token: "{{branch}}", hint: "Branch atual" },
-  { token: "{{base_branch}}", hint: "Branch base" },
-  { token: "{{files}}", hint: "Arquivos modificados" },
-  { token: "{{diff}}", hint: "Diff atual" },
-  { token: "{{agent}}", hint: "Agente de origem" },
+  { token: "{{project}}", get hint() { return tr.aiHub.projectName; } },
+  { token: "{{branch}}", get hint() { return tr.common.currentBranch; } },
+  { token: "{{base_branch}}", get hint() { return tr.common.baseBranch; } },
+  { token: "{{files}}", get hint() { return tr.aiHub.modifiedFiles; } },
+  { token: "{{diff}}", get hint() { return tr.aiHub.currentDiff; } },
+  { token: "{{agent}}", get hint() { return tr.aiHub.sourceAgent; } },
 ];
 
 type Props = {
@@ -115,7 +116,7 @@ export default function AiSkillsTab({ projects }: Props) {
     setCreating(true);
     setEditName("");
     setEditDesc("");
-    setEditContent("Analise o projeto {{project}} na branch {{branch}} considerando os arquivos:\n{{files}}\n\nFoque em:");
+    setEditContent(tr.aiHub.analyzeProjectOnBranchConsideringFiles);
     setRunOutput("");
     setRunError("");
   }
@@ -141,7 +142,7 @@ export default function AiSkillsTab({ projects }: Props) {
       setCreating(false);
       await loadSkills();
       setSelectedId(saved.id);
-      notify("Prompt salvo", saved.name, "success");
+      notify(tr.aiHub.promptSaved, saved.name, "success");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -164,7 +165,7 @@ export default function AiSkillsTab({ projects }: Props) {
       });
       await loadSkills();
       setSelectedId(saved.id);
-      notify("Padrão restaurado", `${selected.name} voltou para a definição herdada.`, "success");
+      notify(tr.aiHub.defaultRestored, tr.aiHub.isBackToItsInheritedDefinition(selected.name), "success");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -178,7 +179,7 @@ export default function AiSkillsTab({ projects }: Props) {
     try {
       await invoke("ai_skill_delete", { id: selected.id });
       await loadSkills();
-      notify("Prompt removido", selected.name, "info");
+      notify(tr.aiHub.promptRemoved, selected.name, "info");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -216,19 +217,19 @@ export default function AiSkillsTab({ projects }: Props) {
       <div className="toolbar-card">
         <div className="row grow">
           <IconSparkles size={16} className="ok" />
-          <strong>Prompts do app</strong>
+          <strong>{tr.aiHub.appPrompts}</strong>
           <select
-            aria-label="Escopo dos prompts"
+            aria-label={tr.aiHub.promptScope}
             value={scopeProjectId}
             onChange={(e) => {
               setCreating(false);
               setScopeProjectId(e.target.value);
             }}
           >
-            <option value="global">Global (todos os projetos)</option>
+            <option value="global">{tr.aiHub.globalAllProjects}</option>
             {projects.map((p) => (
               <option key={p.id} value={String(p.id)}>
-                Projeto: {p.name}
+                {tr.aiHub.project(p.name)}
               </option>
             ))}
           </select>
@@ -236,12 +237,12 @@ export default function AiSkillsTab({ projects }: Props) {
 
         <button type="button" className="ghost" disabled={loading} onClick={() => void loadSkills()}>
           <IconRefresh size={14} />
-          Atualizar
+          {tr.common.refresh}
         </button>
 
         <button type="button" className="primary" onClick={startNewSkill}>
           <IconPlus size={14} />
-          Novo prompt
+          {tr.aiHub.newPrompt}
         </button>
       </div>
 
@@ -253,7 +254,7 @@ export default function AiSkillsTab({ projects }: Props) {
 
       <div className="ai-skills-grid">
         <aside className="panel ai-skills-sidebar">
-          <div className="ai-skills-section-label muted small">Padrões do SheepDesk</div>
+          <div className="ai-skills-section-label muted small">{tr.aiHub.sheepdeskDefaults}</div>
           {skills
             .filter((s) => s.is_builtin)
             .map((s) => (
@@ -269,11 +270,11 @@ export default function AiSkillsTab({ projects }: Props) {
                 <div className="row">
                   <strong className="ellipsis grow">{s.name}</strong>
                   {s.has_project_override ? (
-                    <span className="pill ok-pill">Projeto</span>
+                    <span className="pill ok-pill">{tr.common.project}</span>
                   ) : s.customized ? (
                     <span className="pill">Custom</span>
                   ) : (
-                    <span className="tag">Padrão</span>
+                    <span className="tag">{tr.common.default2}</span>
                   )}
                 </div>
                 <span className="muted small mono">{s.slug}</span>
@@ -281,11 +282,11 @@ export default function AiSkillsTab({ projects }: Props) {
             ))}
 
           <div className="ai-skills-section-label muted small" style={{ marginTop: 10 }}>
-            Prompts personalizados ({skills.filter((s) => !s.is_builtin).length})
+            {tr.aiHub.customPrompts(skills.filter((s) => !s.is_builtin).length)}
           </div>
           {skills.filter((s) => !s.is_builtin).length === 0 ? (
             <div className="muted small" style={{ padding: "8px 10px" }}>
-              Nenhum prompt personalizado ainda. Clique em "Novo prompt" para criar fluxos como Review Laravel, Escrever Testes ou Auditoria.
+              {tr.aiHub.noCustomPromptsYetClickNew}
             </div>
           ) : (
             skills
@@ -302,7 +303,7 @@ export default function AiSkillsTab({ projects }: Props) {
                 >
                   <div className="row">
                     <strong className="ellipsis grow">{s.name}</strong>
-                    <span className="tag">{s.project_id ? "Projeto" : "Global"}</span>
+                    <span className="tag">{s.project_id ? tr.common.project : "Global"}</span>
                   </div>
                   <span className="muted small mono">{`/${s.slug}`}</span>
                 </button>
@@ -316,47 +317,47 @@ export default function AiSkillsTab({ projects }: Props) {
               <strong className="grow">
                 {creating
                   ? scopeProjectId === "global"
-                    ? "Novo prompt global"
-                    : "Novo prompt para o projeto"
-                  : selected?.name || "Editar prompt"}
+                    ? tr.aiHub.newGlobalPrompt
+                    : tr.aiHub.newProjectPrompt
+                  : selected?.name || tr.aiHub.editPrompt}
               </strong>
               {!creating && selected?.is_builtin && (selected.has_project_override || (projectId == null && selected.customized)) && (
                 <button type="button" className="ghost" disabled={saving} onClick={handleRestoreDefault}>
                   <IconRotateCcw size={14} />
-                  {projectId != null ? "Remover override do projeto" : "Restaurar padrão"}
+                  {projectId != null ? tr.aiHub.removeProjectOverride : tr.aiHub.restoreDefault}
                 </button>
               )}
               {!creating && selected && !selected.is_builtin && (
                 <button type="button" className="stop" disabled={deleting} onClick={handleDelete}>
                   <IconTrash size={14} />
-                  Excluir
+                  {tr.common.delete}
                 </button>
               )}
             </div>
 
             <div className="row" style={{ gap: 10 }}>
               <label className="grow">
-                Nome
+                {tr.common.name}
                 <input
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  placeholder="Ex.: Review Laravel + N+1"
+                  placeholder={tr.aiHub.eGLaravelReviewN1}
                   required={!selected?.is_builtin}
                 />
               </label>
               <label className="grow">
-                Descrição
+                {tr.common.description}
                 <input
                   value={editDesc}
                   onChange={(e) => setEditDesc(e.target.value)}
-                  placeholder="Quando e como este prompt deve ser usado"
+                  placeholder={tr.aiHub.whenAndHowThisPromptShould}
                 />
               </label>
             </div>
 
             <div>
               <div className="row wrap" style={{ gap: 6, marginBottom: 6 }}>
-                <span className="muted small">Variáveis dinâmicas:</span>
+                <span className="muted small">{tr.aiHub.dynamicVariables}</span>
                 {TEMPLATE_VARS.map((v) => (
                   <button
                     key={v.token}
@@ -374,7 +375,7 @@ export default function AiSkillsTab({ projects }: Props) {
                 className="mono"
                 value={editContent}
                 onChange={(e) => setEditContent(e.target.value)}
-                placeholder="Instruções enviadas ao modelo..."
+                placeholder={tr.aiHub.instructionsSentToModel}
               />
             </div>
 
@@ -384,15 +385,15 @@ export default function AiSkillsTab({ projects }: Props) {
                 className="ghost"
                 onClick={() => {
                   navigator.clipboard.writeText(editContent).catch(() => {});
-                  notify("Prompt copiado", "Conteúdo copiado para a área de transferência.", "info");
+                  notify(tr.aiHub.promptCopied, tr.aiHub.contentCopiedToClipboard, "info");
                 }}
               >
                 <IconCopy size={14} />
-                Copiar texto
+                {tr.aiHub.copyText}
               </button>
               <button type="submit" className="primary" disabled={saving}>
                 {saving ? <span className="spinner" /> : <IconCheck size={14} />}
-                Salvar prompt
+                {tr.aiHub.savePrompt}
               </button>
             </div>
           </form>
@@ -400,9 +401,9 @@ export default function AiSkillsTab({ projects }: Props) {
           {!creating && selected && projects.length > 0 && (
             <div className="panel stack">
               <div className="row wrap">
-                <strong className="grow">Testar prompt no projeto</strong>
+                <strong className="grow">{tr.aiHub.testPromptOnProject}</strong>
                 <select
-                  aria-label="Projeto para executar o prompt"
+                  aria-label={tr.aiHub.projectToRunPromptOn}
                   value={testProjectId}
                   onChange={(e) => setTestProjectId(Number(e.target.value))}
                 >
@@ -415,7 +416,7 @@ export default function AiSkillsTab({ projects }: Props) {
                 {settingsView && (
                   <>
                     <select
-                      aria-label="Provedor para testar o prompt"
+                      aria-label={tr.aiHub.providerToTestPromptWith}
                       value={testProvider}
                       onChange={(e) => {
                         const next = e.target.value;
@@ -435,7 +436,7 @@ export default function AiSkillsTab({ projects }: Props) {
                       style={{ width: 170 }}
                       value={testModel}
                       onChange={(e) => setTestModel(e.target.value)}
-                      placeholder="Modelo padrão"
+                      placeholder={tr.common.defaultModel}
                     />
                     <datalist id="skill-test-models">
                       {activeProviderModels.map((m) => (
@@ -451,11 +452,11 @@ export default function AiSkillsTab({ projects }: Props) {
                   className="grow"
                   value={extraInput}
                   onChange={(e) => setExtraInput(e.target.value)}
-                  placeholder="Contexto ou pergunta adicional opcional (se vazio, envia branch, arquivos e diff HEAD)..."
+                  placeholder={tr.aiHub.optionalExtraContextOrQuestionIf}
                 />
                 <button type="button" className="start" disabled={running || !testProjectId} onClick={() => void handleRunSkill()}>
                   {running ? <span className="spinner" /> : <IconPlay size={14} />}
-                  {running ? "Executando..." : "Executar agora"}
+                  {running ? tr.common.running : tr.common.runNow}
                 </button>
               </div>
 

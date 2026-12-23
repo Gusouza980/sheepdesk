@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { api, Profile, Project } from "./api";
 import { IconAlert, IconCheck, IconDownload, IconExternalLink, IconFolder, IconGitHub, IconGitLab, IconRefresh, IconX } from "./Icons";
+import { locale, tr } from "./i18n";
 
 type Repo = {
   owner: string;
@@ -50,7 +51,7 @@ export const useCloneJob = () => useSyncExternalStore(subscribe, () => job);
 async function start(request: Request, finished: (result: Cloned) => void) {
   const onProgress = new Channel<string>();
   onProgress.onmessage = (line) => job?.running && set({ ...job, line });
-  set({ full: full(request), line: "Preparando...", error: "", result: null, running: true });
+  set({ full: full(request), line: tr.common.preparing, error: "", result: null, running: true });
   try {
     const result = await invoke<Cloned>("github_clone", { request, onProgress });
     set({ ...job!, running: false, result });
@@ -67,7 +68,7 @@ function suggestedParent(projects: Project[]) {
   const saved = localStorage.getItem(PARENT);
   if (saved) return saved;
   const sibling = projects.find((p) => /[\\/]/.test(p.path))?.path.replace(/[\\/]+[^\\/]*[\\/]*$/, "");
-  return sibling || "~/projetos";
+  return sibling || tr.workspace.projectsFolder;
 }
 
 type Props = {
@@ -128,15 +129,15 @@ export default function Repos(props: Props) {
         {switcher}
         <div className="empty">
           {provider === "gitlab" ? <IconGitLab size={34} className="ok" /> : <IconGitHub size={34} className="ok" />}
-          <h2>Conecte sua conta do {label}</h2>
-          <p className="muted">Conecte sua conta para ver e clonar os seus repositórios diretamente no SheepDesk.</p>
+          <h2>{tr.workspace.connectYourAccount(label)}</h2>
+          <p className="muted">{tr.workspace.connectYourAccountToSeeAnd}</p>
           <div className="row center">
             <button className="primary" onClick={props.openSettings}>
-              Conectar em IA e integrações
+              {tr.workspace.connectInAiIntegrations}
             </button>
             <button onClick={load}>
               <IconRefresh size={14} />
-              Tentar de novo
+              {tr.common.tryAgain2}
             </button>
           </div>
         </div>
@@ -163,25 +164,25 @@ export default function Repos(props: Props) {
         <input
           className="grow"
           type="search"
-          aria-label="Pesquisar repositórios"
-          placeholder="Pesquisar por nome, descrição ou linguagem..."
+          aria-label={tr.workspace.searchRepositories}
+          placeholder={tr.workspace.searchByNameDescriptionOrLanguage}
           value={query}
           autoFocus
           onChange={(e) => (setQuery(e.target.value), setLimit(30))}
         />
-        <select aria-label="Dono" value={owner} onChange={(e) => (setOwner(e.target.value), setLimit(30))}>
-          <option value="">Todos os donos</option>
+        <select aria-label={tr.workspace.owner} value={owner} onChange={(e) => (setOwner(e.target.value), setLimit(30))}>
+          <option value="">{tr.workspace.allOwners}</option>
           {owners.map((o) => (
             <option key={o}>{o}</option>
           ))}
         </select>
         <label className="check small">
           <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
-          Arquivados
+          {tr.workspace.archived}
         </label>
         <button onClick={load} disabled={loading}>
           <IconRefresh size={14} />
-          Atualizar lista
+          {tr.workspace.refreshList}
         </button>
       </div>
 
@@ -190,14 +191,14 @@ export default function Repos(props: Props) {
         <div role="alert" className="banner danger">
           <IconAlert size={17} />
           <span className="grow wrap">{error}</span>
-          <button onClick={props.openSettings}>Ver o login</button>
+          <button onClick={props.openSettings}>{tr.workspace.viewLogin}</button>
         </div>
       )}
-      {loading && !listing && <div className="muted">Buscando seus repositórios no {label}...</div>}
+      {loading && !listing && <div className="muted">{tr.workspace.fetchingYourRepositoriesOn(label)}</div>}
       {listing && (
         <>
           <div className="muted small">
-            {found.length} de {repos.length} repositórios. Falta algum? Um token restrito só mostra os que foram liberados para ele.
+            {tr.workspace.ofRepositoriesMissingOneRestrictedToken(found.length, repos.length)}
           </div>
           {found.length > 0 && (
             <div className="list">
@@ -207,27 +208,27 @@ export default function Repos(props: Props) {
                   <div key={full(r)} className="service">
                     <div className="grow">
                       <div className="row">
-                        <button className="link" title={`Abrir no ${label}`} onClick={() => openUrl(r.url)}>
+                        <button className="link" title={tr.workspace.openOn(label)} onClick={() => openUrl(r.url)}>
                           <span className="muted">{r.owner}/</span>
                           <strong>{r.name}</strong> <IconExternalLink size={12} />
                         </button>
-                        {r.private && <span className="tag">Privado</span>}
+                        {r.private && <span className="tag">{tr.workspace.private}</span>}
                         {r.fork && <span className="tag">Fork</span>}
-                        {r.archived && <span className="tag">Arquivado</span>}
+                        {r.archived && <span className="tag">{tr.workspace.archived2}</span>}
                       </div>
                       {r.description && <div className="muted small wrap">{r.description}</div>}
                     </div>
                     {r.language && <span className="chip">{r.language}</span>}
-                    <span className="muted small mono">{r.pushed_at && new Date(r.pushed_at).toLocaleDateString("pt-BR")}</span>
+                    <span className="muted small mono">{r.pushed_at && new Date(r.pushed_at).toLocaleDateString(locale())}</span>
                     {project != null ? (
                       <button className="start" onClick={() => props.openProject(project)}>
                         <IconCheck size={14} />
-                        Abrir projeto
+                        {tr.workspace.openProject}
                       </button>
                     ) : (
                       <button className="primary" disabled={current?.running} onClick={() => setCloning(r)}>
                         <IconDownload size={14} />
-                        Clonar
+                        {tr.workspace.clone}
                       </button>
                     )}
                   </div>
@@ -235,7 +236,7 @@ export default function Repos(props: Props) {
               })}
             </div>
           )}
-          {found.length > limit && <button onClick={() => setLimit(limit + 50)}>Mostrar mais ({found.length - limit})</button>}
+          {found.length > limit && <button onClick={() => setLimit(limit + 50)}>{tr.workspace.showMore(found.length - limit)}</button>}
         </>
       )}
 
@@ -265,11 +266,11 @@ function Progress({ job, openProject }: { job: Job; openProject: (id: number) =>
     return (
       <div className="banner info" role="status">
         <div className="grow">
-          Clonando <b>{job.full}</b>...
+          {tr.workspace.cloning(job.full)}...
           <div className="mono small wrap">{job.line}</div>
           <progress max={100} value={Number.isNaN(value) ? undefined : value} />
         </div>
-        <button onClick={() => invoke("github_clone_cancel")}>Cancelar</button>
+        <button onClick={() => invoke("github_clone_cancel")}>{tr.common.cancel}</button>
       </div>
     );
   }
@@ -277,11 +278,11 @@ function Progress({ job, openProject }: { job: Job; openProject: (id: number) =>
     return (
       <div className="banner danger" role="alert">
         <div className="grow">
-          Não foi possível clonar <b>{job.full}</b>.<pre>{job.error}</pre>
+          {tr.workspace.couldNotClone(job.full)}.<pre>{job.error}</pre>
         </div>
         <button className="ghost" onClick={() => set(null)}>
           <IconX size={14} />
-          Fechar
+          {tr.common.close}
         </button>
       </div>
     );
@@ -291,16 +292,16 @@ function Progress({ job, openProject }: { job: Job; openProject: (id: number) =>
     <div className="banner success" role="status">
       <IconCheck size={17} />
       <span className="grow wrap">
-        <b>{job.full}</b> clonado em <span className="mono">{result.path}</span>.{result.warning && ` ${result.warning}`}
+        {tr.workspace.clonedTo(job.full)} <span className="mono">{result.path}</span>.{result.warning && ` ${result.warning}`}
       </span>
       {result.project != null && (
         <button className="primary" onClick={() => (set(null), openProject(result.project!))}>
-          Abrir projeto
+          {tr.workspace.openProject}
         </button>
       )}
       <button className="ghost" onClick={() => set(null)}>
         <IconX size={14} />
-        Fechar
+        {tr.common.close}
       </button>
     </div>
   );
@@ -347,53 +348,53 @@ function CloneDialog(props: {
           });
         }}
       >
-        <h2>Clonar {full(props.repo)}</h2>
+        <h2>{tr.workspace.clone2(full(props.repo))}</h2>
         <label>
-          Clonar dentro de
+          {tr.workspace.cloneInto}
           <div className="row">
             <input className="grow mono" value={parent} required onChange={(e) => setParent(e.target.value)} />
             <button type="button" onClick={pick}>
               <IconFolder size={14} />
-              Escolher
+              {tr.common.choose}
             </button>
           </div>
           {navigator.userAgent.includes("Windows") && (
-            <span className="small muted">Um caminho como ~/projetos clona dentro do WSL, onde o Docker é bem mais rápido.</span>
+            <span className="small muted">{tr.workspace.pathLikeProjectsClonesInsideWsl}</span>
           )}
         </label>
         <label>
-          Nome da pasta
+          {tr.workspace.folderName}
           <input className="mono" value={folder} required onChange={(e) => setFolder(e.target.value)} />
         </label>
         <label className="check">
           <input type="checkbox" checked={add} onChange={(e) => setAdd(e.target.checked)} />
-          Adicionar ao SheepDesk
+          {tr.workspace.addToSheepdesk}
         </label>
         <label>
-          Perfil de trabalho
+          {tr.workspace.workProfile}
           <select value={profile} disabled={!add} onChange={(e) => setProfile(e.target.value)}>
-            <option value="">Nenhum</option>
+            <option value="">{tr.common.none}</option>
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
             ))}
-            <option value="new">+ Criar um perfil novo</option>
+            <option value="new">{tr.workspace.createANewProfile}</option>
           </select>
         </label>
         {add && profile === "new" && (
           <label>
-            Nome do perfil
+            {tr.common.profileName}
             <input value={newProfile} required autoFocus onChange={(e) => setNewProfile(e.target.value)} />
           </label>
         )}
         <div className="row end">
           <button type="button" onClick={props.close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button className="primary" autoFocus>
             <IconDownload size={14} />
-            Clonar
+            {tr.workspace.clone}
           </button>
         </div>
       </form>

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { CommentPosted, CommentPreview, Finding, Severity, SEVERITIES, SEVERITY_NAMES, Stored } from "./ai";
 import { IconSparkles } from "./Icons";
 import Markdown from "./Markdown";
+import { locale, tr } from "./i18n";
 
 type Props = {
   stored: Stored | null;
@@ -19,7 +20,7 @@ type Props = {
 };
 
 export const meta = (s: Stored) =>
-  `${s.provider}${s.model ? ` · ${s.model}` : ""} · ${new Date(s.created_at * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}`;
+  `${s.provider}${s.model ? ` · ${s.model}` : ""} · ${new Date(s.created_at * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" })}`;
 
 export default function ReviewPanel(props: Props) {
   const review = props.stored?.review;
@@ -39,16 +40,16 @@ export default function ReviewPanel(props: Props) {
       <div className="pr-body">
         <div className="empty">
           <p>
-            <strong>{props.running ? "O code review está em andamento." : "Este PR ainda não foi revisado."}</strong>
+            <strong>{props.running ? tr.pulls.codeReviewIsInProgress : tr.pulls.thisPrHasNotBeenReviewed}</strong>
           </p>
-          <p className="muted small">Os achados vêm separados em Urgente, Alto, Médio e Baixo, e você escolhe quais viram tarefas.</p>
+          <p className="muted small">{tr.pulls.findingsAreGroupedIntoUrgentHigh}</p>
           {!props.running && (
             <button className="primary" onClick={props.run}>
               <IconSparkles size={14} />
-              Fazer code review
+              {tr.pulls.runCodeReview}
             </button>
           )}
-          {props.using && <p className="muted small">Usando {props.using}</p>}
+          {props.using && <p className="muted small">{tr.pulls.using(props.using)}</p>}
         </div>
       </div>
     );
@@ -72,7 +73,7 @@ export default function ReviewPanel(props: Props) {
     try {
       const created = await props.createTasks(chosen.map((f) => f.index));
       setSelected(new Set());
-      setMessage({ text: `${created} tarefa(s) criada(s) no projeto, na coluna “A fazer”.`, error: false });
+      setMessage({ text: tr.pulls.tasksCreatedInProjectInTo(created), error: false });
     } catch (e) {
       setMessage({ text: String(e), error: true });
     }
@@ -83,8 +84,8 @@ export default function ReviewPanel(props: Props) {
     <div className="pr-body">
       {props.stored.head_sha !== props.head && (
         <div className="banner warning">
-          <span className="grow">O PR recebeu commits depois deste review.</span>
-          <button onClick={props.run}>Revisar de novo</button>
+          <span className="grow">{tr.pulls.prReceivedCommitsAfterThisReview}</span>
+          <button onClick={props.run}>{tr.pulls.reviewAgain}</button>
         </div>
       )}
 
@@ -97,7 +98,7 @@ export default function ReviewPanel(props: Props) {
                 key={s}
                 className={"severity-card " + s + (hidden.has(s) ? " hidden-level" : "") + (count ? "" : " zero")}
                 aria-pressed={!hidden.has(s)}
-                title={hidden.has(s) ? "Mostrar este nível" : "Ocultar este nível"}
+                title={hidden.has(s) ? tr.pulls.showThisLevel : tr.pulls.hideThisLevel}
                 onClick={() => setHidden(flip(hidden, s))}
               >
                 <b>{count}</b>
@@ -110,7 +111,7 @@ export default function ReviewPanel(props: Props) {
         <div className="muted small">{meta(props.stored)}</div>
         {props.stored.skipped.length > 0 && (
           <details className="small">
-            <summary className="muted">{props.stored.skipped.length} arquivo(s) fora da análise</summary>
+            <summary className="muted">{tr.pulls.filesLeftOutOfAnalysis(props.stored.skipped.length)}</summary>
             {props.stored.skipped.map((s) => (
               <div key={s} className="mono wrap">
                 {s}
@@ -123,14 +124,13 @@ export default function ReviewPanel(props: Props) {
       {review.unparsed.map((text, i) => (
         <section key={i} className="card">
           <div className="warn small">
-            O modelo respondeu fora do formato pedido, então estes apontamentos não viram tarefas. Se você editou a skill, confira se
-            ela não pede outro formato.
+            {tr.pulls.modelDidNotAnswerInRequested}
           </div>
           <Markdown text={text} />
         </section>
       ))}
 
-      {!findings.length && !review.unparsed.length && <div className="empty ok">✓ Nenhum problema encontrado.</div>}
+      {!findings.length && !review.unparsed.length && <div className="empty ok">{tr.pulls.noProblemsFound}</div>}
 
       {findings.length > 0 && (
         <div className="row task-bar">
@@ -141,16 +141,16 @@ export default function ReviewPanel(props: Props) {
               disabled={!shown.length}
               onChange={() => setSelected(allChosen ? new Set() : new Set(shown.map((f) => f.index)))}
             />
-            Selecionar todos
+            {tr.pulls.selectAll}
           </label>
           <span className={"grow small " + (message ? (message.error ? "error" : "ok") : "muted")}>
-            {message?.text ?? `${picked.length} selecionado(s)`}
+            {message?.text ?? tr.pulls.selected(picked.length)}
           </span>
           <button disabled={!picked.length || busy} onClick={() => setCommenting(picked.map((f) => f.index))}>
-            Comentar no PR
+            {tr.pulls.commentOnThePr}
           </button>
           <button className="primary" disabled={!chosen.length || busy} onClick={create}>
-            {busy ? "Criando..." : `Criar ${chosen.length || ""} tarefa(s)`}
+            {busy ? tr.common.creating : tr.pulls.createTasks(chosen.length)}
           </button>
         </div>
       )}
@@ -160,18 +160,18 @@ export default function ReviewPanel(props: Props) {
           <div className="row">
             <input
               type="checkbox"
-              aria-label={`Selecionar: ${f.title}`}
+              aria-label={tr.pulls.select(f.title)}
               checked={selected.has(f.index)}
               onChange={() => setSelected(flip(selected, f.index))}
             />
             <span className={"pill sev " + f.severity}>{SEVERITY_NAMES[f.severity]}</span>
             <strong className="grow wrap">{f.title}</strong>
-            {f.task_id && <span className="pill ok-pill">✓ tarefa criada</span>}
-            {f.commented_at && <span className="pill ok-pill" title={new Date(f.commented_at * 1000).toLocaleString("pt-BR")}>✓ comentado</span>}
+            {f.task_id && <span className="pill ok-pill">{tr.pulls.taskCreated2}</span>}
+            {f.commented_at && <span className="pill ok-pill" title={new Date(f.commented_at * 1000).toLocaleString(locale())}>{tr.pulls.commented}</span>}
           </div>
           {f.file &&
             (props.files.includes(f.file) ? (
-              <button className="link mono small" title="Ver no diff" onClick={() => props.goTo(f)}>
+              <button className="link mono small" title={tr.pulls.viewInDiff} onClick={() => props.goTo(f)}>
                 {f.file}
                 {f.line !== null && `:${f.line}`} →
               </button>
@@ -184,7 +184,7 @@ export default function ReviewPanel(props: Props) {
           <Markdown text={f.description} />
           {f.suggestion && (
             <div className="suggestion">
-              <div className="muted small">Sugestão</div>
+              <div className="muted small">{tr.pulls.suggestion}</div>
               <Markdown text={f.suggestion} />
             </div>
           )}
@@ -200,7 +200,7 @@ export default function ReviewPanel(props: Props) {
             setCommenting(null);
             if (posted) {
               setSelected(new Set());
-              setMessage({ text: `Comentário postado com ${posted.commented.length} achado(s).`, error: false });
+              setMessage({ text: tr.pulls.commentPostedWithFindings(posted.commented.length), error: false });
             }
           }}
         />
@@ -253,24 +253,24 @@ function CommentModal(props: {
   const close = () => !busy && props.close(posted);
   return (
     <div className="overlay">
-      <div className="modal wide" role="dialog" aria-label="Comentar no PR" onKeyDown={(e) => e.key === "Escape" && close()}>
+      <div className="modal wide" role="dialog" aria-label={tr.pulls.commentOnThePr} onKeyDown={(e) => e.key === "Escape" && close()}>
         <div className="row">
-          <h2 className="grow">Comentar no PR</h2>
-          <button className="ghost" disabled={busy} onClick={close} aria-label="Fechar">
+          <h2 className="grow">{tr.pulls.commentOnThePr}</h2>
+          <button className="ghost" disabled={busy} onClick={close} aria-label={tr.common.close}>
             ×
           </button>
         </div>
         {posted ? (
           <div className="stack">
-            <div className="banner success">Comentário postado. {posted.commented.length} achado(s) marcados como comentados.</div>
+            <div className="banner success">{tr.pulls.commentPostedFindingsMarkedAsCommented(posted.commented.length)}</div>
             {posted.url?.startsWith("https://") && (
               <button className="link" onClick={() => void openUrl(posted.url!)}>
-                Abrir o comentário →
+                {tr.pulls.openTheComment}
               </button>
             )}
             <div className="row end">
               <button className="primary" onClick={() => props.close(posted)}>
-                Fechar
+                {tr.common.close}
               </button>
             </div>
           </div>
@@ -278,24 +278,22 @@ function CommentModal(props: {
           <div className="stack">
             {draft && (
               <p className="small">
-                Vai para o <strong>{draft.target}</strong>, com o seu nome, visível para quem vê o PR. O texto veio de uma IA lendo
-                código de terceiros: revise antes de postar.
+                {tr.pulls.itGoesToUnderYourName(draft.target)}
               </p>
             )}
             {draft && draft.already.length > 0 && (
               <div className="banner warning small">
                 <label className="check">
                   <input type="checkbox" checked={repeat} onChange={(e) => setRepeat(e.target.checked)} />
-                  {draft.already.length === 1 ? "1 achado escolhido já foi comentado" : `${draft.already.length} achados escolhidos já foram comentados`} neste
-                  PR. Comentar de novo mesmo assim.
+                  {draft.already.length === 1 ? tr.pulls.n1SelectedFindingWasAlreadyCommented : tr.pulls.selectedFindingsWereAlreadyCommented(draft.already.length)} {tr.pulls.onThisPrCommentAgainAnyway}
                 </label>
               </div>
             )}
-            {!draft && !error && <span className="muted">Montando a prévia...</span>}
+            {!draft && !error && <span className="muted">{tr.pulls.buildingThePreview}</span>}
             {draft && (
               <textarea
                 className="mono comment-preview"
-                aria-label="Texto do comentário"
+                aria-label={tr.pulls.commentText}
                 rows={16}
                 value={body}
                 disabled={busy}
@@ -304,7 +302,7 @@ function CommentModal(props: {
             )}
             {draft && (
               <div className={"small " + (tooBig ? "error" : "muted")}>
-                {size.toLocaleString("pt-BR")} de {draft.max.toLocaleString("pt-BR")} caracteres
+                {tr.pulls.ofCharacters(size.toLocaleString(locale()), draft.max.toLocaleString(locale()))}
               </div>
             )}
             {error && (
@@ -314,10 +312,10 @@ function CommentModal(props: {
             )}
             <div className="row end">
               <button className="ghost" disabled={busy} onClick={close}>
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button className="primary" disabled={!draft || busy || !body.trim() || tooBig || needsRepeat} onClick={send}>
-                {busy ? "Postando..." : "Comentar no PR"}
+                {busy ? tr.pulls.posting : tr.pulls.commentOnThePr}
               </button>
             </div>
           </div>

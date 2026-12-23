@@ -68,17 +68,17 @@ pub fn valid_relative(rel: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     if rel.len() > 1024 || rel.chars().any(char::is_control) {
-        return Err("Caminho inválido.".into());
+        return Err(ts!("Caminho inválido.", "Invalid path.").into());
     }
     let parts: Vec<&str> = rel.split('/').collect();
     if parts.len() > MAX_DEPTH {
-        return Err(format!("Fundo demais: no máximo {MAX_DEPTH} níveis abaixo da pasta liberada."));
+        return Err(tr!("Fundo demais: no máximo {MAX_DEPTH} níveis abaixo da pasta liberada.", "Too deep: at most {MAX_DEPTH} levels below the allowed folder."));
     }
     if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
-        return Err("O caminho não pode ter \".\" nem \"..\".".into());
+        return Err(ts!("O caminho não pode ter \".\" nem \"..\".", "The path cannot have \".\" or \"..\".").into());
     }
     if parts.iter().any(|p| p.starts_with('.')) {
-        return Err("Arquivos e pastas ocultos (.env, .git...) não são abertos.".into());
+        return Err(ts!("Arquivos e pastas ocultos (.env, .git...) não são abertos.", "Hidden files and folders (.env, .git...) are not opened.").into());
     }
     Ok(parts.join("/"))
 }
@@ -86,7 +86,7 @@ pub fn valid_relative(rel: &str) -> Result<String, String> {
 /// A pasta pedida tem de ser exatamente uma das liberadas.
 pub fn allowed_root<'a>(roots: &'a [String], root: &str) -> Result<&'a str, String> {
     let root = ssh::clean_remote_path(root)?;
-    roots.iter().find(|r| **r == root).map(String::as_str).ok_or_else(|| "Essa pasta não está liberada no cadastro do servidor.".to_string())
+    roots.iter().find(|r| **r == root).map(String::as_str).ok_or_else(|| ts!("Essa pasta não está liberada no cadastro do servidor.", "This folder is not allowed in the server settings.").to_string())
 }
 
 fn join(root: &str, rel: &str) -> String {
@@ -101,15 +101,15 @@ fn path_error(out: &Captured, shown: &str, port: u16) -> String {
     let raw = if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr };
     let l = raw.to_lowercase();
     let friendly = ssh::friendly(raw, port);
-    let detail = friendly.split_once(ssh::DETAIL).map(|(_, d)| format!("{}{d}", ssh::DETAIL)).unwrap_or_default();
+    let detail = ssh::detail_of(&friendly);
     if l.contains("no such file or directory") {
-        format!("Não encontrado no servidor: {shown}.{detail}")
+        tr!("Não encontrado no servidor: {shown}.{detail}", "Not found on the server: {shown}.{detail}")
     } else if l.contains("permission denied") {
-        format!("Sem permissão de leitura em {shown}. Libere a leitura (ACL) como no roteiro.{detail}")
+        tr!("Sem permissão de leitura em {shown}. Libere a leitura (ACL) como no roteiro.{detail}", "No read permission on {shown}. Grant read access (ACL) as described in the guide.{detail}")
     } else if l.contains("not a directory") {
-        format!("\"{shown}\" não é uma pasta.{detail}")
+        tr!("\"{shown}\" não é uma pasta.{detail}", "\"{shown}\" is not a folder.{detail}")
     } else if l.contains("is a directory") {
-        format!("\"{shown}\" é uma pasta.{detail}")
+        tr!("\"{shown}\" é uma pasta.{detail}", "\"{shown}\" is a folder.{detail}")
     } else {
         friendly
     }
@@ -120,7 +120,7 @@ fn path_error(out: &Captured, shown: &str, port: u16) -> String {
 fn resolve(ssh: &Ssh, t: &Target, root: &str, rel: &str) -> Result<(String, String), String> {
     let path = join(root, rel);
     if ssh::secret_path(&path) {
-        return Err("Esse caminho parece guardar segredos (.env, chaves, credenciais, .git) e não é aberto.".into());
+        return Err(ts!("Esse caminho parece guardar segredos (.env, chaves, credenciais, .git) e não é aberto.", "This path seems to hold secrets (.env, keys, credentials, .git) and is not opened.").into());
     }
     let out = ssh.exec(t, &ssh::realpath_args(&[&path, root])?, SMALL)?;
     if failed(&out) {
@@ -128,12 +128,12 @@ fn resolve(ssh: &Ssh, t: &Target, root: &str, rel: &str) -> Result<(String, Stri
     }
     let lines: Vec<&str> = out.stdout.lines().map(str::trim).collect();
     let (Some(real), Some(base)) = (lines.first(), lines.get(1)) else {
-        return Err("Resposta inesperada ao conferir o caminho.".into());
+        return Err(ts!("Resposta inesperada ao conferir o caminho.", "Unexpected response while checking the path.").into());
     };
     let real = ssh::clean_remote_path(real)?;
-    let base = ssh::valid_allowed_dir(base).map_err(|_| "A pasta liberada aponta (por link) para um lugar que não pode ser liberado. Leitura recusada.".to_string())?;
+    let base = ssh::valid_allowed_dir(base).map_err(|_| ts!("A pasta liberada aponta (por link) para um lugar que não pode ser liberado. Leitura recusada.", "The allowed folder points (through a link) to a place that cannot be allowed. Read refused.").to_string())?;
     if !ssh::inside(&real, &base) || ssh::secret_path(&real) {
-        return Err("O caminho aponta (por link) para fora da pasta liberada ou para um arquivo de segredo. Leitura recusada.".into());
+        return Err(ts!("O caminho aponta (por link) para fora da pasta liberada ou para um arquivo de segredo. Leitura recusada.", "The path points (through a link) to outside the allowed folder or to a secret file. Read refused.").into());
     }
     Ok((real, base))
 }
@@ -180,11 +180,11 @@ pub fn parse_listing(text: &str, dir: &str) -> (Vec<Entry>, usize) {
             continue;
         }
         let blocked = if ssh::secret_path(path) {
-            Some("segredo: não é aberto".to_string())
+            Some(ts!("segredo: não é aberto", "secret: not opened").to_string())
         } else if kind == "link" {
-            Some("link: não é seguido".to_string())
+            Some(ts!("link: não é seguido", "link: not followed").to_string())
         } else if kind == "other" {
-            Some("não é arquivo comum".to_string())
+            Some(ts!("não é arquivo comum", "not a regular file").to_string())
         } else {
             None
         };
@@ -210,16 +210,16 @@ pub fn list(ssh: &Ssh, t: &Target, roots: &[String], root: &str, rel: &str) -> R
         entries.truncate(MAX_ENTRIES);
     }
     if truncated {
-        notes.push(format!("Pasta grande: mostrando os primeiros {} itens.", entries.len()));
+        notes.push(tr!("Pasta grande: mostrando os primeiros {} itens.", "Large folder: showing the first {} items.", entries.len()));
     }
     if failed(&out) {
-        notes.push("Alguns itens não puderam ser lidos (sem permissão).".into());
+        notes.push(ts!("Alguns itens não puderam ser lidos (sem permissão).", "Some items could not be read (no permission).").into());
     }
     let depth = if rel.is_empty() { 0 } else { rel.split('/').count() };
     if depth + 1 > MAX_DEPTH {
         // Pastas daqui para baixo não abrem (limite de profundidade).
         for e in entries.iter_mut().filter(|e| e.kind == "dir") {
-            e.blocked = Some(format!("limite de {MAX_DEPTH} níveis"));
+            e.blocked = Some(tr!("limite de {MAX_DEPTH} níveis", "limit of {MAX_DEPTH} levels"));
         }
     }
     Ok(Listing { root: root.to_string(), path: rel, entries, truncated, hidden: ignored, note: (!notes.is_empty()).then(|| notes.join(" ")) })
@@ -252,14 +252,14 @@ pub fn read(ssh: &Ssh, t: &Target, roots: &[String], root: &str, rel: &str, offs
     let root = allowed_root(roots, root)?;
     let rel = valid_relative(rel)?;
     if rel.is_empty() {
-        return Err("Escolha um arquivo.".into());
+        return Err(ts!("Escolha um arquivo.", "Choose a file.").into());
     }
     if offset % PAGE != 0 {
-        return Err("Posição de leitura inválida.".into());
+        return Err(ts!("Posição de leitura inválida.", "Invalid read position.").into());
     }
     let (real, base) = resolve(ssh, t, root, &rel)?;
     if real == base {
-        return Err("Escolha um arquivo, não a pasta.".into());
+        return Err(ts!("Escolha um arquivo, não a pasta.", "Choose a file, not the folder.").into());
     }
     let st = ssh.exec(t, &["stat", "-c", "%f %s", "--", &real], SMALL)?;
     if failed(&st) {
@@ -267,15 +267,15 @@ pub fn read(ssh: &Ssh, t: &Target, roots: &[String], root: &str, rel: &str, offs
     }
     let mut f = st.stdout.split_whitespace();
     let (Some(kind), Some(size)) = (f.next().and_then(kind_of), f.next().and_then(|s| s.parse::<u64>().ok())) else {
-        return Err("Resposta inesperada do stat.".into());
+        return Err(ts!("Resposta inesperada do stat.", "Unexpected response from stat.").into());
     };
     if kind != "file" {
-        return Err("Não é um arquivo comum (pasta, link, fifo ou dispositivo): não é lido.".into());
+        return Err(ts!("Não é um arquivo comum (pasta, link, fifo ou dispositivo): não é lido.", "Not a regular file (folder, link, fifo or device): it is not read.").into());
     }
     let mut view = FileView { root: root.to_string(), path: rel.clone(), size, offset, ..Default::default() };
     if size == 0 || offset >= size {
         if offset > 0 && offset >= size {
-            return Err("O arquivo diminuiu: volte ao começo.".into());
+            return Err(ts!("O arquivo diminuiu: volte ao começo.", "The file got smaller: go back to the beginning.").into());
         }
         return Ok(view);
     }

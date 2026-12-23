@@ -62,7 +62,7 @@ pub struct InfraOverview {
 fn short_error(msg: &str) -> String {
     let lines: Vec<&str> = msg.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if lines.is_empty() {
-        return "indisponível".into();
+        return ts!("indisponível", "unavailable").into();
     }
     lines[lines.len().saturating_sub(2)..].join(" ")
 }
@@ -144,7 +144,7 @@ fn is_rabbitmq_service(name: &str, svc: &docker::Service) -> bool {
     let img = image_name(&svc.image);
     img == "rabbitmq"
         || svc.image.to_ascii_lowercase().contains("rabbitmq")
-        || (svc.image == "build local" && name.to_ascii_lowercase().contains("rabbitmq"))
+        || (svc.image == docker::LOCAL_BUILD && name.to_ascii_lowercase().contains("rabbitmq"))
 }
 
 fn has_bull_dependency(host_dir: &str) -> bool {
@@ -170,7 +170,7 @@ fn valid_service(service: &str) -> Result<(), String> {
         || service.starts_with('-')
         || service.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err("Serviço inválido".into());
+        return Err(ts!("Serviço inválido", "Invalid service").into());
     }
     Ok(())
 }
@@ -182,7 +182,7 @@ fn valid_msg_id(msg_id: &str) -> Result<&str, String> {
         || id.contains("..")
         || id.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err("Identificador de mensagem inválido".into());
+        return Err(ts!("Identificador de mensagem inválido", "Invalid message identifier").into());
     }
     Ok(id)
 }
@@ -208,17 +208,17 @@ fn http_call(agent: &ureq::Agent, method: &str, url: &str) -> Result<(u16, Strin
         .method(method)
         .uri(url)
         .body(())
-        .map_err(|e| format!("Requisição inválida: {e}"))?;
+        .map_err(|e| tr!("Requisição inválida: {e}", "Invalid request: {e}"))?;
     let mut resp = agent
         .run(req)
-        .map_err(|e| format!("Não foi possível conectar ao servidor de e-mail: {e}"))?;
+        .map_err(|e| tr!("Não foi possível conectar ao servidor de e-mail: {e}", "Could not connect to the mail server: {e}"))?;
     let status = resp.status().as_u16();
     let body = resp
         .body_mut()
         .with_config()
         .limit(10 * 1024 * 1024)
         .read_to_string()
-        .map_err(|e| format!("Falha ao ler resposta de e-mail: {e}"))?;
+        .map_err(|e| tr!("Falha ao ler resposta de e-mail: {e}", "Failed to read the mail response: {e}"))?;
     Ok((status, body))
 }
 
@@ -227,7 +227,7 @@ fn http_get_ok(agent: &ureq::Agent, url: &str) -> Result<String, String> {
     if (200..300).contains(&status) {
         Ok(body)
     } else {
-        Err(format!("Servidor de e-mail respondeu HTTP {status}"))
+        Err(tr!("Servidor de e-mail respondeu HTTP {status}", "The mail server responded HTTP {status}"))
     }
 }
 
@@ -236,7 +236,7 @@ fn http_delete_ok(agent: &ureq::Agent, url: &str) -> Result<(), String> {
     if (200..300).contains(&status) {
         Ok(())
     } else {
-        Err(format!("Falha ao limpar e-mails: HTTP {status}"))
+        Err(tr!("Falha ao limpar e-mails: HTTP {status}", "Failed to clear the emails: HTTP {status}"))
     }
 }
 
@@ -271,12 +271,12 @@ fn format_mailpit_to(val: Option<&Value>) -> String {
 
 /// Interpreta o JSON de listagem do Mailpit (`GET /api/v1/messages?limit=50`).
 pub fn parse_mailpit_messages(json: &str) -> Result<Vec<MailMessage>, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("JSON inválido do Mailpit: {e}"))?;
+    let v: Value = serde_json::from_str(json).map_err(|e| tr!("JSON inválido do Mailpit: {e}", "Invalid JSON from Mailpit: {e}"))?;
     let items = v
         .get("messages")
         .or_else(|| v.get("Messages"))
         .and_then(Value::as_array)
-        .ok_or_else(|| "Resposta do Mailpit sem lista de mensagens".to_string())?;
+        .ok_or_else(|| ts!("Resposta do Mailpit sem lista de mensagens", "Mailpit response without a message list").to_string())?;
     Ok(items
         .iter()
         .filter_map(|m| {
@@ -293,7 +293,7 @@ pub fn parse_mailpit_messages(json: &str) -> Result<Vec<MailMessage>, String> {
 }
 
 fn parse_mailpit_detail(json: &str) -> Result<MailDetail, String> {
-    let m: Value = serde_json::from_str(json).map_err(|e| format!("JSON inválido do Mailpit: {e}"))?;
+    let m: Value = serde_json::from_str(json).map_err(|e| tr!("JSON inválido do Mailpit: {e}", "Invalid JSON from Mailpit: {e}"))?;
     let id = m.get("ID").or_else(|| m.get("id")).and_then(Value::as_str).unwrap_or("").to_string();
     let from = m.get("From").or_else(|| m.get("from")).map(format_mailpit_addr).unwrap_or_default();
     let to = format_mailpit_to(m.get("To").or_else(|| m.get("to")));
@@ -400,11 +400,11 @@ fn extract_mailhog_meta(m: &Value) -> (String, String, String, String) {
 
 /// Interpreta o JSON de listagem do Mailhog (`GET /api/v2/messages?limit=50`).
 pub fn parse_mailhog_messages(json: &str) -> Result<Vec<MailMessage>, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("JSON inválido do Mailhog: {e}"))?;
+    let v: Value = serde_json::from_str(json).map_err(|e| tr!("JSON inválido do Mailhog: {e}", "Invalid JSON from Mailhog: {e}"))?;
     let items = v
         .get("items")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Resposta do Mailhog sem lista de mensagens".to_string())?;
+        .ok_or_else(|| ts!("Resposta do Mailhog sem lista de mensagens", "Mailhog response without a message list").to_string())?;
     Ok(items
         .iter()
         .filter_map(|m| {
@@ -422,7 +422,7 @@ pub fn parse_mailhog_messages(json: &str) -> Result<Vec<MailMessage>, String> {
 }
 
 fn parse_mailhog_detail(json: &str) -> Result<MailDetail, String> {
-    let m: Value = serde_json::from_str(json).map_err(|e| format!("JSON inválido do Mailhog: {e}"))?;
+    let m: Value = serde_json::from_str(json).map_err(|e| tr!("JSON inválido do Mailhog: {e}", "Invalid JSON from Mailhog: {e}"))?;
     let id = m.get("ID").and_then(Value::as_str).unwrap_or("").to_string();
     let (from, to, subject, created) = extract_mailhog_meta(&m);
     let (text, html) = extract_mailhog_bodies(&m);
@@ -447,7 +447,7 @@ fn extract_mailcatcher_meta(m: &Value) -> Option<(String, String, String, String
 }
 
 fn parse_mailcatcher_messages(json: &str) -> Result<Vec<MailMessage>, String> {
-    let items: Vec<Value> = serde_json::from_str(json).map_err(|e| format!("JSON inválido do Mailcatcher: {e}"))?;
+    let items: Vec<Value> = serde_json::from_str(json).map_err(|e| tr!("JSON inválido do Mailcatcher: {e}", "Invalid JSON from Mailcatcher: {e}"))?;
     Ok(items
         .into_iter()
         .filter_map(|m| {
@@ -458,7 +458,7 @@ fn parse_mailcatcher_messages(json: &str) -> Result<Vec<MailMessage>, String> {
 }
 
 fn parse_mailcatcher_detail(meta_json: &str, text: String, html: String) -> Result<MailDetail, String> {
-    let m: Value = serde_json::from_str(meta_json).map_err(|e| format!("JSON inválido do Mailcatcher: {e}"))?;
+    let m: Value = serde_json::from_str(meta_json).map_err(|e| tr!("JSON inválido do Mailcatcher: {e}", "Invalid JSON from Mailcatcher: {e}"))?;
     let (id, from, to, subject, created) = extract_mailcatcher_meta(&m)
         .unwrap_or_else(|| (String::new(), String::new(), String::new(), String::new(), String::new()));
     Ok(MailDetail { id, from, to, subject, created, text, html })
@@ -726,7 +726,7 @@ fn collect_laravel_stats(
 }
 
 const BULL_SCAN_SCRIPT: &str = r#"CLI="$(command -v valkey-cli || command -v redis-cli)"
-[ -n "$CLI" ] || { echo "valkey-cli ou redis-cli não encontrado" >&2; exit 1; }
+[ -n "$CLI" ] || { echo "$SD_NO_CLI" >&2; exit 1; }
 AUTH="${REDISCLI_AUTH:-${VALKEYCLI_AUTH:-$REDIS_PASSWORD}}"
 [ -n "$AUTH" ] && export REDISCLI_AUTH="$AUTH"
 set -f
@@ -771,7 +771,7 @@ fn collect_bull_stats(
     env: &[String],
     redis_service: &str,
 ) -> Vec<QueueStat> {
-    match redis::run_in_service(location, env, redis_service, &[], BULL_SCAN_SCRIPT) {
+    match redis::run_in_service(location, env, redis_service, &[], &BULL_SCAN_SCRIPT.replace("$SD_NO_CLI", ts!("valkey-cli ou redis-cli não encontrado", "valkey-cli or redis-cli not found"))) {
         Ok(raw) => {
             let parsed = parse_bull_lines(&raw);
             if parsed.is_empty() {
@@ -807,7 +807,7 @@ impl App {
         detect_mail_services(&config, &project.overrides)
             .into_iter()
             .find(|m| m.service == service)
-            .ok_or_else(|| "Serviço de e-mail local não encontrado no compose".to_string())
+            .ok_or_else(|| ts!("Serviço de e-mail local não encontrado no compose", "Local mail service not found in the compose").to_string())
     }
 }
 
@@ -861,7 +861,7 @@ pub async fn mail_messages(app: State<'_, App>, id: i64, service: String) -> Res
                 let body = http_get_ok(&agent, &format!("{base}/messages"))?;
                 parse_mailcatcher_messages(&body)
             }
-            other => Err(format!("Tipo de servidor de e-mail não suportado: {other}")),
+            other => Err(tr!("Tipo de servidor de e-mail não suportado: {other}", "Unsupported mail server type: {other}")),
         }
     })
     .await
@@ -895,7 +895,7 @@ pub async fn mail_read(
                 let html = http_get_ok(&agent, &format!("{base}/messages/{safe_id}.html")).unwrap_or_default();
                 parse_mailcatcher_detail(&meta, text, html)
             }
-            other => Err(format!("Tipo de servidor de e-mail não suportado: {other}")),
+            other => Err(tr!("Tipo de servidor de e-mail não suportado: {other}", "Unsupported mail server type: {other}")),
         }
     })
     .await
@@ -912,7 +912,7 @@ pub async fn mail_clear(app: State<'_, App>, id: i64, service: String) -> Result
             "mailpit" => http_delete_ok(&agent, &format!("{base}/api/v1/messages")),
             "mailhog" => http_delete_ok(&agent, &format!("{base}/api/v1/messages")),
             "mailcatcher" => http_delete_ok(&agent, &format!("{base}/messages")),
-            other => Err(format!("Tipo de servidor de e-mail não suportado: {other}")),
+            other => Err(tr!("Tipo de servidor de e-mail não suportado: {other}", "Unsupported mail server type: {other}")),
         }
     })
     .await

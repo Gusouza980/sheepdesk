@@ -4,6 +4,7 @@ import { highlightLines } from "./diff";
 import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconFolder, IconLock, IconRefresh } from "./Icons";
 import { ErrorBox } from "./OnlinePanel";
 import { ago, fileSize, serversApi, type FileListing, type FileView, type Server } from "./servers";
+import { locale, tr } from "./i18n";
 
 const PAGE = 256 * 1024;
 
@@ -65,9 +66,9 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
     return (
       <div className="empty">
         <p>
-          <b>Nenhuma pasta liberada para leitura neste servidor.</b>
+          <b>{tr.online.noFoldersAllowedForReadingOn}</b>
         </p>
-        <p className="muted small">Edite o servidor e, no passo "O que liberar", informe a pasta do projeto, pastas de log ou pastas de código.</p>
+        <p className="muted small">{tr.online.editServerAndInWhatTo}</p>
       </div>
     );
   }
@@ -79,17 +80,17 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
     <div className="files-view">
       <div className="toolbar-card">
         <IconFolder size={15} />
-        <select aria-label="Pasta liberada" className="source-pick" value={root} onChange={(e) => setRoot(e.target.value)}>
+        <select aria-label={tr.online.allowedFolder} className="source-pick" value={root} onChange={(e) => setRoot(e.target.value)}>
           {roots.map((r) => (
             <option key={r} value={r}>
               {r}
             </option>
           ))}
         </select>
-        <span className="grow muted small">Só leitura. Ocultos, .env, chaves, credenciais e links para fora da pasta nunca abrem.</span>
+        <span className="grow muted small">{tr.online.readOnlyHiddenFilesEnvKeys}</span>
         <button type="button" className="primary" disabled={disabled || loading} onClick={() => void open(path)}>
           <IconRefresh size={14} />
-          {loading ? "Listando..." : listing ? "Atualizar" : "Abrir pasta"}
+          {loading ? tr.online.listing : listing ? tr.common.refresh : tr.online.openFolder}
         </button>
       </div>
 
@@ -98,11 +99,10 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
       {!listing && error === null && (
         <div className="empty">
           <p>
-            <b>Os arquivos são lidos sob demanda.</b>
+            <b>{tr.online.filesAreReadOnDemand}</b>
           </p>
           <p className="muted small">
-            Escolha a pasta e clique em <b>Abrir pasta</b>. Cada leitura traz até 256 KB (o resto vem por páginas), segredos conhecidos aparecem como
-            [oculto] e tudo fica na auditoria (sem o conteúdo).
+            {tr.online.chooseFolderAndClickOpenFolder}
           </p>
         </div>
       )}
@@ -111,7 +111,7 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
         <div className="files-split">
           <div className="files-tree card">
             <div className="row small crumbs">
-              <button type="button" className="ghost" disabled={!path || loading} aria-label="Pasta acima" onClick={() => void open(crumbs.slice(0, -1).join("/"))}>
+              <button type="button" className="ghost" disabled={!path || loading} aria-label={tr.online.parentFolder} onClick={() => void open(crumbs.slice(0, -1).join("/"))}>
                 <IconArrowLeft size={13} />
               </button>
               <button type="button" className="link" onClick={() => void open("")}>
@@ -127,7 +127,7 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
               ))}
             </div>
             <div className="file-rows">
-              {!listing.entries.length && <div className="muted small">Pasta vazia (ou só com itens ocultos).</div>}
+              {!listing.entries.length && <div className="muted small">{tr.online.emptyFolderOrOnlyHiddenItems}</div>}
               {listing.entries.map((e) => {
                 const target = path ? `${path}/${e.name}` : e.name;
                 const active = file?.path === target;
@@ -137,7 +137,7 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
                     type="button"
                     className={"file-row" + (active ? " active" : "") + (e.blocked ? " blocked" : "")}
                     disabled={!!e.blocked || disabled || reading !== ""}
-                    title={e.blocked ?? (e.kind === "dir" ? "Abrir pasta" : "Ler arquivo")}
+                    title={e.blocked ?? (e.kind === "dir" ? tr.online.openFolder : tr.online.readFile)}
                     onClick={() => (e.kind === "dir" ? void open(target) : void read(target))}
                   >
                     {e.kind === "dir" ? <IconFolder size={13} /> : e.blocked ? <IconLock size={13} /> : <span className="file-dot" />}
@@ -145,7 +145,7 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
                     {e.blocked ? (
                       <span className="muted small">{e.blocked}</span>
                     ) : (
-                      <span className="muted small">{e.kind === "dir" ? "pasta" : `${fileSize(e.size)} · ${ago(e.modified)}`}</span>
+                      <span className="muted small">{e.kind === "dir" ? tr.common.folder : `${fileSize(e.size)} · ${ago(e.modified)}`}</span>
                     )}
                   </button>
                 );
@@ -153,7 +153,7 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
             </div>
             {(listing.note || listing.hidden > 0) && (
               <div className="muted small">
-                {listing.note} {listing.hidden > 0 && `${listing.hidden} item(ns) oculto(s) ou com nome estranho não aparecem.`}
+                {listing.note} {listing.hidden > 0 && tr.online.hiddenOrOddlyNamedItemsAre(listing.hidden)}
               </div>
             )}
           </div>
@@ -161,11 +161,11 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
           <div className="file-pane card">
             {reading && (
               <div className="row muted small">
-                <span className="spinner" /> Lendo {reading}...
+                <span className="spinner" /> {tr.online.reading(reading)}
               </div>
             )}
             {fileError !== null && <ErrorBox error={fileError} />}
-            {!file && !reading && fileError === null && <div className="muted small">Escolha um arquivo à esquerda.</div>}
+            {!file && !reading && fileError === null && <div className="muted small">{tr.online.chooseFileOnLeft}</div>}
             {file && (
               <>
                 <div className="row small">
@@ -174,7 +174,7 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
                   </b>
                   <span className="muted">
                     {fileSize(file.size)}
-                    {file.size > PAGE && ` · bytes ${file.offset.toLocaleString("pt-BR")}–${Math.min(file.size, file.offset + PAGE).toLocaleString("pt-BR")}`}
+                    {file.size > PAGE && ` · bytes ${file.offset.toLocaleString(locale())}–${Math.min(file.size, file.offset + PAGE).toLocaleString(locale())}`}
                   </span>
                   {!file.binary && (
                     <button
@@ -187,20 +187,20 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
                       }}
                     >
                       {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                      {copied ? "Copiado" : "Copiar"}
+                      {copied ? tr.common.copied : tr.common.copy}
                     </button>
                   )}
                 </div>
-                {file.redacted && <div className="small warn-text">Segredos conhecidos neste trecho aparecem como [oculto].</div>}
+                {file.redacted && <div className="small warn-text">{tr.online.knownSecretsInThisSectionAppear}</div>}
                 {file.binary ? (
                   <div className="banner warning">
                     <IconAlert size={15} />
                     <span>
-                      <b>Arquivo binário, não lido.</b> O SheepDesk só mostra arquivos de texto.
+                      {tr.online.binaryFileNotReadSheepdeskOnly}
                     </span>
                   </div>
                 ) : (
-                  <div className="code-view mono" role="document" aria-label={`Conteúdo de ${file.path}`}>
+                  <div className="code-view mono" role="document" aria-label={tr.common.contentOf(file.path)}>
                     {lines.map((html, i) => (
                       <div key={i} className="code-line">
                         <span className="code-n">{i + 1}</span>
@@ -212,12 +212,12 @@ export default function OnlineFiles({ server, disabled, changed }: { server: Ser
                 {(file.offset > 0 || file.next_offset !== null) && (
                   <div className="row small">
                     <button type="button" disabled={file.offset === 0 || !!reading} onClick={() => void read(file.path, Math.max(0, file.offset - PAGE))}>
-                      Página anterior
+                      {tr.online.previousPage}
                     </button>
                     <button type="button" disabled={file.next_offset === null || !!reading} onClick={() => void read(file.path, file.next_offset ?? 0)}>
-                      Próxima página
+                      {tr.online.nextPage}
                     </button>
-                    <span className="muted">Páginas de 256 KB.</span>
+                    <span className="muted">{tr.online.pagesOf256Kb}</span>
                   </div>
                 )}
               </>

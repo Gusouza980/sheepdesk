@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const CANCELLED: &str = "Operação cancelada";
+pub const CANCELLED: crate::i18n::Msg = msg!("Operação cancelada", "Operation canceled");
 
 /// Operações em andamento por projeto, com o sinal de cancelamento de cada uma.
 #[derive(Clone, Default)]
@@ -104,7 +104,7 @@ pub fn run(
     {
         let mut map = running.0.lock().unwrap();
         if map.contains_key(&id) {
-            return Err("Este projeto já está subindo. Espere terminar ou cancele.".into());
+            return Err(ts!("Este projeto já está subindo. Espere terminar ou cancele.", "This project is already starting. Wait for it to finish or cancel it.").into());
         }
         map.insert(id, cancel.clone());
     }
@@ -115,7 +115,7 @@ pub fn run(
     };
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(e) => return finish(Err(format!("Não foi possível executar o Docker: {e}"))),
+        Err(e) => return finish(Err(tr!("Não foi possível executar o Docker: {e}", "Could not run Docker: {e}"))),
     };
     emit(Progress { id, lines: Vec::new(), running: true });
     if let (Some(mut pipe), Some(text)) = (child.stdin.take(), input.map(str::to_string)) {

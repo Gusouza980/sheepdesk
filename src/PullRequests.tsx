@@ -4,6 +4,7 @@ import { api, GitBranch, Project } from "./api";
 import type { InitialLaunch } from "./AiSessionsTab";
 import CiStatus from "./CiStatus";
 import { IconAlert, IconGitHub, IconGitLab, IconPullRequest, IconRefresh, IconSparkles } from "./Icons";
+import { locale, tr } from "./i18n";
 
 const CreatePrModal = lazy(() => import("./CreatePrModal"));
 const IssuesModal = lazy(() => import("./IssuesModal"));
@@ -11,11 +12,11 @@ const PrView = lazy(() => import("./PrView"));
 
 export function ago(iso: string) {
   const minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
-  if (minutes < 1) return "agora";
-  if (minutes < 60) return `há ${minutes} min`;
-  if (minutes < 60 * 24) return `há ${Math.floor(minutes / 60)} h`;
+  if (minutes < 1) return tr.common.now;
+  if (minutes < 60) return tr.common.minAgo2(minutes);
+  if (minutes < 60 * 24) return tr.common.hAgo(Math.floor(minutes / 60));
   const days = Math.floor(minutes / 1440);
-  return days < 30 ? `há ${days} dia${days > 1 ? "s" : ""}` : new Date(iso).toLocaleDateString("pt-BR");
+  return days < 30 ? tr.pulls.daysAgo(days) : new Date(iso).toLocaleDateString(locale());
 }
 
 const TTL = 90_000;
@@ -72,7 +73,7 @@ export default function PullRequests({ project, initialPull, onInitialOpened, op
     try {
       const git = await api.gitStatus(project.id);
       if (!git || !git.branch) {
-        setError("Abra ou inicialize um repositório Git antes de criar um PR.");
+        setError(tr.pulls.openOrInitializeGitRepositoryBefore);
         return;
       }
       setCreating({ head: git.branch, branches: git.branches });
@@ -92,26 +93,26 @@ export default function PullRequests({ project, initialPull, onInitialOpened, op
       <div className="toolbar-card">
         <IconPullRequest size={15} className="ok" />
         <span className="muted small grow">
-          {data ? `${data.repository} · ${data.pulls.length} ${noun}(s) aberto(s)` : ""}
+          {data ? tr.pulls.openS({ repository: data.repository, n: data.pulls.length, noun }) : ""}
         </span>
         {data && (
-          <span className="tag" title="Plataforma detectada pelo remoto origin">
+          <span className="tag" title={tr.pulls.platformDetectedFromOriginRemote}>
             {isGitLab ? <IconGitLab size={12} /> : <IconGitHub size={12} />}
             {isGitLab ? "GitLab" : "GitHub"}
           </span>
         )}
         {data && (
-          <span className={"tag" + (data.source === "anonimo" ? " warn" : "")} title="Origem da autenticação">
+          <span className={"tag" + (data.source === "anonimo" ? " warn" : "")} title={tr.pulls.authenticationSource}>
             auth: {data.source}
           </span>
         )}
         {rl?.remaining != null && rl.limit != null && (
-          <span className="pill mono" title="Requisições restantes na janela atual">
+          <span className="pill mono" title={tr.pulls.requestsLeftInCurrentWindow}>
             {rl.remaining}/{rl.limit} req
           </span>
         )}
         {data && data.pulls.length > 4 && (
-          <input aria-label={`Filtrar ${noun}s`} placeholder="Filtrar..." value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input aria-label={tr.pulls.filterS(noun)} placeholder={tr.pulls.filter} value={search} onChange={(e) => setSearch(e.target.value)} />
         )}
         {project.branch && (
           <>
@@ -121,17 +122,17 @@ export default function PullRequests({ project, initialPull, onInitialOpened, op
             </button>
             <button className="primary" onClick={openCreate}>
               <IconPullRequest size={14} />
-              Criar {noun}
+              {tr.pulls.create(noun)}
             </button>
           </>
         )}
         <button onClick={openSettings}>
           <IconSparkles size={14} />
-          IA e integrações
+          {tr.common.aiIntegrations}
         </button>
         <button disabled={loading} onClick={() => reload(true)}>
           <IconRefresh size={14} />
-          {loading ? "Consultando..." : "Atualizar"}
+          {loading ? tr.common.checking : tr.common.refresh}
         </button>
       </div>
 
@@ -139,13 +140,13 @@ export default function PullRequests({ project, initialPull, onInitialOpened, op
         <div role="alert" className="banner danger">
           <IconAlert size={17} />
           <pre className="grow wrap">{error}</pre>
-          <button onClick={openSettings}>Configurar integrações</button>
+          <button onClick={openSettings}>{tr.pulls.setUpIntegrations}</button>
         </div>
       )}
 
-      {!data && loading && <div className="empty muted">Buscando os {isGitLab ? "merge requests" : "pull requests"}...</div>}
+      {!data && loading && <div className="empty muted">{tr.pulls.fetching(isGitLab ? "merge request" : "pull request")}</div>}
       {data && !data.pulls.length && !error && (
-        <div className="empty muted">Nenhum {isGitLab ? "merge request" : "pull request"} aberto neste repositório.</div>
+        <div className="empty muted">{tr.pulls.noneOpen(isGitLab ? "merge request" : "pull request")}</div>
       )}
 
       <div className="pr-list">
@@ -160,33 +161,33 @@ export default function PullRequests({ project, initialPull, onInitialOpened, op
               <span className="grow">
                 <span className="pr-title">
                   <strong>{pr.title}</strong> <span className="muted mono">#{pr.number}</span>
-                  {pr.draft && <span className="tag">rascunho</span>}
+                  {pr.draft && <span className="tag">{tr.pulls.draft}</span>}
                 </span>
                 <span className="muted small wrap">
-                  {pr.author} · <span className="chip mono">{pr.head}</span> → <span className="chip mono">{pr.base}</span> · atualizado{" "}
+                  {pr.author} · <span className="chip mono">{pr.head}</span> → <span className="chip mono">{pr.base}</span> {tr.pulls.updated2}{" "}
                   {ago(pr.updated_at)}
                 </span>
               </span>
               <span className="row badges">
                 {working.map((k) => (
                   <span key={k} className="pill">
-                    <span className="spinner" /> {k === "review" ? "revisando" : "resumindo"}
+                    <span className="spinner" /> {k === "review" ? tr.pulls.reviewing : tr.pulls.summarizing}
                   </span>
                 ))}
                 {badge?.review &&
                   (Object.keys(badge.review).length ? (
                     SEVERITIES.filter((s) => badge.review![s]).map((s) => (
-                      <span key={s} className={"pill sev " + s} title={`${badge.review![s]} achado(s) de nível ${SEVERITY_NAMES[s]}`}>
+                      <span key={s} className={"pill sev " + s} title={tr.pulls.findingsAtLevel(badge.review![s], SEVERITY_NAMES[s])}>
                         {badge.review![s]} {SEVERITY_NAMES[s]}
                       </span>
                     ))
                   ) : (
-                    <span className="pill ok-pill">✓ sem achados</span>
+                    <span className="pill ok-pill">{tr.pulls.noFindings}</span>
                   ))}
-                {badge?.summary_sha && <span className="pill">resumo ✓</span>}
+                {badge?.summary_sha && <span className="pill">{tr.pulls.summary2}</span>}
                 {((badge?.review_sha && badge.review_sha !== pr.head_sha) || (badge?.summary_sha && badge.summary_sha !== pr.head_sha)) && (
-                  <span className="pill stale" title="O PR recebeu commits depois da última análise">
-                    PR mudou
+                  <span className="pill stale" title={tr.pulls.prReceivedCommitsAfterLastAnalysis}>
+                    {tr.pulls.prChanged}
                   </span>
                 )}
               </span>

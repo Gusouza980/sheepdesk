@@ -16,6 +16,7 @@ mod ai;
 pub(crate) use ai::{home as ai_home, locate_claude, login_file, sh_ok, PROBE as BWRAP_PROBE};
 #[path = "remote_full.rs"]
 mod full;
+pub(crate) use full::HIDDEN;
 #[path = "remote_pr.rs"]
 mod pr;
 #[path = "remote_push.rs"]
@@ -30,7 +31,7 @@ mod server;
 use server::Server;
 
 const TOKEN: &str = "remote-refresh-token";
-const CHANGED: &str = "A conta ou o projeto do acesso remoto mudou";
+const CHANGED: crate::i18n::Msg = msg!("A conta ou o projeto do acesso remoto mudou", "The remote access account or project changed");
 /// As chamadas são pequenas: se uma demora mais que isso, a conexão morreu.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -140,7 +141,7 @@ impl Action {
             ("logs", Some(s)) => Ok(Action::Logs(s)),
             ("git_pull", None) => Ok(Action::Pull),
             ("git_pull_up", None) => Ok(Action::PullUp),
-            _ => Err("Pedido inválido".into()),
+            _ => Err(ts!("Pedido inválido", "Invalid request").into()),
         }
     }
 
@@ -164,7 +165,7 @@ impl Host for App {
     fn run(&self, id: i64, action: &Action, observer: &dyn Fn(&[String])) -> Result<Option<String>, String> {
         // O Git não depende do compose: resolve antes de carregar o Docker.
         if matches!(action, Action::Pull | Action::PullUp) {
-            observer(&["Atualizando o código...".to_string()]);
+            observer(&[ts!("Atualizando o código...", "Updating the code...").to_string()]);
             let summary = update_code(&self.repo(id)?)?;
             // Sem compose, "atualizar e subir" é só atualizar: não há containers para subir.
             // Se nem der para ler o projeto, segue como antes e o erro aparece ao subir.
@@ -176,11 +177,11 @@ impl Host for App {
                 match self.up_observed(id, None, observer) {
                     Ok(conflicts) => {
                         if let Some(c) = conflicts.first() {
-                            return Err(format!("{summary} Mas não subiu: porta {} em uso por {}", c.port, c.used_by));
+                            return Err(tr!("{summary} Mas não subiu: porta {} em uso por {}", "{summary} But it did not start: port {} in use by {}", c.port, c.used_by));
                         }
                     }
                     Err(e) if e == crate::compose_run::CANCELLED => return Err(e),
-                    Err(e) => return Err(format!("{summary} Mas não subiu:\n{e}")),
+                    Err(e) => return Err(tr!("{summary} Mas não subiu:\n{e}", "{summary} But it did not start:\n{e}")),
                 }
             }
             return Ok(Some(summary));
@@ -190,13 +191,13 @@ impl Host for App {
         gate_without_compose(action, loaded.has_compose)?;
         if let Some(name) = action.service() {
             if name.starts_with('-') || !loaded.config.clone()?.services.contains_key(name) {
-                return Err("Esse serviço não existe no projeto".into());
+                return Err(ts!("Esse serviço não existe no projeto", "This service does not exist in the project").into());
             }
         }
         match action {
             Action::Up(service) => {
                 if let Some(c) = self.up_observed(id, service.clone(), observer)?.first() {
-                    return Err(format!("Porta {} em uso por {}", c.port, c.used_by));
+                    return Err(tr!("Porta {} em uso por {}", "Port {} in use by {}", c.port, c.used_by));
                 }
             }
             Action::Pull | Action::PullUp => unreachable!(),
@@ -208,7 +209,7 @@ impl Host for App {
                 let (program, args) = crate::sail::docker(&crate::sail::env(location), &args);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 let text = location.runner.run_combined(Some(&location.exec_dir), program, &args)?;
-                return Ok(Some(if text.trim().is_empty() { "Sem logs.".into() } else { text }));
+                return Ok(Some(if text.trim().is_empty() { ts!("Sem logs.", "No logs.").into() } else { text }));
             }
         }
         Ok(None)
@@ -221,7 +222,7 @@ impl Host for App {
 
 /// Complemento do resumo quando o celular pede "atualizar e subir" num projeto sem compose.
 fn without_compose_note() -> &'static str {
-    "Este projeto não usa Docker, então não há o que subir."
+    ts!("Este projeto não usa Docker, então não há o que subir.", "This project does not use Docker, so there is nothing to start.")
 }
 
 /// Sem compose, só o Git faz sentido; subir, parar, reiniciar e logs voltam com a mensagem
@@ -240,20 +241,20 @@ fn update_code(repo: &crate::git::Repo) -> Result<String, String> {
     repo.fetch().map_err(|e| without_credentials(&e))?;
     let head = repo.status()?.head;
     if head.upstream.is_none() {
-        return Err(format!("A branch {} não acompanha nenhuma branch remota.", head.branch));
+        return Err(tr!("A branch {} não acompanha nenhuma branch remota.", "The branch {} does not track any remote branch.", head.branch));
     }
     if head.behind == 0 {
-        return Ok(format!("{} já está atualizada.", head.branch));
+        return Ok(tr!("{} já está atualizada.", "{} is already up to date.", head.branch));
     }
     if head.files.iter().any(|f| !f.untracked) {
-        return Err("Há alterações não commitadas no computador. Nada foi atualizado.".into());
+        return Err(ts!("Há alterações não commitadas no computador. Nada foi atualizado.", "There are uncommitted changes on the computer. Nothing was updated.").into());
     }
     if head.ahead > 0 {
-        return Err(format!("A branch {} divergiu da remota. Resolva no computador; nada foi atualizado.", head.branch));
+        return Err(tr!("A branch {} divergiu da remota. Resolva no computador; nada foi atualizado.", "The branch {} diverged from the remote. Resolve it on the computer; nothing was updated.", head.branch));
     }
     repo.pull().map_err(|e| without_credentials(&e))?;
-    let plural = if head.behind == 1 { "commit novo" } else { "commits novos" };
-    Ok(format!("{} {plural} em {}.", head.behind, head.branch))
+    let plural = if head.behind == 1 { ts!("commit novo", "new commit") } else { ts!("commits novos", "new commits") };
+    Ok(tr!("{} {plural} em {}.", "{} {plural} in {}.", head.behind, head.branch))
 }
 
 /// Erros do Git citam a URL do remoto, que pode trazer usuário e token.
@@ -364,8 +365,8 @@ impl Remote {
     }
 
     fn keep(&self, server: &Server, session: &mut Session, value: &Value) -> Result<(), String> {
-        let access = value["access_token"].as_str().ok_or("Resposta de login sem token")?;
-        let refresh = value["refresh_token"].as_str().ok_or("Resposta de login sem token")?;
+        let access = value["access_token"].as_str().ok_or(ts!("Resposta de login sem token", "Login response without a token"))?;
+        let refresh = value["refresh_token"].as_str().ok_or(ts!("Resposta de login sem token", "Login response without a token"))?;
         self.note_session(value)?;
         // O token vai para o cofre junto do endereço a que pertence: nunca é enviado a outro.
         self.secrets.set(TOKEN, &format!("{} {refresh}", server.url))?;
@@ -388,7 +389,7 @@ impl Remote {
             return Ok((server, session.access.clone()));
         }
         let saved = self.secrets.get(TOKEN).unwrap_or_default();
-        let refresh = token_of(&saved, &server.url).ok_or("Entre na sua conta para usar o acesso remoto")?;
+        let refresh = token_of(&saved, &server.url).ok_or(ts!("Entre na sua conta para usar o acesso remoto", "Sign in to your account to use remote access"))?;
         let value = Self::token_request(&server, "refresh_token", json!({ "refresh_token": refresh })).map_err(|e| self.refresh_failed(e))?;
         self.keep(&server, &mut session, &value)?;
         Ok((server, session.access.clone()))
@@ -430,7 +431,7 @@ impl Remote {
                     .send(body.to_string())
             }
         };
-        let mut res = sent.map_err(|e| format!("Sem conexão com o servidor: {e}"))?;
+        let mut res = sent.map_err(|e| tr!("Sem conexão com o servidor: {e}", "No connection to the server: {e}"))?;
         let status = res.status();
         let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
         if status.as_u16() == 401 && !self.stale() {
@@ -465,7 +466,7 @@ impl Remote {
             if self.in_flight.lock().unwrap().contains(id) {
                 continue;
             }
-            let body = json!({ "status": "failed", "result": "O SheepDesk reiniciou ou perdeu a conexão no meio deste pedido. Confira o projeto e tente de novo." });
+            let body = json!({ "status": "failed", "result": ts!("O SheepDesk reiniciou ou perdeu a conexão no meio deste pedido. Confira o projeto e tente de novo.", "SheepDesk restarted or lost the connection in the middle of this request. Check the project and try again.") });
             self.rest("PATCH", &format!("commands?id=eq.{id}&status=eq.running"), body)?;
         }
         Ok(())
@@ -474,20 +475,20 @@ impl Remote {
     fn execute<H: Host>(&self, host: &H, command: Command) {
         let config = self.config();
         let Some(local) = config.projects.iter().find(|(_, id)| **id == command.project_id).map(|(k, _)| *k) else {
-            return self.finish(&command.id, "failed", Some("Este projeto não está liberado neste computador".into()));
+            return self.finish(&command.id, "failed", Some(ts!("Este projeto não está liberado neste computador", "This project is not allowed on this computer").into()));
         };
         let action = match Action::parse(&command.action, command.service.clone()) {
             Ok(action) => action,
             Err(e) => return self.finish(&command.id, "failed", Some(e)),
         };
         if matches!(action, Action::Logs(_)) && !config.logs.contains(&local) {
-            return self.finish(&command.id, "failed", Some("Os logs deste projeto não estão liberados neste computador".into()));
+            return self.finish(&command.id, "failed", Some(ts!("Os logs deste projeto não estão liberados neste computador", "The logs of this project are not allowed on this computer").into()));
         }
         if matches!(action, Action::Pull | Action::PullUp) && !config.git.contains(&local) {
-            return self.finish(&command.id, "failed", Some("O Git deste projeto não está liberado neste computador".into()));
+            return self.finish(&command.id, "failed", Some(ts!("O Git deste projeto não está liberado neste computador", "Git for this project is not allowed on this computer").into()));
         }
         if !self.busy.lock().unwrap().insert(local) {
-            return self.finish(&command.id, "failed", Some("Já existe uma ação em andamento neste projeto".into()));
+            return self.finish(&command.id, "failed", Some(ts!("Já existe uma ação em andamento neste projeto", "There is already an action in progress in this project").into()));
         }
         let latest: Arc<Mutex<Option<String>>> = Default::default();
         let worker = {
@@ -515,7 +516,7 @@ impl Remote {
                 host.cancel(local);
             }
         }
-        let outcome = worker.join().unwrap_or_else(|_| Err("Falha inesperada ao executar o pedido".into()));
+        let outcome = worker.join().unwrap_or_else(|_| Err(ts!("Falha inesperada ao executar o pedido", "Unexpected failure while running the request").into()));
         self.busy.lock().unwrap().remove(&local);
         match outcome {
             Ok(output) => self.finish(&command.id, "done", output.map(|text| tail(&text, 20_000))),
@@ -575,7 +576,7 @@ fn git_state(app: &App, id: i64) -> Value {
             "ahead": status.head.ahead,
             "dirty": status.head.files.iter().any(|f| !f.untracked),
         }),
-        Err(_) => json!({ "error": "Não foi possível ler o Git deste projeto" }),
+        Err(_) => json!({ "error": ts!("Não foi possível ler o Git deste projeto", "Could not read this project's Git") }),
     }
 }
 
@@ -628,14 +629,19 @@ fn start_sweeping(app: App) {
     });
 }
 
+/// O idioma mudou: refaz a dica da bandeja na hora.
+pub fn redraw_tooltip(app: &App) {
+    show_full_state(app, &mut String::new());
+}
+
 /// Mostra na bandeja quando o Acesso total está ligado ou a IA trabalha pelo celular.
 fn show_full_state(app: &App, shown: &mut String) {
     let config = app.remote.config();
     let live = app.remote.full.live.lock().unwrap().len();
     let label = match (full::full_on(&config, full::now()), live) {
         (false, 0) => "SheepDesk".to_string(),
-        (true, 0) => "SheepDesk — Acesso total ligado".to_string(),
-        (_, n) => format!("SheepDesk — Acesso total: {n} {} da IA em andamento", if n == 1 { "trabalho" } else { "trabalhos" }),
+        (true, 0) => ts!("SheepDesk — Acesso total ligado", "SheepDesk — Full access on").to_string(),
+        (_, n) => tr!("SheepDesk — Acesso total: {n} {} da IA em andamento", "SheepDesk — Full access: {n} AI {} in progress", if n == 1 { ts!("trabalho", "job") } else { ts!("trabalhos", "jobs") }),
     };
     if *shown != label {
         if let Some(tray) = app.handle.tray_by_id("main") {
@@ -673,7 +679,7 @@ pub fn start(app: App) {
                     remote.schema_beat()?;
                     let alive = remote.rest("POST", "rpc/heartbeat", json!({ "p_machine": config.machine_id }))?;
                     if alive != true {
-                        return Err("Este computador não está mais cadastrado. Saia e entre de novo.".into());
+                        return Err(ts!("Este computador não está mais cadastrado. Saia e entre de novo.", "This computer is no longer registered. Sign out and sign in again.").into());
                     }
                     remote.reconcile()?;
                     remote.reconcile_ai(&app)?;
@@ -792,7 +798,7 @@ pub async fn remote_set_server(app: State<'_, App>, url: String, key: String, pw
     blocking(app, move |a| {
         let clear = [&url, &key, &pwa].iter().all(|t| t.trim().is_empty());
         let server = if clear { None } else { Some(Server::parse(&url, &key)?) };
-        let pwa = if pwa.trim().is_empty() { String::new() } else { server::check_url(&pwa, "Endereço da PWA")? };
+        let pwa = if pwa.trim().is_empty() { String::new() } else { server::check_url(&pwa, ts!("Endereço da PWA", "PWA address"))? };
         a.remote.set_server(&a, server, pwa)?;
         Ok(status_of(&a.remote))
     })
@@ -886,7 +892,7 @@ impl Remote {
                 }
             }
             let rows = remote.rest("POST", "machines", json!({ "name": name }))?;
-            let id = rows[0]["id"].as_str().ok_or("O servidor não devolveu o id do computador")?.to_string();
+            let id = rows[0]["id"].as_str().ok_or(ts!("O servidor não devolveu o id do computador", "The server did not return the computer id"))?.to_string();
             if old.relogin {
                 // As liberações guardadas eram de outro projeto ou de outra conta.
                 remote.cleanup_all(host, None);
@@ -943,7 +949,7 @@ pub async fn remote_sign_in(app: State<'_, App>, email: String, password: String
     blocking(app, move |a| {
         let name = machine_name.trim();
         if name.is_empty() {
-            return Err("Dê um nome para este computador".into());
+            return Err(ts!("Dê um nome para este computador", "Give this computer a name").into());
         }
         a.remote.sign_in(&a, email.trim(), &password, name)?;
         Ok(status_of(&a.remote))
@@ -964,7 +970,7 @@ pub async fn remote_sign_out(app: State<'_, App>) -> Result<Status, String> {
 pub fn remote_set_enabled(app: State<'_, App>, enabled: bool) -> Result<Status, String> {
     let config = app.remote.config();
     if enabled && (config.server.is_none() || config.machine_id.is_empty() || config.relogin) {
-        return Err("Entre na sua conta antes de aceitar pedidos".into());
+        return Err(ts!("Entre na sua conta antes de aceitar pedidos", "Sign in to your account before accepting requests").into());
     }
     app.remote.update(|c| c.enabled = enabled)?;
     Ok(status_of(&app.remote))
@@ -979,7 +985,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
             (true, None) => {
                 let body = json!({ "machine_id": config.machine_id, "name": a.project(id)?.name });
                 let rows = remote.rest("POST", "remote_projects", body)?;
-                let uuid = rows[0]["id"].as_str().ok_or("O servidor não devolveu o id do projeto")?.to_string();
+                let uuid = rows[0]["id"].as_str().ok_or(ts!("O servidor não devolveu o id do projeto", "The server did not return the project id"))?.to_string();
                 remote.update(|c| {
                     c.projects.insert(id, uuid);
                 })?;
@@ -1014,7 +1020,7 @@ pub async fn remote_set_logs(app: State<'_, App>, id: i64, allowed: bool) -> Res
     blocking(app, move |a| {
         let remote = &a.remote;
         let Some(uuid) = remote.config().projects.get(&id).cloned() else {
-            return Err("Libere o projeto antes de liberar os logs".into());
+            return Err(ts!("Libere o projeto antes de liberar os logs", "Allow the project before allowing the logs").into());
         };
         // Vale aqui na hora; o servidor só precisa saber para mostrar o botão.
         remote.update(|c| {
@@ -1035,7 +1041,7 @@ pub async fn remote_set_git(app: State<'_, App>, id: i64, allowed: bool) -> Resu
     blocking(app, move |a| {
         let remote = &a.remote;
         let Some(uuid) = remote.config().projects.get(&id).cloned() else {
-            return Err("Libere o projeto antes de liberar o Git".into());
+            return Err(ts!("Libere o projeto antes de liberar o Git", "Allow the project before allowing Git").into());
         };
         remote.update(|c| {
             if allowed {
@@ -1059,7 +1065,7 @@ pub async fn remote_set_ai(app: State<'_, App>, id: i64, allowed: bool) -> Resul
     blocking(app, move |a| {
         let remote = &a.remote;
         let Some(uuid) = remote.config().projects.get(&id).cloned() else {
-            return Err("Libere o projeto antes de liberar a IA".into());
+            return Err(ts!("Libere o projeto antes de liberar a IA", "Allow the project before allowing the AI").into());
         };
         if allowed {
             ai::check_support()?;
@@ -1089,7 +1095,7 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
     blocking(app, move |a| {
         let remote = &a.remote;
         let Some(uuid) = remote.config().projects.get(&id).cloned() else {
-            return Err("Libere o projeto antes de liberar os PRs".into());
+            return Err(ts!("Libere o projeto antes de liberar os PRs", "Allow the project before allowing PRs").into());
         };
         remote.update(|c| {
             if allowed {
@@ -1110,8 +1116,8 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
             let _ = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "tasks_enabled": false }));
             remote.rest("DELETE", &format!("pr_requests?project_id=eq.{uuid}"), Value::Null)?;
         }
-        let what = if allowed { "ligado" } else { "desligado" };
-        remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "PR pelo celular", "PRs e code review pelo celular", what, "computador");
+        let what = on_off(allowed);
+        remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), ts!("PR pelo celular", "PR from the phone"), ts!("PRs e code review pelo celular", "PRs and code review from your phone"), what, here());
         Ok(status_of(remote))
     })
     .await
@@ -1124,10 +1130,10 @@ pub async fn remote_set_tasks(app: State<'_, App>, id: i64, allowed: bool) -> Re
         let remote = &a.remote;
         let config = remote.config();
         let Some(uuid) = config.projects.get(&id).cloned() else {
-            return Err("Libere o projeto antes".into());
+            return Err(ts!("Libere o projeto antes", "Allow the project first").into());
         };
         if allowed && !config.pr.contains(&id) {
-            return Err("Marque \"PRs e code review pelo celular\" neste projeto antes".into());
+            return Err(ts!("Marque \"PRs e code review pelo celular\" neste projeto antes", "Check \"PRs and code review from your phone\" on this project first").into());
         }
         remote.update(|c| {
             if allowed {
@@ -1137,8 +1143,8 @@ pub async fn remote_set_tasks(app: State<'_, App>, id: i64, allowed: bool) -> Re
             }
         })?;
         remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "tasks_enabled": allowed }))?;
-        let what = if allowed { "ligado" } else { "desligado" };
-        remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "tarefas pelo celular", "Criar e mover tarefas pelo celular", what, "computador");
+        let what = on_off(allowed);
+        remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), ts!("tarefas pelo celular", "tasks from the phone"), ts!("Criar e mover tarefas pelo celular", "Create and move tasks from the phone"), what, here());
         Ok(status_of(remote))
     })
     .await
@@ -1152,7 +1158,7 @@ pub async fn remote_set_push(app: State<'_, App>, enabled: bool) -> Result<Statu
     blocking(app, move |a| {
         let remote = &a.remote;
         if enabled && remote.config().machine_id.is_empty() {
-            return Err("Entre na sua conta antes de ligar os avisos".into());
+            return Err(ts!("Entre na sua conta antes de ligar os avisos", "Sign in to your account before turning on notifications").into());
         }
         if enabled {
             remote.update(|c| c.push = true)?;
@@ -1168,10 +1174,23 @@ pub async fn remote_set_push(app: State<'_, App>, enabled: bool) -> Result<Statu
             let machine = remote.config().machine_id;
             let _ = remote.rest("DELETE", &format!("push_config?machine_id=eq.{machine}"), Value::Null);
         }
-        remote.audit("-", "aviso", "Avisos no celular", if enabled { "ligado" } else { "desligado" }, "computador");
+        remote.audit("-", ts!("aviso", "notification"), ts!("Avisos no celular", "Notifications on the phone"), on_off(enabled), here());
         Ok(status_of(remote))
     })
     .await
+}
+
+/// Quem decidiu, no registro: este computador ou o celular.
+fn here() -> &'static str {
+    ts!("computador", "computer")
+}
+
+fn on_phone() -> &'static str {
+    ts!("celular", "phone")
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { ts!("ligado", "on") } else { ts!("desligado", "off") }
 }
 
 /// "Enviar teste" no app: um aviso de teste para todos os aparelhos ativos.
@@ -1180,14 +1199,14 @@ pub async fn remote_push_test(app: State<'_, App>) -> Result<Status, String> {
     blocking(app, move |a| {
         let remote = &a.remote;
         if !remote.config().push {
-            return Err("Ligue os avisos no celular antes".into());
+            return Err(ts!("Ligue os avisos no celular antes", "Turn on notifications on the phone first").into());
         }
-        let notice = push::Notice { kind: push::Kind::Teste, title: "Teste do SheepDesk".into(), project: Some("Os avisos estão funcionando neste aparelho.".into()), tag: "teste".into(), link: "#/".into(), only: None };
+        let notice = push::Notice { kind: push::Kind::Teste, title: ts!("Teste do SheepDesk", "SheepDesk test").into(), project: Some(ts!("Os avisos estão funcionando neste aparelho.", "Notifications are working on this device.").into()), tag: "teste".into(), link: "#/".into(), only: None };
         match remote.notify(notice, None) {
             Some(t) => {
                 let _ = t.join();
             }
-            None => return Err("Limite de avisos por hora atingido. Tente mais tarde.".into()),
+            None => return Err(ts!("Limite de avisos por hora atingido. Tente mais tarde.", "Hourly notification limit reached. Try again later.").into()),
         }
         let _ = remote.push_beat();
         Ok(status_of(remote))
@@ -1202,7 +1221,7 @@ pub async fn remote_push_clear(app: State<'_, App>) -> Result<Status, String> {
         let remote = &a.remote;
         remote.rest("DELETE", "push_subscriptions?id=not.is.null", Value::Null)?;
         *remote.push.devices.lock().unwrap() = Some(0);
-        remote.audit("-", "aviso", "Remover aparelhos dos avisos", "removidos", "computador");
+        remote.audit("-", ts!("aviso", "notification"), ts!("Remover aparelhos dos avisos", "Remove devices from notifications"), ts!("removidos", "removed"), here());
         Ok(status_of(remote))
     })
     .await
@@ -1214,14 +1233,14 @@ pub async fn remote_set_full(app: State<'_, App>, enabled: bool, hours: u32) -> 
     blocking(app, move |a| {
         let remote = &a.remote;
         if !full::HOURS.contains(&hours) {
-            return Err("Prazo inválido".into());
+            return Err(ts!("Prazo inválido", "Invalid duration").into());
         }
         if enabled {
             if remote.config().machine_id.is_empty() || remote.config().relogin {
-                return Err("Entre na sua conta antes de ligar o Acesso total".into());
+                return Err(ts!("Entre na sua conta antes de ligar o Acesso total", "Sign in to your account before turning on Full access").into());
             }
             if !cfg!(target_os = "linux") {
-                return Err("Por enquanto o Acesso total só funciona no Linux.".into());
+                return Err(ts!("Por enquanto o Acesso total só funciona no Linux.", "For now Full access only works on Linux.").into());
             }
         }
         let was_on = full::full_on(&remote.config(), full::now());
@@ -1232,13 +1251,13 @@ pub async fn remote_set_full(app: State<'_, App>, enabled: bool, hours: u32) -> 
             c.full_hours = Some(hours);
         })?;
         let what = if enabled {
-            if hours == 0 { "ligado, sem prazo".to_string() } else { format!("ligado por {hours} h") }
+            if hours == 0 { ts!("ligado, sem prazo", "on, no time limit").to_string() } else { tr!("ligado por {hours} h", "on for {hours} h") }
         } else {
-            "desligado".to_string()
+            on_off(false).to_string()
         };
-        remote.audit("-", "-", "Acesso total", &what, "computador");
+        remote.audit("-", "-", ts!("Acesso total", "Full access"), &what, here());
         if was_on && !enabled {
-            remote.push_full("Acesso total desligado no computador");
+            remote.push_full(ts!("Acesso total desligado no computador", "Full access turned off on the computer"));
         }
         // O celular fica sabendo na hora; sem internet, na próxima batida.
         let _ = publish_services(&a, remote);
@@ -1263,13 +1282,13 @@ pub async fn remote_set_full_project(
         let remote = &a.remote;
         let config = remote.config();
         if !config.ai.contains(&id) {
-            return Err("Marque \"Permitir IA\" neste projeto antes".into());
+            return Err(ts!("Marque \"Permitir IA\" neste projeto antes", "Check \"Allow AI\" on this project first").into());
         }
         let allowed = match allowed {
             None => None,
             Some(list) => {
                 if list.len() > 60 {
-                    return Err("Lista grande demais (máximo de 60 comandos)".into());
+                    return Err(ts!("Lista grande demais (máximo de 60 comandos)", "List too long (at most 60 commands)").into());
                 }
                 let mut clean = Vec::new();
                 for p in list.iter().filter(|p| !p.trim().is_empty()) {
@@ -1283,7 +1302,7 @@ pub async fn remote_set_full_project(
         };
         let direct = direct.unwrap_or(false);
         if direct && !cfg!(target_os = "linux") {
-            return Err("Por enquanto a IA no computador só funciona no Linux.".into());
+            return Err(ts!("Por enquanto a IA no computador só funciona no Linux.", "For now the AI on the computer only works on Linux.").into());
         }
         let project = full::ProjectFull { folder, commands, session, unjailed: unjailed && session, allowed, direct };
         let before = config.ai_full.get(&id).cloned().unwrap_or_default();
@@ -1291,16 +1310,16 @@ pub async fn remote_set_full_project(
             c.ai_full.insert(id, project.clone());
         })?;
         if before != project {
-            let what = format!(
-                "IA no computador: {}, pasta: {}, comandos: {}, conversa: {}, sem jaula: {}, lista: {}",
+            let what = tr!(
+                "IA no computador: {}, pasta: {}, comandos: {}, conversa: {}, sem jaula: {}, lista: {}", "AI on the computer: {}, folder: {}, commands: {}, conversation: {}, no sandbox: {}, list: {}",
                 project.direct,
                 project.folder,
                 project.commands,
                 project.session,
                 project.unjailed,
-                project.allowed.as_ref().map(|l| l.join(", ")).unwrap_or_else(|| "padrão".into())
+                project.allowed.as_ref().map(|l| l.join(", ")).unwrap_or_else(|| ts!("padrão", "default").into())
             );
-            remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "-", &format!("Configuração: {what}"), "alterada", "computador");
+            remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), "-", &tr!("Configuração: {what}", "Configuration: {what}"), ts!("alterada", "changed"), here());
         }
         let _ = publish_services(&a, remote);
         Ok(status_of(remote))
@@ -1313,7 +1332,7 @@ pub async fn remote_set_full_project(
 pub async fn remote_stop_all(app: State<'_, App>) -> Result<Status, String> {
     blocking(app, move |a| {
         let remote = &a.remote;
-        remote.stop_all("computador");
+        remote.stop_all(here());
         if !remote.config().machine_id.is_empty() {
             let _ = remote.stop_on_server();
         }
@@ -1325,7 +1344,7 @@ pub async fn remote_stop_all(app: State<'_, App>) -> Result<Status, String> {
 impl Remote {
     /// Anota uma operação feita num servidor (Projetos online): tipo, resultado e tamanho, nunca o conteúdo.
     pub fn audit_server(&self, server: &str, environment: &str, what: &str, result: &str) {
-        self.audit(server, &format!("servidor ({environment})"), what, result, "computador");
+        self.audit(server, &tr!("servidor ({environment})", "server ({environment})"), what, result, here());
     }
 }
 

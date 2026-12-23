@@ -88,14 +88,14 @@ fn normalize_scripts(projects: &[i64], scripts: &[ProfileScript]) -> Result<Vec<
         }
         let command = script.command.trim();
         if command.is_empty() {
-            return Err("Informe o comando do script".into());
+            return Err(ts!("Informe o comando do script", "Enter the script command").into());
         }
         let label = script.label.trim();
         let label = if label.is_empty() { command } else { label };
         let shell = script.shell.trim();
         let shell = if shell.is_empty() { "default" } else { shell };
         if !matches!(shell, "default" | "wsl" | "container") {
-            return Err(format!("Shell inválido para o script: {shell}"));
+            return Err(tr!("Shell inválido para o script: {shell}", "Invalid shell for the script: {shell}"));
         }
         let service = script
             .service
@@ -105,11 +105,11 @@ fn normalize_scripts(projects: &[i64], scripts: &[ProfileScript]) -> Result<Vec<
             .map(str::to_string);
         if let Some(ref svc) = service {
             if svc.starts_with('-') || svc.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(format!("Serviço inválido no script: {svc}"));
+                return Err(tr!("Serviço inválido no script: {svc}", "Invalid service in the script: {svc}"));
             }
         }
         if shell == "container" && service.is_none() {
-            return Err("Informe o serviço do container para o script".into());
+            return Err(ts!("Informe o serviço do container para o script", "Enter the container service for the script").into());
         }
         cleaned.push(ProfileScript {
             project_id: script.project_id,
@@ -152,10 +152,10 @@ pub fn save_stack(
 ) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Informe o nome do perfil".into());
+        return Err(ts!("Informe o nome do perfil", "Enter the profile name").into());
     }
     if projects.is_empty() {
-        return Err("Escolha ao menos um projeto".into());
+        return Err(ts!("Escolha ao menos um projeto", "Choose at least one project").into());
     }
     let clean_scripts = normalize_scripts(projects, scripts)?;
     let projects_json = serde_json::to_string(projects).map_err(|e| e.to_string())?;

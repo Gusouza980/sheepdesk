@@ -29,7 +29,7 @@ impl Engine {
             "postgres" => Ok(Engine::Postgres),
             "mysql" => Ok(Engine::Mysql),
             "mariadb" => Ok(Engine::Mariadb),
-            _ => Err("Tipo de banco inválido: escolha Postgres, MySQL ou MariaDB.".into()),
+            _ => Err(ts!("Tipo de banco inválido: escolha Postgres, MySQL ou MariaDB.", "Invalid database type: choose Postgres, MySQL or MariaDB.").into()),
         }
     }
 
@@ -101,7 +101,7 @@ fn dangerous(name: &str, call: bool) -> bool {
 }
 
 fn err_at(what: &str) -> String {
-    format!("Consulta recusada: {what}. Só uma instrução SELECT, EXPLAIN (sem ANALYZE), SHOW ou DESCRIBE é aceita.")
+    tr!("Consulta recusada: {what}. Só uma instrução SELECT, EXPLAIN (sem ANALYZE), SHOW ou DESCRIBE é aceita.", "Query refused: {what}. Only one SELECT, EXPLAIN (without ANALYZE), SHOW or DESCRIBE statement is accepted.")
 }
 
 /// Divide em tokens, conferindo textos, comentários e identificadores entre aspas. Devolve também
@@ -127,15 +127,15 @@ fn lex(sql: &str, engine: Engine) -> Result<(Vec<Tok>, String), String> {
         if ch == '/' && c.get(i + 1) == Some(&'*') {
             let next = c.get(i + 2).copied();
             if matches!(next, Some('!') | Some('+')) || (next == Some('M') && c.get(i + 3) == Some(&'!')) {
-                return Err(err_at("comentário executável (/*! */, /*+ */) não é aceito"));
+                return Err(err_at(ts!("comentário executável (/*! */, /*+ */) não é aceito", "executable comments (/*! */, /*+ */) are not accepted")));
             }
             let mut j = i + 2;
             loop {
                 if j + 1 >= n {
-                    return Err(err_at("comentário /* sem fechar"));
+                    return Err(err_at(ts!("comentário /* sem fechar", "unclosed /* comment")));
                 }
                 if c[j] == '/' && c[j + 1] == '*' {
-                    return Err(err_at("comentário dentro de comentário não é aceito"));
+                    return Err(err_at(ts!("comentário dentro de comentário não é aceito", "nested comments are not accepted")));
                 }
                 if c[j] == '*' && c[j + 1] == '/' {
                     break;
@@ -153,7 +153,7 @@ fn lex(sql: &str, engine: Engine) -> Result<(Vec<Tok>, String), String> {
             i += 1;
             loop {
                 if i >= n {
-                    return Err(err_at("texto entre aspas sem fechar"));
+                    return Err(err_at(ts!("texto entre aspas sem fechar", "unclosed quoted text")));
                 }
                 if c[i] == q {
                     if c.get(i + 1) == Some(&q) {
@@ -176,7 +176,7 @@ fn lex(sql: &str, engine: Engine) -> Result<(Vec<Tok>, String), String> {
             i += 1;
             loop {
                 if i >= n {
-                    return Err(err_at("identificador entre aspas sem fechar"));
+                    return Err(err_at(ts!("identificador entre aspas sem fechar", "unclosed quoted identifier")));
                 }
                 if c[i] == q {
                     if c.get(i + 1) == Some(&q) {
@@ -199,7 +199,7 @@ fn lex(sql: &str, engine: Engine) -> Result<(Vec<Tok>, String), String> {
                 let tag: String = c[i..=j].iter().collect();
                 let rest: String = c[j + 1..].iter().collect();
                 let Some(end) = rest.find(&tag) else {
-                    return Err(err_at("texto $$ sem fechar"));
+                    return Err(err_at(ts!("texto $$ sem fechar", "unclosed $$ text")));
                 };
                 i = j + 1 + rest[..end].chars().count() + tag.chars().count();
                 toks.push(Tok::Str);
@@ -235,20 +235,20 @@ fn lex(sql: &str, engine: Engine) -> Result<(Vec<Tok>, String), String> {
 pub fn check(sql: &str, engine: Engine) -> Result<Checked, String> {
     let sql = sql.trim();
     if sql.is_empty() {
-        return Err("Escreva uma consulta.".into());
+        return Err(ts!("Escreva uma consulta.", "Write a query.").into());
     }
     if sql.len() > MAX_SQL {
-        return Err(format!("Consulta longa demais (máximo de {MAX_SQL} caracteres)."));
+        return Err(tr!("Consulta longa demais (máximo de {MAX_SQL} caracteres).", "Query too long (at most {MAX_SQL} characters)."));
     }
     if sql.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
-        return Err(err_at("caracteres de controle não são aceitos"));
+        return Err(err_at(ts!("caracteres de controle não são aceitos", "control characters are not accepted")));
     }
     if sql.contains('\\') {
-        return Err(err_at("barra invertida (\\) não é aceita, nem dentro de textos (o cliente do banco a usa para comandos)"));
+        return Err(err_at(ts!("barra invertida (\\) não é aceita, nem dentro de textos (o cliente do banco a usa para comandos)", "backslash (\\) is not accepted, not even inside text (the database client uses it for commands)")));
     }
     let body = sql.strip_suffix(';').unwrap_or(sql).trim_end();
     if body.contains(';') {
-        return Err(err_at("só uma instrução por vez; o \";\" só é aceito no fim (nem dentro de textos ou comentários)"));
+        return Err(err_at(ts!("só uma instrução por vez; o \";\" só é aceito no fim (nem dentro de textos ou comentários)", "only one statement at a time; \";\" is only accepted at the end (not even inside text or comments)")));
     }
     let (toks, text) = lex(body, engine)?;
     let words: Vec<&str> = toks.iter().filter_map(|t| if let Tok::Word(w) = t { Some(w.as_str()) } else { None }).collect();
@@ -257,10 +257,10 @@ pub fn check(sql: &str, engine: Engine) -> Result<Checked, String> {
         Some("EXPLAIN") => "explain",
         Some("SHOW") => "show",
         Some("DESCRIBE") | Some("DESC") if engine.my() => "describe",
-        _ => return Err(err_at("a consulta tem de começar com SELECT, WITH, EXPLAIN, SHOW ou DESCRIBE")),
+        _ => return Err(err_at(ts!("a consulta tem de começar com SELECT, WITH, EXPLAIN, SHOW ou DESCRIBE", "the query must start with SELECT, WITH, EXPLAIN, SHOW or DESCRIBE"))),
     };
     if !matches!(toks.first(), Some(Tok::Word(_))) {
-        return Err(err_at("a consulta tem de começar com a palavra da instrução"));
+        return Err(err_at(ts!("a consulta tem de começar com a palavra da instrução", "the query must start with the statement keyword")));
     }
     for (i, t) in toks.iter().enumerate() {
         let next = toks.get(i + 1);
@@ -270,25 +270,25 @@ pub fn check(sql: &str, engine: Engine) -> Result<Checked, String> {
                 let prev = if i > 0 { toks.get(i - 1) } else { None };
                 // "CHARACTER SET utf8mb4" (MySQL) não é o comando SET.
                 if w == "SET" && !matches!(prev, Some(Tok::Word(p)) if p == "CHARACTER") {
-                    return Err(err_at("SET não é aceito"));
+                    return Err(err_at(ts!("SET não é aceito", "SET is not accepted")));
                 }
                 // REPLACE(...) é a função de texto; o comando REPLACE não.
                 if w == "REPLACE" && !call {
-                    return Err(err_at("REPLACE não é aceito"));
+                    return Err(err_at(ts!("REPLACE não é aceito", "REPLACE is not accepted")));
                 }
                 if w == "SHARE" && matches!(prev, Some(Tok::Word(p)) if p == "FOR") {
-                    return Err(err_at("FOR SHARE trava linhas e não é aceito"));
+                    return Err(err_at(ts!("FOR SHARE trava linhas e não é aceito", "FOR SHARE locks rows and is not accepted")));
                 }
                 if FORBIDDEN.contains(&w.as_str()) {
-                    return Err(err_at(&format!("{w} não é aceito")));
+                    return Err(err_at(&tr!("{w} não é aceito", "{w} is not accepted")));
                 }
                 if dangerous(w, call) {
-                    return Err(err_at(&format!("a função {} não é aceita", w.to_lowercase())));
+                    return Err(err_at(&tr!("a função {} não é aceita", "the function {} is not accepted", w.to_lowercase())));
                 }
             }
             Tok::Quoted(q) => {
                 if dangerous(q, true) {
-                    return Err(err_at(&format!("a função {} não é aceita", q.to_lowercase())));
+                    return Err(err_at(&tr!("a função {} não é aceita", "the function {} is not accepted", q.to_lowercase())));
                 }
             }
             _ => {}
@@ -311,7 +311,7 @@ pub const DEFAULT_MASK: &[&str] = &[
     "cpf", "cnpj", "rg", "cartao", "card", "card_number", "cvv", "cvc", "hash", "salt", "otp", "pin", "iban", "ssn",
 ];
 
-pub const MASK: &str = "[mascarado]";
+pub const MASK: crate::i18n::Msg = msg!("[mascarado]", "[masked]");
 
 fn plain_ascii(text: &str) -> String {
     text.chars()
@@ -374,14 +374,14 @@ pub fn valid_terms(terms: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for t in terms.iter().map(|t| plain_ascii(t.trim()).to_lowercase()).filter(|t| !t.is_empty()) {
         if t.len() > 40 || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(format!("Termo de mascaramento inválido: \"{}\" (use letras, números e _).", crate::ssh::cut(&t, 40)));
+            return Err(tr!("Termo de mascaramento inválido: \"{}\" (use letras, números e _).", "Invalid masking term: \"{}\" (use letters, numbers and _).", crate::ssh::cut(&t, 40)));
         }
         if !out.contains(&t) {
             out.push(t);
         }
     }
     if out.len() > 100 {
-        return Err("No máximo 100 termos de mascaramento.".into());
+        return Err(ts!("No máximo 100 termos de mascaramento.", "At most 100 masking terms.").into());
     }
     Ok(out)
 }
@@ -440,7 +440,7 @@ pub fn mask_value(value: &str, emails: bool) -> String {
                 }
             }
             if let Some(len) = matched {
-                out.push_str(MASK);
+                out.push_str(&MASK);
                 i += len;
                 continue;
             }
@@ -475,7 +475,7 @@ fn mask_emails(text: &str) -> String {
             let dom: String = b[i + 1..j].iter().collect();
             if s < chars.len() && dom.contains('.') && !dom.ends_with('.') {
                 out = chars[..s].iter().collect();
-                out.push_str("[e-mail mascarado]");
+                out.push_str(ts!("[e-mail mascarado]", "[masked email]"));
                 i = j;
                 continue;
             }

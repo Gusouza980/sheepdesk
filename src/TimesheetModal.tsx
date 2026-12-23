@@ -1,7 +1,9 @@
+import { workspaceLabel } from "./workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { Project } from "./api";
 import { IconAlert, IconCheck, IconClock, IconCopy, IconDownload, IconRefresh, IconX } from "./Icons";
+import { tr } from "./i18n";
 
 type TimesheetTask = {
   id: number;
@@ -109,8 +111,8 @@ export default function TimesheetModal({ projects, currentProjectId, onClose }: 
       <div className="dialog compare-dialog" onClick={(e) => e.stopPropagation()}>
         <header>
           <IconClock size={16} className="accent" />
-          <h3>Timesheet &amp; Relatório Semanal</h3>
-          <button type="button" className="ghost icon-btn" aria-label="Fechar" onClick={onClose} style={{ marginLeft: "auto" }}>
+          <h3>{tr.common.timesheetWeeklyReport}</h3>
+          <button type="button" className="ghost icon-btn" aria-label={tr.common.close} onClick={onClose} style={{ marginLeft: "auto" }}>
             <IconX size={15} />
           </button>
         </header>
@@ -121,7 +123,7 @@ export default function TimesheetModal({ projects, currentProjectId, onClose }: 
               <div className="seg">
                 {[7, 14, 30].map((d) => (
                   <button key={d} type="button" className={days === d ? "on" : ""} onClick={() => setDays(d)}>
-                    {d} dias
+                    {tr.tasks.days(d)}
                   </button>
                 ))}
               </div>
@@ -129,20 +131,20 @@ export default function TimesheetModal({ projects, currentProjectId, onClose }: 
                 value={projectId ?? ""}
                 onChange={(e) => setProjectId(e.target.value ? Number(e.target.value) : null)}
               >
-                <option value="">Todos os projetos</option>
+                <option value="">{tr.common.allProjects}</option>
                 {projects.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name} ({p.workspace})</option>
+                  <option key={p.id} value={p.id}>{p.name} ({workspaceLabel(p.workspace)})</option>
                 ))}
               </select>
             </div>
 
             <div className="row">
               <button type="button" className="ghost" disabled={busy} onClick={() => void load()}>
-                <IconRefresh size={14} className={busy ? "spin" : ""} /> Atualizar
+                <IconRefresh size={14} className={busy ? "spin" : ""} /> {tr.common.refresh}
               </button>
               <button type="button" disabled={!report} onClick={copyMarkdown}>
                 {copied ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
-                {copied ? "Copiado" : "Copiar Markdown"}
+                {copied ? tr.common.copied : tr.tasks.copyMarkdown}
               </button>
               <button
                 type="button"
@@ -173,21 +175,21 @@ export default function TimesheetModal({ projects, currentProjectId, onClose }: 
             <>
               <div className="timesheet-kpis">
                 <div className="card">
-                  <span className="small muted">Horas registradas</span>
+                  <span className="small muted">{tr.tasks.hoursLogged}</span>
                   <strong className="kpi-val accent">{fmtDuration(report.total_seconds)}</strong>
                 </div>
                 <div className="card">
-                  <span className="small muted">Commits no período</span>
+                  <span className="small muted">{tr.tasks.commitsInThePeriod}</span>
                   <strong className="kpi-val">{report.total_commits}</strong>
                 </div>
                 <div className="card">
-                  <span className="small muted">Sessões de IA</span>
+                  <span className="small muted">{tr.tasks.aiSessions}</span>
                   <strong className="kpi-val">{report.total_ai_sessions}</strong>
                 </div>
               </div>
 
               {activeProjects.length === 0 ? (
-                <p className="muted small">Nenhuma atividade registrada neste período.</p>
+                <p className="muted small">{tr.tasks.noActivityRecordedInThisPeriod}</p>
               ) : (
                 <div className="stack">
                   {activeProjects.map((p) => (
@@ -195,12 +197,12 @@ export default function TimesheetModal({ projects, currentProjectId, onClose }: 
                       <div className="row between">
                         <div className="row">
                           <strong>{p.project_name}</strong>
-                          <span className="tag">{p.workspace}</span>
+                          <span className="tag">{workspaceLabel(p.workspace)}</span>
                         </div>
                         <div className="row chips">
                           <span className="chip mono accent">{fmtDuration(p.total_seconds)}</span>
                           <span className="chip">{p.commits_count} commits</span>
-                          <span className="chip">{p.ai_sessions_count} IAs</span>
+                          <span className="chip">{tr.tasks.ai(p.ai_sessions_count)}</span>
                         </div>
                       </div>
                       {p.tasks.length > 0 && (

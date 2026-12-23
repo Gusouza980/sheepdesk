@@ -62,13 +62,13 @@ pub struct ProjectResources {
 /// Valida e normaliza um caminho absoluto dentro do container.
 pub fn sanitize_container_path(path: &str) -> Result<String, String> {
     if path.is_empty() {
-        return Err("Informe um caminho dentro do container".into());
+        return Err(ts!("Informe um caminho dentro do container", "Enter a path inside the container").into());
     }
     if path.contains(['\0', '\r', '\n']) {
-        return Err("Caminho contém caracteres inválidos".into());
+        return Err(ts!("Caminho contém caracteres inválidos", "The path contains invalid characters").into());
     }
     if !path.starts_with('/') {
-        return Err("O caminho do container deve começar com `/`".into());
+        return Err(ts!("O caminho do container deve começar com `/`", "The container path must start with `/`").into());
     }
 
     let mut parts = Vec::new();
@@ -77,7 +77,7 @@ pub fn sanitize_container_path(path: &str) -> Result<String, String> {
             continue;
         }
         if seg == "." || seg == ".." {
-            return Err("Caminho inválido: segmentos `.` e `..` não são permitidos".into());
+            return Err(ts!("Caminho inválido: segmentos `.` e `..` não são permitidos", "Invalid path: `.` and `..` segments are not allowed").into());
         }
         parts.push(seg);
     }
@@ -94,7 +94,7 @@ fn valid_service(service: &str) -> Result<(), String> {
         || service.starts_with('-')
         || service.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err("Serviço inválido".into());
+        return Err(ts!("Serviço inválido", "Invalid service").into());
     }
     Ok(())
 }
@@ -106,7 +106,7 @@ fn valid_volume_name(name: &str) -> Result<(), String> {
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '/' || c == '\\')
     {
-        return Err("Nome de volume inválido".into());
+        return Err(ts!("Nome de volume inválido", "Invalid volume name").into());
     }
     Ok(())
 }
@@ -275,7 +275,7 @@ pub fn build_file_content(path: String, bytes: &[u8]) -> ContainerFileContent {
     }
 }
 
-const LS_SCRIPT: &str = r#"[ -d "$SD_PATH" ] || { echo "Diretório não encontrado: $SD_PATH" >&2; exit 1; }
+const LS_SCRIPT: &str = r#"[ -d "$SD_PATH" ] || { echo "$SD_MSG: $SD_PATH" >&2; exit 1; }
 cd "$SD_PATH" || exit 1
 if command -v stat >/dev/null 2>&1; then
   for p in .[!.]* ..?* *; do
@@ -289,7 +289,7 @@ else
   ls -lAn --full-time 2>/dev/null || ls -lAn
 fi"#;
 
-const READ_SCRIPT: &str = r#"[ -f "$SD_PATH" ] || { echo "Arquivo não encontrado ou é um diretório: $SD_PATH" >&2; exit 1; }
+const READ_SCRIPT: &str = r#"[ -f "$SD_PATH" ] || { echo "$SD_MSG: $SD_PATH" >&2; exit 1; }
 head -c 262145 "$SD_PATH""#;
 
 fn build_compose_exec_args(
@@ -308,7 +308,7 @@ fn ensure_service_in_project(a: &App, id: i64, service: &str) -> Result<(Locatio
     let loaded = a.load(&a.project(id)?, false)?;
     let config = loaded.config?;
     if !config.services.contains_key(service) {
-        return Err("Serviço não encontrado no compose deste projeto".into());
+        return Err(ts!("Serviço não encontrado no compose deste projeto", "Service not found in this project's compose").into());
     }
     let env = sail::env(&loaded.location);
     Ok((loaded.location, env))
@@ -325,7 +325,7 @@ pub async fn container_ls(
     blocking(app, move |a| {
         let clean = sanitize_container_path(&path)?;
         let (location, env) = ensure_service_in_project(&a, id, &service)?;
-        let (program, full_args) = build_compose_exec_args(&env, &service, &clean, LS_SCRIPT);
+        let (program, full_args) = build_compose_exec_args(&env, &service, &clean, &LS_SCRIPT.replace("$SD_MSG", ts!("Diretório não encontrado", "Directory not found")));
         let refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
         let out = location
             .runner
@@ -346,7 +346,7 @@ pub async fn container_read_file(
     blocking(app, move |a| {
         let clean = sanitize_container_path(&path)?;
         let (location, env) = ensure_service_in_project(&a, id, &service)?;
-        let (program, full_args) = build_compose_exec_args(&env, &service, &clean, READ_SCRIPT);
+        let (program, full_args) = build_compose_exec_args(&env, &service, &clean, &READ_SCRIPT.replace("$SD_MSG", ts!("Arquivo não encontrado ou é um diretório", "File not found or it is a directory")));
         let refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
 
         let mut cmd = location
@@ -354,14 +354,14 @@ pub async fn container_read_file(
             .build(Some(&location.exec_dir), program, &refs);
         let out = cmd
             .output()
-            .map_err(|e| format!("Não foi possível executar {program}: {e}"))?;
+            .map_err(|e| tr!("Não foi possível executar {program}: {e}", "Could not run {program}: {e}"))?;
         if !out.status.success() {
             let mut msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if msg.is_empty() {
                 msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
             }
             return Err(if msg.is_empty() {
-                "Falha ao ler arquivo no container".into()
+                ts!("Falha ao ler arquivo no container", "Failed to read the file in the container").into()
             } else {
                 msg
             });
@@ -374,10 +374,10 @@ pub async fn container_read_file(
 /// Interpreta o JSON de `docker network inspect`.
 pub fn parse_network_inspect(json: &str) -> Result<Vec<ProjectNetwork>, String> {
     let v: Value = serde_json::from_str(json)
-        .map_err(|e| format!("Resposta inesperada do docker network inspect: {e}"))?;
+        .map_err(|e| tr!("Resposta inesperada do docker network inspect: {e}", "Unexpected response from docker network inspect: {e}"))?;
     let arr = v
         .as_array()
-        .ok_or_else(|| "Resposta do docker network inspect não é uma lista".to_string())?;
+        .ok_or_else(|| ts!("Resposta do docker network inspect não é uma lista", "The response from docker network inspect is not a list").to_string())?;
 
     let mut networks = Vec::new();
     for item in arr {
@@ -430,10 +430,10 @@ pub fn parse_volume_inspect(
     sizes: &HashMap<String, String>,
 ) -> Result<Vec<ProjectVolume>, String> {
     let v: Value = serde_json::from_str(json)
-        .map_err(|e| format!("Resposta inesperada do docker volume inspect: {e}"))?;
+        .map_err(|e| tr!("Resposta inesperada do docker volume inspect: {e}", "Unexpected response from docker volume inspect: {e}"))?;
     let arr = v
         .as_array()
-        .ok_or_else(|| "Resposta do docker volume inspect não é uma lista".to_string())?;
+        .ok_or_else(|| ts!("Resposta do docker volume inspect não é uma lista", "The response from docker volume inspect is not a list").to_string())?;
 
     let mut volumes = Vec::new();
     for item in arr {
@@ -655,10 +655,10 @@ pub async fn docker_remove_volume(
             .volumes
             .iter()
             .find(|v| v.name == volume_name)
-            .ok_or_else(|| "Volume não encontrado neste projeto".to_string())?;
+            .ok_or_else(|| ts!("Volume não encontrado neste projeto", "Volume not found in this project").to_string())?;
         if vol.in_use {
-            return Err(format!(
-                "O volume `{}` está em uso por: {}",
+            return Err(tr!(
+                "O volume `{}` está em uso por: {}", "The volume `{}` is in use by: {}",
                 vol.name,
                 vol.containers.join(", ")
             ));

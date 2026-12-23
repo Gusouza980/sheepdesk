@@ -51,16 +51,16 @@ pub fn valid_pattern(pattern: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     if p.chars().count() > 100 || !p.chars().all(|c| c.is_ascii_alphanumeric() || "._-*?".contains(c)) {
-        return Err(format!(
-            "Padrão de nome inválido: \"{}\". Use só letras, números, \".\", \"_\", \"-\" e os curingas * e ? (ex.: laravel-*.log).",
+        return Err(tr!(
+            "Padrão de nome inválido: \"{}\". Use só letras, números, \".\", \"_\", \"-\" e os curingas * e ? (ex.: laravel-*.log).", "Invalid name pattern: \"{}\". Use only letters, numbers, \".\", \"_\", \"-\" and the wildcards * and ? (e.g. laravel-*.log).",
             ssh::cut(p, 60)
         ));
     }
     if p.contains("..") || p.starts_with('.') {
-        return Err("O padrão de nome não pode começar com \".\" nem ter \"..\" (arquivos ocultos nunca são listados).".into());
+        return Err(ts!("O padrão de nome não pode começar com \".\" nem ter \"..\" (arquivos ocultos nunca são listados).", "The name pattern cannot start with \".\" or contain \"..\" (hidden files are never listed).").into());
     }
     if p.chars().all(|c| c == '*' || c == '?') {
-        return Err("O padrão precisa de um pedaço do nome (ex.: *.log), não só curingas.".into());
+        return Err(ts!("O padrão precisa de um pedaço do nome (ex.: *.log), não só curingas.", "The pattern needs part of the name (e.g. *.log), not just wildcards.").into());
     }
     Ok(p.to_string())
 }
@@ -187,13 +187,13 @@ fn dir_error(out: &Captured, dir: &str, port: u16) -> String {
     let raw = if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr };
     let l = raw.to_lowercase();
     let friendly = ssh::friendly(raw, port);
-    let detail = friendly.split_once(ssh::DETAIL).map(|(_, d)| format!("{}{d}", ssh::DETAIL)).unwrap_or_default();
+    let detail = ssh::detail_of(&friendly);
     if l.contains("no such file or directory") {
-        format!("Pasta não encontrada no servidor: {dir}. Confira o caminho no cadastro.{detail}")
+        tr!("Pasta não encontrada no servidor: {dir}. Confira o caminho no cadastro.{detail}", "Folder not found on the server: {dir}. Check the path in the settings.{detail}")
     } else if l.contains("permission denied") {
-        format!("Sem permissão de leitura na pasta {dir}. Rode no servidor a linha de ACL (setfacl) do roteiro.{detail}")
+        tr!("Sem permissão de leitura na pasta {dir}. Rode no servidor a linha de ACL (setfacl) do roteiro.{detail}", "No read permission on the folder {dir}. Run the ACL line (setfacl) from the guide on the server.{detail}")
     } else if l.contains("not a directory") {
-        format!("\"{dir}\" não é uma pasta no servidor.{detail}")
+        tr!("\"{dir}\" não é uma pasta no servidor.{detail}", "\"{dir}\" is not a folder on the server.{detail}")
     } else {
         friendly
     }
@@ -212,7 +212,7 @@ pub fn resolve_dir(ssh: &Ssh, t: &Target, dir: &str) -> Result<String, String> {
     }
     let resolved = real.stdout.lines().next().map(str::trim).unwrap_or("");
     ssh::valid_allowed_dir(resolved).map_err(|_| {
-        format!("A pasta {dir} aponta (por link) para um lugar que não pode ser liberado. Leitura recusada.")
+        tr!("A pasta {dir} aponta (por link) para um lugar que não pode ser liberado. Leitura recusada.", "The folder {dir} points (through a link) to a place that cannot be allowed. Read refused.")
     })
 }
 
@@ -229,16 +229,16 @@ pub fn list_dir(ssh: &Ssh, t: &Target, dir: &str, pattern: &str) -> Result<(DirL
     listing.truncated |= out.truncated;
     let mut notes = Vec::new();
     if failed(&out) {
-        notes.push("Algumas subpastas não puderam ser lidas (sem permissão).".to_string());
+        notes.push(ts!("Algumas subpastas não puderam ser lidas (sem permissão).", "Some subfolders could not be read (no permission).").to_string());
     }
     if listing.truncated {
-        notes.push(format!("A pasta tem arquivos demais: mostrando os {} mais recentes encontrados.", listing.files.len()));
+        notes.push(tr!("A pasta tem arquivos demais: mostrando os {} mais recentes encontrados.", "The folder has too many files: showing the {} most recent found.", listing.files.len()));
     }
     if listing.files.is_empty() {
         notes.push(if pattern.is_empty() {
-            "Nenhum arquivo de log (.log, .log.1, .txt, .out) nesta pasta.".to_string()
+            ts!("Nenhum arquivo de log (.log, .log.1, .txt, .out) nesta pasta.", "No log file (.log, .log.1, .txt, .out) in this folder.").to_string()
         } else {
-            format!("Nenhum arquivo com o padrão \"{pattern}\" nesta pasta.")
+            tr!("Nenhum arquivo com o padrão \"{pattern}\" nesta pasta.", "No file matching the pattern \"{pattern}\" in this folder.")
         });
     }
     listing.note = (!notes.is_empty()).then(|| notes.join(" "));
@@ -251,13 +251,13 @@ pub fn choose<'a>(listing: &'a DirListing, wanted: Option<&str>) -> Result<Optio
         None => Ok(listing.files.iter().find(|f| !f.compressed)),
         Some(w) => {
             if !valid_relative(w) {
-                return Err("Nome de arquivo inválido.".into());
+                return Err(ts!("Nome de arquivo inválido.", "Invalid file name.").into());
             }
             let file = listing.files.iter().find(|f| f.name == w).ok_or_else(|| {
-                format!("O arquivo \"{}\" não está mais na pasta (pode ter sido rodado ou apagado). Atualize a lista.", ssh::cut(w, 80))
+                tr!("O arquivo \"{}\" não está mais na pasta (pode ter sido rodado ou apagado). Atualize a lista.", "The file \"{}\" is no longer in the folder (it may have been rotated or deleted). Refresh the list.", ssh::cut(w, 80))
             })?;
             if file.compressed {
-                return Err("Arquivo compactado (.gz): o SheepDesk não descompacta nem lê esse arquivo.".into());
+                return Err(ts!("Arquivo compactado (.gz): o SheepDesk não descompacta nem lê esse arquivo.", "Compressed file (.gz): SheepDesk does not decompress or read this file.").into());
             }
             Ok(Some(file))
         }

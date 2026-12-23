@@ -24,6 +24,7 @@ import {
   IconZap,
 } from "./Icons";
 import WebhookCatcher from "./WebhookCatcher";
+import { decimal, language, locale, tr } from "./i18n";
 
 export type HeaderPair = { key: string; value: string };
 
@@ -123,14 +124,14 @@ function normalizeUrl(raw: string): string {
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024) return `${decimal(bytes / 1024, 1)} KB`;
+  return `${decimal(bytes / (1024 * 1024), 2)} MB`;
 }
 
 function formatUpdatedAt(timestamp: number): string {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
   const ms = timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
-  return new Date(ms).toLocaleDateString("pt-BR", {
+  return new Date(ms).toLocaleDateString(locale(), {
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
@@ -158,7 +159,7 @@ function buildPortShortcuts(ports: SuggestedPort[]): PortShortcut[] {
     out.push({
       key: dedupeKey,
       port: item.port,
-      label: item.label?.trim() || `Porta ${item.port}`,
+      label: item.label?.trim() || tr.common.port(item.port),
       url: `http://localhost:${item.port}${normalizedPath}`,
       displayPath: `:${item.port}${normalizedPath}`,
     });
@@ -179,7 +180,7 @@ function tryPrettyJson(raw: string): { isJson: boolean; formatted: string; parse
 
 function deriveRequestName(method: string, rawUrl: string): string {
   const normalized = normalizeUrl(rawUrl);
-  if (!normalized) return `${method} Requisição`;
+  if (!normalized) return tr.http.request(method);
   try {
     const parsed = new URL(normalized);
     const pathPart = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : `:${parsed.port || "80"}`;
@@ -389,7 +390,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
   const [selectedEndpointIndices, setSelectedEndpointIndices] = useState<number[]>([]);
   const [importingOpenApi, setImportingOpenApi] = useState(false);
 
-  const portShortcuts = useMemo(() => buildPortShortcuts(suggestedPorts), [suggestedPorts]);
+  const portShortcuts = useMemo(() => buildPortShortcuts(suggestedPorts), [suggestedPorts, language()]);
 
   const activeHeaders = useMemo(
     () =>
@@ -650,7 +651,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
   const handleSend = async () => {
     const normalizedRaw = normalizeUrl(url);
     if (!normalizedRaw) {
-      setSendError("Informe uma URL válida antes de enviar a requisição.");
+      setSendError(tr.http.enterValidUrlBeforeSendingRequest);
       return;
     }
     if (normalizedRaw !== url) {
@@ -659,16 +660,16 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
 
     if (interpolatedPreview.urlMissing.length > 0) {
       setSendError(
-        `Variáveis não definidas na URL para o ambiente "${activeEnv}": ${interpolatedPreview.urlMissing
+        tr.http.variablesInUrlAreNotDefined(activeEnv, interpolatedPreview.urlMissing
           .map((k) => `{{${k}}}`)
-          .join(", ")}. Defina-as em Variáveis antes de enviar.`,
+          .join(", ")),
       );
       return;
     }
 
     const targetUrl = interpolatedPreview.urlResolved;
     if (!targetUrl) {
-      setSendError("A URL resolvida está vazia.");
+      setSendError(tr.http.resolvedUrlIsEmpty);
       return;
     }
 
@@ -694,7 +695,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
   const handleSave = async (asNew = false) => {
     const normalized = normalizeUrl(url);
     if (!normalized) {
-      setSaveError("Informe a URL da requisição antes de salvar.");
+      setSaveError(tr.http.enterRequestUrlBeforeSaving);
       return;
     }
     const finalName = name.trim() || deriveRequestName(method, normalized);
@@ -722,7 +723,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
           null;
         if (matched) setSelectedId(matched.id);
       }
-      setSaveSuccess(targetId === null ? "Requisição salva." : "Requisição atualizada.");
+      setSaveSuccess(targetId === null ? tr.http.requestSaved : tr.http.requestUpdated);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -774,7 +775,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
       const parsed: unknown = JSON.parse(body);
       setBody(JSON.stringify(parsed, null, 2));
     } catch (err) {
-      setBodyFormatError(`JSON inválido: ${err instanceof Error ? err.message : String(err)}`);
+      setBodyFormatError(tr.http.invalidJson(err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -788,7 +789,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
       await navigator.clipboard.writeText(contentToCopy);
       setCopiedResponse(true);
     } catch (err) {
-      setSendError(`Não foi possível copiar: ${err instanceof Error ? err.message : String(err)}`);
+      setSendError(tr.http.couldNotCopy(err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -843,15 +844,15 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
     const key = cleanVarKey(varKeyInput);
     const env = modalEnv.trim();
     if (!env) {
-      setVarsError("Informe o nome do ambiente.");
+      setVarsError(tr.http.enterTheEnvironmentName);
       return;
     }
     if (!key) {
-      setVarsError("Informe o nome da variável (ex.: base_url ou token).");
+      setVarsError(tr.http.enterVariableNameEGBase);
       return;
     }
     if (/\s/.test(key)) {
-      setVarsError("O nome da variável não pode conter espaços.");
+      setVarsError(tr.http.variableNameCannotContainSpaces);
       return;
     }
 
@@ -901,7 +902,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
   const saveCapturedToken = async (targetKeyRaw: string, value: string, secret: boolean) => {
     const key = cleanVarKey(targetKeyRaw);
     if (!key) {
-      setCaptureError("Informe o nome da variável de destino.");
+      setCaptureError(tr.http.enterTargetVariableName);
       return;
     }
     setCapturing(true);
@@ -916,7 +917,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
         secret,
       });
       await loadVars();
-      setCaptureFeedback(`{{${key}}} salvo em ${activeEnv}.`);
+      setCaptureFeedback(tr.http.savedIn(key, activeEnv));
     } catch (err) {
       setCaptureError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -933,7 +934,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
 
   const handleManualCapture = () => {
     if (!manualCaptureResult.found) {
-      setCaptureError(`Caminho "${capturePath}" não encontrado na resposta JSON.`);
+      setCaptureError(tr.http.pathNotFoundInJsonResponse(capturePath));
       return;
     }
     void saveCapturedToken(captureVarKey, manualCaptureResult.value, captureSecret);
@@ -943,14 +944,14 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
   const handleParseCurl = async () => {
     const raw = curlRaw.trim();
     if (!raw) {
-      setCurlError("Cole um comando cURL antes de importar.");
+      setCurlError(tr.http.pasteCurlCommandBeforeImporting);
       return;
     }
     setParsingCurl(true);
     setCurlError(null);
     try {
       const parsed = await invoke<ParsedRequest>("http_parse_curl", { raw });
-      applyParsedRequest(parsed, "Comando cURL carregado no editor.");
+      applyParsedRequest(parsed, tr.http.curlCommandLoadedIntoEditor);
       setCurlModalOpen(false);
       setCurlRaw("");
     } catch (err) {
@@ -976,8 +977,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
     if (!source) {
       setOpenApiError(
         openApiMode === "url"
-          ? "Informe a URL local da especificação OpenAPI/Swagger."
-          : "Cole o conteúdo JSON da especificação OpenAPI/Swagger.",
+          ? tr.http.enterLocalUrlOfOpenapiSwagger
+          : tr.http.pasteJsonContentOfOpenapiSwagger,
       );
       return;
     }
@@ -988,7 +989,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
       setOpenApiEndpoints(parsedList);
       setSelectedEndpointIndices(parsedList.map((_, idx) => idx));
       if (parsedList.length === 0) {
-        setOpenApiError("Nenhum endpoint foi encontrado na especificação informada.");
+        setOpenApiError(tr.http.noEndpointsWereFoundInGiven);
       }
     } catch (err) {
       setOpenApiError(err instanceof Error ? err.message : String(err));
@@ -1014,7 +1015,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
   };
 
   const handleLoadOpenApiEndpoint = (req: ParsedRequest) => {
-    applyParsedRequest(req, `Endpoint "${req.name || req.url}" carregado no editor.`);
+    applyParsedRequest(req, tr.http.endpointLoadedIntoEditor(req.name || req.url));
     setOpenApiModalOpen(false);
   };
 
@@ -1051,15 +1052,13 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
         await loadSavedRequests();
       }
       setOpenApiModalOpen(false);
-      setSaveSuccess(`${importedCount} endpoint(s) importado(s) do OpenAPI.`);
+      setSaveSuccess(tr.http.endpointsImportedFromOpenapi(importedCount));
     } catch (err) {
       if (latestList) {
         setSavedRequests(latestList);
       }
       setOpenApiError(
-        `Importados ${importedCount} de ${targets.length}. Erro: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        tr.http.importedOfError({ importedCount, n: targets.length, value: err instanceof Error ? err.message : String(err) }),
       );
     } finally {
       setImportingOpenApi(false);
@@ -1069,7 +1068,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
   return (
     <div className="http-module">
       <div className="row http-subtabs" style={{ justifyContent: "space-between", marginBottom: 12 }}>
-        <div className="tabs" role="tablist" aria-label="Modos do cliente HTTP">
+        <div className="tabs" role="tablist" aria-label={tr.http.httpClientModes}>
           <button
             type="button"
             role="tab"
@@ -1078,7 +1077,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
             onClick={() => setSubTab("requests")}
           >
             <IconGlobe size={14} />
-            Requisições HTTP
+            {tr.http.httpRequests}
             <span className="tab-count">{savedRequests.length}</span>
           </button>
           <button
@@ -1089,7 +1088,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
             onClick={() => setSubTab("webhooks")}
           >
             <IconZap size={14} />
-            Webhook Catcher
+            {tr.http.webhookCatcher}
           </button>
         </div>
 
@@ -1101,18 +1100,18 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 setCurlError(null);
                 setCurlModalOpen(true);
               }}
-              title="Importar comando cURL para o editor"
+              title={tr.http.importCurlCommandIntoEditor}
             >
               <IconCode size={14} />
-              Importar cURL
+              {tr.http.importCurl}
             </button>
             <button
               type="button"
               onClick={openOpenApiModal}
-              title="Importar coleção de endpoints OpenAPI / Swagger"
+              title={tr.http.importCollectionOfOpenapiSwaggerEndpoints}
             >
               <IconDownload size={14} />
-              Importar OpenAPI
+              {tr.http.importOpenapi}
             </button>
           </div>
         )}
@@ -1122,11 +1121,11 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
         <WebhookCatcher onOpenTunnel={onOpenTunnel} />
       ) : (
         <div className="http-workbench">
-          <aside className="http-sidebar card" aria-label="Requisições salvas">
+          <aside className="http-sidebar card" aria-label={tr.http.savedRequests}>
             <div className="row http-sidebar-head">
               <div className="row grow" style={{ gap: 6 }}>
                 <IconGlobe size={15} />
-                <strong>Salvas</strong>
+                <strong>{tr.http.saved}</strong>
                 <span className="section-count">{savedRequests.length}</span>
               </div>
               <button
@@ -1134,8 +1133,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 className="ghost icon-btn"
                 onClick={() => void loadSavedRequests()}
                 disabled={loadingList}
-                title="Recarregar requisições salvas"
-                aria-label="Recarregar requisições salvas"
+                title={tr.http.reloadSavedRequests}
+                aria-label={tr.http.reloadSavedRequests}
               >
                 <IconRefresh size={14} />
               </button>
@@ -1143,7 +1142,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
 
             <button type="button" className="start http-new-btn" onClick={handleNewRequest}>
               <IconPlus size={14} />
-              Nova requisição
+              {tr.http.newRequest}
             </button>
 
             {listError && (
@@ -1155,10 +1154,10 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
 
             <div className="http-saved-list">
               {loadingList ? (
-                <div className="muted small">Carregando requisições...</div>
+                <div className="muted small">{tr.http.loadingRequests}</div>
               ) : savedRequests.length === 0 ? (
                 <div className="empty http-sidebar-empty">
-                  <p className="muted small">Nenhuma requisição salva neste projeto.</p>
+                  <p className="muted small">{tr.http.noSavedRequestsInThisProject}</p>
                 </div>
               ) : (
                 savedRequests.map((req) => {
@@ -1186,8 +1185,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                         type="button"
                         className="ghost icon-btn http-saved-delete"
                         onClick={() => setConfirmDelete(req)}
-                        title={`Excluir ${req.name}`}
-                        aria-label={`Excluir requisição ${req.name}`}
+                        title={tr.http.delete(req.name)}
+                        aria-label={tr.http.deleteRequest(req.name)}
                       >
                         <IconTrash size={13} />
                       </button>
@@ -1203,12 +1202,12 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
               <div className="toolbar-card http-env-bar">
                 <div className="row" style={{ gap: 6 }}>
                   <IconEnv size={14} />
-                  <span className="small muted">Ambiente:</span>
+                  <span className="small muted">{tr.http.environment}</span>
                   <select
                     className="mono"
                     value={activeEnv}
                     onChange={(e) => setActiveEnv(e.target.value)}
-                    aria-label="Ambiente ativo"
+                    aria-label={tr.http.activeEnvironment}
                   >
                     {availableEnvs.map((envName) => (
                       <option key={envName} value={envName}>
@@ -1233,12 +1232,12 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                             setNewEnvInput("");
                           }
                         }}
-                        placeholder="ex.: local-docker"
-                        aria-label="Nome do novo ambiente"
+                        placeholder={tr.http.eGLocalDocker}
+                        aria-label={tr.http.newEnvironmentName}
                         style={{ width: 130 }}
                       />
                       <button type="button" className="start" onClick={handleCreateCustomEnv}>
-                        Criar
+                        {tr.http.create}
                       </button>
                       <button
                         type="button"
@@ -1247,7 +1246,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                           setAddingEnvInline(false);
                           setNewEnvInput("");
                         }}
-                        aria-label="Cancelar novo ambiente"
+                        aria-label={tr.http.cancelNewEnvironment}
                       >
                         <IconX size={13} />
                       </button>
@@ -1257,10 +1256,10 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                       type="button"
                       className="ghost small"
                       onClick={() => setAddingEnvInline(true)}
-                      title="Criar novo ambiente"
+                      title={tr.http.createNewEnvironment}
                     >
                       <IconPlus size={13} />
-                      Ambiente
+                      {tr.common.environment2}
                     </button>
                   )}
                 </div>
@@ -1277,7 +1276,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   )}
                   <button type="button" onClick={openVarsModal}>
                     <IconEnv size={14} />
-                    Variáveis ({activeEnvVars.length})
+                    {tr.http.variables(activeEnvVars.length)}
                   </button>
                 </div>
               </div>
@@ -1288,7 +1287,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   data-method={method}
                   value={method}
                   onChange={(e) => setMethod(normalizeMethod(e.target.value))}
-                  aria-label="Método HTTP"
+                  aria-label={tr.http.httpMethod}
                 >
                   {HTTP_METHODS.map((m) => (
                     <option key={m} value={m}>
@@ -1303,8 +1302,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   onKeyDown={handleShortcutKeyDown}
-                  placeholder="http://localhost:8080/api ou {{base_url}}/users"
-                  aria-label="URL da requisição"
+                  placeholder={tr.http.httpLocalhost8080ApiOrUsers}
+                  aria-label={tr.http.requestUrl}
                 />
 
                 <button
@@ -1312,16 +1311,16 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   className="primary http-send-btn"
                   onClick={() => void handleSend()}
                   disabled={sending || !url.trim()}
-                  title="Enviar requisição (Ctrl+Enter)"
+                  title={tr.http.sendRequestCtrlEnter}
                 >
                   <IconPlay size={14} />
-                  {sending ? "Enviando..." : "Enviar"}
+                  {sending ? tr.common.uploading : tr.common.send}
                 </button>
               </div>
 
               {interpolatedPreview.urlHasTemplates && (
                 <div className="row small muted http-url-preview" style={{ gap: 6 }}>
-                  <span>URL resolvida ({activeEnv}):</span>
+                  <span>{tr.http.resolvedUrl(activeEnv)}</span>
                   <code className="mono" style={{ color: "var(--text-2)" }}>
                     {interpolatedPreview.urlMaskedPreview}
                   </code>
@@ -1332,13 +1331,13 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 <div className="banner warning small">
                   <IconAlert size={14} />
                   <span className="grow">
-                    Variáveis não definidas no ambiente <strong className="mono">{activeEnv}</strong>:{" "}
+                    {tr.http.variablesNotDefinedInEnvironment(activeEnv)}:{" "}
                     <span className="mono">
                       {interpolatedPreview.allMissing.map((k) => `{{${k}}}`).join(", ")}
                     </span>
                   </span>
                   <button type="button" className="ghost small" onClick={openVarsModal}>
-                    Definir variáveis
+                    {tr.http.defineVariables}
                   </button>
                 </div>
               )}
@@ -1349,8 +1348,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   className="grow http-name-input"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Nome da requisição (ex.: Listar usuários)"
-                  aria-label="Nome da requisição"
+                  placeholder={tr.http.requestNameEGListUsers}
+                  aria-label={tr.http.requestName}
                 />
                 <button
                   type="button"
@@ -1359,17 +1358,17 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   disabled={saving || !url.trim()}
                 >
                   <IconCheck size={14} />
-                  {saving ? "Salvando..." : selectedId !== null ? "Atualizar" : "Salvar"}
+                  {saving ? tr.common.saving : selectedId !== null ? tr.common.refresh : tr.common.save}
                 </button>
                 {selectedId !== null && (
                   <button
                     type="button"
                     onClick={() => void handleSave(true)}
                     disabled={saving || !url.trim()}
-                    title="Salvar uma cópia como nova requisição"
+                    title={tr.http.saveCopyAsNewRequest}
                   >
                     <IconPlus size={14} />
-                    Salvar como nova
+                    {tr.http.saveAsNew}
                   </button>
                 )}
               </div>
@@ -1378,7 +1377,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 <div className="row chips http-ports-bar">
                   <span className="small muted row" style={{ gap: 4 }}>
                     <IconPlug size={13} />
-                    Portas locais:
+                    {tr.http.localPorts}
                   </span>
                   {portShortcuts.map((shortcut) => (
                     <button
@@ -1386,7 +1385,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                       type="button"
                       className="chip mono http-port-chip"
                       onClick={() => handleShortcutClick(shortcut)}
-                      title={`Preencher URL com ${shortcut.url}`}
+                      title={tr.http.fillTheUrlWith(shortcut.url)}
                     >
                       <span>{shortcut.displayPath}</span>
                       <span className="muted">· {shortcut.label}</span>
@@ -1403,7 +1402,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     type="button"
                     className="ghost icon-btn"
                     onClick={() => setSaveError(null)}
-                    aria-label="Fechar erro"
+                    aria-label={tr.common.dismissError}
                   >
                     <IconX size={13} />
                   </button>
@@ -1418,7 +1417,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
               )}
 
               <div className="row" style={{ justifyContent: "space-between" }}>
-                <div className="tabs" role="tablist" aria-label="Abas da requisição">
+                <div className="tabs" role="tablist" aria-label={tr.http.requestTabs}>
                   <button
                     type="button"
                     role="tab"
@@ -1441,22 +1440,22 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   </button>
                 </div>
 
-                <span className="small muted mono">Ctrl+Enter para enviar · Suporta {"{{variável}}"}</span>
+                <span className="small muted mono">{tr.http.ctrlEnterToSendSupports}</span>
               </div>
 
               {requestTab === "headers" ? (
                 <div className="http-headers-editor">
                   {headers.length === 0 ? (
                     <div className="http-headers-empty muted small">
-                      Nenhum header configurado. Adicione headers personalizados abaixo.
+                      {tr.http.noHeadersSetAddCustomHeaders}
                     </div>
                   ) : (
                     <table className="http-headers-table">
                       <thead>
                         <tr>
                           <th>Header</th>
-                          <th>Valor</th>
-                          <th style={{ width: 44 }} aria-label="Remover" />
+                          <th>{tr.http.value}</th>
+                          <th style={{ width: 44 }} aria-label={tr.common.remove} />
                         </tr>
                       </thead>
                       <tbody>
@@ -1469,7 +1468,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                                 value={pair.key}
                                 onChange={(e) => handleUpdateHeader(idx, "key", e.target.value)}
                                 placeholder="Content-Type"
-                                aria-label={`Nome do header ${idx + 1}`}
+                                aria-label={tr.http.headerName(idx + 1)}
                               />
                             </td>
                             <td>
@@ -1478,8 +1477,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                                 className="mono http-header-input"
                                 value={pair.value}
                                 onChange={(e) => handleUpdateHeader(idx, "value", e.target.value)}
-                                placeholder="application/json ou Bearer {{token}}"
-                                aria-label={`Valor do header ${idx + 1}`}
+                                placeholder={tr.http.applicationJsonOrBearer}
+                                aria-label={tr.http.headerValue(idx + 1)}
                               />
                             </td>
                             <td>
@@ -1487,8 +1486,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                                 type="button"
                                 className="ghost icon-btn"
                                 onClick={() => handleRemoveHeader(idx)}
-                                title="Remover header"
-                                aria-label={`Remover header ${idx + 1}`}
+                                title={tr.http.removeHeader}
+                                aria-label={tr.http.removeHeader2(idx + 1)}
                               >
                                 <IconX size={14} />
                               </button>
@@ -1502,7 +1501,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   <div className="row http-headers-actions">
                     <button type="button" className="dashed" onClick={() => handleAddHeader()}>
                       <IconPlus size={14} />
-                      Adicionar header
+                      {tr.http.addHeader}
                     </button>
                     <button
                       type="button"
@@ -1525,17 +1524,17 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   <div className="row" style={{ justifyContent: "space-between" }}>
                     <span className="small muted">
                       {method === "GET" || method === "HEAD"
-                        ? `Requisições ${method} normalmente não enviam corpo.`
-                        : "Corpo da requisição (JSON, texto ou payload bruto; aceita {{variáveis}})."}
+                        ? tr.http.requestsUsuallyDoNotSendBody(method)
+                        : tr.http.requestBodyJsonTextOrRaw}
                     </span>
                     <div className="row">
                       <button
                         type="button"
                         onClick={handleFormatJson}
                         disabled={!body.trim()}
-                        title="Formatar conteúdo como JSON indentado"
+                        title={tr.http.formatContentAsIndentedJson}
                       >
-                        Formatar JSON
+                        {tr.common.formatJson}
                       </button>
                       {body.length > 0 && (
                         <button
@@ -1546,7 +1545,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                             setBodyFormatError(null);
                           }}
                         >
-                          Limpar
+                          {tr.common.clear}
                         </button>
                       )}
                     </div>
@@ -1568,8 +1567,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     }}
                     onKeyDown={handleShortcutKeyDown}
                     rows={8}
-                    placeholder={'{\n  "exemplo": "valor"\n}'}
-                    aria-label="Corpo da requisição"
+                    placeholder={tr.http.exampleValue}
+                    aria-label={tr.http.requestBody}
                   />
                 </div>
               )}
@@ -1578,7 +1577,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
             <div className="card http-response">
               {sending && (
                 <div className="banner working">
-                  <span>Enviando {method} para {interpolatedPreview.urlMaskedPreview || normalizeUrl(url)}...</span>
+                  <span>{tr.http.sendingTo(method, interpolatedPreview.urlMaskedPreview || normalizeUrl(url))}</span>
                   <div className="progress" />
                 </div>
               )}
@@ -1591,7 +1590,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     type="button"
                     className="ghost icon-btn"
                     onClick={() => setSendError(null)}
-                    aria-label="Fechar mensagem de erro"
+                    aria-label={tr.http.dismissErrorMessage}
                   >
                     <IconX size={14} />
                   </button>
@@ -1602,8 +1601,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 <div className="empty">
                   <IconGlobe size={24} />
                   <p className="muted">
-                    Escolha um método, informe a URL ou clique em uma porta local e pressione{" "}
-                    <strong className="mono">Enviar</strong> (<span className="mono">Ctrl+Enter</span>).
+                    {tr.http.chooseMethodEnterUrlOrClick}{" "}
+                    <strong className="mono">{tr.common.send}</strong> (<span className="mono">Ctrl+Enter</span>).
                   </p>
                 </div>
               )}
@@ -1623,7 +1622,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                       {response.truncated && (
                         <span className="tag badge-warn">
                           <IconAlert size={12} />
-                          Truncado (2 MB)
+                          {tr.http.truncated2Mb}
                         </span>
                       )}
                     </div>
@@ -1635,12 +1634,12 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                           className="ghost small"
                           onClick={() => setPrettyResponse((v) => !v)}
                         >
-                          {prettyResponse ? "Ver bruto" : "Formatar JSON"}
+                          {prettyResponse ? tr.common.viewRaw : tr.common.formatJson}
                         </button>
                       )}
                       <button type="button" onClick={() => void handleCopyResponse()}>
                         {copiedResponse ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                        {copiedResponse ? "Copiado!" : "Copiar resposta"}
+                        {copiedResponse ? tr.common.copied2 : tr.common.copyResponse}
                       </button>
                     </div>
                   </div>
@@ -1649,7 +1648,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     <div className="banner warning small">
                       <IconAlert size={14} />
                       <span>
-                        A resposta ultrapassou o limite de 2 MB e foi truncada na exibição.
+                        {tr.http.responseExceeded2MbLimitAnd}
                       </span>
                     </div>
                   )}
@@ -1658,7 +1657,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     <div className="toolbar-card http-capture-bar">
                       <div className="row" style={{ gap: 8, width: "100%", justifyContent: "space-between" }}>
                         <span className="small" style={{ fontWeight: 600 }}>
-                          Capturar valor para <code className="mono">{"{{variável}}"}</code>
+                          {tr.http.captureValueTo}
                         </span>
 
                         {tokenCandidates.length > 0 && (
@@ -1670,9 +1669,9 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                                 className="chip mono"
                                 disabled={capturing}
                                 onClick={() => handleQuickCandidateCapture(cand)}
-                                title={`Salvar ${cand.path} em {{${cand.targetVar}}} no ambiente ${activeEnv}`}
+                                title={tr.http.saveToInEnvironment({ path: cand.path, targetVar: cand.targetVar, activeEnv })}
                               >
-                                Capturar {cand.path} → {`{{${cand.targetVar}}}`}
+                                {tr.http.capture(cand.path, `{{${cand.targetVar}}}`)}
                               </button>
                             ))}
                           </div>
@@ -1688,8 +1687,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                             setCapturePath(e.target.value);
                             if (captureError) setCaptureError(null);
                           }}
-                          placeholder="$.access_token ou $.data.user.id"
-                          aria-label="Caminho JSON para captura"
+                          placeholder={tr.http.accessTokenOrDataUserId}
+                          aria-label={tr.http.jsonPathToCapture}
                         />
                         <span className="muted">→</span>
                         <input
@@ -1701,7 +1700,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                             if (captureError) setCaptureError(null);
                           }}
                           placeholder="token"
-                          aria-label="Nome da variável de destino"
+                          aria-label={tr.http.targetVariableName}
                           style={{ width: 150 }}
                         />
                         <label className="row small" style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
@@ -1711,7 +1710,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                             onChange={(e) => setCaptureSecret(e.target.checked)}
                             style={{ minHeight: 0 }}
                           />
-                          Secreta
+                          {tr.http.secret}
                         </label>
                         <button
                           type="button"
@@ -1720,13 +1719,13 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                           disabled={capturing || !capturePath.trim() || !captureVarKey.trim()}
                         >
                           <IconCheck size={14} />
-                          Salvar em {`{{${activeEnv}}}`}
+                          {tr.http.saveTo(`{{${activeEnv}}}`)}
                         </button>
                       </div>
 
                       {manualCaptureResult.found && (
                         <div className="small muted mono ellipsis" style={{ width: "100%" }}>
-                          Prévia: {captureSecret ? "••••••" : manualCaptureResult.value}
+                          {tr.http.preview} {captureSecret ? "••••••" : manualCaptureResult.value}
                         </div>
                       )}
 
@@ -1746,7 +1745,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     </div>
                   )}
 
-                  <div className="tabs" role="tablist" aria-label="Abas da resposta">
+                  <div className="tabs" role="tablist" aria-label={tr.http.responseTabs}>
                     <button
                       type="button"
                       role="tab"
@@ -1771,14 +1770,14 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   {responseTab === "body" ? (
                     response.body.length === 0 ? (
                       <div className="empty http-response-empty">
-                        <p className="muted small">Corpo da resposta vazio.</p>
+                        <p className="muted small">{tr.http.emptyResponseBody}</p>
                       </div>
                     ) : (
                       <pre className="mono http-response-body">{displayedResponseBody}</pre>
                     )
                   ) : response.headers.length === 0 ? (
                     <div className="empty http-response-empty">
-                      <p className="muted small">Nenhum header retornado na resposta.</p>
+                      <p className="muted small">{tr.http.noHeadersReturnedInResponse}</p>
                     </div>
                   ) : (
                     <div className="http-response-headers-wrap">
@@ -1786,7 +1785,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                         <thead>
                           <tr>
                             <th>Header</th>
-                            <th>Valor</th>
+                            <th>{tr.http.value}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1818,12 +1817,12 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
             className="modal"
             role="alertdialog"
             aria-modal="true"
-            aria-label="Excluir requisição salva"
+            aria-label={tr.http.deleteSavedRequest}
             onClick={(e) => e.stopPropagation()}
           >
-            <h2>Excluir requisição salva</h2>
+            <h2>{tr.http.deleteSavedRequest}</h2>
             <p className="muted">
-              Tem certeza que deseja excluir{" "}
+              {tr.http.areYouSureYouWantTo}{" "}
               <strong style={{ color: "var(--text)" }}>{confirmDelete.name}</strong> (
               <span className="mono">{confirmDelete.method} {confirmDelete.url}</span>)?
             </p>
@@ -1834,7 +1833,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 onClick={() => setConfirmDelete(null)}
                 disabled={deleting}
               >
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button
                 type="button"
@@ -1843,7 +1842,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 disabled={deleting}
               >
                 <IconTrash size={14} />
-                {deleting ? "Excluindo..." : "Excluir"}
+                {deleting ? tr.common.deleting : tr.common.delete}
               </button>
             </div>
           </div>
@@ -1861,20 +1860,20 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
             className="modal wide http-vars-modal"
             role="dialog"
             aria-modal="true"
-            aria-label="Variáveis de ambiente"
+            aria-label={tr.http.environmentVariables}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="row" style={{ justifyContent: "space-between" }}>
               <div className="row" style={{ gap: 8 }}>
                 <IconEnv size={16} />
-                <h2>Variáveis de Ambiente</h2>
+                <h2>{tr.http.environmentVariables2}</h2>
               </div>
               <button
                 type="button"
                 className="ghost icon-btn"
                 onClick={() => setVarsModalOpen(false)}
                 disabled={savingVar}
-                aria-label="Fechar modal de variáveis"
+                aria-label={tr.http.closeVariablesDialog}
               >
                 <IconX size={15} />
               </button>
@@ -1910,13 +1909,13 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                       handleCreateCustomEnv();
                     }
                   }}
-                  placeholder="Novo ambiente..."
-                  aria-label="Criar novo ambiente"
+                  placeholder={tr.http.newEnvironment}
+                  aria-label={tr.http.createNewEnvironment}
                   style={{ width: 150 }}
                 />
                 <button type="button" onClick={handleCreateCustomEnv} disabled={!newEnvInput.trim()}>
                   <IconPlus size={13} />
-                  Criar env
+                  {tr.http.createEnv}
                 </button>
               </div>
             </div>
@@ -1931,11 +1930,11 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
             <div className="toolbar-card" style={{ flexDirection: "column", alignItems: "stretch" }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <strong className="small">
-                  {editingVarId !== null ? "Editar variável" : `Nova variável em "${modalEnv}"`}
+                  {editingVarId !== null ? tr.http.editVariable : tr.http.newVariableIn(modalEnv)}
                 </strong>
                 {editingVarId !== null && (
                   <button type="button" className="ghost small" onClick={handleResetVarForm}>
-                    Cancelar edição
+                    {tr.http.cancelEditing}
                   </button>
                 )}
               </div>
@@ -1946,8 +1945,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   className="mono"
                   value={varKeyInput}
                   onChange={(e) => setVarKeyInput(e.target.value)}
-                  placeholder="Chave (ex.: base_url)"
-                  aria-label="Nome da variável"
+                  placeholder={tr.http.keyEGBaseUrl}
+                  aria-label={tr.http.variableName}
                   style={{ width: 180 }}
                 />
                 <input
@@ -1955,8 +1954,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   className="mono grow"
                   value={varValueInput}
                   onChange={(e) => setVarValueInput(e.target.value)}
-                  placeholder="Valor (ex.: http://localhost:8000)"
-                  aria-label="Valor da variável"
+                  placeholder={tr.http.valueEGHttpLocalhost8000}
+                  aria-label={tr.http.variableValue}
                 />
                 <label className="row small" style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                   <input
@@ -1965,7 +1964,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     onChange={(e) => setVarSecretInput(e.target.checked)}
                     style={{ minHeight: 0 }}
                   />
-                  Secreta
+                  {tr.http.secret}
                 </label>
                 <button
                   type="button"
@@ -1974,27 +1973,27 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   disabled={savingVar || !varKeyInput.trim()}
                 >
                   <IconCheck size={14} />
-                  {savingVar ? "Salvando..." : editingVarId !== null ? "Atualizar" : "Adicionar"}
+                  {savingVar ? tr.common.saving : editingVarId !== null ? tr.common.refresh : tr.common.add}
                 </button>
               </div>
             </div>
 
             {loadingVars ? (
-              <div className="muted small">Carregando variáveis...</div>
+              <div className="muted small">{tr.http.loadingVariables}</div>
             ) : modalEnvVars.length === 0 ? (
               <div className="empty">
                 <p className="muted small">
-                  Nenhuma variável cadastrada no ambiente <strong className="mono">{modalEnv}</strong>.
+                  {tr.http.noVariablesInEnvironment(modalEnv)}.
                 </p>
               </div>
             ) : (
               <table>
                 <thead>
                   <tr>
-                    <th>Chave</th>
-                    <th>Valor</th>
-                    <th style={{ width: 110 }}>Tipo</th>
-                    <th style={{ width: 110 }} aria-label="Ações" />
+                    <th>{tr.common.key}</th>
+                    <th>{tr.http.value}</th>
+                    <th style={{ width: 110 }}>{tr.common.type}</th>
+                    <th style={{ width: 110 }} aria-label={tr.http.actions} />
                   </tr>
                 </thead>
                 <tbody>
@@ -2004,16 +2003,16 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                       <tr key={item.id}>
                         <td className="mono small">{`{{${item.key}}}`}</td>
                         <td className="mono small wrap">
-                          {item.secret && !revealed ? "••••••••••••" : item.value || <span className="muted">(vazio)</span>}
+                          {item.secret && !revealed ? "••••••••••••" : item.value || <span className="muted">{tr.common.empty2}</span>}
                         </td>
                         <td>
                           {item.secret ? (
                             <span className="tag">
                               <IconLock size={11} />
-                              Secreta
+                              {tr.http.secret}
                             </span>
                           ) : (
-                            <span className="muted small">Padrão</span>
+                            <span className="muted small">{tr.common.default2}</span>
                           )}
                         </td>
                         <td>
@@ -2023,8 +2022,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                                 type="button"
                                 className="ghost icon-btn"
                                 onClick={() => toggleRevealVar(item.id)}
-                                title={revealed ? "Ocultar valor" : "Revelar valor"}
-                                aria-label={revealed ? "Ocultar valor" : "Revelar valor"}
+                                title={revealed ? tr.common.hideValue : tr.common.revealValue}
+                                aria-label={revealed ? tr.common.hideValue : tr.common.revealValue}
                               >
                                 {revealed ? <IconEyeOff size={13} /> : <IconEye size={13} />}
                               </button>
@@ -2033,8 +2032,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                               type="button"
                               className="ghost icon-btn"
                               onClick={() => handleStartEditVar(item)}
-                              title={`Editar ${item.key}`}
-                              aria-label={`Editar ${item.key}`}
+                              title={tr.http.edit(item.key)}
+                              aria-label={tr.http.edit(item.key)}
                             >
                               <IconEdit size={13} />
                             </button>
@@ -2042,8 +2041,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                               type="button"
                               className="ghost icon-btn"
                               onClick={() => void handleDeleteVar(item.id)}
-                              title={`Excluir ${item.key}`}
-                              aria-label={`Excluir ${item.key}`}
+                              title={tr.http.delete2(item.key)}
+                              aria-label={tr.http.delete2(item.key)}
                             >
                               <IconTrash size={13} />
                             </button>
@@ -2070,27 +2069,27 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
             className="modal wide"
             role="dialog"
             aria-modal="true"
-            aria-label="Importar cURL"
+            aria-label={tr.http.importCurl}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="row" style={{ justifyContent: "space-between" }}>
               <div className="row" style={{ gap: 8 }}>
                 <IconCode size={16} />
-                <h2>Importar comando cURL</h2>
+                <h2>{tr.http.importCurlCommand}</h2>
               </div>
               <button
                 type="button"
                 className="ghost icon-btn"
                 onClick={() => setCurlModalOpen(false)}
                 disabled={parsingCurl}
-                aria-label="Fechar modal de cURL"
+                aria-label={tr.http.closeCurlDialog}
               >
                 <IconX size={15} />
               </button>
             </div>
 
             <p className="muted small" style={{ margin: 0 }}>
-              Cole abaixo um comando <code className="mono">curl</code> para preencher método, URL, headers e body no editor atual.
+              {tr.http.pasteCurlCommandBelowToFill}
             </p>
 
             {curlError && (
@@ -2111,7 +2110,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
               placeholder={
                 'curl -X POST http://localhost:8080/api/login \\\n  -H "Content-Type: application/json" \\\n  -d \'{"email":"dev@local","password":"123"}\''
               }
-              aria-label="Comando cURL"
+              aria-label={tr.http.curlCommand}
             />
 
             <div className="row end">
@@ -2121,7 +2120,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 onClick={() => setCurlModalOpen(false)}
                 disabled={parsingCurl}
               >
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button
                 type="button"
@@ -2130,7 +2129,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 disabled={parsingCurl || !curlRaw.trim()}
               >
                 <IconCode size={14} />
-                {parsingCurl ? "Interpretando..." : "Importar para o editor"}
+                {parsingCurl ? tr.http.parsing : tr.http.importIntoTheEditor}
               </button>
             </div>
           </div>
@@ -2148,20 +2147,20 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
             className="modal wide"
             role="dialog"
             aria-modal="true"
-            aria-label="Importar OpenAPI / Swagger"
+            aria-label={tr.http.importOpenapiSwagger}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="row" style={{ justifyContent: "space-between" }}>
               <div className="row" style={{ gap: 8 }}>
                 <IconDownload size={16} />
-                <h2>Importar OpenAPI / Swagger</h2>
+                <h2>{tr.http.importOpenapiSwagger}</h2>
               </div>
               <button
                 type="button"
                 className="ghost icon-btn"
                 onClick={() => setOpenApiModalOpen(false)}
                 disabled={importingOpenApi}
-                aria-label="Fechar modal OpenAPI"
+                aria-label={tr.http.closeOpenapiDialog}
               >
                 <IconX size={15} />
               </button>
@@ -2173,14 +2172,14 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                 className={`pick${openApiMode === "url" ? " active" : ""}`}
                 onClick={() => setOpenApiMode("url")}
               >
-                URL local
+                {tr.http.localUrl}
               </button>
               <button
                 type="button"
                 className={`pick${openApiMode === "json" ? " active" : ""}`}
                 onClick={() => setOpenApiMode("json")}
               >
-                Colar JSON
+                {tr.http.pasteJson}
               </button>
             </div>
 
@@ -2193,7 +2192,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     value={openApiUrl}
                     onChange={(e) => setOpenApiUrl(e.target.value)}
                     placeholder="http://localhost:8000/openapi.json"
-                    aria-label="URL da especificação OpenAPI"
+                    aria-label={tr.http.openapiSpecUrl}
                   />
                   <button
                     type="button"
@@ -2202,13 +2201,13 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     disabled={parsingOpenApi || !openApiUrl.trim()}
                   >
                     <IconSearch size={14} />
-                    {parsingOpenApi ? "Carregando..." : "Carregar endpoints"}
+                    {parsingOpenApi ? tr.common.loading : tr.http.loadEndpoints}
                   </button>
                 </div>
 
                 {portShortcuts.length > 0 && (
                   <div className="row chips" style={{ gap: 6 }}>
-                    <span className="small muted">Sugestões:</span>
+                    <span className="small muted">{tr.common.suggestions}</span>
                     {portShortcuts.map((shortcut) => (
                       <button
                         key={shortcut.key}
@@ -2230,7 +2229,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   value={openApiJson}
                   onChange={(e) => setOpenApiJson(e.target.value)}
                   placeholder='{"openapi":"3.0.0","paths":{"/health":{"get":{"summary":"Healthcheck"}}}}'
-                  aria-label="JSON OpenAPI ou Swagger"
+                  aria-label={tr.http.openapiOrSwaggerJson}
                 />
                 <div className="row end">
                   <button
@@ -2240,7 +2239,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     disabled={parsingOpenApi || !openApiJson.trim()}
                   >
                     <IconSearch size={14} />
-                    {parsingOpenApi ? "Analisando..." : "Analisar JSON"}
+                    {parsingOpenApi ? tr.common.analyzing : tr.http.analyzeJson}
                   </button>
                 </div>
               </div>
@@ -2261,17 +2260,17 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     className="grow"
                     value={openApiSearch}
                     onChange={(e) => setOpenApiSearch(e.target.value)}
-                    placeholder="Filtrar endpoints por nome, método ou rota..."
-                    aria-label="Filtrar endpoints OpenAPI"
+                    placeholder={tr.http.filterEndpointsByNameMethodOr}
+                    aria-label={tr.http.filterOpenapiEndpoints}
                   />
                   <button type="button" className="ghost small" onClick={handleSelectAllFilteredOpenApi}>
-                    Selecionar / desmarcar filtrados
+                    {tr.http.selectDeselectFiltered}
                   </button>
                 </div>
 
                 <div className="http-import-list">
                   {filteredOpenApiEndpoints.length === 0 ? (
-                    <div className="muted small">Nenhum endpoint corresponde ao filtro.</div>
+                    <div className="muted small">{tr.http.noEndpointsMatchFilter}</div>
                   ) : (
                     filteredOpenApiEndpoints.map(({ item, idx }) => {
                       const checked = selectedEndpointIndices.includes(idx);
@@ -2281,7 +2280,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleOpenApiSelection(idx)}
-                            aria-label={`Selecionar ${item.method} ${item.url}`}
+                            aria-label={tr.http.select(item.method, item.url)}
                             style={{ minHeight: 0 }}
                           />
                           <span className={`http-method-badge mono ${methodClass(item.method)}`}>
@@ -2298,7 +2297,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                             className="ghost small"
                             onClick={() => handleLoadOpenApiEndpoint(item)}
                           >
-                            Carregar no editor
+                            {tr.http.loadIntoTheEditor}
                           </button>
                         </div>
                       );
@@ -2313,7 +2312,7 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                     onClick={() => setOpenApiModalOpen(false)}
                     disabled={importingOpenApi}
                   >
-                    Fechar
+                    {tr.common.close}
                   </button>
                   <button
                     type="button"
@@ -2323,8 +2322,8 @@ export default function HttpClient({ projectId, suggestedPorts, onOpenTunnel }: 
                   >
                     <IconDownload size={14} />
                     {importingOpenApi
-                      ? "Importando..."
-                      : `Importar selecionados (${selectedEndpointIndices.length})`}
+                      ? tr.common.importing
+                      : tr.http.importSelected(selectedEndpointIndices.length)}
                   </button>
                 </div>
               </>

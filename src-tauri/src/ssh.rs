@@ -41,21 +41,31 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(25);
 const PER_OP_DIALS: usize = 5;
 
 /// Recusas feitas aqui no computador, sem tocar na rede.
-pub const NOT_CONNECTED: &str = "Desconectado do servidor. Clique em Conectar para abrir a conexão (o SheepDesk não conecta sozinho).";
-const UNRESPONSIVE: &str = "Servidor não responde, pausado.";
-const FAILED: &str = "A conexão falhou, servidor pausado.";
-const TOO_MANY_DIALS: &str = "Muitas conexões novas a este servidor em pouco tempo.";
-const BLOCKED: &str = "As conexões com servidores estão bloqueadas";
+pub const NOT_CONNECTED: crate::i18n::Msg = msg!("Desconectado do servidor. Clique em Conectar para abrir a conexão (o SheepDesk não conecta sozinho).", "Disconnected from the server. Click Connect to open the connection (SheepDesk does not connect on its own).");
+const UNRESPONSIVE: crate::i18n::Msg = msg!("Servidor não responde, pausado.", "Server not responding, paused.");
+const FAILED: crate::i18n::Msg = msg!("A conexão falhou, servidor pausado.", "The connection failed, server paused.");
+const TOO_MANY_DIALS: crate::i18n::Msg = msg!("Muitas conexões novas a este servidor em pouco tempo.", "Too many new connections to this server in a short time.");
+const BLOCKED: crate::i18n::Msg = msg!("As conexões com servidores estão bloqueadas", "Connections to servers are blocked");
 /// Acrescentado às falhas que um bloqueio do IP também causa.
-const FIREWALL_HINT: &str = " Se antes funcionava, o fail2ban ou o firewall (do servidor ou do provedor) pode ter bloqueado o seu IP: confira pelo console web do provedor antes de insistir.";
+const FIREWALL_HINT: crate::i18n::Msg = msg!(" Se antes funcionava, o fail2ban ou o firewall (do servidor ou do provedor) pode ter bloqueado o seu IP: confira pelo console web do provedor antes de insistir.", " If it used to work, fail2ban or the firewall (on the server or at the provider) may have blocked your IP: check through the provider's web console before trying again.");
 
 /// O erro é uma recusa local (desconectado, pausado, bloqueado): não diz nada sobre o servidor.
 pub fn local_refusal(e: &str) -> bool {
-    [NOT_CONNECTED, UNRESPONSIVE, FAILED, TOO_MANY_DIALS, BLOCKED].iter().any(|p| e.starts_with(p))
+    [NOT_CONNECTED, UNRESPONSIVE, FAILED, TOO_MANY_DIALS, BLOCKED].iter().any(|p| p.starts(e))
 }
 
 /// Separador entre a mensagem amigável e o detalhe técnico (o front mostra recolhido).
-pub const DETAIL: &str = "\n\nDetalhe técnico: ";
+pub const DETAIL: crate::i18n::Msg = msg!("\n\nDetalhe técnico: ", "\n\nTechnical detail: ");
+
+/// Só a mensagem amigável, sem o detalhe técnico.
+pub fn headline(text: &str) -> &str {
+    DETAIL.split(text).map_or(text, |(message, _)| message)
+}
+
+/// Só o detalhe técnico, com o separador (ou vazio).
+pub fn detail_of(text: &str) -> String {
+    DETAIL.split(text).map(|(_, d)| format!("{DETAIL}{d}")).unwrap_or_default()
+}
 
 /// Para onde e como conectar. Os campos já passaram por `validate_target`.
 #[derive(Clone, Debug)]
@@ -73,22 +83,22 @@ pub struct Target {
 
 fn plain(text: &str, what: &str) -> Result<(), String> {
     if text.is_empty() {
-        return Err(format!("Informe o {what}."));
+        return Err(tr!("Informe o {what}.", "Enter the {what}."));
     }
     if text.starts_with('-') {
-        return Err(format!("O {what} não pode começar com \"-\"."));
+        return Err(tr!("O {what} não pode começar com \"-\".", "The {what} cannot start with \"-\"."));
     }
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(format!("O {what} não pode ter espaços nem quebras de linha."));
+        return Err(tr!("O {what} não pode ter espaços nem quebras de linha.", "The {what} cannot have spaces or line breaks."));
     }
     Ok(())
 }
 
 /// Nome do servidor (DNS), IPv4 ou IPv6. Sem `usuario@`, sem porta, sem caracteres de shell.
 pub fn valid_host(host: &str) -> Result<(), String> {
-    plain(host, "endereço do servidor")?;
+    plain(host, ts!("endereço do servidor", "server address"))?;
     if host.len() > 253 {
-        return Err("O endereço do servidor é longo demais.".into());
+        return Err(ts!("O endereço do servidor é longo demais.", "The server address is too long.").into());
     }
     let ipv6 = host.contains(':');
     let ok = if ipv6 {
@@ -98,21 +108,21 @@ pub fn valid_host(host: &str) -> Result<(), String> {
             && host.split('.').all(|label| !label.is_empty() && !label.starts_with('-') && label.len() <= 63)
     };
     if !ok {
-        return Err("Endereço do servidor inválido: use só o nome (ex.: app.exemplo.com) ou o IP, sem usuário nem porta.".into());
+        return Err(ts!("Endereço do servidor inválido: use só o nome (ex.: app.exemplo.com) ou o IP, sem usuário nem porta.", "Invalid server address: use only the name (e.g. app.example.com) or the IP, without user or port.").into());
     }
     Ok(())
 }
 
 pub fn valid_user(user: &str) -> Result<(), String> {
-    plain(user, "usuário")?;
+    plain(user, ts!("usuário", "user"))?;
     if user.len() > 64 || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-') {
-        return Err("Usuário inválido: use letras, números, \".\", \"_\" ou \"-\".".into());
+        return Err(ts!("Usuário inválido: use letras, números, \".\", \"_\" ou \"-\".", "Invalid user: use letters, numbers, \".\", \"_\" or \"-\".").into());
     }
     Ok(())
 }
 
 pub fn valid_port(port: i64) -> Result<u16, String> {
-    u16::try_from(port).ok().filter(|p| *p > 0).ok_or_else(|| "Porta inválida (de 1 a 65535).".to_string())
+    u16::try_from(port).ok().filter(|p| *p > 0).ok_or_else(|| ts!("Porta inválida (de 1 a 65535).", "Invalid port (from 1 to 65535).").to_string())
 }
 
 /// Só o caminho do arquivo da chave: o app nunca lê nem guarda a chave em si.
@@ -120,17 +130,17 @@ pub fn valid_key_path(path: &str) -> Result<(), String> {
     if path.is_empty() {
         return Ok(());
     }
-    plain(path, "caminho da chave")?;
+    plain(path, ts!("caminho da chave", "key path"))?;
     // O ssh expande `%x` e `~` nesse caminho; aqui ele vai como está.
     if path.contains('%') || path.starts_with('~') || path.contains('"') {
-        return Err("O caminho da chave não pode ter \"%\", \"~\" nem aspas: use o caminho completo.".into());
+        return Err(ts!("O caminho da chave não pode ter \"%\", \"~\" nem aspas: use o caminho completo.", "The key path cannot have \"%\", \"~\" or quotes: use the full path.").into());
     }
     let absolute = Path::new(path).is_absolute() || path.starts_with('/');
     if !absolute {
-        return Err("Use o caminho completo do arquivo da chave.".into());
+        return Err(ts!("Use o caminho completo do arquivo da chave.", "Use the full path of the key file.").into());
     }
     if path.ends_with(".pub") {
-        return Err("Informe a chave privada (sem .pub). Ela não é lida pelo app: só o ssh usa.".into());
+        return Err(ts!("Informe a chave privada (sem .pub). Ela não é lida pelo app: só o ssh usa.", "Enter the private key (without .pub). The app does not read it: only ssh uses it.").into());
     }
     Ok(())
 }
@@ -147,7 +157,7 @@ pub fn valid_container(name: &str) -> Result<(), String> {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
     if !first_ok || name.len() > 128 || !chars.all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
-        return Err(format!("Nome de container inválido: \"{}\".", cut(name, 60)));
+        return Err(tr!("Nome de container inválido: \"{}\".", "Invalid container name: \"{}\".", cut(name, 60)));
     }
     Ok(())
 }
@@ -157,7 +167,7 @@ pub fn valid_compose_project(name: &str) -> Result<(), String> {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
     if !first_ok || name.len() > 64 || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') {
-        return Err(format!("Nome de projeto do compose inválido: \"{}\" (letras minúsculas, números, \"_\" e \"-\").", cut(name, 60)));
+        return Err(tr!("Nome de projeto do compose inválido: \"{}\" (letras minúsculas, números, \"_\" e \"-\").", "Invalid compose project name: \"{}\" (lowercase letters, numbers, \"_\" and \"-\").", cut(name, 60)));
     }
     Ok(())
 }
@@ -167,7 +177,7 @@ pub fn valid_unit(name: &str) -> Result<(), String> {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
     if !first_ok || name.len() > 200 || !chars.all(|c| c.is_ascii_alphanumeric() || "@_.:-".contains(c)) {
-        return Err(format!("Unidade do systemd inválida: \"{}\".", cut(name, 60)));
+        return Err(tr!("Unidade do systemd inválida: \"{}\".", "Invalid systemd unit: \"{}\".", cut(name, 60)));
     }
     Ok(())
 }
@@ -176,16 +186,16 @@ pub fn valid_unit(name: &str) -> Result<(), String> {
 pub fn clean_remote_path(path: &str) -> Result<String, String> {
     let path = path.trim();
     if !path.starts_with('/') {
-        return Err("Use um caminho completo no servidor, começando com \"/\".".into());
+        return Err(ts!("Use um caminho completo no servidor, começando com \"/\".", "Use a full path on the server, starting with \"/\".").into());
     }
     if path.len() > 1024 || path.chars().any(char::is_control) {
-        return Err("Caminho inválido.".into());
+        return Err(ts!("Caminho inválido.", "Invalid path.").into());
     }
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
             "" => {}
-            "." | ".." => return Err("O caminho não pode ter \".\" nem \"..\".".into()),
+            "." | ".." => return Err(ts!("O caminho não pode ter \".\" nem \"..\".", "The path cannot have \".\" or \"..\".").into()),
             p => parts.push(p),
         }
     }
@@ -196,7 +206,7 @@ pub fn clean_remote_path(path: &str) -> Result<String, String> {
 /// Sem `--`, cada caminho tem de ser absoluto (começar com `/`) para nunca virar opção.
 pub fn realpath_args<'a>(paths: &[&'a str]) -> Result<Vec<&'a str>, String> {
     if paths.is_empty() || paths.iter().any(|p| !p.starts_with('/') || p.chars().any(char::is_control)) {
-        return Err("Caminho inválido.".into());
+        return Err(ts!("Caminho inválido.", "Invalid path.").into());
     }
     let mut args = vec!["realpath"];
     args.extend_from_slice(paths);
@@ -214,10 +224,10 @@ pub fn valid_allowed_dir(dir: &str) -> Result<String, String> {
     const TOO_WIDE: &[&str] = &["/", "/home", "/var", "/usr", "/opt", "/srv", "/bin", "/sbin", "/lib", "/lib64", "/tmp", "/mnt", "/media"];
     const NEVER: &[&str] = &["/etc", "/root", "/proc", "/sys", "/dev", "/boot", "/run", "/var/lib/docker"];
     if TOO_WIDE.contains(&dir.as_str()) {
-        return Err(format!("\"{dir}\" é ampla demais: libere só a pasta do projeto ou dos logs."));
+        return Err(tr!("\"{dir}\" é ampla demais: libere só a pasta do projeto ou dos logs.", "\"{dir}\" is too broad: allow only the project or log folder."));
     }
     if NEVER.iter().any(|n| inside(&dir, n)) || secret_path(&dir) {
-        return Err(format!("\"{dir}\" guarda configuração do sistema ou segredos e não pode ser liberada."));
+        return Err(tr!("\"{dir}\" guarda configuração do sistema ou segredos e não pode ser liberada.", "\"{dir}\" holds system configuration or secrets and cannot be allowed."));
     }
     Ok(dir)
 }
@@ -317,9 +327,9 @@ pub fn cut(text: &str, max: usize) -> String {
 // ---------------------------------------------------------------------------------------
 // Erros em português, sem jargão.
 
-pub const KEY_CHANGED: &str = "A CHAVE DO SERVIDOR MUDOU desde que você a confirmou. Isso pode ser uma reinstalação do servidor ou alguém se passando por ele. O SheepDesk recusou a conexão e não aceita a chave nova sozinho: confirme com quem administra o servidor antes de esquecer a chave antiga e testar de novo.";
+pub const KEY_CHANGED: crate::i18n::Msg = msg!("A CHAVE DO SERVIDOR MUDOU desde que você a confirmou. Isso pode ser uma reinstalação do servidor ou alguém se passando por ele. O SheepDesk recusou a conexão e não aceita a chave nova sozinho: confirme com quem administra o servidor antes de esquecer a chave antiga e testar de novo.", "THE SERVER KEY CHANGED since you confirmed it. This may be a server reinstall or someone impersonating it. SheepDesk refused the connection and does not accept the new key on its own: check with whoever manages the server before forgetting the old key and testing again.");
 
-const UNCONFIRMED: &str = "Este servidor ainda não foi confirmado. Abra o cadastro, leia a impressão digital (Testar conexão) e confira antes de continuar.";
+const UNCONFIRMED: crate::i18n::Msg = msg!("Este servidor ainda não foi confirmado. Abra o cadastro, leia a impressão digital (Testar conexão) e confira antes de continuar.", "This server has not been confirmed yet. Open its settings, read the fingerprint (Test connection) and check it before continuing.");
 
 /// Traduz o que o ssh (ou o comando remoto) escreveu em uma frase clara.
 pub fn friendly(raw: &str, port: u16) -> String {
@@ -331,37 +341,37 @@ pub fn friendly(raw: &str, port: u16) -> String {
     } else if has("host key is known") || has("host key verification failed") {
         UNCONFIRMED.into()
     } else if has("connection refused") {
-        format!("O servidor recusou a conexão na porta {port}. Confira o endereço, a porta e se o SSH está rodando nele.{FIREWALL_HINT}")
+        tr!("O servidor recusou a conexão na porta {port}. Confira o endereço, a porta e se o SSH está rodando nele.{FIREWALL_HINT}", "The server refused the connection on port {port}. Check the address, the port and whether SSH is running on it.{FIREWALL_HINT}")
     } else if has("could not resolve hostname") || has("name or service not known") || has("nodename nor servname") || has("temporary failure in name resolution") {
-        "Não foi possível encontrar esse endereço (nome não encontrado). Confira o endereço do servidor.".into()
+        ts!("Não foi possível encontrar esse endereço (nome não encontrado). Confira o endereço do servidor.", "Could not find this address (name not found). Check the server address.").into()
     } else if has("no route to host") || has("network is unreachable") || has("host is unreachable") {
-        "Sem rota até o servidor: a rede não chega nele (VPN desligada, firewall ou endereço errado).".into()
+        ts!("Sem rota até o servidor: a rede não chega nele (VPN desligada, firewall ou endereço errado).", "No route to the server: the network does not reach it (VPN off, firewall or wrong address).").into()
     } else if has("timed out") || has("timeout") {
-        format!("Tempo esgotado: o servidor não respondeu a tempo.{FIREWALL_HINT}")
+        tr!("Tempo esgotado: o servidor não respondeu a tempo.{FIREWALL_HINT}", "Timed out: the server did not respond in time.{FIREWALL_HINT}")
     } else if has("too many authentication failures") {
-        "O servidor recusou depois de várias chaves tentadas. Informe o caminho da chave certa no cadastro.".into()
+        ts!("O servidor recusou depois de várias chaves tentadas. Informe o caminho da chave certa no cadastro.", "The server refused after several keys were tried. Enter the path of the right key in the settings.").into()
     } else if has("permission denied (publickey") || has("permission denied (") {
-        "Permissão negada: o servidor não aceitou a sua chave para esse usuário. Confira o usuário, se a chave está carregada no ssh-agent (ssh-add -l) ou o caminho da chave, e se a chave pública foi autorizada no servidor.".into()
+        ts!("Permissão negada: o servidor não aceitou a sua chave para esse usuário. Confira o usuário, se a chave está carregada no ssh-agent (ssh-add -l) ou o caminho da chave, e se a chave pública foi autorizada no servidor.", "Permission denied: the server did not accept your key for this user. Check the user, whether the key is loaded in ssh-agent (ssh-add -l) or the key path, and whether the public key was authorized on the server.").into()
     } else if has("load key") || has("no such identity") || has("bad permissions") || has("unprotected private key") {
-        "Não foi possível usar o arquivo da chave informado (não existe ou está com permissões abertas demais).".into()
+        ts!("Não foi possível usar o arquivo da chave informado (não existe ou está com permissões abertas demais).", "Could not use the key file provided (it does not exist or its permissions are too open).").into()
     } else if has("connection closed by") || has("connection reset") || has("kex_exchange_identification") || has("broken pipe") {
-        "O servidor encerrou a conexão antes de completar (limite de conexões, firewall ou SSH bloqueado).".into()
+        ts!("O servidor encerrou a conexão antes de completar (limite de conexões, firewall ou SSH bloqueado).", "The server closed the connection before it completed (connection limit, firewall or SSH blocked).").into()
     } else if has("a password is required") || has("a terminal is required") || (has("sudo:") && has("password")) {
-        "O sudo pediu senha: a regra do sudoers do roteiro (só docker ps e docker logs) não está ativa para este usuário.".into()
+        ts!("O sudo pediu senha: a regra do sudoers do roteiro (só docker ps e docker logs) não está ativa para este usuário.", "sudo asked for a password: the sudoers rule from the guide (only docker ps and docker logs) is not active for this user.").into()
     } else if has("permission denied") && has("docker") {
-        "Sem permissão para o Docker. Siga o roteiro: regra do sudoers só para docker ps e docker logs (e ligue \"Docker via sudo\"); nunca o grupo docker.".into()
+        ts!("Sem permissão para o Docker. Siga o roteiro: regra do sudoers só para docker ps e docker logs (e ligue \"Docker via sudo\"); nunca o grupo docker.", "No permission for Docker. Follow the guide: sudoers rule only for docker ps and docker logs (and turn on \"Docker via sudo\"); never the docker group.").into()
     } else if has("no such container") {
-        "Esse container não existe no servidor (ou está com outro nome).".into()
+        ts!("Esse container não existe no servidor (ou está com outro nome).", "This container does not exist on the server (or has another name).").into()
     } else if has("permission denied") {
-        "Permissão negada no servidor: o usuário não pode ler isso. Libere a leitura como no roteiro.".into()
+        ts!("Permissão negada no servidor: o usuário não pode ler isso. Libere a leitura como no roteiro.", "Permission denied on the server: the user cannot read this. Grant read access as described in the guide.").into()
     } else if has("no such file or directory") {
-        "Não encontrado no servidor (arquivo, pasta ou programa).".into()
+        ts!("Não encontrado no servidor (arquivo, pasta ou programa).", "Not found on the server (file, folder or program).").into()
     } else if has("command not found") || has(": not found") {
-        "Um programa necessário não está instalado no servidor.".into()
+        ts!("Um programa necessário não está instalado no servidor.", "A required program is not installed on the server.").into()
     } else if has("unknown option") || has("bad configuration option") || has("unsupported option") {
-        "A versão do ssh deste computador é antiga demais para as opções de segurança do SheepDesk.".into()
+        ts!("A versão do ssh deste computador é antiga demais para as opções de segurança do SheepDesk.", "This computer's ssh version is too old for SheepDesk's security options.").into()
     } else {
-        "A operação no servidor falhou.".into()
+        ts!("A operação no servidor falhou.", "The operation on the server failed.").into()
     };
     let detail: Vec<&str> = clean.lines().map(str::trim).filter(|x| !x.is_empty() && !x.starts_with("@@@")).collect();
     if detail.is_empty() {
@@ -457,7 +467,7 @@ fn scan_kind(known: &[HostKey], asked: Option<&str>) -> Result<&'static str, Str
     }
     match asked {
         None => Ok("ed25519"),
-        Some(a) => SCAN_KINDS.iter().find(|k| **k == a).copied().ok_or_else(|| "Tipo de chave inválido.".to_string()),
+        Some(a) => SCAN_KINDS.iter().find(|k| **k == a).copied().ok_or_else(|| ts!("Tipo de chave inválido.", "Invalid key type.").to_string()),
     }
 }
 
@@ -526,7 +536,7 @@ struct Breaker {
     failures: u32,
     timeouts: u32,
     until: Option<Instant>,
-    why: &'static str,
+    why: crate::i18n::Msg,
 }
 
 /// O que a tela mostra da conexão.
@@ -594,7 +604,7 @@ fn die_with_app(cmd: &mut Command) {
                 return Err(std::io::Error::last_os_error());
             }
             if libc::getppid() as u32 != parent {
-                return Err(std::io::Error::other("o app já saiu"));
+                return Err(std::io::Error::other(ts!("o app já saiu", "the app has already exited")));
             }
             Ok(())
         });
@@ -645,10 +655,10 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
         .open(&tmp)
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("Não foi possível gravar {}: {e}", path.display()))
+        .map_err(|e| tr!("Não foi possível gravar {}: {e}", "Could not save {}: {e}", path.display()))
 }
 
-const NO_CONTROL_DIR: &str = "Não há uma pasta segura (só sua) para o canal da conexão SSH neste computador.";
+const NO_CONTROL_DIR: crate::i18n::Msg = msg!("Não há uma pasta segura (só sua) para o canal da conexão SSH neste computador.", "There is no safe folder (only yours) for the SSH connection channel on this computer.");
 
 /// Pasta curta e só do usuário para os sockets (o caminho de um socket tem limite de ~100 bytes).
 #[cfg(unix)]
@@ -693,7 +703,7 @@ fn control_dir_for(_data_dir: &Path) -> Option<PathBuf> {
 fn option_path(path: &Path) -> Result<String, String> {
     let text = path.to_string_lossy().replace('\\', "/");
     if text.contains('"') || text.chars().any(char::is_control) {
-        return Err("Caminho da pasta do app inválido para o ssh.".into());
+        return Err(ts!("Caminho da pasta do app inválido para o ssh.", "Invalid app folder path for ssh.").into());
     }
     let text = text.replace('%', "%%");
     Ok(if text.contains(char::is_whitespace) { format!("\"{text}\"") } else { text })
@@ -705,13 +715,13 @@ fn wait_text(d: Duration) -> String {
     if s < 120 { format!("{s} s") } else { format!("{} min", s.div_ceil(60)) }
 }
 
-const INTERRUPTED: &str = "Interrompido: \"Desconectar tudo\" fechou as conexões.";
+const INTERRUPTED: crate::i18n::Msg = msg!("Interrompido: \"Desconectar tudo\" fechou as conexões.", "Interrupted: \"Disconnect all\" closed the connections.");
 
 fn spawn_error(e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
-        "O programa ssh não foi encontrado neste computador. Instale o cliente OpenSSH.".to_string()
+        ts!("O programa ssh não foi encontrado neste computador. Instale o cliente OpenSSH.", "The ssh program was not found on this computer. Install the OpenSSH client.").to_string()
     } else {
-        format!("Não foi possível iniciar o ssh: {e}")
+        tr!("Não foi possível iniciar o ssh: {e}", "Could not start ssh: {e}")
     }
 }
 
@@ -747,7 +757,7 @@ impl Ssh {
     }
 
     fn prepare(&self) -> Result<(), String> {
-        private_dir(&self.dir).map_err(|e| format!("Não foi possível preparar a pasta do SSH: {e}"))?;
+        private_dir(&self.dir).map_err(|e| tr!("Não foi possível preparar a pasta do SSH: {e}", "Could not prepare the SSH folder: {e}"))?;
         // Configuração vazia: nada do ~/.ssh/config nem do /etc/ssh/ssh_config entra.
         let config = self.config_file();
         if !config.exists() {
@@ -846,7 +856,7 @@ impl Ssh {
 
     fn refuse_if_blocked(&self) -> Result<(), String> {
         if self.blocked() {
-            return Err(format!("{BLOCKED} (\"Desconectar tudo\"). Religue para voltar a consultar."));
+            return Err(tr!("{BLOCKED} (\"Desconectar tudo\"). Religue para voltar a consultar.", "{BLOCKED} (\"Disconnect all\"). Turn them back on to query again."));
         }
         Ok(())
     }
@@ -860,7 +870,7 @@ impl Ssh {
             window.pop_front();
         }
         if window.len() >= RATE_PER_MINUTE {
-            return Err(format!("Muitas consultas a este servidor no último minuto (limite de {RATE_PER_MINUTE}). Espere um pouco."));
+            return Err(tr!("Muitas consultas a este servidor no último minuto (limite de {RATE_PER_MINUTE}). Espere um pouco.", "Too many queries to this server in the last minute (limit of {RATE_PER_MINUTE}). Wait a little."));
         }
         window.push_back(now);
         Ok(())
@@ -875,7 +885,7 @@ impl Ssh {
     }
 
     /// Registra uma falha de conexão: pausa que dobra a cada falha seguida (60 s, 2, 4, 8, 15 min).
-    fn fail(&self, t: &Target, why: &'static str) {
+    fn fail(&self, t: &Target, why: crate::i18n::Msg) {
         let mut all = lock(&self.shared.breakers);
         let b = all.entry(Self::host_key(t)).or_default();
         b.failures += 1;
@@ -885,7 +895,7 @@ impl Ssh {
     }
 
     /// Quanto falta da pausa, e o motivo.
-    fn paused(&self, t: &Target) -> Option<(Duration, &'static str)> {
+    fn paused(&self, t: &Target) -> Option<(Duration, crate::i18n::Msg)> {
         let all = lock(&self.shared.breakers);
         let b = all.get(&Self::host_key(t))?;
         let left = b.until?.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
@@ -894,7 +904,7 @@ impl Ssh {
 
     fn refuse_if_paused(&self, t: &Target) -> Result<(), String> {
         match self.paused(t) {
-            Some((left, why)) => Err(format!("{why} Espere {} para conectar de novo: insistir agora pode criar ou prolongar um bloqueio do fail2ban ou do firewall.", wait_text(left))),
+            Some((left, why)) => Err(tr!("{why} Espere {} para conectar de novo: insistir agora pode criar ou prolongar um bloqueio do fail2ban ou do firewall.", "{why} Wait {} to connect again: trying now may create or extend a fail2ban or firewall block.", wait_text(left))),
             None => Ok(()),
         }
     }
@@ -908,7 +918,7 @@ impl Ssh {
         window.retain(|d| now.duration_since(*d) < minute);
         if window.len() >= MAX_DIALS {
             let left = minute.saturating_sub(now.duration_since(window[window.len() - MAX_DIALS]));
-            return Err(format!("{TOO_MANY_DIALS} Espere {} para não parecer um ataque ao firewall do servidor.", wait_text(left)));
+            return Err(tr!("{TOO_MANY_DIALS} Espere {} para não parecer um ataque ao firewall do servidor.", "{TOO_MANY_DIALS} Wait {} so it does not look like an attack to the server's firewall.", wait_text(left)));
         }
         window.push_back(now);
         Ok(())
@@ -1003,7 +1013,7 @@ impl Ssh {
         {
             let mut links = lock(&self.shared.links);
             if links.contains_key(&t.id) {
-                return Err("A conexão com este servidor já está sendo aberta.".into());
+                return Err(ts!("A conexão com este servidor já está sendo aberta.", "The connection to this server is already being opened.").into());
             }
             self.allow_dial(t)?;
             links.insert(t.id, Link { path: path.clone(), phase: Phase::Opening, stop: stop.clone(), used: Instant::now() });
@@ -1040,7 +1050,7 @@ impl Ssh {
             }
             (Ok(()), _) => {
                 links.remove(&t.id);
-                Err(RunError::Failed("Conexão cancelada.".into()))
+                Err(RunError::Failed(ts!("Conexão cancelada.", "Connection canceled.").into()))
             }
             _ => {
                 links.remove(&t.id);
@@ -1077,7 +1087,7 @@ impl Ssh {
             .name(format!("ssh-{}", t.id))
             .spawn(move || me.watch_master(cmd, &target, &path, &stop, generation, &tx))
             .map_err(|e| forget(e.to_string()))?;
-        rx.recv().unwrap_or_else(|_| Err(RunError::Failed("A conexão foi interrompida.".into())))
+        rx.recv().unwrap_or_else(|_| Err(RunError::Failed(ts!("A conexão foi interrompida.", "The connection was interrupted.").into())))
     }
 
     /// Vive enquanto o mestre viver: avisa que abriu, percebe a queda, fecha por pedido ou inatividade.
@@ -1160,7 +1170,7 @@ impl Ssh {
             let _ = ready.send(Err(match end {
                 _ if timed_out => RunError::Timeout,
                 End::Dropped => RunError::Failed(self.dial_failed(t, &stderr)),
-                _ => RunError::Failed("Conexão cancelada.".into()),
+                _ => RunError::Failed(ts!("Conexão cancelada.", "Connection canceled.").into()),
             }));
             return;
         }
@@ -1170,10 +1180,10 @@ impl Ssh {
         if end == End::Unresponsive && self.paused(t).is_none() {
             self.fail(t, UNRESPONSIVE);
         }
-        let detail = friendly(&stderr, t.port).split_once(DETAIL).map(|(_, d)| format!("{DETAIL}{d}")).unwrap_or_default();
+        let detail = detail_of(&friendly(&stderr, t.port));
         let message = match end {
-            End::Dropped => format!("A conexão com o servidor caiu. Nada é reconectado sozinho: clique em Conectar quando quiser.{detail}"),
-            End::Idle => format!("Conexão fechada depois de {} min sem uso.", self.idle.as_secs() / 60),
+            End::Dropped => tr!("A conexão com o servidor caiu. Nada é reconectado sozinho: clique em Conectar quando quiser.{detail}", "The connection to the server dropped. Nothing reconnects on its own: click Connect when you want.{detail}"),
+            End::Idle => tr!("Conexão fechada depois de {} min sem uso.", "Connection closed after {} min without use.", self.idle.as_secs() / 60),
             End::Unresponsive => format!("{UNRESPONSIVE}{FIREWALL_HINT}"),
             End::User | End::Internal => String::new(),
         };
@@ -1243,7 +1253,7 @@ impl Ssh {
 
     fn key_file_exists(&self, t: &Target) -> Result<(), String> {
         if !t.key_path.is_empty() && !Path::new(&t.key_path).is_file() {
-            return Err("O arquivo da chave informado no cadastro não existe neste computador.".into());
+            return Err(ts!("O arquivo da chave informado no cadastro não existe neste computador.", "The key file in the settings does not exist on this computer.").into());
         }
         Ok(())
     }
@@ -1269,7 +1279,7 @@ impl Ssh {
                 return Ok(Channel(&self.shared, t.id));
             }
             if started.elapsed() > Duration::from_secs(45) {
-                return Err("Há muitas operações ao mesmo tempo neste servidor. Espere terminarem.".into());
+                return Err(ts!("Há muitas operações ao mesmo tempo neste servidor. Espere terminarem.", "There are too many operations at once on this server. Wait for them to finish.").into());
             }
             all = self.shared.channel_free.wait_timeout(all, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()).0;
         }
@@ -1337,7 +1347,7 @@ impl Ssh {
             match probe {
                 Ok(_) if self.connected(t) => {
                     self.answered(t);
-                    return format!("O comando demorou mais de {secs} s e foi interrompido. A conexão com o servidor continua aberta: tente pedir menos dados.");
+                    return tr!("O comando demorou mais de {secs} s e foi interrompido. A conexão com o servidor continua aberta: tente pedir menos dados.", "The command took more than {secs} s and was interrupted. The connection to the server is still open: try asking for less data.");
                 }
                 Ok(out) => return self.client_failed(t, &out.stderr),
                 Err(RunError::Failed(e)) => return e,
@@ -1351,7 +1361,7 @@ impl Ssh {
             b.timeouts
         };
         if count < 2 {
-            return format!("Tempo esgotado: o servidor não respondeu em {secs} s.{FIREWALL_HINT}");
+            return tr!("Tempo esgotado: o servidor não respondeu em {secs} s.{FIREWALL_HINT}", "Timed out: the server did not respond in {secs} s.{FIREWALL_HINT}");
         }
         self.fail(t, UNRESPONSIVE);
         self.drop_link(t);
@@ -1384,7 +1394,7 @@ impl Ssh {
         }
         let l = stderr.to_lowercase();
         if l.contains("session open refused") || l.contains("session request failed") || l.contains("open failed") {
-            return format!("O servidor não aceitou mais uma operação nesta conexão (limite de sessões do sshd). Espere as outras terminarem ou desconecte e conecte de novo.{DETAIL}{}", cut(&crate::remote::redact(&sanitize(stderr.trim())), 300));
+            return tr!("O servidor não aceitou mais uma operação nesta conexão (limite de sessões do sshd). Espere as outras terminarem ou desconecte e conecte de novo.{DETAIL}{}", "The server did not accept another operation on this connection (sshd session limit). Wait for the others to finish or disconnect and connect again.{DETAIL}{}", cut(&crate::remote::redact(&sanitize(stderr.trim())), 300));
         }
         // Dá tempo de a vigia do mestre perceber a queda.
         let started = Instant::now();
@@ -1397,7 +1407,7 @@ impl Ssh {
         if self.blocked() {
             return INTERRUPTED.into();
         }
-        "A conexão com o servidor foi fechada no meio da operação. Clique em Conectar para abrir outra.".into()
+        ts!("A conexão com o servidor foi fechada no meio da operação. Clique em Conectar para abrir outra.", "The connection to the server was closed in the middle of the operation. Click Connect to open another.").into()
     }
 
     fn run_with(&self, mut cmd: Command, limits: Limits, input: Option<Vec<u8>>) -> Result<Captured, RunError> {
@@ -1448,7 +1458,7 @@ impl Ssh {
             match child.try_wait() {
                 Ok(Some(status)) => break status.code(),
                 Ok(None) => {}
-                Err(e) => return Err(RunError::Failed(format!("Falha ao acompanhar o ssh: {e}"))),
+                Err(e) => return Err(RunError::Failed(tr!("Falha ao acompanhar o ssh: {e}", "Failed to follow ssh: {e}"))),
             }
             if self.shared.generation.load(Ordering::SeqCst) != generation {
                 crate::ai::kill(&mut child);
@@ -1515,7 +1525,7 @@ impl Ssh {
             if !never_dialed(&why) {
                 self.fail(t, UNRESPONSIVE);
             }
-            return Err(format!("Não foi possível obter a chave do servidor. {}", friendly(&why, t.port)));
+            return Err(tr!("Não foi possível obter a chave do servidor. {}", "Could not get the server key. {}", friendly(&why, t.port)));
         }
         let status = compare(&known, &keys).to_string();
         lock(&self.shared.pending).insert(t.id, keys.clone());
@@ -1527,14 +1537,14 @@ impl Ssh {
         self.prepare()?;
         let pending = self.shared.pending.lock().unwrap().get(&id).cloned();
         let Some(keys) = pending else {
-            return Err("Teste a conexão primeiro para ver a impressão digital.".into());
+            return Err(ts!("Teste a conexão primeiro para ver a impressão digital.", "Test the connection first to see the fingerprint.").into());
         };
         let mut seen: Vec<&str> = keys.iter().map(|k| k.fingerprint.as_str()).collect();
         let mut confirmed: Vec<&str> = fingerprints.iter().map(String::as_str).collect();
         seen.sort_unstable();
         confirmed.sort_unstable();
         if seen != confirmed {
-            return Err("A impressão digital confirmada não é a do último teste. Teste a conexão de novo.".into());
+            return Err(ts!("A impressão digital confirmada não é a do último teste. Teste a conexão de novo.", "The confirmed fingerprint is not the one from the last test. Test the connection again.").into());
         }
         let known = self.known_keys(id);
         if compare(&known, &keys) == "mudou" {
@@ -1575,7 +1585,7 @@ impl Ssh {
     /// "Desconectar tudo": interrompe o que estiver rodando, fecha as conexões e bloqueia novas.
     pub fn disconnect_all(&self) -> Result<(), String> {
         let _ = private_dir(&self.dir);
-        write_private(&self.blocked_file(), "bloqueado pelo usuário\n")?;
+        write_private(&self.blocked_file(), pt!("bloqueado pelo usuário\n"))?;
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
         self.close_all(End::User);
         Ok(())
@@ -2146,7 +2156,7 @@ if [ ! -e "$cp" ]; then echo 'Connection closed by UNKNOWN port 65535' >&2; exit
         }
         ssh.close(&t, End::User);
         let err = ssh.connect(&t).unwrap_err();
-        assert!(err.starts_with(TOO_MANY_DIALS), "{err}");
+        assert!(err.starts_with(TOO_MANY_DIALS.get()), "{err}");
         assert_eq!(dials(&dir), MAX_DIALS);
         let _ = std::fs::remove_dir_all(dir);
     }

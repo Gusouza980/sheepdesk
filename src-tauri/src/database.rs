@@ -169,7 +169,7 @@ fn database_in(engine: Engine, line: &str) -> Option<String> {
 
 /// Um arquivo que aponta para outro banco escreveria nele, sem backup: é recusado.
 fn other_database(engine: Engine, source: &Path, target: &str) -> Result<Option<String>, String> {
-    let failed = |e: std::io::Error| format!("Não foi possível ler o arquivo: {e}");
+    let failed = |e: std::io::Error| tr!("Não foi possível ler o arquivo: {e}", "Could not read the file: {e}");
     let mut reader = BufReader::new(File::open(source).map_err(failed)?);
     let mut line = Vec::new();
     let mut data = false;
@@ -300,25 +300,25 @@ fn resolve_sqlite_file(host_dir: impl AsRef<Path>, service: &str) -> Result<(Str
     let host_dir = host_dir.as_ref();
     let rel = service
         .strip_prefix(SQLITE_SERVICE_PREFIX)
-        .ok_or_else(|| "Serviço SQLite inválido".to_string())?
+        .ok_or_else(|| ts!("Serviço SQLite inválido", "Invalid SQLite service").to_string())?
         .trim()
         .replace('\\', "/");
     if rel.is_empty() {
-        return Err("Arquivo SQLite não informado".into());
+        return Err(ts!("Arquivo SQLite não informado", "SQLite file not provided").into());
     }
     let p = Path::new(&rel);
     if p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
-        return Err("Caminho do arquivo SQLite inválido".into());
+        return Err(ts!("Caminho do arquivo SQLite inválido", "Invalid SQLite file path").into());
     }
     let full = host_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
     if !full.is_file() {
-        return Err(format!("Arquivo SQLite não encontrado: {rel}"));
+        return Err(tr!("Arquivo SQLite não encontrado: {rel}", "SQLite file not found: {rel}"));
     }
     Ok((rel, full))
 }
 
 fn backup_sqlite(folder: &Path, rel_path: &str, db_file: &Path, automatic: bool, now: u64) -> Result<Backup, String> {
-    std::fs::create_dir_all(folder).map_err(|e| format!("Não foi possível criar a pasta de backups: {e}"))?;
+    std::fs::create_dir_all(folder).map_err(|e| tr!("Não foi possível criar a pasta de backups: {e}", "Could not create the backups folder: {e}"))?;
     let db_tag = sanitize_sqlite_db_tag(rel_path);
     let kind = if automatic { "auto" } else { "manual" };
     let mut created = now;
@@ -334,30 +334,30 @@ fn backup_sqlite(folder: &Path, rel_path: &str, db_file: &Path, automatic: bool,
     let partial = dest.with_extension("part");
     if let Err(e) = std::fs::copy(db_file, &partial) {
         let _ = std::fs::remove_file(&partial);
-        return Err(format!("Não foi possível copiar o banco SQLite: {e}"));
+        return Err(tr!("Não foi possível copiar o banco SQLite: {e}", "Could not copy the SQLite database: {e}"));
     }
     if let Err(e) = std::fs::rename(&partial, &dest) {
         let _ = std::fs::remove_file(&partial);
-        return Err(format!("Não foi possível salvar o snapshot SQLite: {e}"));
+        return Err(tr!("Não foi possível salvar o snapshot SQLite: {e}", "Could not save the SQLite snapshot: {e}"));
     }
     let size = dest.metadata().map(|m| m.len()).unwrap_or(0);
     let file = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    parse_backup(&file, size).ok_or_else(|| "Nome de backup inválido".into())
+    parse_backup(&file, size).ok_or_else(|| ts!("Nome de backup inválido", "Invalid backup name").into())
 }
 
 fn restore_sqlite(folder: &Path, rel_path: &str, db_file: &Path, source: &Path, now: u64) -> Result<Backup, String> {
     if source.metadata().map(|m| !m.is_file() || m.len() == 0).unwrap_or(true) {
-        return Err("O arquivo de snapshot SQLite está vazio ou não existe".into());
+        return Err(ts!("O arquivo de snapshot SQLite está vazio ou não existe", "The SQLite snapshot file is empty or does not exist").into());
     }
     let mut header = [0u8; 16];
     let n = File::open(source)
         .and_then(|mut f| f.read(&mut header))
-        .map_err(|e| format!("Não foi possível ler o snapshot: {e}"))?;
+        .map_err(|e| tr!("Não foi possível ler o snapshot: {e}", "Could not read the snapshot: {e}"))?;
     if n < 15 || !header.starts_with(b"SQLite format 3") {
-        return Err("Este arquivo não é um banco SQLite válido para restauração.".into());
+        return Err(ts!("Este arquivo não é um banco SQLite válido para restauração.", "This file is not a valid SQLite database to restore.").into());
     }
     let safety = backup_sqlite(folder, rel_path, db_file, true, now)
-        .map_err(|e| format!("Nada foi alterado: não consegui salvar o estado atual antes.\n{e}"))?;
+        .map_err(|e| tr!("Nada foi alterado: não consegui salvar o estado atual antes.\n{e}", "Nothing was changed: could not save the current state first.\n{e}"))?;
     for suffix in ["-wal", "-shm"] {
         let sidecar = PathBuf::from(format!("{}{suffix}", db_file.to_string_lossy()));
         let _ = std::fs::remove_file(sidecar);
@@ -365,11 +365,11 @@ fn restore_sqlite(folder: &Path, rel_path: &str, db_file: &Path, source: &Path, 
     let staged = db_file.with_extension("restore-part");
     std::fs::copy(source, &staged).map_err(|e| {
         let _ = std::fs::remove_file(&staged);
-        format!("Não foi possível copiar o snapshot: {e}")
+        tr!("Não foi possível copiar o snapshot: {e}", "Could not copy the snapshot: {e}")
     })?;
     if let Err(e) = std::fs::rename(&staged, db_file) {
         let _ = std::fs::remove_file(&staged);
-        return Err(format!("Não foi possível restaurar o arquivo SQLite: {e}"));
+        return Err(tr!("Não foi possível restaurar o arquivo SQLite: {e}", "Could not restore the SQLite file: {e}"));
     }
     Ok(safety)
 }
@@ -385,7 +385,7 @@ fn format_sqlite_value(v: rusqlite::types::ValueRef<'_>) -> String {
 }
 
 fn run_sqlite_query(db_file: &Path, sql: &str) -> Result<QueryResult, String> {
-    let conn = Connection::open(db_file).map_err(|e| format!("Não foi possível abrir o SQLite: {e}"))?;
+    let conn = Connection::open(db_file).map_err(|e| tr!("Não foi possível abrir o SQLite: {e}", "Could not open SQLite: {e}"))?;
     let started = Instant::now();
     let trimmed = sql.trim();
     let mut stmt = match conn.prepare(trimmed) {
@@ -393,7 +393,7 @@ fn run_sqlite_query(db_file: &Path, sql: &str) -> Result<QueryResult, String> {
         Err(_) => {
             conn.execute_batch(trimmed).map_err(|e| e.to_string())?;
             return Ok(QueryResult {
-                columns: vec!["Resultado".into()],
+                columns: vec![ts!("Resultado", "Result").into()],
                 rows: vec![vec!["OK".into()]],
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 truncated: false,
@@ -405,7 +405,7 @@ fn run_sqlite_query(db_file: &Path, sql: &str) -> Result<QueryResult, String> {
         drop(stmt);
         conn.execute_batch(trimmed).map_err(|e| e.to_string())?;
         return Ok(QueryResult {
-            columns: vec!["Resultado".into()],
+            columns: vec![ts!("Resultado", "Result").into()],
             rows: vec![vec!["OK".into()]],
             elapsed_ms: started.elapsed().as_millis() as u64,
             truncated: false,
@@ -482,7 +482,7 @@ impl Database {
         input: Option<R>,
         output: Option<&mut File>,
     ) -> Result<String, String> {
-        let failed = |e: std::io::Error| format!("Não foi possível falar com o banco: {e}");
+        let failed = |e: std::io::Error| tr!("Não foi possível falar com o banco: {e}", "Could not reach the database: {e}");
         let mut command = self.command(action, database);
         command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -490,13 +490,13 @@ impl Database {
         let writer = input.zip(child.stdin.take()).map(|(mut source, mut pipe)| {
             std::thread::spawn(move || std::io::copy(&mut source, &mut pipe).map(|_| ()))
         });
-        let mut stderr = child.stderr.take().ok_or("sem saída de erro")?;
+        let mut stderr = child.stderr.take().ok_or(ts!("sem saída de erro", "no error output"))?;
         let errors = std::thread::spawn(move || {
             let mut text = Vec::new();
             let _ = stderr.read_to_end(&mut text);
             String::from_utf8_lossy(&text).trim().to_string()
         });
-        let mut stdout = child.stdout.take().ok_or("sem saída")?;
+        let mut stdout = child.stdout.take().ok_or(ts!("sem saída", "no output"))?;
         let mut text = String::new();
         let copied = match output {
             Some(file) => std::io::copy(&mut stdout, file).map(|_| ()),
@@ -514,7 +514,7 @@ impl Database {
             return Err(lines[lines.len().saturating_sub(6)..].join("\n"));
         }
         if let Some(Err(e)) = written {
-            return Err(format!("O arquivo não foi lido até o fim: {e}"));
+            return Err(tr!("O arquivo não foi lido até o fim: {e}", "The file was not read to the end: {e}"));
         }
         Ok(text)
     }
@@ -526,7 +526,7 @@ impl Database {
     }
 
     fn backup(&self, folder: &Path, database: &str, automatic: bool, now: u64) -> Result<Backup, String> {
-        std::fs::create_dir_all(folder).map_err(|e| format!("Não foi possível criar a pasta de backups: {e}"))?;
+        std::fs::create_dir_all(folder).map_err(|e| tr!("Não foi possível criar a pasta de backups: {e}", "Could not create the backups folder: {e}"))?;
         let kind = if automatic { "auto" } else { "manual" };
         let mut created = now;
         let target = |at: u64| folder.join(format!("{}~{database}~{at}~{kind}.sql", self.service));
@@ -535,20 +535,20 @@ impl Database {
         }
         let partial = target(created).with_extension("part");
         let done = File::create(&partial)
-            .map_err(|e| format!("Não foi possível criar o backup: {e}"))
+            .map_err(|e| tr!("Não foi possível criar o backup: {e}", "Could not create the backup: {e}"))
             .and_then(|mut file| self.run(Action::Dump, database, None, Some(&mut file)))
             .and_then(|_| {
                 let size = partial.metadata().map(|m| m.len()).unwrap_or(0);
                 if size == 0 {
-                    return Err("O banco não devolveu nada: o backup não foi salvo.".into());
+                    return Err(ts!("O banco não devolveu nada: o backup não foi salvo.", "The database returned nothing: the backup was not saved.").into());
                 }
-                std::fs::rename(&partial, target(created)).map_err(|e| format!("Não foi possível salvar o backup: {e}"))?;
+                std::fs::rename(&partial, target(created)).map_err(|e| tr!("Não foi possível salvar o backup: {e}", "Could not save the backup: {e}"))?;
                 Ok(size)
             });
         match done {
             Ok(size) => {
                 let file = target(created).file_name().unwrap_or_default().to_string_lossy().into_owned();
-                parse_backup(&file, size).ok_or_else(|| "Nome de backup inválido".into())
+                parse_backup(&file, size).ok_or_else(|| ts!("Nome de backup inválido", "Invalid backup name").into())
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&partial);
@@ -558,7 +558,7 @@ impl Database {
     }
 
     fn load_file(&self, database: &str, source: &Path) -> Result<(), String> {
-        let file = File::open(source).map_err(|e| format!("Não foi possível abrir o arquivo: {e}"))?;
+        let file = File::open(source).map_err(|e| tr!("Não foi possível abrir o arquivo: {e}", "Could not open the file: {e}"))?;
         self.run(Action::Load, database, Some(file), None).map(|_| ())
     }
 
@@ -570,26 +570,26 @@ impl Database {
     /// se o arquivo falhar, volta sozinho.
     fn restore(&self, folder: &Path, database: &str, source: &Path, now: u64) -> Result<Backup, String> {
         if source.metadata().map(|m| !m.is_file() || m.len() == 0).unwrap_or(true) {
-            return Err("O arquivo de backup está vazio ou não existe".into());
+            return Err(ts!("O arquivo de backup está vazio ou não existe", "The backup file is empty or does not exist").into());
         }
         if let Some(other) = other_database(self.engine, source, database)? {
-            return Err(format!("Nada foi alterado: este arquivo mexe no banco `{other}`, e não só em `{database}`. Escolha o banco certo ou tire essas linhas do arquivo."));
+            return Err(tr!("Nada foi alterado: este arquivo mexe no banco `{other}`, e não só em `{database}`. Escolha o banco certo ou tire essas linhas do arquivo.", "Nothing was changed: this file touches the database `{other}`, not only `{database}`. Choose the right database or remove those lines from the file."));
         }
         let safety = self
             .backup(folder, database, true, now)
-            .map_err(|e| format!("Nada foi alterado: não consegui salvar o estado atual antes.\n{e}"))?;
+            .map_err(|e| tr!("Nada foi alterado: não consegui salvar o estado atual antes.\n{e}", "Nothing was changed: could not save the current state first.\n{e}"))?;
         let recreated = self.run(Action::Recreate, database, None, None);
         if let Err(problem) = &recreated {
             if self.exists(database) {
-                return Err(format!("Nada foi alterado: não foi possível recriar o banco.\n{problem}"));
+                return Err(tr!("Nada foi alterado: não foi possível recriar o banco.\n{problem}", "Nothing was changed: could not recreate the database.\n{problem}"));
             }
         }
         if let Err(problem) = recreated.and_then(|_| self.load_file(database, source)) {
             let previous = folder.join(&safety.file);
             let back = self.run(Action::Recreate, database, None, None).and_then(|_| self.load_file(database, &previous));
             return Err(match back {
-                Ok(()) => format!("A restauração falhou e o banco voltou ao estado anterior.\n{problem}"),
-                Err(e) => format!("A restauração falhou e o estado anterior não voltou sozinho. Ele está no backup automático da lista.\n{problem}\n{e}"),
+                Ok(()) => tr!("A restauração falhou e o banco voltou ao estado anterior.\n{problem}", "The restore failed and the database went back to its previous state.\n{problem}"),
+                Err(e) => tr!("A restauração falhou e o estado anterior não voltou sozinho. Ele está no backup automático da lista.\n{problem}\n{e}", "The restore failed and the previous state did not come back on its own. It is in the automatic backup in the list.\n{problem}\n{e}"),
             });
         }
         Ok(safety)
@@ -604,9 +604,9 @@ impl App {
             .services
             .get(service)
             .and_then(|s| engine_of(&s.image))
-            .ok_or("Este serviço não é um banco que o SheepDesk conheça")?;
+            .ok_or(ts!("Este serviço não é um banco que o SheepDesk conheça", "This service is not a database SheepDesk knows"))?;
         if service.starts_with('-') || service.contains('~') {
-            return Err("Serviço inválido".into());
+            return Err(ts!("Serviço inválido", "Invalid service").into());
         }
         let env = sail::env(&loaded.location);
         Ok(Database { location: loaded.location, env, service: service.into(), engine })
@@ -623,7 +623,7 @@ impl App {
         {
             let mut jobs = self.jobs.lock().unwrap();
             if jobs.contains_key(&key) {
-                return Err("Já há um backup ou uma restauração em andamento neste projeto".into());
+                return Err(ts!("Já há um backup ou uma restauração em andamento neste projeto", "A backup or a restore is already in progress in this project").into());
             }
             jobs.insert(key.clone(), Arc::new(AtomicBool::new(false)));
         }
@@ -854,7 +854,7 @@ fn parse_query_output(engine: Engine, out: &str, elapsed_ms: u64) -> QueryResult
         let trimmed = out.trim();
         let message = if trimmed.is_empty() { "OK".to_string() } else { trimmed.to_string() };
         return QueryResult {
-            columns: vec!["Resultado".into()],
+            columns: vec![ts!("Resultado", "Result").into()],
             rows: vec![vec![message]],
             elapsed_ms,
             truncated: false,
@@ -949,10 +949,10 @@ fn save_query(
 ) -> Result<Vec<SavedQuery>, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Informe o nome da consulta".into());
+        return Err(ts!("Informe o nome da consulta", "Enter the query name").into());
     }
     if sql.trim().is_empty() {
-        return Err("Informe o SQL da consulta".into());
+        return Err(ts!("Informe o SQL da consulta", "Enter the query SQL").into());
     }
     let fav: i64 = if favorite { 1 } else { 0 };
     match query_id {
@@ -1015,7 +1015,7 @@ pub async fn db_backup(
             a.exclusive(id, || backup_sqlite(&folder, &rel, &db_file, false, crate::now() as u64))?
         } else {
             if !valid_database(&database) {
-                return Err("Banco inválido".into());
+                return Err(ts!("Banco inválido", "Invalid database").into());
             }
             let target = a.database(id, &service)?;
             a.exclusive(id, || target.backup(&folder, &database, false, crate::now() as u64))?
@@ -1059,7 +1059,7 @@ pub async fn db_restore(app: State<'_, App>, id: i64, service: String, database:
             a.exclusive(id, || restore_sqlite(&folder, &rel, &db_file, &file, crate::now() as u64))?
         } else {
             if !valid_database(&database) {
-                return Err("Banco inválido".into());
+                return Err(ts!("Banco inválido", "Invalid database").into());
             }
             let target = a.database(id, &service)?;
             a.exclusive(id, || target.restore(&folder, &database, &file, crate::now() as u64))?
@@ -1085,29 +1085,29 @@ pub async fn db_clone_snapshot(
     blocking(app, move |a| {
         let clean_target = target_database.trim().to_string();
         if !valid_database(&clean_target) {
-            return Err("Nome de banco inválido. Use apenas letras, números, _ e -.".into());
+            return Err(ts!("Nome de banco inválido. Use apenas letras, números, _ e -.", "Invalid database name. Use only letters, numbers, _ and -.").into());
         }
         if service.starts_with(SQLITE_SERVICE_PREFIX) {
-            return Err("Clonar para outro schema só está disponível para PostgreSQL e MySQL.".into());
+            return Err(ts!("Clonar para outro schema só está disponível para PostgreSQL e MySQL.", "Cloning to another schema is only available for PostgreSQL and MySQL.").into());
         }
         let target = a.database(id, &service)?;
         let folder = a.backups_folder(id)?;
         let file = backup_path(&folder, &source)?;
         if file.metadata().map(|m| !m.is_file() || m.len() == 0).unwrap_or(true) {
-            return Err("O arquivo de snapshot está vazio ou não existe.".into());
+            return Err(ts!("O arquivo de snapshot está vazio ou não existe.", "The snapshot file is empty or does not exist.").into());
         }
         if let Some(other) = other_database(target.engine, &file, &clean_target)? {
-            return Err(format!(
-                "Este snapshot referencia o banco `{other}` internamente e não pode ser clonado para `{clean_target}`."
+            return Err(tr!(
+                "Este snapshot referencia o banco `{other}` internamente e não pode ser clonado para `{clean_target}`.", "This snapshot refers to the database `{other}` internally and cannot be cloned to `{clean_target}`."
             ));
         }
         a.exclusive(id, || {
             if target.exists(&clean_target) {
-                return Err(format!("O banco `{clean_target}` já existe. Escolha outro nome."));
+                return Err(tr!("O banco `{clean_target}` já existe. Escolha outro nome.", "The database `{clean_target}` already exists. Choose another name."));
             }
             target.run(Action::CreateDb, &clean_target, None, None)?;
             target.load_file(&clean_target, &file)?;
-            Ok(format!("Snapshot clonado para o novo banco `{clean_target}`."))
+            Ok(tr!("Snapshot clonado para o novo banco `{clean_target}`.", "Snapshot cloned to the new database `{clean_target}`."))
         })
     })
     .await
@@ -1150,7 +1150,7 @@ pub async fn db_prune_auto_backups(app: State<'_, App>, id: i64, keep: Option<us
 
 fn backup_path(folder: &Path, file: &str) -> Result<PathBuf, String> {
     if parse_backup(file, 0).is_none() || file.contains(['/', '\\']) {
-        return Err("Backup inválido".into());
+        return Err(ts!("Backup inválido", "Invalid backup").into());
     }
     Ok(folder.join(file))
 }
@@ -1159,7 +1159,7 @@ fn backup_path(folder: &Path, file: &str) -> Result<PathBuf, String> {
 pub async fn db_delete_backup(app: State<'_, App>, id: i64, file: String) -> Result<(), String> {
     blocking(app, move |a| {
         let path = backup_path(&a.backups_folder(id)?, &file)?;
-        std::fs::remove_file(path).map_err(|e| format!("Não foi possível excluir: {e}"))?;
+        std::fs::remove_file(path).map_err(|e| tr!("Não foi possível excluir: {e}", "Could not delete: {e}"))?;
         a.db
             .lock()
             .unwrap()
@@ -1209,7 +1209,7 @@ fn list_tables_sync(a: &App, id: i64, service: &str, database: &str) -> Result<V
         let loaded = a.load(&a.project(id)?, false)?;
         let (_, db_file) = resolve_sqlite_file(&loaded.location.host_dir, service)?;
         let conn = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| format!("Não foi possível abrir o SQLite: {e}"))?;
+            .map_err(|e| tr!("Não foi possível abrir o SQLite: {e}", "Could not open SQLite: {e}"))?;
         let mut stmt = conn
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
             .map_err(|e| e.to_string())?;
@@ -1235,7 +1235,7 @@ fn list_tables_sync(a: &App, id: i64, service: &str, database: &str) -> Result<V
         return Ok(tables);
     }
     if !valid_database(database) {
-        return Err("Banco inválido".into());
+        return Err(ts!("Banco inválido", "Invalid database").into());
     }
     let target = a.database(id, service)?;
     let sql = match target.engine {
@@ -1258,13 +1258,13 @@ fn list_tables_sync(a: &App, id: i64, service: &str, database: &str) -> Result<V
 
 fn list_columns_sync(a: &App, id: i64, service: &str, database: &str, table: &str) -> Result<Vec<DbColumn>, String> {
     if !valid_ident(table) {
-        return Err("Tabela inválida".into());
+        return Err(ts!("Tabela inválida", "Invalid table").into());
     }
     if service.starts_with(SQLITE_SERVICE_PREFIX) {
         let loaded = a.load(&a.project(id)?, false)?;
         let (_, db_file) = resolve_sqlite_file(&loaded.location.host_dir, service)?;
         let conn = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| format!("Não foi possível abrir o SQLite: {e}"))?;
+            .map_err(|e| tr!("Não foi possível abrir o SQLite: {e}", "Could not open SQLite: {e}"))?;
         let mut stmt = conn
             .prepare(&format!("PRAGMA table_info(\"{table}\")"))
             .map_err(|e| e.to_string())?;
@@ -1288,7 +1288,7 @@ fn list_columns_sync(a: &App, id: i64, service: &str, database: &str, table: &st
         return Ok(cols);
     }
     if !valid_database(database) {
-        return Err("Banco inválido".into());
+        return Err(ts!("Banco inválido", "Invalid database").into());
     }
     let target = a.database(id, service)?;
     let sql = match target.engine {
@@ -1515,7 +1515,7 @@ pub async fn db_query(
 ) -> Result<QueryResult, String> {
     blocking(app, move |a| {
         if sql.trim().is_empty() {
-            return Err("Informe uma consulta SQL".into());
+            return Err(ts!("Informe uma consulta SQL", "Enter a SQL query").into());
         }
         if service.starts_with(SQLITE_SERVICE_PREFIX) {
             let loaded = a.load(&a.project(id)?, false)?;
@@ -1523,7 +1523,7 @@ pub async fn db_query(
             return run_sqlite_query(&db_file, &sql);
         }
         if !valid_database(&database) {
-            return Err("Banco inválido".into());
+            return Err(ts!("Banco inválido", "Invalid database").into());
         }
         let target = a.database(id, &service)?;
         let start = Instant::now();

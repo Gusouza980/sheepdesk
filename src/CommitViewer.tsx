@@ -4,6 +4,7 @@ import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
 import { IconCopy, IconGitBranch, IconRotateCcw, IconX } from "./Icons";
 import { notify } from "./notifications";
+import { tr } from "./i18n";
 
 type Props = {
   projectId: number;
@@ -64,7 +65,7 @@ export default function CommitViewer({ projectId, hash, close, changed }: Props)
     setError("");
     try {
       const out = await api.gitCommitAction(projectId, hash, action);
-      notify(`Commit ${action === "revert" ? "revertido" : "aplicado"}`, out || hash, "success");
+      notify(tr.git.commit(action === "revert" ? tr.git.reverted : tr.git.applied), out || hash, "success");
       changed();
       close();
     } catch (e) {
@@ -84,7 +85,7 @@ export default function CommitViewer({ projectId, hash, close, changed }: Props)
     >
       <aside>
         <div className="row">
-          <strong className="grow">Arquivos ({detail?.files.length ?? 0})</strong>
+          <strong className="grow">{tr.common.files(detail?.files.length ?? 0)}</strong>
           <span className="mono ok small">{hash.slice(0, 7)}</span>
         </div>
         <div className="tree">
@@ -101,7 +102,7 @@ export default function CommitViewer({ projectId, hash, close, changed }: Props)
               </button>
             </div>
           ))}
-          {detail && !detail.files.length && <div className="muted small">Commit sem arquivos alterados.</div>}
+          {detail && !detail.files.length && <div className="muted small">{tr.git.commitWithNoChangedFiles}</div>}
         </div>
       </aside>
 
@@ -109,7 +110,7 @@ export default function CommitViewer({ projectId, hash, close, changed }: Props)
         <header>
           <div className="grow" style={{ minWidth: 0 }}>
             <div className="wrap">
-              <strong>{detail?.subject ?? "Carregando commit..."}</strong>
+              <strong>{detail?.subject ?? tr.git.loadingCommit}</strong>
             </div>
             {detail && (
               <div className="muted small mono wrap">
@@ -117,21 +118,21 @@ export default function CommitViewer({ projectId, hash, close, changed }: Props)
               </div>
             )}
           </div>
-          <div className="segmented" role="group" aria-label="Disposição">
+          <div className="segmented" role="group" aria-label={tr.common.layout}>
             <button className={split ? "active" : ""} onClick={() => toggle("diff.split", true, setSplit)}>
-              Lado a lado
+              {tr.common.sideBySide}
             </button>
             <button className={split ? "" : "active"} onClick={() => toggle("diff.split", false, setSplit)}>
-              Unificado
+              {tr.common.unified}
             </button>
           </div>
           <label className="check small">
             <input type="checkbox" checked={wrap} onChange={(e) => toggle("diff.wrap", e.target.checked, setWrap)} />
-            Quebrar linhas
+            {tr.common.wrapLines}
           </label>
           <button
             type="button"
-            onClick={() => navigator.clipboard.writeText(detail?.hash ?? hash).then(() => notify("Hash copiado", detail?.hash ?? hash, "info"))}
+            onClick={() => navigator.clipboard.writeText(detail?.hash ?? hash).then(() => notify(tr.git.hashCopied, detail?.hash ?? hash, "info"))}
           >
             <IconCopy size={14} />
             Hash
@@ -146,7 +147,7 @@ export default function CommitViewer({ projectId, hash, close, changed }: Props)
           </button>
           <button type="button" onClick={close}>
             <IconX size={14} />
-            Fechar
+            {tr.common.close}
           </button>
         </header>
 
@@ -159,13 +160,13 @@ export default function CommitViewer({ projectId, hash, close, changed }: Props)
         {confirming && (
           <div className="banner warning" style={{ margin: "10px 16px 0" }} role="alertdialog">
             <span className="grow">
-              Executar <b>git {confirming}</b> no commit <span className="mono">{hash.slice(0, 8)}</span> na branch atual?
+              {tr.git.runGitOnCommitInCurrent(confirming, hash.slice(0, 8))}
             </span>
             <button className="primary" disabled={!!busy} onClick={() => runAction(confirming)}>
-              Confirmar
+              {tr.common.confirm}
             </button>
             <button disabled={!!busy} onClick={() => setConfirming(null)}>
-              Cancelar
+              {tr.common.cancel}
             </button>
           </div>
         )}
@@ -179,7 +180,7 @@ export default function CommitViewer({ projectId, hash, close, changed }: Props)
           {parsed ? (
             <DiffView key={`${hash}:${selected}`} parsed={parsed} split={split} />
           ) : (
-            <div className="empty muted">{detail ? "Selecione um arquivo para ver o diff." : "Carregando..."}</div>
+            <div className="empty muted">{detail ? tr.git.selectFileToSeeItsDiff : tr.common.loading}</div>
           )}
         </div>
       </section>

@@ -33,6 +33,7 @@ import {
 } from "./Icons";
 import { notify } from "./notifications";
 import { aiSessionById, closeSession, focusAiSession, getVersion, openTerminal, subscribe } from "./terminals";
+import { decimal, locale, tr } from "./i18n";
 
 export type InitialLaunch = {
   projectId: number;
@@ -213,21 +214,21 @@ const AGENTS: { id: string; label: string }[] = [
 const PERMISSION_MODES: { id: "plan" | "default" | "auto"; label: string; badge: string; hint: string }[] = [
   {
     id: "plan",
-    label: "Somente leitura / Plano",
-    badge: "Somente leitura",
-    hint: "Analisa e propõe alterações sem aplicar edições destrutivas automaticamente.",
+    get label() { return tr.aiSessions.readOnlyPlan; },
+    get badge() { return tr.aiSessions.readOnly; },
+    get hint() { return tr.aiSessions.analyzesAndProposesChangesWithoutAutomatically; },
   },
   {
     id: "default",
-    label: "Padrão com confirmações",
-    badge: "Padrão",
-    hint: "Solicita aprovação antes de executar comandos ou edições sensíveis.",
+    get label() { return tr.aiSessions.defaultWithConfirmations; },
+    get badge() { return tr.common.default2; },
+    get hint() { return tr.aiSessions.asksForApprovalBeforeRunningCommands; },
   },
   {
     id: "auto",
-    label: "Autônomo no worktree isolado",
-    badge: "Autônomo",
-    hint: "Executa com autonomia total dentro da branch e worktree isolados.",
+    get label() { return tr.aiSessions.autonomousInIsolatedWorktree; },
+    get badge() { return tr.aiSessions.autonomous; },
+    get hint() { return tr.aiSessions.runsWithFullAutonomyInsideIsolated; },
   },
 ];
 
@@ -261,13 +262,13 @@ function suggestBranchName(prompt?: string): string {
 }
 
 function formatTimestamp(ts: number): string {
-  if (!ts) return "agora";
+  if (!ts) return tr.common.now;
   const ms = ts < 1_000_000_000_000 ? ts * 1000 : ts;
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return "agora";
-  if (diffSec < 3600) return `há ${Math.floor(diffSec / 60)} min`;
-  if (diffSec < 86400) return `há ${Math.floor(diffSec / 3600)} h`;
-  return new Date(ms).toLocaleDateString("pt-BR");
+  if (diffSec < 60) return tr.common.now;
+  if (diffSec < 3600) return tr.common.minAgo(Math.floor(diffSec / 60));
+  if (diffSec < 86400) return tr.common.hAgo(Math.floor(diffSec / 3600));
+  return new Date(ms).toLocaleDateString(locale());
 }
 
 function splitGitDiffByFile(rawDiff: string): { path: string; text: string }[] {
@@ -308,9 +309,9 @@ function formatDurationMs(ms: number | null): string {
   if (ms === null || Number.isNaN(ms)) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
   const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(2).replace(".", ",")} s`;
+  if (seconds < 60) return `${decimal(seconds, 2)} s`;
   const mins = Math.floor(seconds / 60);
-  const rem = (seconds % 60).toFixed(1).replace(".", ",");
+  const rem = decimal(seconds % 60, 1);
   return `${mins}min ${rem}s`;
 }
 
@@ -323,9 +324,9 @@ function normalizeTestStatus(status: string): "passed" | "failed" | "skipped" {
 
 function testStatusLabel(status: string): string {
   const norm = normalizeTestStatus(status);
-  if (norm === "passed") return "Passou";
-  if (norm === "failed") return "Falhou";
-  return "Ignorado";
+  if (norm === "passed") return tr.common.passed;
+  if (norm === "failed") return tr.common.failed;
+  return tr.common.skipped;
 }
 
 function derivePrTitle(session: AiSessionView): string {
@@ -342,7 +343,7 @@ function derivePrTitle(session: AiSessionView): string {
 function buildPrBody(session: AiSessionView, commits: WorktreeReview["commits"]): string {
   const parts: string[] = [];
   if (session.prompt.trim()) {
-    parts.push("## Resumo", session.prompt.trim());
+    parts.push(tr.aiSessions.summaryHeading, session.prompt.trim());
   }
   if (commits.length > 0) {
     parts.push(
@@ -423,7 +424,7 @@ export default function AiSessionsTab({
     try {
       const res = await invoke<PlaybookRunResult>("ai_session_run_playbook", { id: s.id });
       notify(
-        res.ok ? `Playbook OK · ${s.branch}` : `Playbook falhou · ${s.branch}`,
+        res.ok ? `Playbook OK · ${s.branch}` : tr.aiSessions.playbookFailed(s.branch),
         res.summary,
         res.ok ? "success" : "danger",
       );
@@ -431,7 +432,7 @@ export default function AiSessionsTab({
         setPlaybookReport({ session: s, res });
       }
     } catch (e) {
-      notify("Erro ao rodar Playbook", String(e), "danger");
+      notify(tr.aiSessions.errorRunningThePlaybook, String(e), "danger");
     } finally {
       setPlaybookRunningId((cur) => (cur === s.id ? null : cur));
     }
@@ -533,7 +534,7 @@ export default function AiSessionsTab({
         await invoke("term_write", { term: livePty.backend, data: `${fixPrompt}\n` });
         setReviewState(null);
         handleFocusLiveTerminal(s);
-        notify("Correções enviadas", `Feedback do Cross-Review enviado ao terminal de ${agentLabel(s.agent)}.`, "success");
+        notify(tr.aiSessions.fixesSent, tr.aiSessions.crossReviewFeedbackSentToTerminal(agentLabel(s.agent)), "success");
         return;
       } catch {
         // fallback abaixo
@@ -547,9 +548,9 @@ export default function AiSessionsTab({
     if (s.worktree_exists) {
       setReviewState(null);
       handleReopenTerminal(s);
-      notify("Prompt copiado e terminal reaberto", "Cole o prompt (Ctrl+Shift+V) no terminal do worktree para aplicar as correções.", "info");
+      notify(tr.aiSessions.promptCopiedAndTerminalReopened, tr.aiSessions.pastePromptCtrlShiftVIn, "info");
     } else {
-      notify("Prompt de correção copiado", "O feedback do Cross-Review foi copiado para a área de transferência.", "info");
+      notify(tr.aiSessions.fixPromptCopied, tr.aiSessions.crossReviewFeedbackWasCopiedTo, "info");
     }
   }
 
@@ -566,25 +567,25 @@ export default function AiSessionsTab({
               <span
                 key={cli.id}
                 className={"chip row" + (cli.available ? " ai-cli-ok" : " muted")}
-                title={cli.available ? `${cli.command} (${cli.version || "disponível"})` : `${cli.command} não encontrado no PATH`}
+                title={cli.available ? `${cli.command} (${cli.version || tr.aiSessions.available})` : tr.aiSessions.notFoundInPath(cli.command)}
               >
                 <span className={"dot " + (cli.available ? "on" : "off")} />
                 <span>{cli.name}</span>
                 {cli.available && cli.version && <span className="mono small muted">{cli.version}</span>}
-                {!cli.available && <span className="small muted">(indisponível)</span>}
+                {!cli.available && <span className="small muted">{tr.aiSessions.unavailable}</span>}
               </span>
             ))
           ) : (
-            <span className="muted small">{loading ? "Detectando ferramentas..." : "Nenhum CLI detectado"}</span>
+            <span className="muted small">{loading ? tr.aiSessions.detectingTools : tr.aiSessions.noCliDetected}</span>
           )}
         </div>
 
         <select
-          aria-label="Filtrar sessões por projeto"
+          aria-label={tr.aiSessions.filterSessionsByProject}
           value={projectFilter}
           onChange={(e) => setProjectFilter(e.target.value)}
         >
-          <option value="all">Todos os projetos</option>
+          <option value="all">{tr.common.allProjects}</option>
           {projects.map((p) => (
             <option key={p.id} value={String(p.id)}>
               {p.name}
@@ -602,14 +603,14 @@ export default function AiSessionsTab({
           }}
         >
           <IconRefresh size={14} />
-          Atualizar
+          {tr.common.refresh}
         </button>
 
         <button
           type="button"
           className="ghost"
           disabled={projects.length === 0}
-          title="Configurar verificações automáticas após encerrar uma sessão"
+          title={tr.aiSessions.setUpAutomaticChecksAfterSession}
           onClick={() => setPlaybookModalOpen(true)}
         >
           <IconShield size={14} />
@@ -620,18 +621,18 @@ export default function AiSessionsTab({
           type="button"
           className="start"
           disabled={projects.length === 0}
-          title="Executar 2 agentes em paralelo com a mesma tarefa e comparar o vencedor"
+          title={tr.aiSessions.run2AgentsInParallelOn}
           onClick={() => setArenaOpen(true)}
         >
           <IconZap size={14} />
-          Modo Arena (2x)
+          {tr.aiSessions.arenaMode2x}
         </button>
 
         <button
           type="button"
           className="primary"
           disabled={projects.length === 0}
-          title={projects.length === 0 ? "Adicione um projeto antes de iniciar uma sessão" : undefined}
+          title={projects.length === 0 ? tr.aiSessions.addProjectBeforeStartingSession : undefined}
           onClick={() =>
             setLaunchDraft({
               projectId: projectFilter !== "all" ? Number(projectFilter) : (projects[0]?.id ?? 0),
@@ -639,12 +640,12 @@ export default function AiSessionsTab({
           }
         >
           <IconPlus size={14} />
-          Nova sessão em worktree
+          {tr.aiSessions.newWorktreeSession}
         </button>
       </div>
 
       <div className="row" style={{ justifyContent: "space-between" }}>
-        <div className="tabs ai-inbox-tabs" role="tablist" aria-label="Filtrar sessões por estado">
+        <div className="tabs ai-inbox-tabs" role="tablist" aria-label={tr.aiSessions.filterSessionsByStatus}>
           <button
             type="button"
             role="tab"
@@ -652,7 +653,7 @@ export default function AiSessionsTab({
             className={statusFilter === "all" ? "active" : ""}
             onClick={() => setStatusFilter("all")}
           >
-            Todas
+            {tr.common.all}
             <span className="tab-count">{filterCounts.all}</span>
           </button>
           <button
@@ -662,7 +663,7 @@ export default function AiSessionsTab({
             className={statusFilter === "active" ? "active" : ""}
             onClick={() => setStatusFilter("active")}
           >
-            Ativas
+            {tr.aiSessions.active}
             <span className="tab-count">{filterCounts.active}</span>
           </button>
           <button
@@ -676,7 +677,7 @@ export default function AiSessionsTab({
             onClick={() => setStatusFilter("ready")}
           >
             {filterCounts.ready > 0 && <span className="dot on" />}
-            Prontas para revisão
+            {tr.aiSessions.readyForReview}
             <span className={filterCounts.ready > 0 ? "pill ok-pill" : "tab-count"}>
               {filterCounts.ready}
             </span>
@@ -688,7 +689,7 @@ export default function AiSessionsTab({
             className={statusFilter === "done" ? "active" : ""}
             onClick={() => setStatusFilter("done")}
           >
-            Concluídas
+            {tr.aiSessions.completed}
             <span className="tab-count">{filterCounts.done}</span>
           </button>
         </div>
@@ -699,7 +700,7 @@ export default function AiSessionsTab({
           <IconAlert size={16} />
           <span className="grow">{error}</span>
           <button type="button" className="ghost" onClick={loadAll}>
-            Tentar novamente
+            {tr.common.tryAgain}
           </button>
         </div>
       )}
@@ -707,22 +708,22 @@ export default function AiSessionsTab({
       {loading && sessions.length === 0 ? (
         <div className="empty">
           <span className="spinner" />
-          <div className="muted">Carregando sessões de IA...</div>
+          <div className="muted">{tr.aiSessions.loadingAiSessions}</div>
         </div>
       ) : visibleSessions.length === 0 ? (
         <div className="empty">
           <IconSparkles size={28} className="muted" />
           <strong>
-            {projectSessions.length > 0 ? "Nenhuma sessão neste filtro" : "Nenhuma sessão em worktree"}
+            {projectSessions.length > 0 ? tr.aiSessions.noSessionsInThisFilter : tr.aiSessions.noWorktreeSessions}
           </strong>
           <p className="muted small">
             {projectSessions.length > 0
-              ? "Altere o filtro de estado ou selecione outro projeto para visualizar as sessões."
-              : "Inicie um agente de IA em uma branch e worktree isolados para trabalhar em paralelo sem sujar o workspace principal."}
+              ? tr.aiSessions.changeStatusFilterOrSelectAnother
+              : tr.aiSessions.startAiAgentOnIsolatedBranch}
           </p>
           {projectSessions.length > 0 && statusFilter !== "all" ? (
             <button type="button" className="ghost" onClick={() => setStatusFilter("all")}>
-              Mostrar todas ({filterCounts.all})
+              {tr.aiSessions.showAll(filterCounts.all)}
             </button>
           ) : (
             projects.length > 0 && (
@@ -736,7 +737,7 @@ export default function AiSessionsTab({
                 }
               >
                 <IconPlus size={14} />
-                Nova sessão em worktree
+                {tr.aiSessions.newWorktreeSession}
               </button>
             )
           )}
@@ -750,19 +751,19 @@ export default function AiSessionsTab({
             const readyForReview = isSessionReadyForReview(s);
             const canOpenPr = s.worktree_exists && (s.ahead_commits > 0 || s.changed_files > 0);
 
-            let stateLabel = "Ociosa";
+            let stateLabel = tr.aiSessions.idle;
             let stateClass = "pill";
             if (ptyAlive && pty?.waitingInput) {
-              stateLabel = "Aguardando input";
+              stateLabel = tr.aiSessions.waitingForInput;
               stateClass = "pill badge-warn";
             } else if (ptyAlive) {
-              stateLabel = "Trabalhando";
+              stateLabel = tr.aiSessions.working;
               stateClass = "pill ok-pill";
             } else if (s.status === "merged") {
-              stateLabel = "Mesclada";
+              stateLabel = tr.aiSessions.merged;
               stateClass = "pill ok-pill";
             } else if (s.status === "done") {
-              stateLabel = "Finalizada";
+              stateLabel = tr.aiSessions.finished;
               stateClass = "pill";
             }
 
@@ -798,9 +799,9 @@ export default function AiSessionsTab({
                     {perm.badge}
                   </span>
                   {readyForReview && (
-                    <span className="pill ok-pill ai-ready-pill" title="Há alterações ou commits prontos para revisão">
+                    <span className="pill ok-pill ai-ready-pill" title={tr.aiSessions.thereAreChangesOrCommitsReady}>
                       <span className="dot on" />
-                      Pronta para revisão
+                      {tr.aiSessions.readyForReview2}
                     </span>
                   )}
                   <span className="muted small row" style={{ marginLeft: "auto" }}>
@@ -818,11 +819,11 @@ export default function AiSessionsTab({
 
                 <div className="row small" title={s.worktree_path}>
                   <span className="mono muted ellipsis grow">{s.worktree_path}</span>
-                  {!s.worktree_exists && <span className="pill badge-warn">Worktree ausente</span>}
+                  {!s.worktree_exists && <span className="pill badge-warn">{tr.aiSessions.worktreeMissing}</span>}
                   <button
                     type="button"
                     className="ghost"
-                    title="Copiar caminho do worktree"
+                    title={tr.common.copyWorktreePath}
                     onClick={() => copyPath(s.id, s.worktree_path)}
                   >
                     {copiedId === s.id ? <IconCheck size={13} /> : <IconCopy size={13} />}
@@ -836,7 +837,7 @@ export default function AiSessionsTab({
                 )}
 
                 <div className="ai-session-metrics row mono small">
-                  <span className="chip">{s.changed_files} {s.changed_files === 1 ? "arquivo" : "arquivos"}</span>
+                  <span className="chip">{s.changed_files} {s.changed_files === 1 ? tr.aiSessions.file : tr.aiSessions.files}</span>
                   <span className="chip ai-metric-add">+{s.insertions}</span>
                   <span className="chip ai-metric-del">-{s.deletions}</span>
                   <span className="chip">
@@ -848,18 +849,18 @@ export default function AiSessionsTab({
                   {ptyAlive ? (
                     <button type="button" className="start" onClick={() => handleFocusLiveTerminal(s)}>
                       <IconTerminal size={14} />
-                      Ir para terminal
+                      {tr.aiSessions.goToTerminal}
                     </button>
                   ) : (
                     <button
                       type="button"
                       className="ghost"
                       disabled={!s.worktree_exists}
-                      title={!s.worktree_exists ? "O diretório do worktree não existe mais" : "Abrir novo terminal na pasta do worktree"}
+                      title={!s.worktree_exists ? tr.aiSessions.worktreeDirectoryNoLongerExists : tr.aiSessions.openNewTerminalInWorktreeFolder}
                       onClick={() => handleReopenTerminal(s)}
                     >
                       <IconTerminal size={14} />
-                      Reabrir terminal no worktree
+                      {tr.aiSessions.reopenTerminalInWorktree}
                     </button>
                   )}
 
@@ -869,7 +870,7 @@ export default function AiSessionsTab({
                     onClick={() => setReviewState({ session: s, initialTab: "diff" })}
                   >
                     <IconCode size={14} />
-                    Revisar Diff / Merge
+                    {tr.aiSessions.reviewDiffMerge}
                   </button>
 
                   {s.worktree_exists && (
@@ -879,7 +880,7 @@ export default function AiSessionsTab({
                       onClick={() => setReviewState({ session: s, initialTab: "tests" })}
                     >
                       <IconPlay size={14} />
-                      Testes
+                      {tr.common.tests}
                     </button>
                   )}
 
@@ -888,7 +889,7 @@ export default function AiSessionsTab({
                       type="button"
                       className="ghost"
                       disabled={playbookRunningId === s.id}
-                      title="Executar playbook pós-sessão (testes / comando configurado)"
+                      title={tr.aiSessions.runPostSessionPlaybookTestsConfigured}
                       onClick={() => void runPlaybookForSession(s, true)}
                     >
                       {playbookRunningId === s.id ? <span className="spinner" /> : <IconShield size={14} />}
@@ -903,11 +904,11 @@ export default function AiSessionsTab({
                       <button
                         type="button"
                         className="start"
-                        title="Comparar os dois agentes desta Arena lado a lado e escolher vencedor"
+                        title={tr.aiSessions.compareThisArenasTwoAgentsSide}
                         onClick={() => setArenaCompare([s, pair])}
                       >
                         <IconZap size={14} />
-                        Comparar Arena
+                        {tr.aiSessions.compareArena}
                       </button>
                     );
                   })()}
@@ -916,7 +917,7 @@ export default function AiSessionsTab({
                     <button
                       type="button"
                       className="ghost"
-                      title="Revisar alterações deste worktree usando outra IA"
+                      title={tr.aiSessions.reviewThisWorktreesChangesWithAnother}
                       onClick={() => setReviewState({ session: s, initialTab: "cross-review" })}
                     >
                       <IconSparkles size={14} />
@@ -931,7 +932,7 @@ export default function AiSessionsTab({
                       onClick={() => setReviewState({ session: s, initialTab: "pr" })}
                     >
                       <IconPullRequest size={14} />
-                      Abrir PR
+                      {tr.aiSessions.openPr}
                     </button>
                   )}
 
@@ -949,7 +950,7 @@ export default function AiSessionsTab({
                     onClick={() => setCleanupSession(s)}
                   >
                     <IconTrash size={14} />
-                    Limpar / Encerrar
+                    {tr.aiSessions.cleanUpEnd}
                   </button>
                 </div>
               </article>
@@ -1035,7 +1036,7 @@ export default function AiSessionsTab({
 
       {playbookReport && (
         <div className="overlay" onClick={() => setPlaybookReport(null)}>
-          <div className="modal wide" role="dialog" aria-label="Resultado do Playbook" onClick={(e) => e.stopPropagation()}>
+          <div className="modal wide" role="dialog" aria-label={tr.aiSessions.playbookResult} onClick={(e) => e.stopPropagation()}>
             <div className="row">
               <IconShield size={18} className={playbookReport.res.ok ? "ok" : "error"} />
               <div className="grow">
@@ -1048,10 +1049,10 @@ export default function AiSessionsTab({
                 <IconX size={16} />
               </button>
             </div>
-            <pre className="ci-log-pre mono small">{playbookReport.res.output || "(Sem saída)"}</pre>
+            <pre className="ci-log-pre mono small">{playbookReport.res.output || tr.aiSessions.noOutput}</pre>
             <div className="row end">
               <button type="button" className="primary" onClick={() => setPlaybookReport(null)}>
-                Fechar
+                {tr.common.close}
               </button>
             </div>
           </div>
@@ -1115,11 +1116,11 @@ function LaunchSessionModal({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!projectId) {
-      setError("Selecione um projeto.");
+      setError(tr.aiSessions.selectAProject);
       return;
     }
     if (!branch.trim() || !baseBranch.trim()) {
-      setError("Informe a branch base e o nome da nova branch.");
+      setError(tr.aiSessions.enterBaseBranchAndNameOf);
       return;
     }
     setBusy(true);
@@ -1146,7 +1147,7 @@ function LaunchSessionModal({
         agent: res.session.agent,
       });
 
-      notify("Sessão de IA iniciada", `${agentLabel(res.session.agent)} em ${res.session.branch}`, "success");
+      notify(tr.aiSessions.aiSessionStarted, tr.aiSessions.agentOnBranch(agentLabel(res.session.agent), res.session.branch), "success");
       onLaunched(pty.key, res.session.project_id);
     } catch (err) {
       setError(String(err));
@@ -1161,14 +1162,14 @@ function LaunchSessionModal({
       <form
         className="modal wide"
         role="dialog"
-        aria-label="Nova sessão de IA em worktree"
+        aria-label={tr.aiSessions.newAiSessionInWorktree}
         onClick={(e) => e.stopPropagation()}
         onSubmit={submit}
       >
         <div className="row">
           <IconSparkles size={18} />
-          <h2 className="grow">Nova sessão em worktree isolado</h2>
-          <button type="button" className="ghost" disabled={busy} aria-label="Fechar" onClick={close}>
+          <h2 className="grow">{tr.aiSessions.newIsolatedWorktreeSession}</h2>
+          <button type="button" className="ghost" disabled={busy} aria-label={tr.common.close} onClick={close}>
             <IconX size={16} />
           </button>
         </div>
@@ -1182,7 +1183,7 @@ function LaunchSessionModal({
 
         <div className="row" style={{ alignItems: "stretch" }}>
           <label className="grow">
-            Projeto
+            {tr.common.project}
             <select value={projectId} disabled={busy} onChange={(e) => handleProjectChange(Number(e.target.value))}>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1193,11 +1194,11 @@ function LaunchSessionModal({
           </label>
 
           <label className="grow">
-            Agente
+            {tr.aiSessions.agent}
             <select value={agent} disabled={busy} onChange={(e) => setAgent(e.target.value)}>
               {AGENTS.map((a) => {
                 const info = cliTools.find((c) => c.id === a.id);
-                const suffix = info ? (info.available ? ` (${info.version || "disponível"})` : " (não encontrado)") : "";
+                const suffix = info ? (info.available ? ` (${info.version || tr.aiSessions.available})` : tr.aiSessions.notFound) : "";
                 return (
                   <option key={a.id} value={a.id}>
                     {a.label}
@@ -1211,7 +1212,7 @@ function LaunchSessionModal({
 
         <div className="row" style={{ alignItems: "stretch" }}>
           <label className="grow">
-            Branch base
+            {tr.common.baseBranch}
             <input
               type="text"
               className="mono"
@@ -1223,7 +1224,7 @@ function LaunchSessionModal({
           </label>
 
           <label className="grow">
-            Nova branch
+            {tr.common.newBranch}
             <input
               type="text"
               className="mono"
@@ -1233,24 +1234,24 @@ function LaunchSessionModal({
                 setBranchEdited(true);
                 setBranch(e.target.value);
               }}
-              placeholder="ai/feat-minha-tarefa"
+              placeholder={tr.aiSessions.aiFeatMyTask}
             />
           </label>
 
           <label className="grow">
-            Modelo (opcional)
+            {tr.aiSessions.modelOptional}
             <input
               type="text"
               value={model}
               disabled={busy}
               onChange={(e) => setModel(e.target.value)}
-              placeholder="Padrão do CLI"
+              placeholder={tr.aiSessions.cliDefault}
             />
           </label>
         </div>
 
         <label>
-          Modo de permissão
+          {tr.aiSessions.permissionMode}
           <div className="row">
             {PERMISSION_MODES.map((m) => (
               <button
@@ -1268,23 +1269,23 @@ function LaunchSessionModal({
         </label>
 
         <label>
-          Tarefa / Prompt inicial
+          {tr.aiSessions.taskInitialPrompt}
           <textarea
             rows={4}
             value={prompt}
             disabled={busy}
             onChange={(e) => handlePromptChange(e.target.value)}
-            placeholder="Descreva o que o agente deve implementar ou investigar neste worktree..."
+            placeholder={tr.aiSessions.describeWhatAgentShouldBuildOr}
           />
         </label>
 
         <div className="row" style={{ justifyContent: "flex-end" }}>
           <button type="button" className="ghost" disabled={busy} onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="submit" className="primary" disabled={busy}>
             {busy ? <span className="spinner" /> : <IconTerminal size={14} />}
-            {busy ? "Criando worktree..." : "Criar worktree e iniciar"}
+            {busy ? tr.aiSessions.creatingWorktree : tr.aiSessions.createWorktreeAndStart}
           </button>
         </div>
       </form>
@@ -1400,7 +1401,7 @@ function ReviewWorktreeModal({
     if (!session.worktree_exists) {
       setFrameworks([]);
       setFrameworksLoaded(true);
-      setFrameworkError("O diretório do worktree não existe mais no disco.");
+      setFrameworkError(tr.aiSessions.worktreeDirectoryNoLongerExistsOn);
       return;
     }
     setLoadingFrameworks(true);
@@ -1532,7 +1533,7 @@ function ReviewWorktreeModal({
     setError("");
     try {
       const msg = await invoke<string>("ai_session_merge", { id: session.id, removeWorktree });
-      notify("Branch mesclada", msg || `${session.branch} mesclada em ${session.base_branch}`, "success");
+      notify(tr.aiSessions.branchMerged, msg || tr.aiSessions.mergedInto(session.branch, session.base_branch), "success");
       onMerged();
     } catch (e) {
       setError(String(e));
@@ -1596,7 +1597,7 @@ function ReviewWorktreeModal({
         pushFirst,
       });
       setCreatedPr(pr);
-      notify(`PR/MR #${pr.number} criado`, pr.title, "success");
+      notify(tr.aiSessions.prCreated(pr.number), pr.title, "success");
     } catch (err) {
       setPrError(String(err));
     } finally {
@@ -1611,13 +1612,13 @@ function ReviewWorktreeModal({
       <div
         className="modal wide ai-review-modal"
         role="dialog"
-        aria-label={`Revisar worktree ${session.branch}`}
+        aria-label={tr.aiSessions.reviewWorktree(session.branch)}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="row">
           <IconGitBranch size={18} />
           <div className="grow" style={{ minWidth: 0 }}>
-            <h2>Revisar Worktree</h2>
+            <h2>{tr.aiSessions.reviewWorktree2}</h2>
             <div className="muted small mono ellipsis">
               {session.project_name} · {baseBranch} ← {session.branch}
             </div>
@@ -1626,7 +1627,7 @@ function ReviewWorktreeModal({
             <button
               type="button"
               className="ghost"
-              title="Atualizar diff e commits"
+              title={tr.aiSessions.refreshDiffAndCommits}
               disabled={loading || modalBusy}
               onClick={loadDiff}
             >
@@ -1637,19 +1638,19 @@ function ReviewWorktreeModal({
             <button
               type="button"
               className="ghost"
-              title="Redetectar frameworks de teste"
+              title={tr.aiSessions.detectTestFrameworksAgain}
               disabled={loadingFrameworks || modalBusy}
               onClick={loadFrameworks}
             >
               <IconRefresh size={14} />
             </button>
           )}
-          <button type="button" className="ghost" disabled={modalBusy} aria-label="Fechar" onClick={close}>
+          <button type="button" className="ghost" disabled={modalBusy} aria-label={tr.common.close} onClick={close}>
             <IconX size={16} />
           </button>
         </div>
 
-        <div className="tabs ai-review-tabs" role="tablist" aria-label="Abas de revisão do worktree">
+        <div className="tabs ai-review-tabs" role="tablist" aria-label={tr.aiSessions.worktreeReviewTabs}>
           <button
             type="button"
             role="tab"
@@ -1658,7 +1659,7 @@ function ReviewWorktreeModal({
             onClick={() => setActiveTab("diff")}
           >
             <IconCode size={14} />
-            Diff & Commits
+            {tr.aiSessions.diffCommits}
             {review && <span className="tab-count">{review.files.length}</span>}
           </button>
           <button
@@ -1669,7 +1670,7 @@ function ReviewWorktreeModal({
             onClick={() => setActiveTab("tests")}
           >
             <IconPlay size={14} />
-            Testes no Worktree
+            {tr.aiSessions.worktreeTests}
             {testResult && (
               <span className={testResult.ok ? "pill ok-pill" : "pill err-pill"}>
                 {testResult.passed}/{testResult.passed + testResult.failed}
@@ -1684,7 +1685,7 @@ function ReviewWorktreeModal({
             onClick={() => setActiveTab("cross-review")}
           >
             <IconSparkles size={14} />
-            Revisão Cross-AI
+            {tr.aiSessions.crossAiReview}
             {crResult && (
               <span className={crResult.review.findings.length === 0 ? "pill ok-pill" : "pill badge-warn"}>
                 {crResult.review.findings.length}
@@ -1699,7 +1700,7 @@ function ReviewWorktreeModal({
             onClick={() => setActiveTab("pr")}
           >
             <IconPullRequest size={14} />
-            Abrir PR / MR
+            {tr.aiSessions.openPrMr}
           </button>
         </div>
 
@@ -1715,7 +1716,7 @@ function ReviewWorktreeModal({
             {loading ? (
               <div className="empty">
                 <span className="spinner" />
-                <div className="muted">Calculando commits e diff do worktree...</div>
+                <div className="muted">{tr.aiSessions.computingWorktreesCommitsAndDiff}</div>
               </div>
             ) : review ? (
               <div className="ai-review-body">
@@ -1725,7 +1726,7 @@ function ReviewWorktreeModal({
                   </div>
                   {review.commits.length === 0 ? (
                     <div className="muted small">
-                      Nenhum commit à frente de {baseBranch} ainda (verificando alterações locais).
+                      {tr.aiSessions.noCommitsAheadOfYetChecking(baseBranch)}
                     </div>
                   ) : (
                     <div className="list">
@@ -1743,15 +1744,15 @@ function ReviewWorktreeModal({
 
                 <div className="section-block">
                   <div className="row">
-                    <strong>Arquivos alterados ({review.files.length})</strong>
+                    <strong>{tr.aiSessions.changedFiles(review.files.length)}</strong>
                     {selectedFile && (
                       <button type="button" className="pick" onClick={() => setSelectedFile(null)}>
-                        Mostrar todos
+                        {tr.aiSessions.showAll2}
                       </button>
                     )}
                   </div>
                   {review.files.length === 0 ? (
-                    <div className="muted small">Nenhum arquivo alterado encontrado.</div>
+                    <div className="muted small">{tr.aiSessions.noChangedFilesFound}</div>
                   ) : (
                     <div className="row chips">
                       {review.files.map((f) => (
@@ -1769,9 +1770,9 @@ function ReviewWorktreeModal({
                 </div>
 
                 <div className="section-block">
-                  <strong>Diff completo</strong>
+                  <strong>{tr.aiSessions.fullDiff}</strong>
                   {!review.diff.trim() ? (
-                    <div className="muted small">Nenhuma diferença textual encontrada.</div>
+                    <div className="muted small">{tr.aiSessions.noTextDifferencesFound}</div>
                   ) : filteredSections.length > 0 ? (
                     <div className="code-view wrap-lines ai-review-diff">
                       {filteredSections.map((sec) => (
@@ -1800,10 +1801,10 @@ function ReviewWorktreeModal({
                   disabled={merging}
                   onChange={(e) => setRemoveWorktree(e.target.checked)}
                 />
-                Remover worktree após o merge
+                {tr.aiSessions.removeWorktreeAfterMerging}
               </label>
               <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
-                Fechar
+                {tr.common.close}
               </button>
               <button
                 type="button"
@@ -1812,7 +1813,7 @@ function ReviewWorktreeModal({
                 onClick={handleMerge}
               >
                 {merging ? <span className="spinner" /> : <IconCheck size={14} />}
-                {merging ? "Mesclando..." : `Mesclar em ${baseBranch}`}
+                {merging ? tr.aiSessions.merging : tr.aiSessions.mergeInto(baseBranch)}
               </button>
             </div>
           </>
@@ -1831,19 +1832,19 @@ function ReviewWorktreeModal({
               {loadingFrameworks ? (
                 <div className="empty">
                   <span className="spinner" />
-                  <div className="muted">Detectando frameworks de teste no worktree...</div>
+                  <div className="muted">{tr.aiSessions.detectingTestFrameworksInWorktree}</div>
                 </div>
               ) : frameworks.length === 0 ? (
                 <div className="empty">
                   <IconTerminal size={24} className="muted" />
-                  <strong>Nenhum framework de testes detectado</strong>
+                  <strong>{tr.aiSessions.noTestFrameworkDetected}</strong>
                   <p className="muted small">
-                    Verifique se o worktree possui PHPUnit, Pest, Vitest, Jest, Playwright, Pytest, Cargo ou Go test configurado.
+                    {tr.aiSessions.checkThatWorktreeHasPhpunitPest}
                   </p>
                   {session.worktree_exists && (
                     <button type="button" className="ghost" onClick={loadFrameworks}>
                       <IconRefresh size={14} />
-                      Detectar novamente
+                      {tr.common.detectAgain}
                     </button>
                   )}
                 </div>
@@ -1854,7 +1855,7 @@ function ReviewWorktreeModal({
                       <label className="row" style={{ gap: 6 }}>
                         <span className="small muted">Framework:</span>
                         <select
-                          aria-label="Selecionar framework de testes"
+                          aria-label={tr.aiSessions.selectTestFramework}
                           value={selectedFramework?.id ?? ""}
                           disabled={runningTests}
                           onChange={(e) => setSelectedFrameworkId(e.target.value)}
@@ -1882,15 +1883,15 @@ function ReviewWorktreeModal({
                               void handleRunTests(false);
                             }
                           }}
-                          aria-label="Filtro de testes opcional"
-                          placeholder="Filtrar por arquivo ou nome do teste (opcional)..."
+                          aria-label={tr.aiSessions.optionalTestFilter}
+                          placeholder={tr.common.filterByFileOrTestName}
                         />
                         {testFilter && (
                           <button
                             type="button"
                             className="ghost icon-btn"
                             disabled={runningTests}
-                            aria-label="Limpar filtro"
+                            aria-label={tr.common.clearFilter}
                             onClick={() => setTestFilter("")}
                           >
                             <IconX size={13} />
@@ -1904,7 +1905,7 @@ function ReviewWorktreeModal({
                         <div className="row wrap small muted test-command-preview">
                           <code className="mono">{selectedFramework.command}</code>
                           {selectedFramework.via_container && (
-                            <span className="tag" title="Executa dentro do container Docker / Sail">
+                            <span className="tag" title={tr.common.runsInsideDockerSailContainer}>
                               <IconBox size={11} />
                               Container
                             </span>
@@ -1925,8 +1926,8 @@ function ReviewWorktreeModal({
                             <IconPlay size={14} />
                           )}
                           {runningTests && runningMode === "full"
-                            ? "Executando suíte..."
-                            : "Rodar suíte no worktree"}
+                            ? tr.common.runningSuite
+                            : tr.aiSessions.runSuiteInWorktree}
                         </button>
 
                         <button
@@ -1934,7 +1935,7 @@ function ReviewWorktreeModal({
                           className="start"
                           disabled={runningTests || !selectedFramework}
                           onClick={() => void handleRunTests(true)}
-                          title="Executa apenas os testes relacionados aos arquivos modificados no worktree"
+                          title={tr.aiSessions.runsOnlyTestsRelatedToFiles}
                         >
                           {runningTests && runningMode === "changed" ? (
                             <span className="spinner" />
@@ -1942,8 +1943,8 @@ function ReviewWorktreeModal({
                             <IconZap size={14} />
                           )}
                           {runningTests && runningMode === "changed"
-                            ? "Executando modificados..."
-                            : "Rodar só modificados"}
+                            ? tr.common.runningModified
+                            : tr.aiSessions.runModifiedOnly}
                         </button>
                       </div>
                     </div>
@@ -1952,8 +1953,8 @@ function ReviewWorktreeModal({
                   {runningTests && (
                     <div className="banner info" role="status">
                       <div className="grow">
-                        Executando testes ({selectedFramework?.label})
-                        {runningMode === "changed" ? " — apenas arquivos modificados" : ""} no worktree...
+                        {tr.common.runningTests(selectedFramework?.label)}
+                        {runningMode === "changed" ? tr.aiSessions.modifiedFilesOnly : ""} {tr.aiSessions.inTheWorktree}
                         <progress />
                       </div>
                     </div>
@@ -1979,44 +1980,44 @@ function ReviewWorktreeModal({
                             )}
                           </div>
                           <div className={`stat-val ${testResult.ok ? "ok" : "error"}`}>
-                            {testResult.ok ? "Passou" : "Falhou"}
+                            {testResult.ok ? tr.common.passed : tr.common.failed}
                           </div>
                           <div className="stat-sub">
-                            {testResult.changed_only ? "Só modificados" : "Suíte completa"}
+                            {testResult.changed_only ? tr.aiSessions.modifiedOnly : tr.common.fullSuite}
                           </div>
                         </div>
 
                         <div className="stat-card test-summary-card">
                           <div className="stat-top">
-                            <span>Passaram</span>
+                            <span>{tr.common.passed2}</span>
                             <IconCheck size={14} className="ok" />
                           </div>
                           <div className="stat-val ok">{testResult.passed}</div>
-                          <div className="stat-sub">aprovados</div>
+                          <div className="stat-sub">{tr.aiSessions.passing}</div>
                         </div>
 
                         <div className="stat-card test-summary-card">
                           <div className="stat-top">
-                            <span>Falharam</span>
+                            <span>{tr.common.failed2}</span>
                             <IconAlert size={14} className={testResult.failed > 0 ? "error" : "muted"} />
                           </div>
                           <div className={`stat-val ${testResult.failed > 0 ? "error" : ""}`}>
                             {testResult.failed}
                           </div>
-                          <div className="stat-sub">com erro</div>
+                          <div className="stat-sub">{tr.common.withError}</div>
                         </div>
 
                         <div className="stat-card test-summary-card">
                           <div className="stat-top">
-                            <span>Ignorados</span>
+                            <span>{tr.common.skipped2}</span>
                           </div>
                           <div className="stat-val muted">{testResult.skipped}</div>
-                          <div className="stat-sub">pulados</div>
+                          <div className="stat-sub">{tr.aiSessions.skipped}</div>
                         </div>
 
                         <div className="stat-card test-summary-card">
                           <div className="stat-top">
-                            <span>Duração</span>
+                            <span>{tr.common.duration}</span>
                             <IconClock size={14} className="muted" />
                           </div>
                           <div className="stat-val">{formatDurationMs(testResult.duration_ms)}</div>
@@ -2028,46 +2029,46 @@ function ReviewWorktreeModal({
 
                       <div className="card test-cases-card">
                         <div className="row wrap">
-                          <strong className="grow">Casos de teste ({testResult.cases.length})</strong>
+                          <strong className="grow">{tr.common.testCases(testResult.cases.length)}</strong>
                           <div className="row wrap chips">
                             <button
                               type="button"
                               className={"pick" + (caseStatusFilter === "failed" ? " active" : "")}
                               onClick={() => setCaseStatusFilter("failed")}
                             >
-                              Falharam ({testCaseCounts.failed})
+                              {tr.common.failed3(testCaseCounts.failed)}
                             </button>
                             <button
                               type="button"
                               className={"pick" + (caseStatusFilter === "all" ? " active" : "")}
                               onClick={() => setCaseStatusFilter("all")}
                             >
-                              Todos ({testCaseCounts.total})
+                              {tr.common.all2(testCaseCounts.total)}
                             </button>
                             <button
                               type="button"
                               className={"pick" + (caseStatusFilter === "passed" ? " active" : "")}
                               onClick={() => setCaseStatusFilter("passed")}
                             >
-                              Passaram ({testCaseCounts.passed})
+                              {tr.common.passed3(testCaseCounts.passed)}
                             </button>
                             <button
                               type="button"
                               className={"pick" + (caseStatusFilter === "skipped" ? " active" : "")}
                               onClick={() => setCaseStatusFilter("skipped")}
                             >
-                              Ignorados ({testCaseCounts.skipped})
+                              {tr.common.skipped3(testCaseCounts.skipped)}
                             </button>
                           </div>
                         </div>
 
                         {testResult.cases.length === 0 ? (
                           <div className="small muted">
-                            Nenhum caso individual foi extraído da saída. Confira a saída bruta abaixo.
+                            {tr.aiSessions.noIndividualCasesCouldBeExtracted}
                           </div>
                         ) : filteredTestCases.length === 0 ? (
                           <div className="small muted">
-                            Nenhum caso corresponde ao filtro selecionado.
+                            {tr.aiSessions.noCasesMatchSelectedFilter}
                           </div>
                         ) : (
                           <div className="test-cases-list">
@@ -2110,7 +2111,7 @@ function ReviewWorktreeModal({
                                           size={13}
                                           className={isExpanded ? "rotated-90" : ""}
                                         />
-                                        {isExpanded ? "Ocultar detalhe" : "Ver detalhe"}
+                                        {isExpanded ? tr.common.hideDetails : tr.common.viewDetails}
                                       </button>
                                     )}
                                   </div>
@@ -2135,9 +2136,9 @@ function ReviewWorktreeModal({
                           >
                             <IconChevronRight size={14} className={consoleOpen ? "rotated-90" : ""} />
                             <IconTerminal size={14} />
-                            <span>Saída bruta</span>
+                            <span>{tr.aiSessions.rawOutput}</span>
                             <span className="small muted mono">
-                              ({testResult.output ? `${testResult.output.split("\n").length} linhas` : "vazio"})
+                              ({testResult.output ? tr.common.lines(testResult.output.split("\n").length) : tr.common.empty})
                             </span>
                           </button>
 
@@ -2148,14 +2149,14 @@ function ReviewWorktreeModal({
                               onClick={() => void handleCopyOutput(testResult.output)}
                             >
                               {copiedOutput ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
-                              {copiedOutput ? "Copiado!" : "Copiar saída"}
+                              {copiedOutput ? tr.common.copied2 : tr.common.copyOutput}
                             </button>
                           )}
                         </div>
 
                         {consoleOpen && (
                           <pre className="mono test-console-output">
-                            {testResult.output || "(Nenhuma saída produzida pelo comando.)"}
+                            {testResult.output || tr.common.commandProducedNoOutput}
                           </pre>
                         )}
                       </div>
@@ -2167,7 +2168,7 @@ function ReviewWorktreeModal({
 
             <div className="row end">
               <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
-                Fechar
+                {tr.common.close}
               </button>
             </div>
           </>
@@ -2178,10 +2179,10 @@ function ReviewWorktreeModal({
             <div className="ai-review-body">
               <div className="toolbar-card wrap">
                 <span className="small muted">
-                  Autor: <b className="mono">{agentLabel(session.agent)}</b> → Revisor:
+                  {tr.aiSessions.authorReviewer(agentLabel(session.agent))}
                 </span>
                 <select
-                  aria-label="Provedor revisor Cross-AI"
+                  aria-label={tr.aiSessions.crossAiReviewerProvider}
                   value={crProvider}
                   disabled={crRunning}
                   onChange={(e) => {
@@ -2202,7 +2203,7 @@ function ReviewWorktreeModal({
                   value={crModel}
                   disabled={crRunning}
                   onChange={(e) => setCrModel(e.target.value)}
-                  placeholder="Modelo padrão"
+                  placeholder={tr.common.defaultModel}
                 />
                 <datalist id="cr-models-list">
                   {(crSettings?.providers.find((p) => p.id === crProvider)?.models ?? []).map((m) => (
@@ -2211,7 +2212,7 @@ function ReviewWorktreeModal({
                 </datalist>
 
                 <select
-                  aria-label="Skill de revisão Cross-AI"
+                  aria-label={tr.aiSessions.crossAiReviewSkill}
                   value={crSkillId}
                   disabled={crRunning}
                   onChange={(e) => setCrSkillId(e.target.value)}
@@ -2232,7 +2233,7 @@ function ReviewWorktreeModal({
                   onClick={() => void handleRunCrossReview()}
                 >
                   {crRunning ? <span className="spinner" /> : <IconSparkles size={14} />}
-                  {crRunning ? "Revisando worktree..." : crResult ? "Revisar novamente" : "Executar Cross-Review"}
+                  {crRunning ? tr.aiSessions.reviewingWorktree : crResult ? tr.aiSessions.reviewAgain : tr.aiSessions.runCrossReview}
                 </button>
               </div>
 
@@ -2246,9 +2247,9 @@ function ReviewWorktreeModal({
               {!crResult && !crRunning && !crError && (
                 <div className="empty">
                   <IconSparkles size={24} className="ok" />
-                  <strong>Revisão cruzada independente</strong>
+                  <strong>{tr.aiSessions.independentCrossReview}</strong>
                   <p className="muted small">
-                    Escolha outro provedor de IA para auditar bugs, segurança e edge cases nas alterações feitas neste worktree antes do merge ou PR.
+                    {tr.aiSessions.chooseAnotherAiProviderToAudit}
                   </p>
                 </div>
               )}
@@ -2257,7 +2258,7 @@ function ReviewWorktreeModal({
                 <div className="stack">
                   <div className="panel stack">
                     <div className="row">
-                      <strong>Parecer geral</strong>
+                      <strong>{tr.aiSessions.overallAssessment}</strong>
                       <span className="tag mono">
                         {crResult.reviewer_provider}
                         {crResult.reviewer_model ? ` · ${crResult.reviewer_model}` : ""}
@@ -2268,14 +2269,14 @@ function ReviewWorktreeModal({
                     {crResult.review.summary ? (
                       <p className="wrap" style={{ margin: 0 }}>{crResult.review.summary}</p>
                     ) : (
-                      <p className="muted small" style={{ margin: 0 }}>Sem parecer resumido retornado.</p>
+                      <p className="muted small" style={{ margin: 0 }}>{tr.aiSessions.noSummaryAssessmentWasReturned}</p>
                     )}
                   </div>
 
                   {crResult.review.findings.length === 0 && crResult.review.unparsed.length === 0 ? (
                     <div className="banner success">
                       <IconCheck size={16} />
-                      <span>Nenhum problema relevante apontado nesta revisão!</span>
+                      <span>{tr.aiSessions.noRelevantProblemsFoundInThis}</span>
                     </div>
                   ) : (
                     <div className="list">
@@ -2328,11 +2329,11 @@ function ReviewWorktreeModal({
                   onClick={() => onSendFix(crResult.fix_prompt)}
                 >
                   <IconTerminal size={14} />
-                  Enviar correções ao terminal do agente
+                  {tr.aiSessions.sendFixesToAgentsTerminal}
                 </button>
               )}
               <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
-                Fechar
+                {tr.common.close}
               </button>
             </div>
           </>
@@ -2342,7 +2343,7 @@ function ReviewWorktreeModal({
           <form className="ai-review-body ai-pr-form" onSubmit={handleCreatePr}>
             <div className="toolbar-card">
               <IconGitBranch size={15} className="ok" />
-              <span className="small muted">Origem e destino:</span>
+              <span className="small muted">{tr.aiSessions.sourceAndTarget}</span>
               <span className="chip mono">{session.branch}</span>
               <span className="muted">→</span>
               <span className="chip mono">{baseBranch}</span>
@@ -2350,7 +2351,7 @@ function ReviewWorktreeModal({
               {review && (
                 <span className="small muted mono">
                   {review.commits.length} {review.commits.length === 1 ? "commit" : "commits"} ·{" "}
-                  {review.files.length} {review.files.length === 1 ? "arquivo" : "arquivos"}
+                  {review.files.length} {review.files.length === 1 ? tr.aiSessions.file : tr.aiSessions.files}
                 </span>
               )}
             </div>
@@ -2359,7 +2360,7 @@ function ReviewWorktreeModal({
               <div className="banner warning">
                 <IconAlert size={15} />
                 <span className="small">
-                  O worktree não existe no disco. Desmarque o push automático se a branch já estiver no remoto.
+                  {tr.aiSessions.worktreeDoesNotExistOnDisk}
                 </span>
               </div>
             )}
@@ -2379,7 +2380,7 @@ function ReviewWorktreeModal({
                     <strong>
                       #{createdPr.number} · {createdPr.title}
                     </strong>{" "}
-                    {createdPr.draft && <span className="pill">Rascunho</span>}
+                    {createdPr.draft && <span className="pill">{tr.common.draft}</span>}
                   </div>
                   <div className="small mono muted">{createdPr.url}</div>
                 </div>
@@ -2389,25 +2390,25 @@ function ReviewWorktreeModal({
                   onClick={() => void openUrl(createdPr.url)}
                 >
                   <IconExternalLink size={14} />
-                  Abrir no navegador
+                  {tr.aiSessions.openInBrowser}
                 </button>
               </div>
             )}
 
             <label>
-              Título do Pull Request / MR
+              {tr.aiSessions.pullRequestMrTitle}
               <input
                 type="text"
                 value={prTitle}
                 disabled={creatingPr}
                 required
                 onChange={(e) => setPrTitle(e.target.value)}
-                placeholder="Resumo objetivo das alterações"
+                placeholder={tr.aiSessions.conciseSummaryOfChanges}
               />
             </label>
 
             <label>
-              Descrição (Markdown)
+              {tr.common.descriptionMarkdown}
               <textarea
                 rows={8}
                 value={prBody}
@@ -2416,7 +2417,7 @@ function ReviewWorktreeModal({
                   setPrBodyEdited(true);
                   setPrBody(e.target.value);
                 }}
-                placeholder="Descreva as alterações, contexto e como validar..."
+                placeholder={tr.aiSessions.describeChangesContextAndHowTo}
               />
             </label>
 
@@ -2428,7 +2429,7 @@ function ReviewWorktreeModal({
                   disabled={creatingPr}
                   onChange={(e) => setPushFirst(e.target.checked)}
                 />
-                Fazer push da branch antes de criar
+                {tr.aiSessions.pushBranchBeforeCreating}
               </label>
 
               <label className="check">
@@ -2438,13 +2439,13 @@ function ReviewWorktreeModal({
                   disabled={creatingPr}
                   onChange={(e) => setPrDraft(e.target.checked)}
                 />
-                Criar como rascunho (draft)
+                {tr.aiSessions.createAsDraft}
               </label>
             </div>
 
             <div className="row end" style={{ marginTop: "auto" }}>
               <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
-                Fechar
+                {tr.common.close}
               </button>
               <button
                 type="submit"
@@ -2452,7 +2453,7 @@ function ReviewWorktreeModal({
                 disabled={creatingPr || !prTitle.trim() || session.branch === baseBranch}
               >
                 {creatingPr ? <span className="spinner" /> : <IconPullRequest size={14} />}
-                {creatingPr ? "Criando PR / MR..." : "Criar Pull Request / MR"}
+                {creatingPr ? tr.aiSessions.creatingPrMr : tr.aiSessions.createPullRequestMr}
               </button>
             </div>
           </form>
@@ -2498,7 +2499,7 @@ function CleanupSessionModal({
         removeWorktree,
         deleteBranch,
       });
-      notify("Sessão encerrada", `${agentLabel(session.agent)} (${session.branch})`, "info");
+      notify(tr.aiSessions.sessionEnded, `${agentLabel(session.agent)} (${session.branch})`, "info");
       onCleaned();
     } catch (e) {
       setError(String(e));
@@ -2511,20 +2512,19 @@ function CleanupSessionModal({
       <div
         className="modal"
         role="alertdialog"
-        aria-label="Limpar ou encerrar sessão de IA"
+        aria-label={tr.aiSessions.cleanUpOrEndAiSession}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="row">
           <IconTrash size={18} />
-          <h2 className="grow">Limpar / Encerrar sessão</h2>
-          <button type="button" className="ghost" disabled={busy} aria-label="Fechar" onClick={close}>
+          <h2 className="grow">{tr.aiSessions.cleanUpEndSession}</h2>
+          <button type="button" className="ghost" disabled={busy} aria-label={tr.common.close} onClick={close}>
             <IconX size={16} />
           </button>
         </div>
 
         <p className="muted small" style={{ margin: 0 }}>
-          Encerra a sessão de <strong>{agentLabel(session.agent)}</strong> na branch{" "}
-          <code className="mono">{session.branch}</code> e fecha o terminal associado, se aberto.
+          {tr.aiSessions.endsSessionOnBranchAndCloses(agentLabel(session.agent), session.branch)}
         </p>
 
         {error && (
@@ -2541,7 +2541,7 @@ function CleanupSessionModal({
             disabled={busy || !session.worktree_exists}
             onChange={(e) => setRemoveWorktree(e.target.checked)}
           />
-          Remover worktree ({session.worktree_exists ? "pasta isolada no disco" : "já ausente"})
+          {tr.aiSessions.removeWorktree}{session.worktree_exists ? tr.aiSessions.isolatedFolderOnDisk : tr.aiSessions.alreadyMissing})
         </label>
 
         <label className="check">
@@ -2551,16 +2551,16 @@ function CleanupSessionModal({
             disabled={busy}
             onChange={(e) => setDeleteBranch(e.target.checked)}
           />
-          Excluir branch <code className="mono">{session.branch}</code>
+          {tr.aiSessions.deleteBranch(session.branch)}
         </label>
 
         <div className="row" style={{ justifyContent: "flex-end" }}>
           <button type="button" className="ghost" disabled={busy} onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="button" className="stop" disabled={busy} onClick={confirm}>
             {busy ? <span className="spinner" /> : <IconTrash size={14} />}
-            {busy ? "Limpando..." : "Confirmar limpeza"}
+            {busy ? tr.common.cleaningUp : tr.aiSessions.confirmCleanup}
           </button>
         </div>
       </div>
@@ -2629,7 +2629,7 @@ function LaunchArenaModal({
         aiSessionId: res.session_b.session.id,
         agent: res.session_b.session.agent,
       });
-      notify("Modo Arena iniciado", `2 worktrees paralelos criados para ${proj?.name ?? "o projeto"}.`, "success");
+      notify(tr.aiSessions.arenaModeStarted, tr.aiSessions.n2ParallelWorktreesCreatedFor(proj?.name ?? tr.aiSessions.theProject), "success");
       onLaunched(ptyA.key, projectId);
     } catch (err) {
       setError(String(err));
@@ -2642,13 +2642,13 @@ function LaunchArenaModal({
       <form className="modal wide" onSubmit={submit} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
         <div className="row">
           <IconZap size={18} className="ok" />
-          <h2 className="grow">Modo Arena — Comparar 2 Agentes em Paralelo</h2>
+          <h2 className="grow">{tr.aiSessions.arenaModeCompare2AgentsIn}</h2>
           <button type="button" className="ghost" disabled={busy} onClick={close}>
             <IconX size={16} />
           </button>
         </div>
         <p className="muted small" style={{ margin: 0 }}>
-          Cria dois git worktrees independentes partindo da mesma branch e executa a mesma tarefa com dois agentes (ou modelos) simultaneamente.
+          {tr.aiSessions.createsTwoIndependentGitWorktreesFrom}
         </p>
 
         {error && (
@@ -2660,7 +2660,7 @@ function LaunchArenaModal({
 
         <div className="row" style={{ gap: 10 }}>
           <label className="grow">
-            Projeto
+            {tr.common.project}
             <select
               value={projectId}
               disabled={busy}
@@ -2679,14 +2679,14 @@ function LaunchArenaModal({
             </select>
           </label>
           <label className="grow">
-            Branch base
+            {tr.common.baseBranch}
             <input className="mono" value={baseBranch} disabled={busy} onChange={(e) => setBaseBranch(e.target.value)} />
           </label>
         </div>
 
         <div className="arena-competitors">
           <div className="panel stack" style={{ padding: 10 }}>
-            <strong className="small ok">Competidor A</strong>
+            <strong className="small ok">{tr.aiSessions.competitorA}</strong>
             <select value={agentA} disabled={busy} onChange={(e) => setAgentA(e.target.value)}>
               {AGENTS.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -2694,10 +2694,10 @@ function LaunchArenaModal({
                 </option>
               ))}
             </select>
-            <input className="mono small" value={modelA} disabled={busy} onChange={(e) => setModelA(e.target.value)} placeholder="Modelo (opcional)" />
+            <input className="mono small" value={modelA} disabled={busy} onChange={(e) => setModelA(e.target.value)} placeholder={tr.aiSessions.modelOptional} />
           </div>
           <div className="panel stack" style={{ padding: 10 }}>
-            <strong className="small ok">Competidor B</strong>
+            <strong className="small ok">{tr.aiSessions.competitorB}</strong>
             <select value={agentB} disabled={busy} onChange={(e) => setAgentB(e.target.value)}>
               {AGENTS.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -2705,7 +2705,7 @@ function LaunchArenaModal({
                 </option>
               ))}
             </select>
-            <input className="mono small" value={modelB} disabled={busy} onChange={(e) => setModelB(e.target.value)} placeholder="Modelo (opcional)" />
+            <input className="mono small" value={modelB} disabled={busy} onChange={(e) => setModelB(e.target.value)} placeholder={tr.aiSessions.modelOptional} />
           </div>
         </div>
 
@@ -2724,24 +2724,24 @@ function LaunchArenaModal({
         </div>
 
         <label>
-          Tarefa / Prompt compartilhado
+          {tr.aiSessions.sharedTaskPrompt}
           <textarea
             required
             rows={4}
             value={prompt}
             disabled={busy}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Descreva a implementação ou correção que os dois agentes vão disputar..."
+            placeholder={tr.aiSessions.describeFeatureOrFixTwoAgents}
           />
         </label>
 
         <div className="row end">
           <button type="button" className="ghost" disabled={busy} onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="submit" className="primary" disabled={busy || !prompt.trim()}>
             {busy ? <span className="spinner" /> : <IconZap size={14} />}
-            {busy ? "Criando worktrees..." : "Lançar Arena (2 worktrees)"}
+            {busy ? tr.aiSessions.creatingWorktrees : tr.aiSessions.launchArena2Worktrees}
           </button>
         </div>
       </form>
@@ -2791,7 +2791,7 @@ function ArenaCompareModal({
       const p2 = aiSessionById(loser.id);
       if (p1) closeSession(p1);
       if (p2) closeSession(p2);
-      notify("Vencedor integrado", `${agentLabel(winner.agent)} (${winner.branch}) mesclado em ${winner.base_branch}.`, "success");
+      notify(tr.aiSessions.winnerMerged, tr.aiSessions.mergedInto2({ agentLabel: agentLabel(winner.agent), branch: winner.branch, base_branch: winner.base_branch }), "success");
       onPickedWinner();
     } catch (e) {
       setError(String(e));
@@ -2801,11 +2801,11 @@ function ArenaCompareModal({
 
   return (
     <div className="overlay" onClick={() => !picking && close()}>
-      <div className="modal wide" role="dialog" aria-label="Comparar Arena" onClick={(e) => e.stopPropagation()}>
+      <div className="modal wide" role="dialog" aria-label={tr.aiSessions.compareArena} onClick={(e) => e.stopPropagation()}>
         <div className="row">
           <IconZap size={18} className="ok" />
           <div className="grow">
-            <h2 style={{ margin: 0 }}>Comparação Lado a Lado — Arena</h2>
+            <h2 style={{ margin: 0 }}>{tr.aiSessions.sideBySideComparisonArena}</h2>
             <div className="muted small">{a.project_name} · Base: {a.base_branch}</div>
           </div>
           <button type="button" className="ghost" disabled={Boolean(picking)} onClick={close}>
@@ -2827,13 +2827,13 @@ function ArenaCompareModal({
             disabled={Boolean(picking)}
             onChange={(e) => setDeleteLoserBranch(e.target.checked)}
           />
-          Remover também a branch do competidor descartado
+          {tr.aiSessions.alsoDeleteDiscardedCompetitorsBranch}
         </label>
 
         {loading ? (
           <div className="empty">
             <span className="spinner" />
-            <span className="muted">Carregando diffs dos dois worktrees...</span>
+            <span className="muted">{tr.aiSessions.loadingDiffsForBothWorktrees}</span>
           </div>
         ) : (
           <div className="arena-compare-grid">
@@ -2844,14 +2844,14 @@ function ArenaCompareModal({
               <div key={s.id} className="panel stack" style={{ padding: 12 }}>
                 <div className="row wrap">
                   <strong className="grow">{agentLabel(s.agent)} {s.model ? `(${s.model})` : ""}</strong>
-                  <span className="chip mono small">{s.changed_files} arq · +{s.insertions} -{s.deletions}</span>
+                  <span className="chip mono small">{tr.aiSessions.files2({ changed_files: s.changed_files, insertions: s.insertions, deletions: s.deletions })}</span>
                 </div>
                 <div className="mono small muted">{s.branch}</div>
                 <div className="muted small">
-                  Commits: {d?.commits.length ?? s.ahead_commits} · Arquivos: {d?.files.map((f) => f.path).join(", ") || "—"}
+                  {tr.aiSessions.commitsFiles(d?.commits.length ?? s.ahead_commits, d?.files.map((f) => f.path).join(", ") || "—")}
                 </div>
                 <pre className="ci-log-pre mono small" style={{ maxHeight: 280 }}>
-                  {d?.diff?.trim() || "(Sem alterações commitadas ou locais ainda)"}
+                  {d?.diff?.trim() || tr.aiSessions.noCommittedOrLocalChangesYet}
                 </pre>
                 <button
                   type="button"
@@ -2860,7 +2860,7 @@ function ArenaCompareModal({
                   onClick={() => void pick(s, other)}
                 >
                   {picking === s.id ? <span className="spinner" /> : <IconCheck size={14} />}
-                  {picking === s.id ? "Mesclando..." : `Escolher ${agentLabel(s.agent)} e descartar ${agentLabel(other.agent)}`}
+                  {picking === s.id ? tr.aiSessions.merging : tr.aiSessions.pickAndDiscard(agentLabel(s.agent), agentLabel(other.agent))}
                 </button>
               </div>
             ))}
@@ -2913,7 +2913,7 @@ function PlaybookConfigModal({
         runTests,
         customCommand,
       });
-      notify("Playbook salvo", "Regra pós-sessão atualizada.", "success");
+      notify(tr.aiSessions.playbookSaved, tr.aiSessions.postSessionRuleUpdated, "success");
       close();
     } catch (err) {
       setError(String(err));
@@ -2927,19 +2927,19 @@ function PlaybookConfigModal({
       <form className="modal" onSubmit={save} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === "Escape" && !saving && close()}>
         <div className="row">
           <IconShield size={18} className="ok" />
-          <h2 className="grow">Playbook Pós-Sessão</h2>
+          <h2 className="grow">{tr.aiSessions.postSessionPlaybook}</h2>
           <button type="button" className="ghost" disabled={saving} onClick={close}>
             <IconX size={16} />
           </button>
         </div>
         <p className="muted small" style={{ margin: 0 }}>
-          Define verificações executadas automaticamente no worktree quando o agente encerrar o terminal (ou sob demanda pelo botão Playbook).
+          {tr.aiSessions.definesChecksThatRunAutomaticallyIn}
         </p>
 
         {error && <div className="banner danger small">{error}</div>}
 
         <label>
-          Projeto
+          {tr.common.project}
           <select value={projectId} disabled={saving} onChange={(e) => setProjectId(Number(e.target.value))}>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
@@ -2950,25 +2950,25 @@ function PlaybookConfigModal({
         </label>
 
         {loading ? (
-          <div className="muted small">Carregando configuração...</div>
+          <div className="muted small">{tr.aiSessions.loadingSettings}</div>
         ) : (
           <>
             <label className="check">
               <input type="checkbox" checked={enabled} disabled={saving} onChange={(e) => setEnabled(e.target.checked)} />
-              Executar automaticamente quando a sessão do agente finalizar
+              {tr.aiSessions.runAutomaticallyWhenAgentSessionFinishes}
             </label>
             <label className="check">
               <input type="checkbox" checked={runTests} disabled={saving} onChange={(e) => setRunTests(e.target.checked)} />
-              Detectar e rodar suíte de testes no worktree
+              {tr.aiSessions.detectAndRunTestSuiteIn}
             </label>
             <label>
-              Comando adicional (lint, typecheck, build)
+              {tr.aiSessions.extraCommandLintTypecheckBuild}
               <input
                 className="mono"
                 value={customCommand}
                 disabled={saving}
                 onChange={(e) => setCustomCommand(e.target.value)}
-                placeholder="ex.: npm run lint && npm run build"
+                placeholder={tr.aiSessions.eGNpmRunLintNpm}
               />
             </label>
           </>
@@ -2976,11 +2976,11 @@ function PlaybookConfigModal({
 
         <div className="row end">
           <button type="button" className="ghost" disabled={saving} onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="submit" className="primary" disabled={saving || loading}>
             <IconCheck size={14} />
-            Salvar Playbook
+            {tr.aiSessions.savePlaybook}
           </button>
         </div>
       </form>

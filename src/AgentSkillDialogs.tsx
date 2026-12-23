@@ -15,6 +15,7 @@ import {
 } from "./agentSkills";
 import { IconAlert, IconCheck, IconPlus, IconRotateCcw, IconTrash } from "./Icons";
 import { notify } from "./notifications";
+import { tr } from "./i18n";
 
 function Dialog({ title, busy, close, children }: { title: string; busy?: boolean; close: () => void; children: ReactNode }) {
   useEffect(() => {
@@ -50,8 +51,8 @@ function useTarget(targets: SkillTarget[], first: AiId | undefined) {
   const fields = (
     <>
       <div className="sk-field">
-        <span>IA</span>
-        <div className="segmented" role="group" aria-label="IA">
+        <span>{tr.common.ai}</span>
+        <div className="segmented" role="group" aria-label={tr.common.ai}>
           {ais.map((id) => (
             <button key={id} type="button" className={ai === id ? "active" : ""} aria-pressed={ai === id} onClick={() => changeAi(id)}>
               {AI_NAME[id]}
@@ -60,11 +61,11 @@ function useTarget(targets: SkillTarget[], first: AiId | undefined) {
         </div>
       </div>
       <label className="sk-field">
-        Onde
+        {tr.agentSkills.where}
         <select value={target?.root_id ?? ""} onChange={(e) => setPicked(e.target.value)}>
           {options.map((t) => (
             <option key={t.root_id} value={t.root_id}>
-              {t.project_id == null ? `${t.place} (todos os projetos)` : `Projeto ${t.place}`}
+              {t.project_id == null ? tr.agentSkills.allProjects(t.place) : tr.agentSkills.project(t.place)}
             </option>
           ))}
         </select>
@@ -91,7 +92,7 @@ export function NewSkillDialog({ targets, close, done }: { targets: SkillTarget[
     setError("");
     try {
       const id = await agentSkills.create(target.root_id, name, description, body);
-      notify("Skill criada", `${target.path}/${name}`, "success");
+      notify(tr.agentSkills.skillCreated, `${target.path}/${name}`, "success");
       done(id);
     } catch (err) {
       setError(String(err));
@@ -100,33 +101,33 @@ export function NewSkillDialog({ targets, close, done }: { targets: SkillTarget[
   }
 
   return (
-    <Dialog title="Nova skill" busy={busy} close={close}>
+    <Dialog title={tr.agentSkills.newSkill} busy={busy} close={close}>
       <form className="sk-form" onSubmit={submit}>
         <div className="sk-two">{fields}</div>
         <label className="sk-field">
-          Nome
-          <input className="mono" autoFocus value={name} placeholder="revisar-pr" onChange={(e) => setName(e.target.value)} aria-invalid={!!wrong} />
+          {tr.common.name}
+          <input className="mono" autoFocus value={name} placeholder={tr.agentSkills.reviewPr} onChange={(e) => setName(e.target.value)} aria-invalid={!!wrong} />
           {wrong && <span className="sk-wrong">{wrong}</span>}
         </label>
         <label className="sk-field">
-          Descrição
+          {tr.common.description}
           <textarea
             rows={3}
             value={description}
-            placeholder="O que ela faz e quando usar. Ex.: Revisa pull requests de Laravel. Use quando pedirem revisão de PR."
+            placeholder={tr.agentSkills.whatItDoesAndWhenTo}
             onChange={(e) => setDescription(e.target.value)}
           />
           <span className={description.length > 1024 ? "sk-wrong" : "muted small"}>
-            {description.length} de 1024 caracteres. É por ela que a IA decide quando usar a skill.
+            {tr.agentSkills.of1024CharactersAiUsesThis(description.length)}
           </span>
         </label>
         <label className="sk-field">
-          Instruções
-          <textarea className="mono" rows={9} value={body} placeholder="Passo a passo em Markdown" onChange={(e) => setBody(e.target.value)} />
+          {tr.agentSkills.instructions}
+          <textarea className="mono" rows={9} value={body} placeholder={tr.agentSkills.stepByStepInMarkdown} onChange={(e) => setBody(e.target.value)} />
         </label>
         {target && (
           <p className="sk-note">
-            Cria <code>{`${target.path}/${name || "nome"}/SKILL.md`}</code>. Quem vai enxergar: {joinNames(target.seen_by.map((a) => AI_NAME[a]))}.
+            {tr.agentSkills.createsVisibleTo(`${target.path}/${name || tr.agentSkills.name}/SKILL.md`, joinNames(target.seen_by.map((a) => AI_NAME[a])))}
           </p>
         )}
         {error && (
@@ -136,11 +137,11 @@ export function NewSkillDialog({ targets, close, done }: { targets: SkillTarget[
         )}
         <div className="row end">
           <button type="button" className="ghost" disabled={busy} onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="submit" className="primary" disabled={!ready || busy}>
             {busy ? <span className="spinner" /> : <IconPlus size={14} />}
-            Criar skill
+            {tr.agentSkills.createSkill}
           </button>
         </div>
       </form>
@@ -194,7 +195,7 @@ export function ShareDialog({ skill, targets, links, close, done }: ShareProps) 
     setError("");
     try {
       const out = await agentSkills.shareApply(skill.id, root, mode, plan.token, replace);
-      notify(mode === "link" ? "Link criado" : "Skill copiada", plan.to, "success");
+      notify(mode === "link" ? tr.agentSkills.linkCreated : tr.agentSkills.skillCopied, plan.to, "success");
       done(out.id);
     } catch (e) {
       setError(String(e));
@@ -204,18 +205,18 @@ export function ShareDialog({ skill, targets, links, close, done }: ShareProps) 
   }
 
   return (
-    <Dialog title={`Usar ${skill.name} em outra IA`} busy={busy} close={close}>
+    <Dialog title={tr.agentSkills.useInAnotherAi2(skill.name)} busy={busy} close={close}>
       <div className="sk-form">
         <div className="sk-two">{fields}</div>
         {canLink && (
           <div className="sk-field">
-            <span>Como</span>
-            <div className="segmented" role="group" aria-label="Como">
+            <span>{tr.agentSkills.how}</span>
+            <div className="segmented" role="group" aria-label={tr.agentSkills.how}>
               <button type="button" className={mode === "copy" ? "active" : ""} aria-pressed={mode === "copy"} onClick={() => setMode("copy")}>
-                Cópia independente
+                {tr.agentSkills.independentCopy}
               </button>
               <button type="button" className={mode === "link" ? "active" : ""} aria-pressed={mode === "link"} onClick={() => setMode("link")}>
-                Link para a original
+                {tr.agentSkills.linkToTheOriginal}
               </button>
             </div>
           </div>
@@ -228,41 +229,41 @@ export function ShareDialog({ skill, targets, links, close, done }: ShareProps) 
         )}
         {!plan && !error && (
           <p className="muted small">
-            <span className="spinner" /> Conferindo o destino...
+            <span className="spinner" /> {tr.agentSkills.checkingTheDestination}
           </p>
         )}
         {plan && (
           <div className="sk-plan">
-            <strong>O que será gravado</strong>
+            <strong>{tr.agentSkills.whatWillBeWritten}</strong>
             <dl>
-              <dt>De</dt>
+              <dt>{tr.agentSkills.from}</dt>
               <dd>
                 <code>{plan.from}</code>
               </dd>
-              <dt>Para</dt>
+              <dt>{tr.agentSkills.to}</dt>
               <dd>
                 <code>{plan.to}</code>
               </dd>
-              <dt>Quem lê</dt>
+              <dt>{tr.agentSkills.readBy}</dt>
               <dd>{joinNames(plan.seen_by.map((a) => AI_NAME[a]))}</dd>
             </dl>
             {plan.mode === "link" ? (
-              <p className="small">Um link simbólico. Nenhum arquivo é copiado.</p>
+              <p className="small">{tr.agentSkills.symbolicLinkNoFilesAreCopied}</p>
             ) : (
               <ul className="sk-plan-files">
                 {plan.files.map((f) => (
                   <li key={f.path}>
                     <code>{f.path}</code>
-                    {f.script && <span className="sk-flag warn">executável</span>}
+                    {f.script && <span className="sk-flag warn">{tr.agentSkills.executable}</span>}
                     <span className="muted small">{bytes(f.size)}</span>
                   </li>
                 ))}
               </ul>
             )}
             {plan.hidden > 0 && (
-              <p className="small muted">{plan.hidden === 1 ? "1 item fica" : `${plan.hidden} itens ficam`} de fora por parecer guardar senha ou chave.</p>
+              <p className="small muted">{plan.hidden === 1 ? tr.agentSkills.n1ItemIs : tr.agentSkills.itemsAre(plan.hidden)} {tr.agentSkills.leftOutBecauseItLooksLike}</p>
             )}
-            {plan.skipped_links.length > 0 && <p className="small muted">Links que ficam de fora: {plan.skipped_links.join(", ")}.</p>}
+            {plan.skipped_links.length > 0 && <p className="small muted">{tr.agentSkills.linksLeftOut(plan.skipped_links.join(", "))}</p>}
             {plan.warnings.map((w) => (
               <p key={w} className="small sk-warn">
                 <IconAlert size={13} />
@@ -273,8 +274,7 @@ export function ShareDialog({ skill, targets, links, close, done }: ShareProps) 
               <label className="sk-replace">
                 <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
                 <span>
-                  {plan.conflict === "same" ? "Já existe uma cópia igual no destino." : "Já existe outra skill com este nome no destino, com conteúdo diferente."}{" "}
-                  Substituir e mandar a atual para a lixeira.
+                  {plan.conflict === "same" ? tr.agentSkills.thereIsAlreadyIdenticalCopyAt : tr.agentSkills.thereIsAlreadyAnotherSkillWith}{" "}{tr.agentSkills.replaceItAndMoveCurrentOne}
                 </span>
               </label>
             )}
@@ -282,11 +282,11 @@ export function ShareDialog({ skill, targets, links, close, done }: ShareProps) 
         )}
         <div className="row end">
           <button type="button" className="ghost" disabled={busy} onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="button" className="primary" disabled={!plan || busy || (!!plan.conflict && !replace)} onClick={() => void apply()}>
             {busy ? <span className="spinner" /> : <IconCheck size={14} />}
-            {mode === "link" ? "Criar link" : plan ? `Copiar ${plan.files.length} ${plan.files.length === 1 ? "arquivo" : "arquivos"}` : "Copiar"}
+            {mode === "link" ? tr.agentSkills.createLink : plan ? tr.agentSkills.copyFiles(plan.files.length) : tr.common.copy}
           </button>
         </div>
       </div>
@@ -325,8 +325,8 @@ export function TrashDialog({ close, changed }: { close: () => void; changed: ()
   }
 
   return (
-    <Dialog title="Lixeira de skills" busy={!!busy} close={close}>
-      <p className="muted small">Tudo que você removeu ou substituiu pelo SheepDesk fica aqui até você apagar.</p>
+    <Dialog title={tr.agentSkills.skillsTrash} busy={!!busy} close={close}>
+      <p className="muted small">{tr.agentSkills.everythingYouRemovedOrReplacedThrough}</p>
       {error && (
         <div className="banner danger small" role="alert">
           <span>{error}</span>
@@ -335,7 +335,7 @@ export function TrashDialog({ close, changed }: { close: () => void; changed: ()
       {!items ? (
         <span className="spinner" />
       ) : !items.length ? (
-        <p className="sk-note">A lixeira está vazia.</p>
+        <p className="sk-note">{tr.agentSkills.theTrashIsEmpty}</p>
       ) : (
         <ul className="sk-trash">
           {items.map((t) => (
@@ -344,25 +344,25 @@ export function TrashDialog({ close, changed }: { close: () => void; changed: ()
                 <strong>{t.name}</strong>
                 <code>{t.path}</code>
                 <span className="muted small">
-                  {t.reason === "substituida" ? "substituída" : t.link ? "link removido" : "removida"} {when(t.removed_at)}
+                  {t.reason === "substituida" ? tr.agentSkills.replaced : t.link ? tr.agentSkills.linkRemoved : tr.agentSkills.removed} {when(t.removed_at)}
                 </span>
               </div>
               {asking === t.id ? (
                 <>
                   <button type="button" className="stop" disabled={!!busy} onClick={() => void act(t.id, () => agentSkills.purge(t.id))}>
-                    Apagar de vez, sem volta
+                    {tr.agentSkills.deletePermanentlyCannotBeUndone}
                   </button>
                   <button type="button" className="ghost" onClick={() => setAsking("")}>
-                    Cancelar
+                    {tr.common.cancel}
                   </button>
                 </>
               ) : (
                 <>
                   <button type="button" disabled={!!busy} onClick={() => void act(t.id, () => agentSkills.restore(t.id), changed)}>
                     {busy === t.id ? <span className="spinner" /> : <IconRotateCcw size={14} />}
-                    Restaurar
+                    {tr.common.restore}
                   </button>
-                  <button type="button" className="ghost icon-btn" title="Apagar de vez" aria-label={`Apagar ${t.name} de vez`} disabled={!!busy} onClick={() => setAsking(t.id)}>
+                  <button type="button" className="ghost icon-btn" title={tr.agentSkills.deletePermanently} aria-label={tr.agentSkills.permanentlyDelete(t.name)} disabled={!!busy} onClick={() => setAsking(t.id)}>
                     <IconTrash size={14} />
                   </button>
                 </>
@@ -373,7 +373,7 @@ export function TrashDialog({ close, changed }: { close: () => void; changed: ()
       )}
       <div className="row end">
         <button type="button" onClick={close}>
-          Fechar
+          {tr.common.close}
         </button>
       </div>
     </Dialog>

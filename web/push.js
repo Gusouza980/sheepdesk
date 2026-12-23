@@ -6,15 +6,10 @@
 "use strict";
 
 const PUSH = (() => {
-  const TYPES = [
-    ["ia", "IA concluída ou com falha"],
-    ["aprovacao", "Aprovação esperando"],
-    ["pr_revisao", "PR pedindo sua revisão"],
-    ["resumo", "Resumo do dia"],
-    ["acesso_total", "Acesso total expirou ou foi parado"],
-  ];
+  // As chaves gravadas em push_subscriptions.prefs (códigos, não textos).
+  const TYPES = ["ia", "aprovacao", "pr_revisao", "resumo", "acesso_total"];
   // O banco de antes do resumo recusa a preferência dele.
-  const types = () => TYPES.filter(([key]) => key !== "resumo" || DIGEST.supported());
+  const types = () => TYPES.filter((key) => key !== "resumo" || DIGEST.supported());
   const KEY_RE = /^B[A-Za-z0-9_-]{86}$/;
   const AUTH_RE = /^[A-Za-z0-9_-]{22}$/;
 
@@ -34,8 +29,8 @@ const PUSH = (() => {
   // Nome curto do aparelho, para reconhecer na lista (sem nada pessoal).
   function deviceLabel() {
     const ua = navigator.userAgent;
-    const os = /Android/.test(ua) ? "Android" : iOS() ? "iPhone/iPad" : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "Aparelho";
-    const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "navegador";
+    const os = /Android/.test(ua) ? "Android" : iOS() ? "iPhone/iPad" : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : msg("push.device");
+    const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : msg("push.browser");
     return `${os} · ${browser}`;
   }
 
@@ -83,7 +78,7 @@ const PUSH = (() => {
       await work();
       if (ok) toast(ok);
     } catch (e) {
-      st.error = e.message || "Não deu certo.";
+      st.error = e.message || msg("common.failed");
     }
     st.busy = "";
     await load(true);
@@ -93,7 +88,7 @@ const PUSH = (() => {
   function activate() {
     run("activate", async () => {
       const permission = await Notification.requestPermission();
-      if (permission !== "granted") throw new Error(permission === "denied" ? "As notificações foram bloqueadas para este site. Libere nas configurações do navegador." : "Permissão de notificação não concedida.");
+      if (permission !== "granted") throw new Error(permission === "denied" ? msg("push.denied") : msg("push.notGranted"));
       const reg = await navigator.serviceWorker.register("sw.js");
       await navigator.serviceWorker.ready;
       const key = st.config.vapid_public_key;
@@ -105,34 +100,34 @@ const PUSH = (() => {
       const p256dh = json.keys?.p256dh || "", auth = json.keys?.auth || "";
       if (!/^https:\/\/\S+$/.test(json.endpoint || "") || !KEY_RE.test(p256dh) || !AUTH_RE.test(auth)) {
         await sub.unsubscribe().catch(() => {});
-        throw new Error("Este navegador devolveu uma assinatura que não reconheço.");
+        throw new Error(msg("push.badSub"));
       }
       const rows = await rest("push_subscriptions?select=id,endpoint");
       for (const r of rows.filter((r) => r.endpoint === json.endpoint)) await rest(`push_subscriptions?id=eq.${r.id}`, "DELETE");
       await rest("push_subscriptions", "POST", {
         endpoint: json.endpoint, p256dh, auth, server_key: key, label: deviceLabel(),
-        prefs: Object.fromEntries(types().map(([key]) => [key, true])),
+        prefs: Object.fromEntries(types().map((key) => [key, true])),
       });
-    }, "Avisos ativados neste aparelho");
+    }, msg("push.activated"));
   }
 
   function deactivate() {
     run("deactivate", async () => {
       if (st.row) await rest(`push_subscriptions?id=eq.${st.row.id}`, "DELETE");
       await st.sub?.unsubscribe().catch(() => {});
-    }, "Avisos desativados neste aparelho");
+    }, msg("push.deactivated"));
   }
 
   function sendTest() {
     run("test", async () => {
       await rest(`push_subscriptions?id=eq.${st.row.id}`, "PATCH", { test_requested_at: new Date().toISOString() });
       st.testAt = Date.now();
-    }, "Teste pedido ao computador");
+    }, msg("push.testAsked"));
   }
 
   function setPref(key, on) {
     const prefs = { ...(st.row?.prefs || {}), [key]: on };
-    run("pref", () => rest(`push_subscriptions?id=eq.${st.row.id}`, "PATCH", { prefs }), on ? "Aviso ligado" : "Aviso desligado");
+    run("pref", () => rest(`push_subscriptions?id=eq.${st.row.id}`, "PATCH", { prefs }), on ? msg("push.prefOn") : msg("push.prefOff"));
   }
 
   // Ao sair da conta: este aparelho para de receber (apaga a assinatura e desinscreve).
@@ -161,44 +156,44 @@ const PUSH = (() => {
 
   function card() {
     const s = state();
-    const meta = { on: ["Ativados", "done"], ready: ["Desligados", "muted-chip"], off: ["Desligados no computador", "muted-chip"], denied: ["Bloqueados", "failed"] }[s];
+    const meta = { on: [msg("push.on"), "done"], ready: [msg("push.ready"), "muted-chip"], off: [msg("push.offPc"), "muted-chip"], denied: [msg("push.blocked"), "failed"] }[s];
     const body = [];
     const line = (text, cls = "muted") => el("p", { className: cls, textContent: text });
-    if (s === "unsupported") body.push(line("Este navegador não recebe avisos com o app fechado."));
+    if (s === "unsupported") body.push(line(msg("push.unsupported")));
     else if (s === "ios") {
-      body.push(line("No iPhone, os avisos só funcionam com o SheepDesk na tela de início."));
-      body.push(line("No Safari, toque em Compartilhar › Adicionar à Tela de Início e abra por lá.", "hint"));
-    } else if (s === "loading") body.push(el("p", { className: "muted loading", textContent: "Conferindo…" }));
-    else if (s === "off") body.push(line("Ligue “Avisos no celular” no SheepDesk do computador, em Acesso remoto. Depois, volte aqui para ativar."));
-    else if (s === "denied") body.push(line("As notificações estão bloqueadas para este site. Libere nas configurações do navegador e volte aqui."));
+      body.push(line(msg("push.ios")));
+      body.push(line(msg("push.iosHow"), "hint"));
+    } else if (s === "loading") body.push(el("p", { className: "muted loading", textContent: msg("push.checking") }));
+    else if (s === "off") body.push(line(msg("push.offText")));
+    else if (s === "denied") body.push(line(msg("push.deniedText")));
     else if (s === "ready") {
-      body.push(line("Receba um aviso mesmo com o app fechado quando a IA terminar, uma aprovação estiver esperando ou um PR pedir sua revisão, e o resumo do dia no horário escolhido."));
-      const b = el("button", { type: "button", className: "primary big" + (st.busy === "activate" ? " busy" : ""), disabled: !!st.busy, onclick: activate }, [icon("bell"), el("span", { textContent: "Ativar notificações" })]);
+      body.push(line(msg("push.intro")));
+      const b = el("button", { type: "button", className: "primary big" + (st.busy === "activate" ? " busy" : ""), disabled: !!st.busy, onclick: activate }, [icon("bell"), el("span", { textContent: msg("push.activate") })]);
       b.dataset.key = "push:activate";
       body.push(b);
-      body.push(line("O aviso traz só o tipo e o nome do projeto (no resumo, só contagens), nunca código, comando ou arquivo.", "hint"));
+      body.push(line(msg("push.privacy"), "hint"));
     } else {
-      body.push(el("div", { className: "row" }, [icon("bell"), el("span", { className: "grow", textContent: "Ativados neste aparelho" })]));
+      body.push(el("div", { className: "row" }, [icon("bell"), el("span", { className: "grow", textContent: msg("push.active") })]));
       const prefs = st.row.prefs || {};
-      body.push(el("div", { className: "push-prefs", attrs: { role: "group", "aria-label": "Quais avisos receber" } }, types().map(([key, label]) => {
+      body.push(el("div", { className: "push-prefs", attrs: { role: "group", "aria-label": msg("push.which") } }, types().map((key) => {
         const box = el("input", { type: "checkbox", checked: prefs[key] !== false, disabled: !!st.busy });
         box.dataset.key = `push:${key}`;
         box.onchange = () => setPref(key, box.checked);
-        return el("label", { className: "check" }, [box, el("span", { textContent: label })]);
+        return el("label", { className: "check" }, [box, el("span", { textContent: msg(`push.type.${key}`) })]);
       })));
       const tested = st.row.tested_at && st.row.test_requested_at && st.row.tested_at >= st.row.test_requested_at;
       const waiting = st.row.test_requested_at && !tested;
-      if (waiting) body.push(line("Teste pedido. O computador envia em alguns segundos (precisa estar ligado).", "hint"));
-      else if (tested && Date.now() - Date.parse(st.row.tested_at) < 10 * 60_000) body.push(line("Teste enviado pelo computador. Não chegou? Confira se as notificações do navegador estão ligadas.", "hint"));
-      const testBtn = el("button", { type: "button", className: "secondary" + (st.busy === "test" ? " busy" : ""), disabled: !!st.busy || Date.now() - st.testAt < 30_000, onclick: sendTest }, [el("span", { textContent: "Enviar teste" })]);
+      if (waiting) body.push(line(msg("push.testWaiting"), "hint"));
+      else if (tested && Date.now() - Date.parse(st.row.tested_at) < 10 * 60_000) body.push(line(msg("push.testSent"), "hint"));
+      const testBtn = el("button", { type: "button", className: "secondary" + (st.busy === "test" ? " busy" : ""), disabled: !!st.busy || Date.now() - st.testAt < 30_000, onclick: sendTest }, [el("span", { textContent: msg("push.test") })]);
       testBtn.dataset.key = "push:test";
-      const offBtn = el("button", { type: "button", className: "danger" + (st.busy === "deactivate" ? " busy" : ""), disabled: !!st.busy, onclick: deactivate }, [el("span", { textContent: "Desativar" })]);
+      const offBtn = el("button", { type: "button", className: "danger" + (st.busy === "deactivate" ? " busy" : ""), disabled: !!st.busy, onclick: deactivate }, [el("span", { textContent: msg("push.deactivate") })]);
       offBtn.dataset.key = "push:off";
       body.push(el("div", { className: "row actions" }, [testBtn, offBtn]));
     }
     if (st.error) body.push(el("div", { className: "err-box", attrs: { role: "alert" }, textContent: st.error }));
-    const section = el("section", { className: "card notices", id: "avisos", attrs: { "aria-label": "Avisos no celular" } }, [
-      disclosure({ key: "avisos", def: s === "ready", title: "Avisos no celular", meta: meta ? chip(meta[0], meta[1]) : null, body }),
+    const section = el("section", { className: "card notices", id: "avisos", attrs: { "aria-label": msg("push.title") } }, [
+      disclosure({ key: "avisos", def: s === "ready", title: msg("push.title"), meta: meta ? chip(meta[0], meta[1]) : null, body }),
     ]);
     return section;
   }

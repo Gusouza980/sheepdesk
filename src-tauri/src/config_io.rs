@@ -211,10 +211,10 @@ fn has_parent_dir(path: &str) -> bool {
 fn valid_project_path(path: &str) -> Result<String, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("Caminho de projeto vazio no backup".into());
+        return Err(ts!("Caminho de projeto vazio no backup", "Empty project path in the backup").into());
     }
     if has_parent_dir(trimmed) {
-        return Err(format!("Caminho de projeto inválido no backup: {trimmed}"));
+        return Err(tr!("Caminho de projeto inválido no backup: {trimmed}", "Invalid project path in the backup: {trimmed}"));
     }
     Ok(trimmed.to_string())
 }
@@ -223,8 +223,8 @@ fn valid_http_method(method: &str) -> Result<String, String> {
     let normalized = method.trim().to_ascii_uppercase();
     match normalized.as_str() {
         "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" => Ok(normalized),
-        "" => Err("Método HTTP vazio no backup".into()),
-        _ => Err(format!("Método HTTP inválido no backup: {normalized}")),
+        "" => Err(ts!("Método HTTP vazio no backup", "Empty HTTP method in the backup").into()),
+        _ => Err(tr!("Método HTTP inválido no backup: {normalized}", "Invalid HTTP method in the backup: {normalized}")),
     }
 }
 
@@ -829,7 +829,7 @@ fn import_locked_branches(db: &Connection, project_id: i64, branches: &[String])
             continue;
         }
         if name.starts_with('-') || name.chars().any(char::is_control) {
-            return Err(format!("Branch bloqueada inválida no backup: {name}"));
+            return Err(tr!("Branch bloqueada inválida no backup: {name}", "Invalid locked branch in the backup: {name}"));
         }
         if existing.insert(name.to_string()) {
             crate::db::set_branch_lock(db, project_id, name, true)?;
@@ -849,7 +849,7 @@ fn import_dismissed_env(db: &Connection, project_id: i64, paths: &[String]) -> R
             continue;
         }
         if has_parent_dir(p) {
-            return Err(format!("Caminho de .env inválido no backup: {p}"));
+            return Err(tr!("Caminho de .env inválido no backup: {p}", "Invalid .env path in the backup: {p}"));
         }
         if existing.insert(p.to_string()) {
             crate::db::set_env_dismissed(db, project_id, p, true)?;
@@ -866,14 +866,14 @@ fn normalize_command_fields(
 ) -> Result<(String, String, String, Option<String>), String> {
     let command = raw_command.trim();
     if command.is_empty() {
-        return Err("Comando vazio no backup".into());
+        return Err(ts!("Comando vazio no backup", "Empty command in the backup").into());
     }
     let label = raw_label.trim();
     let label = if label.is_empty() { command } else { label };
     let shell = raw_shell.trim();
     let shell = if shell.is_empty() { "default" } else { shell };
     if !matches!(shell, "default" | "wsl" | "container") {
-        return Err(format!("Shell inválido no backup: {shell}"));
+        return Err(tr!("Shell inválido no backup: {shell}", "Invalid shell in the backup: {shell}"));
     }
     let service = raw_service
         .map(str::trim)
@@ -881,11 +881,11 @@ fn normalize_command_fields(
         .map(str::to_string);
     if let Some(ref svc) = service {
         if svc.starts_with('-') || svc.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(format!("Serviço inválido no backup: {svc}"));
+            return Err(tr!("Serviço inválido no backup: {svc}", "Invalid service in the backup: {svc}"));
         }
     }
     if shell == "container" && service.is_none() {
-        return Err("Serviço do container ausente para script em container no backup".into());
+        return Err(ts!("Serviço do container ausente para script em container no backup", "Missing container service for a script that runs in a container, in the backup").into());
     }
     Ok((label.to_string(), command.to_string(), shell.to_string(), service))
 }
@@ -936,7 +936,7 @@ fn import_healthchecks(db: &Connection, project_id: i64, items: &[HealthBackup])
     for hc in items {
         let url = crate::health::valid_url(&hc.url)?;
         if !(100..=599).contains(&hc.expected_status) {
-            return Err(format!("Status esperado inválido no healthcheck: {}", hc.expected_status));
+            return Err(tr!("Status esperado inválido no healthcheck: {}", "Invalid expected status in the healthcheck: {}", hc.expected_status));
         }
         let label = if hc.label.trim().is_empty() {
             url.clone()
@@ -1078,10 +1078,10 @@ fn import_db_queries(
     for q in items {
         let name = q.name.trim();
         if name.is_empty() {
-            return Err("Nome de consulta SQL vazio no backup".into());
+            return Err(ts!("Nome de consulta SQL vazio no backup", "Empty SQL query name in the backup").into());
         }
         if q.sql.trim().is_empty() {
-            return Err("SQL vazio em consulta salva no backup".into());
+            return Err(ts!("SQL vazio em consulta salva no backup", "Empty SQL in a saved query in the backup").into());
         }
         if existing.iter().any(|(n, s)| n == name && s.trim() == q.sql.trim()) {
             continue;
@@ -1170,7 +1170,7 @@ fn import_profiles(
     for p in profiles {
         let name = p.name.trim();
         if name.is_empty() {
-            return Err("Nome de perfil vazio no backup".into());
+            return Err(ts!("Nome de perfil vazio no backup", "Empty profile name in the backup").into());
         }
         let mut project_ids = Vec::new();
         let mut seen_ids = HashSet::new();
@@ -1408,7 +1408,7 @@ fn import_ai_settings(db: &Connection, ai_settings: Option<&serde_json::Value>) 
         return Ok(false);
     };
     if !raw.is_object() {
-        return Err("Configuração de IA inválida no backup".into());
+        return Err(ts!("Configuração de IA inválida no backup", "Invalid AI configuration in the backup").into());
     }
     let cols = table_columns(db, "settings")?;
     if cols.is_empty() {
@@ -1428,9 +1428,9 @@ fn import_ai_settings(db: &Connection, ai_settings: Option<&serde_json::Value>) 
 /// Importa um JSON de configuração para o banco de forma transacional e idempotente.
 pub fn import_into_db(db: &Connection, json: &str, now: i64) -> Result<ImportSummary, String> {
     let backup: ConfigBackup =
-        serde_json::from_str(json).map_err(|e| format!("Arquivo de configuração inválido: {e}"))?;
+        serde_json::from_str(json).map_err(|e| tr!("Arquivo de configuração inválido: {e}", "Invalid configuration file: {e}"))?;
     if backup.version != 1 {
-        return Err(format!("Versão de backup não suportada: {}", backup.version));
+        return Err(tr!("Versão de backup não suportada: {}", "Unsupported backup version: {}", backup.version));
     }
 
     in_savepoint(db, || {
@@ -1445,7 +1445,7 @@ pub fn import_into_db(db: &Connection, json: &str, now: i64) -> Result<ImportSum
         for proj in &backup.projects {
             let name = proj.name.trim();
             if name.is_empty() {
-                return Err("Nome de projeto vazio no backup".into());
+                return Err(ts!("Nome de projeto vazio no backup", "Empty project name in the backup").into());
             }
             let path = valid_project_path(&proj.path)?;
             let project_id = if let Some(&existing_id) = path_to_id.get(&path) {
@@ -1529,7 +1529,7 @@ pub async fn config_sync_push(app: State<'_, App>, gist_id: Option<String>) -> R
     blocking(app, move |a| {
         let (gh, src) = a.github(None)?;
         if src == "anonimo" {
-            return Err("Conecte sua conta GitHub (token ou gh CLI) em Configurações para usar o Sync via Gist.".into());
+            return Err(ts!("Conecte sua conta GitHub (token ou gh CLI) em Configurações para usar o Sync via Gist.", "Connect your GitHub account (token or gh CLI) in Settings to use Sync via Gist.").into());
         }
         let ts = crate::now();
         let json = {
@@ -1540,7 +1540,7 @@ pub async fn config_sync_push(app: State<'_, App>, gist_id: Option<String>) -> R
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| read_sync_meta(&a.db.lock().unwrap(), true).gist_id);
-        let desc = "SheepDesk — Backup de configurações (sem segredos)";
+        let desc = ts!("SheepDesk — Backup de configurações (sem segredos)", "SheepDesk — Settings backup (no secrets)");
         let info = match existing_id {
             Some(id) => gh.update_gist(&id, desc, SYNC_FILENAME, &json)?,
             None => gh.create_secret_gist(desc, SYNC_FILENAME, &json)?,
@@ -1557,7 +1557,7 @@ pub async fn config_sync_pull(app: State<'_, App>, gist_id: String) -> Result<Im
     blocking(app, move |a| {
         let (gh, src) = a.github(None)?;
         if src == "anonimo" {
-            return Err("Conecte sua conta GitHub (token ou gh CLI) em Configurações para usar o Sync via Gist.".into());
+            return Err(ts!("Conecte sua conta GitHub (token ou gh CLI) em Configurações para usar o Sync via Gist.", "Connect your GitHub account (token or gh CLI) in Settings to use Sync via Gist.").into());
         }
         let fetched = gh.get_gist(&gist_id, SYNC_FILENAME)?;
         let ts = crate::now();

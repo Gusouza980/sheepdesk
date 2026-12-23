@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, DiskRow } from "./api";
 import { IconAlert, IconArchive, IconRefresh, IconTrash, IconX } from "./Icons";
+import { tr } from "./i18n";
 
 const ACTIONS: { target: string; label: string; hint: string; danger?: boolean }[] = [
-  { target: "containers", label: "Containers parados", hint: "Remove apenas containers que não estão rodando." },
-  { target: "build_cache", label: "Cache de build", hint: "Libera cache antigo do Docker Buildx." },
-  { target: "images", label: "Imagens não usadas", hint: "Remove imagens sem container usando." },
-  { target: "volumes", label: "Volumes órfãos", hint: "Cuidado: apaga dados de volumes não vinculados a containers.", danger: true },
-  { target: "all", label: "Limpeza geral (prune -af)", hint: "Remove containers parados, redes, cache e imagens não usadas.", danger: true },
+  { target: "containers", get label() { return tr.infra.stoppedContainers; }, get hint() { return tr.infra.removesOnlyContainersThatAreNot; } },
+  { target: "build_cache", get label() { return tr.infra.buildCache; }, get hint() { return tr.infra.freesUpOldDockerBuildxCache; } },
+  { target: "images", get label() { return tr.infra.unusedImages; }, get hint() { return tr.infra.removesImagesNotUsedByAny; } },
+  { target: "volumes", get label() { return tr.infra.orphanVolumes; }, get hint() { return tr.infra.carefulDeletesDataFromVolumesNot; }, danger: true },
+  { target: "all", get label() { return tr.infra.fullCleanupPruneAf; }, get hint() { return tr.infra.removesStoppedContainersNetworksCacheAnd; }, danger: true },
 ];
 
 export default function DockerCleanup({ close, changed }: { close: () => void; changed: () => void }) {
@@ -40,7 +41,7 @@ export default function DockerCleanup({ close, changed }: { close: () => void; c
     setOutput("");
     try {
       const res = await api.dockerPrune(target);
-      setOutput(res || "Limpeza concluída.");
+      setOutput(res || tr.infra.cleanupFinished);
       changed();
       await load();
     } catch (e) {
@@ -51,13 +52,13 @@ export default function DockerCleanup({ close, changed }: { close: () => void; c
 
   return (
     <div className="overlay">
-      <div className="modal wide" role="dialog" aria-label="Limpeza e disco do Docker" onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
+      <div className="modal wide" role="dialog" aria-label={tr.infra.dockerCleanupAndDiskUsage} onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
         <div className="row">
           <IconArchive size={18} className="ok" />
-          <h2 className="grow">Disco e Limpeza Docker</h2>
+          <h2 className="grow">{tr.infra.dockerDiskCleanup}</h2>
           <button disabled={loading || !!busy} onClick={load}>
             <IconRefresh size={14} />
-            Atualizar
+            {tr.common.refresh}
           </button>
           <button className="ghost" disabled={!!busy} onClick={close}>
             <IconX size={15} />
@@ -71,17 +72,17 @@ export default function DockerCleanup({ close, changed }: { close: () => void; c
           </div>
         )}
 
-        {loading && !rows && <div className="muted">Consultando `docker system df`...</div>}
+        {loading && !rows && <div className="muted">{tr.infra.runningDockerSystemDf}</div>}
 
         {rows && (
           <table>
             <thead>
               <tr>
-                <th scope="col">Tipo</th>
+                <th scope="col">{tr.common.type}</th>
                 <th scope="col">Total</th>
-                <th scope="col">Ativos</th>
-                <th scope="col">Tamanho</th>
-                <th scope="col">Recuperável</th>
+                <th scope="col">{tr.infra.active}</th>
+                <th scope="col">{tr.infra.size2}</th>
+                <th scope="col">{tr.infra.reclaimable}</th>
               </tr>
             </thead>
             <tbody>
@@ -101,7 +102,7 @@ export default function DockerCleanup({ close, changed }: { close: () => void; c
         )}
 
         <div className="stack">
-          <strong className="small muted">Ações de limpeza</strong>
+          <strong className="small muted">{tr.infra.cleanupActions}</strong>
           {ACTIONS.map((a) => (
             <div key={a.target} className="command-row">
               <div className="grow">
@@ -111,10 +112,10 @@ export default function DockerCleanup({ close, changed }: { close: () => void; c
               {confirming === a.target ? (
                 <>
                   <button className="stop" disabled={!!busy} onClick={() => runPrune(a.target)}>
-                    Confirmar
+                    {tr.common.confirm}
                   </button>
                   <button disabled={!!busy} onClick={() => setConfirming(null)}>
-                    Cancelar
+                    {tr.common.cancel}
                   </button>
                 </>
               ) : (
@@ -124,7 +125,7 @@ export default function DockerCleanup({ close, changed }: { close: () => void; c
                   onClick={() => (a.danger ? setConfirming(a.target) : runPrune(a.target))}
                 >
                   <IconTrash size={14} />
-                  {busy === a.target ? "Limpando..." : "Limpar"}
+                  {busy === a.target ? tr.common.cleaningUp : tr.common.clear}
                 </button>
               )}
             </div>
@@ -139,7 +140,7 @@ export default function DockerCleanup({ close, changed }: { close: () => void; c
 
         <div className="row end">
           <button disabled={!!busy} onClick={close}>
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       </div>

@@ -4,19 +4,20 @@ import { useEffect, useState } from "react";
 import { IconGitBranch, IconX } from "./Icons";
 import { ErrorBox } from "./OnlinePanel";
 import { commitPhrase, serversApi, type CommitRange, type CommitView, type Server } from "./servers";
+import { locale, tr } from "./i18n";
 
 const short = (sha: string | null) => (sha ? sha.slice(0, 10) : "—");
-const day = (s: number) => new Date(s * 1000).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
+const day = (s: number) => new Date(s * 1000).toLocaleString(locale(), { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 export function relationBadge(c: CommitView) {
   const cls = c.relation === "mesmo" ? "on" : c.relation === "sem_local" ? "" : "partial";
   const label = {
-    mesmo: "mesmo commit",
-    atras: "servidor atrás do local",
-    frente: "servidor à frente do local",
-    divergiu: "divergiram",
-    desconhecido: "commit desconhecido localmente",
-    sem_local: "sem comparação",
+    mesmo: tr.online.sameCommit,
+    atras: tr.online.serverBehindLocal,
+    frente: tr.online.serverAheadOfLocal,
+    divergiu: tr.online.diverged,
+    desconhecido: tr.online.commitUnknownLocally,
+    sem_local: tr.online.noComparison,
   }[c.relation];
   return <span className={"status-badge " + cls}>{label}</span>;
 }
@@ -29,7 +30,7 @@ export function CommitDetails({ server, projectId, commit }: { server: Server; p
       <div className="row">{relationBadge(commit)}</div>
       <p className={"small " + (commit.relation === "mesmo" ? "" : "warn-text")}>{commitPhrase(commit)}</p>
       <div className="kv small">
-        <span className="muted">Servidor</span>
+        <span className="muted">{tr.common.server}</span>
         <code className="mono" title={commit.remote}>
           {short(commit.remote)}
         </code>
@@ -43,7 +44,7 @@ export function CommitDetails({ server, projectId, commit }: { server: Server; p
         <div className="row">
           <button type="button" onClick={() => setOpen(true)}>
             <IconGitBranch size={13} />
-            Ver commits entre os dois
+            {tr.online.viewCommitsBetweenTwo}
           </button>
         </div>
       )}
@@ -83,34 +84,34 @@ function CommitsModal({ server, projectId, commit, close }: { server: Server; pr
           ))}
         </div>
       ) : (
-        <p className="small muted">Nenhum.</p>
+        <p className="small muted">{tr.online.none}</p>
       )}
     </section>
   );
   return (
-    <div className="overlay" role="dialog" aria-modal="true" aria-label="Commits entre o servidor e o local" onClick={close}>
+    <div className="overlay" role="dialog" aria-modal="true" aria-label={tr.online.commitsBetweenServerAndLocal} onClick={close}>
       <div className="modal wide" onClick={(e) => e.stopPropagation()}>
         <div className="row">
-          <h2 className="grow">Commits entre o servidor e o seu local</h2>
-          <button type="button" className="ghost" aria-label="Fechar" onClick={close}>
+          <h2 className="grow">{tr.online.commitsBetweenServerAndYourLocal}</h2>
+          <button type="button" className="ghost" aria-label={tr.common.close} onClick={close}>
             <IconX size={15} />
           </button>
         </div>
         <p className="muted small">
-          Lido só no seu repositório local (<code>git log</code>), sem fetch e sem nada no servidor. Servidor em <code className="mono">{short(commit.remote)}</code>, local em{" "}
+          {tr.online.readOnlyFromYourLocalRepository(short(commit.remote))}
           <code className="mono">{short(commit.local)}</code>.
         </p>
         {loading && (
           <div className="row muted small">
-            <span className="spinner" /> Lendo o histórico local...
+            <span className="spinner" /> {tr.online.readingTheLocalHistory}
           </div>
         )}
         {error !== null && <ErrorBox error={error} />}
         {range && (
           <>
-            {list("No local, ainda não implantados no servidor", range.missing_on_server, "Commits do seu local que o servidor não tem.")}
-            {list("Só no servidor", range.only_on_server, "Commits implantados que o seu local não tem (outra branch ou um fetch que falta).")}
-            {range.truncated && <p className="small warn-text">Muitos commits: mostrando os 200 mais recentes de cada lado.</p>}
+            {list(tr.online.localNotDeployedToServerYet, range.missing_on_server, tr.online.commitsInYourLocalRepositoryThat)}
+            {list(tr.online.serverOnly, range.only_on_server, tr.online.deployedCommitsYourLocalRepositoryDoes)}
+            {range.truncated && <p className="small warn-text">{tr.online.manyCommitsShowing200MostRecent}</p>}
           </>
         )}
       </div>

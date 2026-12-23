@@ -39,18 +39,18 @@ pub fn read_text(path: &Path) -> Result<Option<(String, String)>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Um link quebrado não é "arquivo ausente": gravar criaria o destino dele.
             return match fs::symlink_metadata(path) {
-                Ok(_) => Err(format!("{shown} é um link quebrado.")),
+                Ok(_) => Err(tr!("{shown} é um link quebrado.", "{shown} is a broken link.")),
                 Err(_) => Ok(None),
             };
         }
-        Err(e) => return Err(format!("Não foi possível ler {shown}: {e}")),
-        Ok(m) if !m.is_file() => return Err(format!("{shown} não é um arquivo comum.")),
-        Ok(m) if m.len() > MAX_CONFIG => return Err(format!("{shown} é grande demais.")),
+        Err(e) => return Err(tr!("Não foi possível ler {shown}: {e}", "Could not read {shown}: {e}")),
+        Ok(m) if !m.is_file() => return Err(tr!("{shown} não é um arquivo comum.", "{shown} is not a regular file.")),
+        Ok(m) if m.len() > MAX_CONFIG => return Err(tr!("{shown} é grande demais.", "{shown} is too large.")),
         Ok(_) => {}
     }
-    let bytes = fs::read(path).map_err(|e| format!("Não foi possível ler {shown}: {e}"))?;
+    let bytes = fs::read(path).map_err(|e| tr!("Não foi possível ler {shown}: {e}", "Could not read {shown}: {e}"))?;
     let rev = revision(&bytes);
-    let text = String::from_utf8(bytes).map_err(|_| format!("{shown} não está em UTF-8."))?;
+    let text = String::from_utf8(bytes).map_err(|_| tr!("{shown} não está em UTF-8.", "{shown} is not UTF-8."))?;
     Ok(Some((text, rev)))
 }
 
@@ -58,12 +58,12 @@ fn current_revision(path: &Path) -> Result<String, String> {
     match fs::read(path) {
         Ok(bytes) => Ok(revision(&bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MISSING.into()),
-        Err(e) => Err(format!("Não foi possível ler {}: {e}", path.display())),
+        Err(e) => Err(tr!("Não foi possível ler {}: {e}", "Could not read {}: {e}", path.display())),
     }
 }
 
 fn changed(path: &Path) -> String {
-    format!("{} mudou desde a última leitura. Atualize a lista e tente de novo; nada foi gravado.", path.display())
+    tr!("{} mudou desde a última leitura. Atualize a lista e tente de novo; nada foi gravado.", "{} changed since the last read. Refresh the list and try again; nothing was saved.", path.display())
 }
 
 #[cfg(unix)]
@@ -77,7 +77,7 @@ pub fn private(_: &Path, _: bool) {}
 
 /// Guarda uma cópia do arquivo antes de alterar, só para o usuário ler, mantendo as mais novas.
 fn backup(path: &Path, dir: &Path) -> Result<PathBuf, String> {
-    let fail = |e: std::io::Error| format!("Não foi possível guardar a cópia de segurança; nada foi gravado: {e}");
+    let fail = |e: std::io::Error| tr!("Não foi possível guardar a cópia de segurança; nada foi gravado: {e}", "Could not keep the backup copy; nothing was saved: {e}");
     fs::create_dir_all(dir).map_err(fail)?;
     private(dir, true);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -103,14 +103,14 @@ fn backup(path: &Path, dir: &Path) -> Result<PathBuf, String> {
 /// Troca o conteúdo de uma vez: cópia de segurança, arquivo temporário ao lado e `rename`.
 /// Recusa se o arquivo já não estiver na revisão `expected`.
 pub fn replace(path: &Path, text: &str, expected: &str, backups: &Path) -> Result<Option<PathBuf>, String> {
-    let fail = |e: std::io::Error| format!("Não foi possível gravar {}: {e}", path.display());
+    let fail = |e: std::io::Error| tr!("Não foi possível gravar {}: {e}", "Could not save {}: {e}", path.display());
     if current_revision(path)? != expected {
         return Err(changed(path));
     }
     // Um arquivo de configuração pode ser um link (dotfiles): grava no destino, sem trocar o link.
     let target = if expected == MISSING { path.to_path_buf() } else { fs::canonicalize(path).map_err(fail)? };
     let saved = if expected == MISSING { None } else { Some(backup(&target, backups)?) };
-    let parent = target.parent().ok_or("Caminho inválido.")?;
+    let parent = target.parent().ok_or(ts!("Caminho inválido.", "Invalid path."))?;
     fs::create_dir_all(parent).map_err(fail)?;
     let temp = parent.join(format!(".sheepdesk-{}.tmp", unique()));
     let result = (|| {
@@ -199,7 +199,7 @@ fn skip_value(b: &[u8], start: usize) -> usize {
 
 /// Campos do objeto que abre em `open`, com as posições no texto. O texto já passou pelo `serde_json`.
 fn members(text: &str, open: usize) -> Result<(Vec<Member>, usize), String> {
-    const BAD: &str = "Formato de JSON inesperado; nada foi gravado.";
+    const BAD: crate::i18n::Msg = msg!("Formato de JSON inesperado; nada foi gravado.", "Unexpected JSON format; nothing was saved.");
     let b = text.as_bytes();
     let mut out: Vec<Member> = Vec::new();
     let mut i = skip_space(b, open + 1);
@@ -217,7 +217,7 @@ fn members(text: &str, open: usize) -> Result<(Vec<Member>, usize), String> {
                 let from = skip_space(b, colon + 1);
                 let to = skip_value(b, from);
                 if out.iter().any(|m| m.key == key) {
-                    return Err(format!("O campo `{key}` aparece duas vezes no arquivo; corrija antes. Nada foi gravado."));
+                    return Err(tr!("O campo `{key}` aparece duas vezes no arquivo; corrija antes. Nada foi gravado.", "The field `{key}` appears twice in the file; fix it first. Nothing was saved."));
                 }
                 out.push(Member { key, start: i, value: (from, to) });
                 i = skip_space(b, to);
@@ -267,16 +267,16 @@ pub fn parse_json(text: &str) -> Result<Value, String> {
     if text.trim().is_empty() {
         return Ok(Value::Object(Default::default()));
     }
-    let value: Value = serde_json::from_str(text).map_err(|e| format!("não é um JSON válido ({e})"))?;
-    if value.is_object() { Ok(value) } else { Err("não é um objeto JSON".into()) }
+    let value: Value = serde_json::from_str(text).map_err(|e| tr!("não é um JSON válido ({e})", "is not valid JSON ({e})"))?;
+    if value.is_object() { Ok(value) } else { Err(ts!("não é um objeto JSON", "is not a JSON object").into()) }
 }
 
 /// Define ou remove `skillOverrides[skill]` no texto de um `settings.json` do Claude Code.
 pub fn set_override(text: &str, skill: &str, state: Option<&str>) -> Result<String, String> {
     const FIELD: &str = "skillOverrides";
-    let before = parse_json(text).map_err(|e| format!("O arquivo {e}. Corrija antes; nada foi gravado."))?;
+    let before = parse_json(text).map_err(|e| tr!("O arquivo {e}. Corrija antes; nada foi gravado.", "The file {e}. Fix it first; nothing was saved."))?;
     let mut expected = before.clone();
-    let root = expected.as_object_mut().ok_or("O arquivo não é um objeto JSON.")?;
+    let root = expected.as_object_mut().ok_or(ts!("O arquivo não é um objeto JSON.", "The file is not a JSON object."))?;
     match (root.get_mut(FIELD), state) {
         (Some(Value::Object(map)), Some(s)) => {
             map.insert(skill.into(), s.into());
@@ -289,7 +289,7 @@ pub fn set_override(text: &str, skill: &str, state: Option<&str>) -> Result<Stri
                 root.remove(FIELD);
             }
         }
-        (Some(_), _) => return Err("`skillOverrides` não é um objeto neste arquivo; nada foi gravado.".into()),
+        (Some(_), _) => return Err(ts!("`skillOverrides` não é um objeto neste arquivo; nada foi gravado.", "`skillOverrides` is not an object in this file; nothing was saved.").into()),
         (None, Some(s)) => {
             root.insert(FIELD.into(), serde_json::json!({ skill: s }));
         }
@@ -297,7 +297,7 @@ pub fn set_override(text: &str, skill: &str, state: Option<&str>) -> Result<Stri
     }
 
     let base = if text.trim().is_empty() { "{}\n" } else { text };
-    let open = base.find('{').ok_or("Formato de JSON inesperado.")?;
+    let open = base.find('{').ok_or(ts!("Formato de JSON inesperado.", "Unexpected JSON format."))?;
     let (top, _) = members(base, open)?;
     let field = top.iter().find(|m| m.key == FIELD);
     let out = match (field, state) {
@@ -324,14 +324,14 @@ pub fn set_override(text: &str, skill: &str, state: Option<&str>) -> Result<Stri
             // Entra vazio e é preenchido em seguida, para o recuo de dentro acompanhar o de fora.
             let with_field = insert_member(base, open, FIELD, "{}")?;
             let (top, _) = members(&with_field, open)?;
-            let at = top.iter().find(|m| m.key == FIELD).ok_or("Falha ao editar o JSON.")?.value.0;
+            let at = top.iter().find(|m| m.key == FIELD).ok_or(ts!("Falha ao editar o JSON.", "Failed to edit the JSON."))?.value.0;
             insert_member(&with_field, at, skill, &serde_json::to_string(s).map_err(|e| e.to_string())?)?
         }
         (None, None) => base.to_string(),
     };
     match serde_json::from_str::<Value>(&out) {
         Ok(after) if after == expected => Ok(out),
-        _ => Err("A alteração não saiu como esperado; nada foi gravado.".into()),
+        _ => Err(ts!("A alteração não saiu como esperado; nada foi gravado.", "The change did not come out as expected; nothing was saved.").into()),
     }
 }
 
@@ -346,7 +346,7 @@ pub struct Rule {
 
 pub fn parse_toml(text: &str) -> Result<DocumentMut, String> {
     text.parse::<DocumentMut>()
-        .map_err(|e| format!("não é um TOML válido ({})", e.message().trim()))
+        .map_err(|e| tr!("não é um TOML válido ({})", "is not valid TOML ({})", e.message().trim()))
 }
 
 /// Regras `[[skills.config]]`, na ordem do arquivo. A última que casar com a skill vale.
@@ -391,8 +391,8 @@ fn plain_entry(table: &Table) -> bool {
 /// Liga ou desliga uma skill em `[[skills.config]]`. `paths` são os caminhos que apontam para ela;
 /// o primeiro é o gravado quando é preciso criar a regra.
 pub fn set_rule(text: &str, paths: &[String], name: &str, enabled: bool) -> Result<String, String> {
-    const ODD: &str = "`skills` está num formato que o app não sabe editar com segurança; nada foi gravado.";
-    let mut doc = parse_toml(text).map_err(|e| format!("O arquivo {e}. Corrija antes; nada foi gravado."))?;
+    const ODD: crate::i18n::Msg = msg!("`skills` está num formato que o app não sabe editar com segurança; nada foi gravado.", "`skills` is in a format the app cannot edit safely; nothing was saved.");
+    let mut doc = parse_toml(text).map_err(|e| tr!("O arquivo {e}. Corrija antes; nada foi gravado.", "The file {e}. Fix it first; nothing was saved."))?;
     let before = rules(&doc);
     if rule_state(&before, paths, name).unwrap_or(true) == enabled {
         return Ok(text.to_string());
@@ -400,7 +400,7 @@ pub fn set_rule(text: &str, paths: &[String], name: &str, enabled: bool) -> Resu
     let last = before.iter().rposition(|r| matches(r, paths, name));
     let by_path = last.filter(|i| before[*i].path.is_some());
     let mut expected = before.clone();
-    let write_to = paths.first().ok_or("Caminho da skill ausente.")?;
+    let write_to = paths.first().ok_or(ts!("Caminho da skill ausente.", "Missing skill path."))?;
 
     // Sem a última regra a skill já ficaria no estado pedido?
     let removable = |i: usize| {
@@ -472,9 +472,9 @@ pub fn set_rule(text: &str, paths: &[String], name: &str, enabled: bool) -> Resu
     if text.contains("\r\n") && !text.replace("\r\n", "").contains('\n') {
         out = out.replace("\r\n", "\n").replace('\n', "\r\n");
     }
-    let after = parse_toml(&out).map_err(|_| "A alteração não saiu como esperado; nada foi gravado.")?;
+    let after = parse_toml(&out).map_err(|_| ts!("A alteração não saiu como esperado; nada foi gravado.", "The change did not come out as expected; nothing was saved."))?;
     if rules(&after) != expected || !same_except_rules(text, &out)? || comments(text) != comments(&out) {
-        return Err("A alteração não saiu como esperado; nada foi gravado.".into());
+        return Err(ts!("A alteração não saiu como esperado; nada foi gravado.", "The change did not come out as expected; nothing was saved.").into());
     }
     Ok(out)
 }

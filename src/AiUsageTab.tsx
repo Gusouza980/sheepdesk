@@ -18,6 +18,7 @@ import {
 } from "./Icons";
 
 import { notify } from "./notifications";
+import { decimal, isoDate, language, locale, tr } from "./i18n";
 
 export type AiBudget = {
   daily_usd: number | null;
@@ -82,24 +83,25 @@ type ChartMetric = "cost" | "tokens";
 type BreakdownKey = "project" | "model" | "provider" | "source";
 
 const PERIOD_OPTIONS: { days: PeriodDays; label: string }[] = [
-  { days: 1, label: "Hoje (1d)" },
-  { days: 7, label: "7 dias" },
-  { days: 30, label: "30 dias" },
+  { days: 1, get label() { return tr.aiUsage.today1d; } },
+  { days: 7, get label() { return tr.aiUsage.last7Days; } },
+  { days: 30, get label() { return tr.aiUsage.last30Days; } },
 ];
 
 const BREAKDOWN_TABS: { key: BreakdownKey; label: string }[] = [
-  { key: "project", label: "Por Projeto" },
-  { key: "model", label: "Por Modelo" },
-  { key: "provider", label: "Por Provedor" },
-  { key: "source", label: "Por Origem" },
+  { key: "project", get label() { return tr.aiUsage.byProject; } },
+  { key: "model", get label() { return tr.aiUsage.byModel; } },
+  { key: "provider", get label() { return tr.aiUsage.byProvider; } },
+  { key: "source", get label() { return tr.aiUsage.bySource; } },
 ];
 
 function formatUsd(value: number): string {
+  const sign = language() === "en" ? "$" : "US$ ";
   const safe = Number.isFinite(value) ? Math.max(0, value) : 0;
   if (safe > 0 && safe < 0.01) {
-    return `US$ ${safe.toFixed(4).replace(".", ",")}`;
+    return `${sign}${decimal(safe, 4)}`;
   }
-  return `US$ ${safe.toLocaleString("pt-BR", {
+  return `${sign}${safe.toLocaleString(locale(), {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -108,33 +110,24 @@ function formatUsd(value: number): string {
 function formatTokens(count: number): string {
   const n = Number.isFinite(count) ? Math.max(0, count) : 0;
   if (n >= 1_000_000_000) {
-    return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
+    return `${(n / 1_000_000_000).toLocaleString(locale(), { maximumFractionDigits: 1 })}B`;
   }
   if (n >= 1_000_000) {
-    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+    return `${(n / 1_000_000).toLocaleString(locale(), { maximumFractionDigits: 1 })}M`;
   }
   if (n >= 1_000) {
-    return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+    return `${(n / 1_000).toLocaleString(locale(), { maximumFractionDigits: 1 })}k`;
   }
   return String(Math.round(n));
 }
 
 function formatInt(count: number): string {
   const n = Number.isFinite(count) ? Math.round(count) : 0;
-  return n.toLocaleString("pt-BR");
+  return n.toLocaleString(locale());
 }
 
-function formatDateShort(iso: string): string {
-  const parts = iso.split("-");
-  if (parts.length !== 3) return iso;
-  return `${parts[2]}/${parts[1]}`;
-}
-
-function formatDateFull(iso: string): string {
-  const parts = iso.split("-");
-  if (parts.length !== 3) return iso;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
-}
+const formatDateShort = (iso: string) => isoDate(iso, false);
+const formatDateFull = (iso: string) => isoDate(iso);
 
 function rowTotalTokens(row: {
   input_tokens: number;
@@ -164,7 +157,7 @@ function budgetMetrics(spent: number, limit: number | null) {
   if (limit === null || !Number.isFinite(limit) || limit <= 0) return null;
   const pct = (Math.max(0, spent) / limit) * 100;
   const stateClass = pct >= 100 ? "is-danger" : pct >= 80 ? "is-warn" : "";
-  const statusLabel = pct >= 100 ? "Excedido" : pct >= 80 ? "Alerta" : "Dentro do limite";
+  const statusLabel = pct >= 100 ? tr.aiUsage.exceeded : pct >= 80 ? tr.aiUsage.warning : tr.aiUsage.withinTheLimit;
   return {
     pct,
     widthPct: Math.min(100, Math.max(0, pct)),
@@ -319,7 +312,7 @@ export default function AiUsageTab({ projects }: Props) {
     const parsedFiveHour = parseTokenBudgetInput(fiveHourTokensInput);
     const parsedSevenDay = parseTokenBudgetInput(sevenDayTokensInput);
     if (!parsedDaily.valid || !parsedMonthly.valid) {
-      setBudgetError("Informe valores positivos em US$ ou deixe em branco para remover o limite.");
+      setBudgetError(tr.aiUsage.enterPositiveValuesInUsOr);
       return;
     }
     if (
@@ -329,7 +322,7 @@ export default function AiUsageTab({ projects }: Props) {
       !parsedSevenDay.valid
     ) {
       setBudgetError(
-        "Informe números inteiros positivos para os limites de tokens, ou deixe em branco para remover.",
+        tr.aiUsage.enterPositiveWholeNumbersForToken,
       );
       return;
     }
@@ -377,21 +370,21 @@ export default function AiUsageTab({ projects }: Props) {
     return [
       {
         id: "daily_usd",
-        label: "Custo diário",
+        label: tr.aiUsage.dailyCost,
         spentText: formatUsd(summary.today_cost_usd),
         limitText: summary.budget.daily_usd != null ? formatUsd(summary.budget.daily_usd) : null,
         metrics: budgetMetrics(summary.today_cost_usd, summary.budget.daily_usd),
       },
       {
         id: "monthly_usd",
-        label: "Custo mensal",
+        label: tr.aiUsage.monthlyCost,
         spentText: formatUsd(summary.month_cost_usd),
         limitText: summary.budget.monthly_usd != null ? formatUsd(summary.budget.monthly_usd) : null,
         metrics: budgetMetrics(summary.month_cost_usd, summary.budget.monthly_usd),
       },
       {
         id: "daily_tokens",
-        label: "Tokens diários",
+        label: tr.aiUsage.dailyTokens,
         spentText: `${formatTokens(summary.today_tokens)} tokens`,
         limitText:
           summary.budget.daily_tokens != null
@@ -401,7 +394,7 @@ export default function AiUsageTab({ projects }: Props) {
       },
       {
         id: "monthly_tokens",
-        label: "Tokens mensais",
+        label: tr.aiUsage.monthlyTokens,
         spentText: `${formatTokens(summary.month_tokens)} tokens`,
         limitText:
           summary.budget.monthly_tokens != null
@@ -411,7 +404,7 @@ export default function AiUsageTab({ projects }: Props) {
       },
       {
         id: "window_5h_tokens",
-        label: "Quota janela 5h",
+        label: tr.aiUsage.n5hWindowQuota,
         spentText: `${formatTokens(summary.window_5h_tokens)} tokens`,
         limitText:
           summary.budget.window_5h_tokens_limit != null
@@ -421,7 +414,7 @@ export default function AiUsageTab({ projects }: Props) {
       },
       {
         id: "window_7d_tokens",
-        label: "Quota janela 7 dias",
+        label: tr.aiUsage.n7DayWindowQuota,
         spentText: `${formatTokens(summary.window_7d_tokens)} tokens`,
         limitText:
           summary.budget.window_7d_tokens_limit != null
@@ -430,7 +423,7 @@ export default function AiUsageTab({ projects }: Props) {
         metrics: budgetMetrics(summary.window_7d_tokens, summary.budget.window_7d_tokens_limit),
       },
     ].filter((item) => showCost || !item.id.endsWith("_usd"));
-  }, [summary, showCost]);
+  }, [summary, showCost, language()]);
 
   useEffect(() => {
     for (const item of budgetItems) {
@@ -441,8 +434,8 @@ export default function AiUsageTab({ projects }: Props) {
         notifiedAlertsRef.current.add(alertKey);
         notify(
           level === "danger"
-            ? `Limite excedido: ${item.label}`
-            : `Alerta de cota (${item.metrics.pct.toFixed(0)}%): ${item.label}`,
+            ? tr.aiUsage.limitExceeded(item.label)
+            : tr.aiUsage.quotaWarning(decimal(item.metrics.pct, 0), item.label),
           `${item.spentText} / ${item.limitText ?? "—"}`,
           level,
         );
@@ -532,44 +525,44 @@ export default function AiUsageTab({ projects }: Props) {
       onChange: (val: string) => void;
     }[] = [
       {
-        label: "Limite diário (US$)",
+        label: tr.aiUsage.dailyLimitUs,
         inputMode: "decimal",
-        placeholder: "Ex: 5,00",
+        placeholder: tr.aiUsage.eG500,
         value: dailyInput,
         onChange: setDailyInput,
       },
       {
-        label: "Limite mensal (US$)",
+        label: tr.aiUsage.monthlyLimitUs,
         inputMode: "decimal",
-        placeholder: "Ex: 50,00",
+        placeholder: tr.aiUsage.eG5000,
         value: monthlyInput,
         onChange: setMonthlyInput,
       },
       {
-        label: "Tokens diários",
+        label: tr.aiUsage.dailyTokens,
         inputMode: "numeric",
-        placeholder: "Ex: 500000",
+        placeholder: tr.aiUsage.eG500000,
         value: dailyTokensInput,
         onChange: setDailyTokensInput,
       },
       {
-        label: "Tokens mensais",
+        label: tr.aiUsage.monthlyTokens,
         inputMode: "numeric",
-        placeholder: "Ex: 10000000",
+        placeholder: tr.aiUsage.eG10000000,
         value: monthlyTokensInput,
         onChange: setMonthlyTokensInput,
       },
       {
-        label: "Quota janela 5h (tokens)",
+        label: tr.aiUsage.n5hWindowQuotaTokens,
         inputMode: "numeric",
-        placeholder: "Ex: 200000",
+        placeholder: tr.aiUsage.eG200000,
         value: fiveHourTokensInput,
         onChange: setFiveHourTokensInput,
       },
       {
-        label: "Quota janela 7d (tokens)",
+        label: tr.aiUsage.n7dWindowQuotaTokens,
         inputMode: "numeric",
-        placeholder: "Ex: 2000000",
+        placeholder: tr.aiUsage.eG2000000,
         value: sevenDayTokensInput,
         onChange: setSevenDayTokensInput,
       },
@@ -609,7 +602,7 @@ export default function AiUsageTab({ projects }: Props) {
             disabled={budgetSaving}
             onClick={() => void handleClearBudget()}
           >
-            Limpar limites
+            {tr.aiUsage.clearLimits}
           </button>
           <button
             type="button"
@@ -617,11 +610,11 @@ export default function AiUsageTab({ projects }: Props) {
             disabled={budgetSaving}
             onClick={() => setBudgetOpen(false)}
           >
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="submit" className="primary" disabled={budgetSaving}>
             <IconCheck size={14} />
-            {budgetSaving ? "Salvando..." : "Salvar limites"}
+            {budgetSaving ? tr.common.saving : tr.aiUsage.saveLimits}
           </button>
         </div>
       </form>
@@ -633,8 +626,8 @@ export default function AiUsageTab({ projects }: Props) {
       <div className="toolbar-card usage-toolbar">
         <div className="row grow">
           <IconSparkles size={17} className="ok" />
-          <h2>Consumo de IA</h2>
-          <div className="segmented" role="group" aria-label="Período de análise">
+          <h2>{tr.aiUsage.aiUsage}</h2>
+          <div className="segmented" role="group" aria-label={tr.aiUsage.analysisPeriod}>
             {PERIOD_OPTIONS.map((opt) => (
               <button
                 key={opt.days}
@@ -648,17 +641,17 @@ export default function AiUsageTab({ projects }: Props) {
             ))}
           </div>
           {summary && (
-            <span className="pill" title="Total de requisições registradas no período selecionado">
+            <span className="pill" title={tr.aiUsage.totalRequestsRecordedInSelectedPeriod}>
               {formatInt(summary.total_requests)}{" "}
-              {summary.total_requests === 1 ? "chamada" : "chamadas"}
+              {summary.total_requests === 1 ? tr.aiUsage.call : tr.aiUsage.calls}
             </span>
           )}
           {projects.length > 0 && (
             <span
               className="chip mono small"
-              title={`Projetos cadastrados no workspace: ${projects.map((p) => p.name).join(", ")}`}
+              title={tr.aiUsage.projectsAddedToWorkspace(projects.map((p) => p.name).join(", "))}
             >
-              {projects.length} {projects.length === 1 ? "projeto" : "projetos"}
+              {projects.length} {projects.length === 1 ? tr.common.project2 : tr.aiUsage.projects}
             </span>
           )}
         </div>
@@ -667,19 +660,19 @@ export default function AiUsageTab({ projects }: Props) {
           className="ghost"
           disabled={loading}
           onClick={() => void loadSummary(days)}
-          aria-label="Atualizar dados de consumo de IA"
+          aria-label={tr.aiUsage.refreshAiUsageData}
         >
           <IconRefresh size={15} />
-          {loading ? "Atualizando..." : "Atualizar"}
+          {loading ? tr.common.refreshing : tr.common.refresh}
         </button>
       </div>
 
       {error && (
         <div className="banner danger" role="alert">
           <IconAlert size={16} />
-          <span className="grow">Não foi possível carregar o consumo de IA: {error}</span>
+          <span className="grow">{tr.aiUsage.couldNotLoadAiUsage(error)}</span>
           <button type="button" className="ghost" onClick={() => void loadSummary(days)}>
-            Tentar novamente
+            {tr.common.tryAgain}
           </button>
         </div>
       )}
@@ -689,8 +682,8 @@ export default function AiUsageTab({ projects }: Props) {
           <IconAlert size={16} />
           <span className="grow">
             {hasBudgetDanger
-              ? "Orçamento de IA excedido! Um ou mais limites configurados atingiram 100% ou mais."
-              : "Alerta de orçamento de IA: o consumo atingiu 80% ou mais do limite configurado."}
+              ? tr.aiUsage.aiBudgetExceededOneOrMore
+              : tr.aiUsage.aiBudgetWarningUsageHasReached}
           </span>
         </div>
       )}
@@ -700,26 +693,25 @@ export default function AiUsageTab({ projects }: Props) {
       {!loading && summary && !hasAnyUsage ? (
         <div className="empty">
           <IconSparkles size={28} className="muted" />
-          <h2>Nenhum consumo de IA registrado</h2>
+          <h2>{tr.aiUsage.noAiUsageRecorded}</h2>
           <p className="muted small">
-            Não encontramos logs locais de CLIs (Claude Code, Codex, etc.) nem chamadas internas
-            para os últimos {days === 1 ? "dia" : `${days} dias`}.
+            {tr.aiUsage.weFoundNoLocalCliLogs} {days === 1 ? tr.aiUsage.day : tr.aiUsage.days(days)}.
           </p>
           <div className="row center">
             {days !== 30 && (
               <button type="button" className="ghost" onClick={() => setDays(30)}>
                 <IconCalendar size={14} />
-                Ver últimos 30 dias
+                {tr.aiUsage.viewLast30Days}
               </button>
             )}
             <button type="button" className="primary" onClick={() => void loadSummary(days)}>
               <IconRefresh size={14} />
-              Atualizar
+              {tr.common.refresh}
             </button>
             {!budgetOpen && (
               <button type="button" className="dashed" onClick={openBudgetEditor}>
                 <IconEdit size={14} />
-                Configurar limites
+                {tr.aiUsage.setLimits}
               </button>
             )}
           </div>
@@ -732,10 +724,10 @@ export default function AiUsageTab({ projects }: Props) {
             <article className="card usage-kpi-card">
               <div className="row">
                 <IconZap size={15} className="ok" />
-                <span className="small muted grow">Custo hoje</span>
+                <span className="small muted grow">{tr.aiUsage.costToday}</span>
                 {dailyBudget && (
                   <span className={`pill ${pillClassForPct(dailyBudget.pct)}`}>
-                    {dailyBudget.pct.toFixed(0)}% do limite
+                    {tr.aiUsage.ofTheLimit(decimal(dailyBudget.pct, 0))}
                   </span>
                 )}
               </div>
@@ -744,9 +736,9 @@ export default function AiUsageTab({ projects }: Props) {
               </div>
               <div className="small muted">
                 {summary?.budget.daily_usd != null
-                  ? `Limite diário: ${formatUsd(summary.budget.daily_usd)}`
-                  : "Sem limite diário definido"}
-                {summary ? ` · ${formatTokens(summary.today_tokens)} tokens hoje` : ""}
+                  ? tr.aiUsage.dailyLimit(formatUsd(summary.budget.daily_usd))
+                  : tr.aiUsage.noDailyLimitSet}
+                {summary ? tr.aiUsage.tokensToday(formatTokens(summary.today_tokens)) : ""}
               </div>
             </article>
             )}
@@ -754,13 +746,13 @@ export default function AiUsageTab({ projects }: Props) {
             <article className="card usage-kpi-card">
               <div className="row">
                 <IconClock size={15} className="ok" />
-                <span className="small muted grow">Janela últimas 5h</span>
+                <span className="small muted grow">{tr.aiUsage.last5hWindow}</span>
                 {window5hQuota ? (
                   <span className={`pill ${pillClassForPct(window5hQuota.pct)}`}>
-                    {window5hQuota.pct.toFixed(0)}% da cota
+                    {tr.aiUsage.ofTheQuota(decimal(window5hQuota.pct, 0))}
                   </span>
                 ) : (
-                  <span className="chip mono small">Quota 5h</span>
+                  <span className="chip mono small">{tr.aiUsage.n5hQuota}</span>
                 )}
               </div>
               <div className="usage-kpi-value mono">
@@ -768,23 +760,23 @@ export default function AiUsageTab({ projects }: Props) {
               </div>
               <div className="small muted">
                 {!summary
-                  ? "Calculando janela móvel..."
+                  ? tr.aiUsage.computingRollingWindow
                   : showCost
-                    ? `${formatUsd(summary.window_5h_cost_usd)} via API nas últimas 5h`
-                    : "Entrada, saída e cache nas últimas 5h"}
+                    ? tr.aiUsage.viaApiInLast5h(formatUsd(summary.window_5h_cost_usd))
+                    : tr.aiUsage.inputOutputAndCacheInLast}
               </div>
             </article>
 
             <article className="card usage-kpi-card">
               <div className="row">
                 <IconClock size={15} className="ok" />
-                <span className="small muted grow">Janela últimos 7d</span>
+                <span className="small muted grow">{tr.aiUsage.last7dWindow}</span>
                 {window7dQuota ? (
                   <span className={`pill ${pillClassForPct(window7dQuota.pct)}`}>
-                    {window7dQuota.pct.toFixed(0)}% da cota
+                    {tr.aiUsage.ofTheQuota(decimal(window7dQuota.pct, 0))}
                   </span>
                 ) : (
-                  <span className="chip mono small">Quota 7d</span>
+                  <span className="chip mono small">{tr.aiUsage.n7dQuota}</span>
                 )}
               </div>
               <div className="usage-kpi-value mono">
@@ -792,10 +784,10 @@ export default function AiUsageTab({ projects }: Props) {
               </div>
               <div className="small muted">
                 {!summary
-                  ? "Calculando janela semanal..."
+                  ? tr.aiUsage.computingWeeklyWindow
                   : showCost
-                    ? `${formatUsd(summary.window_7d_cost_usd)} via API nos últimos 7 dias`
-                    : "Entrada, saída e cache nos últimos 7 dias"}
+                    ? tr.aiUsage.viaApiInLast7Days(formatUsd(summary.window_7d_cost_usd))
+                    : tr.aiUsage.inputOutputAndCacheInLast2}
               </div>
             </article>
 
@@ -804,7 +796,7 @@ export default function AiUsageTab({ projects }: Props) {
               <div className="row">
                 <IconCalendar size={15} className="ok" />
                 <span className="small muted grow">
-                  Custo no período ({days === 1 ? "1d" : `${days}d`})
+                  {tr.aiUsage.costInThePeriod}{days === 1 ? "1d" : `${days}d`})
                 </span>
               </div>
               <div className="usage-kpi-value mono">
@@ -812,10 +804,10 @@ export default function AiUsageTab({ projects }: Props) {
               </div>
               <div className="small muted">
                 {summary
-                  ? `Mês: ${formatUsd(summary.month_cost_usd)} · Projeção mensal: ${formatUsd(
+                  ? tr.aiUsage.monthMonthlyProjection(formatUsd(summary.month_cost_usd), formatUsd(
                       summary.projected_month_cost_usd,
-                    )}`
-                  : "Carregando acumulado e projeção mensal..."}
+                    ))
+                  : tr.aiUsage.loadingRunningTotalAndMonthlyProjection}
               </div>
             </article>
             )}
@@ -823,9 +815,9 @@ export default function AiUsageTab({ projects }: Props) {
             <article className="card usage-kpi-card">
               <div className="row">
                 <IconCpu size={15} className="ok" />
-                <span className="small muted grow">Tokens &amp; Cache Hit</span>
+                <span className="small muted grow">{tr.aiUsage.tokensCacheHit}</span>
                 {summary && (
-                  <span className="pill ok-pill">{cacheHitPct.toFixed(1)}% cache</span>
+                  <span className="pill ok-pill">{decimal(cacheHitPct, 1)}% cache</span>
                 )}
               </div>
               <div className="usage-kpi-value mono">
@@ -836,19 +828,19 @@ export default function AiUsageTab({ projects }: Props) {
                   ? `In ${formatTokens(summary.total_input_tokens)} · Out ${formatTokens(
                       summary.total_output_tokens,
                     )} · Cache ${formatTokens(summary.total_cache_read_tokens)}`
-                  : "Entrada / Saída / Cache"}
+                  : tr.aiUsage.inputOutputCache}
               </div>
             </article>
           </div>
 
-          <section className="card usage-budget-card" aria-label="Orçamentos e Quotas">
+          <section className="card usage-budget-card" aria-label={tr.aiUsage.budgetsAndQuotas}>
             <div className="row">
               <IconTag size={15} className="ok" />
-              <h2 className="grow">Orçamentos &amp; Quotas</h2>
+              <h2 className="grow">{tr.aiUsage.budgetsQuotas}</h2>
               {!budgetOpen && (
                 <button type="button" className="ghost" onClick={openBudgetEditor}>
                   <IconEdit size={14} />
-                  Configurar limites
+                  {tr.aiUsage.setLimits}
                 </button>
               )}
             </div>
@@ -862,8 +854,8 @@ export default function AiUsageTab({ projects }: Props) {
                       <span className="mono">
                         {item.spentText}
                         {item.limitText && item.metrics
-                          ? ` / ${item.limitText} (${item.metrics.pct.toFixed(0)}%)`
-                          : " · não configurado"}
+                          ? ` / ${item.limitText} (${decimal(item.metrics.pct, 0)}%)`
+                          : tr.aiUsage.notSet}
                       </span>
                     </div>
                     <div className="usage-progress-track" aria-hidden="true">
@@ -880,19 +872,19 @@ export default function AiUsageTab({ projects }: Props) {
             {budgetOpen && renderBudgetForm()}
           </section>
 
-          <section className="card usage-chart-card" aria-label="Consumo diário">
+          <section className="card usage-chart-card" aria-label={tr.aiUsage.dailyUsage}>
             <div className="row">
               <IconLayers size={15} className="ok" />
-              <h2 className="grow">Evolução Diária</h2>
+              <h2 className="grow">{tr.aiUsage.dailyTrend}</h2>
               {showCost && (
-              <div className="segmented" role="group" aria-label="Métrica do gráfico">
+              <div className="segmented" role="group" aria-label={tr.aiUsage.chartMetric}>
                 <button
                   type="button"
                   className={chartMetric === "cost" ? "active" : ""}
                   aria-pressed={chartMetric === "cost"}
                   onClick={() => setChartMetric("cost")}
                 >
-                  Custo (US$)
+                  {tr.aiUsage.costUs}
                 </button>
                 <button
                   type="button"
@@ -923,12 +915,12 @@ export default function AiUsageTab({ projects }: Props) {
                   </span>
                   <span className="muted">
                     {formatInt(hoveredDay.requests)}{" "}
-                    {hoveredDay.requests === 1 ? "chamada" : "chamadas"}
+                    {hoveredDay.requests === 1 ? tr.aiUsage.call : tr.aiUsage.calls}
                   </span>
                 </div>
               ) : (
                 <span className="small muted">
-                  Passe o mouse ou foque uma barra para ver custo, tokens e chamadas do dia.
+                  {tr.aiUsage.hoverOverOrFocusBarTo}
                 </span>
               )}
             </div>
@@ -938,9 +930,7 @@ export default function AiUsageTab({ projects }: Props) {
                 className="usage-chart-svg"
                 viewBox={`0 0 ${svgW} ${svgH}`}
                 role="img"
-                aria-label={`Gráfico de barras de ${
-                  metric === "cost" ? "custo em dólares" : "tokens consumidos"
-                } por dia`}
+                aria-label={tr.aiUsage.barChartOfPerDay(metric === "cost" ? tr.aiUsage.costInDollars : tr.aiUsage.tokensUsed)}
               >
                 {[0, 0.5, 1].map((ratio) => {
                   const y = pad.top + plotH * (1 - ratio);
@@ -989,9 +979,7 @@ export default function AiUsageTab({ projects }: Props) {
                       key={day.date}
                       tabIndex={0}
                       role="button"
-                      aria-label={`${formatDateFull(day.date)}: ${
-                        showCost ? `${formatUsd(day.cost_usd)}, ` : ""
-                      }${formatTokens(rowTotalTokens(day))} tokens, ${day.requests} chamadas`}
+                      aria-label={tr.aiUsage.tokensCalls({ dateFull: formatDateFull(day.date), value: showCost ? `${formatUsd(day.cost_usd)}, ` : "", tokens: formatTokens(rowTotalTokens(day)), requests: day.requests })}
                       onMouseEnter={() => setHoveredDay(day)}
                       onMouseLeave={() => setHoveredDay(null)}
                       onFocus={() => setHoveredDay(day)}
@@ -1042,17 +1030,17 @@ export default function AiUsageTab({ projects }: Props) {
                 })}
               </svg>
             ) : (
-              <p className="small muted">Sem série diária disponível para este período.</p>
+              <p className="small muted">{tr.aiUsage.noDailyDataAvailableForThis}</p>
             )}
           </section>
 
-          <section className="card usage-breakdown-card" aria-label="Detalhamento de consumo">
+          <section className="card usage-breakdown-card" aria-label={tr.aiUsage.usageBreakdown}>
             <div className="row">
               <IconFolder size={15} className="ok" />
-              <h2 className="grow">Detalhamento por categoria</h2>
+              <h2 className="grow">{tr.aiUsage.breakdownByCategory}</h2>
             </div>
 
-            <div className="subtabs" role="tablist" aria-label="Categorias de consumo">
+            <div className="subtabs" role="tablist" aria-label={tr.aiUsage.usageCategories}>
               {BREAKDOWN_TABS.map((tab) => (
                 <button
                   key={tab.key}
@@ -1068,7 +1056,7 @@ export default function AiUsageTab({ projects }: Props) {
             </div>
 
             {breakdownRows.length === 0 ? (
-              <p className="small muted">Nenhum registro nesta categoria para o período.</p>
+              <p className="small muted">{tr.aiUsage.noRecordsInThisCategoryFor}</p>
             ) : (
               <div className="usage-breakdown-list">
                 {breakdownRows.map((row) => {
@@ -1089,10 +1077,10 @@ export default function AiUsageTab({ projects }: Props) {
                           className="grow wrap"
                           title={matchedProject ? matchedProject.path : row.label}
                         >
-                          {row.label || "Sem identificação"}
+                          {row.label || tr.aiUsage.unidentified}
                         </span>
                         {matchedProject && (
-                          <span className="tag" title={`Ambiente: ${matchedProject.env}`}>
+                          <span className="tag" title={tr.common.environment(matchedProject.env)}>
                             {matchedProject.env}
                           </span>
                         )}

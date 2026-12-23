@@ -66,28 +66,28 @@ fn valid_service(service: &str) -> Result<(), String> {
         || service.starts_with('-')
         || service.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err("Serviço Redis inválido".into());
+        return Err(ts!("Serviço Redis inválido", "Invalid Redis service").into());
     }
     Ok(())
 }
 
 fn valid_db_index(db_index: u8) -> Result<u8, String> {
     if db_index > 15 {
-        return Err("Índice de banco Redis inválido (esperado 0 a 15)".into());
+        return Err(ts!("Índice de banco Redis inválido (esperado 0 a 15)", "Invalid Redis database index (expected 0 to 15)").into());
     }
     Ok(db_index)
 }
 
 fn valid_key(key: &str) -> Result<(), String> {
     if key.is_empty() || key.contains('\0') {
-        return Err("Chave Redis inválida".into());
+        return Err(ts!("Chave Redis inválida", "Invalid Redis key").into());
     }
     Ok(())
 }
 
 fn valid_pattern(pattern: &str) -> Result<String, String> {
     if pattern.contains('\0') {
-        return Err("Padrão de busca inválido".into());
+        return Err(ts!("Padrão de busca inválido", "Invalid search pattern").into());
     }
     let trimmed = pattern.trim();
     Ok(if trimmed.is_empty() { "*".to_string() } else { trimmed.to_string() })
@@ -107,9 +107,9 @@ impl App {
         let svc = config
             .services
             .get(service)
-            .ok_or_else(|| "Serviço Redis não encontrado no compose".to_string())?;
+            .ok_or_else(|| ts!("Serviço Redis não encontrado no compose", "Redis service not found in the compose").to_string())?;
         if !is_redis_image(&svc.image) {
-            return Err("Este serviço não é Redis ou Valkey".into());
+            return Err(ts!("Este serviço não é Redis ou Valkey", "This service is not Redis or Valkey").into());
         }
         let env = sail::env(&loaded.location);
         Ok(RedisTarget {
@@ -145,14 +145,21 @@ pub(crate) fn run_in_service(
     location.runner.run(Some(&location.exec_dir), program, &refs)
 }
 
+/// Os avisos do script no idioma atual.
+fn localized(script: &str) -> String {
+    script
+        .replace("$SD_NO_CLI", ts!("valkey-cli ou redis-cli não encontrado no container", "valkey-cli or redis-cli not found in the container"))
+        .replace("$SD_NO_KEY", ts!("Chave não encontrada", "Key not found"))
+}
+
 const CLI_PREAMBLE: &str = r#"CLI="$(command -v valkey-cli || command -v redis-cli)"
-[ -n "$CLI" ] || { echo "valkey-cli ou redis-cli não encontrado no container" >&2; exit 1; }
+[ -n "$CLI" ] || { echo "$SD_NO_CLI" >&2; exit 1; }
 AUTH="${REDISCLI_AUTH:-${VALKEYCLI_AUTH:-$REDIS_PASSWORD}}"
 [ -n "$AUTH" ] && export REDISCLI_AUTH="$AUTH"
 "#;
 
 const SCAN_SCRIPT: &str = r#"CLI="$(command -v valkey-cli || command -v redis-cli)"
-[ -n "$CLI" ] || { echo "valkey-cli ou redis-cli não encontrado no container" >&2; exit 1; }
+[ -n "$CLI" ] || { echo "$SD_NO_CLI" >&2; exit 1; }
 AUTH="${REDISCLI_AUTH:-${VALKEYCLI_AUTH:-$REDIS_PASSWORD}}"
 [ -n "$AUTH" ] && export REDISCLI_AUTH="$AUTH"
 set -f
@@ -197,12 +204,12 @@ while :; do
 done"#;
 
 const GET_SCRIPT: &str = r#"CLI="$(command -v valkey-cli || command -v redis-cli)"
-[ -n "$CLI" ] || { echo "valkey-cli ou redis-cli não encontrado no container" >&2; exit 1; }
+[ -n "$CLI" ] || { echo "$SD_NO_CLI" >&2; exit 1; }
 AUTH="${REDISCLI_AUTH:-${VALKEYCLI_AUTH:-$REDIS_PASSWORD}}"
 [ -n "$AUTH" ] && export REDISCLI_AUTH="$AUTH"
 ktype="$("$CLI" -n "$SD_DB" --raw TYPE "$SD_KEY")" || exit 1
 if [ -z "$ktype" ] || [ "$ktype" = "none" ]; then
-  echo "Chave não encontrada" >&2
+  echo "$SD_NO_KEY" >&2
   exit 1
 fi
 kttl="$("$CLI" -n "$SD_DB" --raw TTL "$SD_KEY")" || kttl="-1"
@@ -353,9 +360,9 @@ pub fn parse_get_output(key: &str, raw: &str) -> Result<RedisValue, String> {
         _ => {
             let dump = stripped_body.trim();
             let formatted = if dump.is_empty() {
-                format!("[tipo {kind}] (sem visualização direta)")
+                tr!("[tipo {kind}] (sem visualização direta)", "[type {kind}] (no direct preview)")
             } else {
-                format!("[tipo {kind}] DUMP: {dump}")
+                tr!("[tipo {kind}] DUMP: {dump}", "[type {kind}] DUMP: {dump}")
             };
             (formatted, 0)
         }
@@ -404,7 +411,7 @@ pub async fn redis_scan(
                 ("SD_PAT", &pat),
                 ("SD_LIMIT", &limit_str),
             ],
-            SCAN_SCRIPT,
+            &localized(SCAN_SCRIPT),
         )?;
         Ok(parse_scan_lines(&out))
     })
@@ -429,7 +436,7 @@ pub async fn redis_get(
             &target.env,
             &target.service,
             &[("SD_DB", &db), ("SD_KEY", &key)],
-            GET_SCRIPT,
+            &localized(GET_SCRIPT),
         )?;
         parse_get_output(&key, &out)
     })
@@ -449,7 +456,7 @@ pub async fn redis_delete(
         valid_key(&key)?;
         let db = valid_db_index(db_index)?.to_string();
         let target = a.redis_target(id, &service)?;
-        let script = format!("{CLI_PREAMBLE}exec \"$CLI\" -n \"$SD_DB\" --raw DEL \"$SD_KEY\" >/dev/null");
+        let script = localized(CLI_PREAMBLE) + &format!("exec \"$CLI\" -n \"$SD_DB\" --raw DEL \"$SD_KEY\" >/dev/null");
         run_in_service(
             &target.location,
             &target.env,
@@ -473,7 +480,7 @@ pub async fn redis_flushdb(
     blocking(app, move |a| {
         let db = valid_db_index(db_index)?.to_string();
         let target = a.redis_target(id, &service)?;
-        let script = format!("{CLI_PREAMBLE}exec \"$CLI\" -n \"$SD_DB\" --raw FLUSHDB >/dev/null");
+        let script = localized(CLI_PREAMBLE) + &format!("exec \"$CLI\" -n \"$SD_DB\" --raw FLUSHDB >/dev/null");
         run_in_service(
             &target.location,
             &target.env,

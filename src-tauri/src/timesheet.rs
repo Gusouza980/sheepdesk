@@ -174,9 +174,9 @@ pub fn build_report_from_db(
     });
 
     let mut md = String::new();
-    md.push_str(&format!("# Timesheet — Últimos {days} dias\n\n"));
-    md.push_str(&format!(
-        "- **Horas registradas:** {} ({:.2}h)\n- **Commits:** {}\n- **Sessões de IA:** {}\n\n",
+    md.push_str(&tr!("# Timesheet — Últimos {days} dias\n\n", "# Timesheet — Last {days} days\n\n"));
+    md.push_str(&tr!(
+        "- **Horas registradas:** {} ({:.2}h)\n- **Commits:** {}\n- **Sessões de IA:** {}\n\n", "- **Recorded hours:** {} ({:.2}h)\n- **Commits:** {}\n- **AI sessions:** {}\n\n",
         format_hours(total_seconds),
         (total_seconds as f64) / 3600.0,
         total_commits,
@@ -193,8 +193,8 @@ pub fn build_report_from_db(
             "## {} ({})\n",
             p.project_name, p.workspace
         ));
-        md.push_str(&format!(
-            "- Tempo: **{}** | Commits: **{}** | Sessões IA: **{}**\n",
+        md.push_str(&tr!(
+            "- Tempo: **{}** | Commits: **{}** | Sessões IA: **{}**\n", "- Time: **{}** | Commits: **{}** | AI sessions: **{}**\n",
             format_hours(p.total_seconds),
             p.commits_count,
             p.ai_sessions_count
@@ -204,16 +204,16 @@ pub fn build_report_from_db(
                 "{},{},{},{:.2},{},{},{}\n",
                 csv_escape(&p.project_name),
                 csv_escape(&p.workspace),
-                csv_escape("(sem tarefa cronometrada)"),
+                csv_escape(ts!("(sem tarefa cronometrada)", "(no timed task)")),
                 (p.total_seconds as f64) / 3600.0,
                 p.total_seconds,
                 p.commits_count,
                 p.ai_sessions_count
             ));
         } else {
-            md.push_str("- **Tarefas:**\n");
+            md.push_str(ts!("- **Tarefas:**\n", "- **Tasks:**\n"));
             for (idx, t) in p.tasks.iter().enumerate() {
-                let due = t.due_date.as_deref().filter(|d| !d.is_empty()).map(|d| format!(" · prazo {d}")).unwrap_or_default();
+                let due = t.due_date.as_deref().filter(|d| !d.is_empty()).map(|d| tr!(" · prazo {d}", " · due {d}")).unwrap_or_default();
                 md.push_str(&format!("  - {} — **{}**{due}\n", t.title, format_hours(t.seconds)));
                 csv.push_str(&format!(
                     "{},{},{},{:.2},{},{},{}\n",
@@ -228,7 +228,7 @@ pub fn build_report_from_db(
             }
         }
         if !p.recent_commits.is_empty() {
-            md.push_str("- **Commits recentes:**\n");
+            md.push_str(ts!("- **Commits recentes:**\n", "- **Recent commits:**\n"));
             for c in &p.recent_commits {
                 md.push_str(&format!("  - `{c}`\n"));
             }

@@ -274,7 +274,7 @@ fn check_slug(value: &str, label: &str) -> Result<(), String> {
         && value != "."
         && value != ".."
         && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    if valid { Ok(()) } else { Err(format!("{label} inválido: {value}")) }
+    if valid { Ok(()) } else { Err(tr!("{label} inválido: {value}", "Invalid {label}: {value}")) }
 }
 
 fn workflow_run(v: &Value) -> WorkflowRun {
@@ -486,7 +486,7 @@ impl GitHub {
         if let Some((etag, _)) = &cached {
             request = request.header("If-None-Match", etag);
         }
-        let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com o GitHub: {e}");
+        let failed = |e: &dyn std::fmt::Display| tr!("Não foi possível falar com o GitHub: {e}", "Could not reach GitHub: {e}");
         let mut response = match body {
             Some(body) => {
                 let request = request.header("Content-Type", "application/json").body(body.to_string()).map_err(|e| failed(&e))?;
@@ -536,22 +536,22 @@ impl GitHub {
         }
         let detail = http::error_message(&text);
         Err(match status {
-            401 => "O GitHub recusou o token. Confira em IA e integrações.".into(),
+            401 => ts!("O GitHub recusou o token. Confira em IA e integrações.", "GitHub refused the token. Check it in AI and integrations.").into(),
             403 | 429 if exhausted => {
                 let wait = reset
                     .map(|r| {
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
                         let mins = ((r - now).max(60) + 59) / 60;
-                        format!(" (renova em ~{mins} min)")
+                        tr!(" (renova em ~{mins} min)", " (resets in ~{mins} min)")
                     })
                     .unwrap_or_default();
                 match self.token {
-                    Some(_) => format!("Limite de consultas do GitHub atingido{wait}. Tente mais tarde."),
-                    None => format!("Limite de consultas sem login atingido (60/hora){wait}. Conecte o GitHub em IA e integrações."),
+                    Some(_) => tr!("Limite de consultas do GitHub atingido{wait}. Tente mais tarde.", "GitHub request limit reached{wait}. Try again later."),
+                    None => tr!("Limite de consultas sem login atingido (60/hora){wait}. Conecte o GitHub em IA e integrações.", "Request limit without a login reached (60/hour){wait}. Connect GitHub in AI and integrations."),
                 }
             }
-            404 => "Não encontrado no GitHub. Se o repositório é privado ou de organização, confira as permissões do token ou do GitHub CLI (gh) em IA e integrações.".into(),
-            _ => format!("O GitHub respondeu {status}: {detail}"),
+            404 => ts!("Não encontrado no GitHub. Se o repositório é privado ou de organização, confira as permissões do token ou do GitHub CLI (gh) em IA e integrações.", "Not found on GitHub. If the repository is private or belongs to an organization, check the permissions of the token or of the GitHub CLI (gh) in AI and integrations.").into(),
+            _ => tr!("O GitHub respondeu {status}: {detail}", "GitHub responded {status}: {detail}"),
         })
     }
 
@@ -565,7 +565,7 @@ impl GitHub {
         if let Some(token) = &self.token {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
-        let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com o GitHub: {e}");
+        let failed = |e: &dyn std::fmt::Display| tr!("Não foi possível falar com o GitHub: {e}", "Could not reach GitHub: {e}");
         let mut response = self.agent.run(request.body(()).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
         let status = response.status().as_u16();
         let text = response
@@ -579,10 +579,10 @@ impl GitHub {
         }
         let detail = http::error_message(&text);
         Err(match status {
-            401 => "O GitHub recusou o token. Confira em IA e integrações.".into(),
-            403 => format!("Permissão negada no GitHub ({detail}). Confira se o token tem escopo para Actions."),
-            404 | 410 => "Os logs deste job expiraram ou não estão disponíveis no GitHub.".into(),
-            _ => format!("O GitHub respondeu {status}: {detail}"),
+            401 => ts!("O GitHub recusou o token. Confira em IA e integrações.", "GitHub refused the token. Check it in AI and integrations.").into(),
+            403 => tr!("Permissão negada no GitHub ({detail}). Confira se o token tem escopo para Actions.", "Permission denied on GitHub ({detail}). Check that the token has the Actions scope."),
+            404 | 410 => ts!("Os logs deste job expiraram ou não estão disponíveis no GitHub.", "The logs of this job expired or are not available on GitHub.").into(),
+            _ => tr!("O GitHub respondeu {status}: {detail}", "GitHub responded {status}: {detail}"),
         })
     }
 
@@ -600,7 +600,7 @@ impl GitHub {
         let mut all = Vec::new();
         for page in 1..=10 {
             let list = self.call("GET", &format!("/user/repos?per_page=100&sort=pushed&page={page}"), None)?;
-            let items = list.as_array().ok_or("Resposta inesperada do GitHub")?;
+            let items = list.as_array().ok_or(ts!("Resposta inesperada do GitHub", "Unexpected response from GitHub"))?;
             all.extend(items.iter().map(repository));
             if items.len() < 100 {
                 break;
@@ -632,10 +632,10 @@ impl GitHub {
 
     /// A branch padrão do repositório.
     pub fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String> {
-        check_slug(owner, "Dono")?;
-        check_slug(repo, "Repositório")?;
+        check_slug(owner, ts!("Dono", "Owner"))?;
+        check_slug(repo, ts!("Repositório", "Repository"))?;
         let value = self.call("GET", &format!("/repos/{owner}/{repo}"), None)?;
-        value["default_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_string).ok_or_else(|| "O GitHub não informou a branch padrão".into())
+        value["default_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_string).ok_or_else(|| ts!("O GitHub não informou a branch padrão", "GitHub did not report the default branch").into())
     }
 
     /// Arquivos alterados. A API entrega no máximo 3000, em páginas de 100.
@@ -643,7 +643,7 @@ impl GitHub {
         let mut all = Vec::new();
         for page in 1..=30 {
             let value = self.call("GET", &format!("/repos/{owner}/{repo}/pulls/{number}/files?per_page=100&page={page}"), None)?;
-            let items: Vec<PullFile> = serde_json::from_value(value).map_err(|e| format!("Resposta inesperada do GitHub: {e}"))?;
+            let items: Vec<PullFile> = serde_json::from_value(value).map_err(|e| tr!("Resposta inesperada do GitHub: {e}", "Unexpected response from GitHub: {e}"))?;
             let done = items.len() < 100;
             all.extend(items);
             if done {
@@ -690,8 +690,8 @@ impl GitHub {
 
     /// Execuções recentes do GitHub Actions, opcionalmente filtradas por branch.
     pub fn workflow_runs(&self, owner: &str, repo: &str, branch: Option<&str>) -> Result<Vec<WorkflowRun>, String> {
-        check_slug(owner, "Dono")?;
-        check_slug(repo, "Repositório")?;
+        check_slug(owner, ts!("Dono", "Owner"))?;
+        check_slug(repo, ts!("Repositório", "Repository"))?;
         let mut path = format!("/repos/{owner}/{repo}/actions/runs?per_page=15");
         if let Some(branch) = branch.map(str::trim).filter(|b| !b.is_empty()) {
             path.push_str("&branch=");
@@ -703,32 +703,32 @@ impl GitHub {
 
     /// Jobs de uma execução do GitHub Actions, incluindo passos que falharam.
     pub fn run_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<Vec<WorkflowJob>, String> {
-        check_slug(owner, "Dono")?;
-        check_slug(repo, "Repositório")?;
+        check_slug(owner, ts!("Dono", "Owner"))?;
+        check_slug(repo, ts!("Repositório", "Repository"))?;
         let value = self.call("GET", &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=50"), None)?;
         Ok(parse_workflow_jobs(&value))
     }
 
     /// Log bruto de um job do GitHub Actions.
     pub fn job_log(&self, owner: &str, repo: &str, job_id: u64) -> Result<String, String> {
-        check_slug(owner, "Dono")?;
-        check_slug(repo, "Repositório")?;
+        check_slug(owner, ts!("Dono", "Owner"))?;
+        check_slug(repo, ts!("Repositório", "Repository"))?;
         self.call_text(&format!("/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"))
     }
 
     /// Re-executa apenas os jobs que falharam em uma execução do GitHub Actions.
     pub fn rerun_failed_jobs(&self, owner: &str, repo: &str, run_id: u64) -> Result<(), String> {
         self.require_token()?;
-        check_slug(owner, "Dono")?;
-        check_slug(repo, "Repositório")?;
+        check_slug(owner, ts!("Dono", "Owner"))?;
+        check_slug(repo, ts!("Repositório", "Repository"))?;
         self.call("POST", &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs"), None)?;
         Ok(())
     }
 
     /// Issues abertas do repositório, opcionalmente filtradas por responsável.
     pub fn open_issues(&self, owner: &str, repo: &str, assignee: Option<&str>) -> Result<Vec<Issue>, String> {
-        check_slug(owner, "Dono")?;
-        check_slug(repo, "Repositório")?;
+        check_slug(owner, ts!("Dono", "Owner"))?;
+        check_slug(repo, ts!("Repositório", "Repository"))?;
         let mut path = format!("/repos/{owner}/{repo}/issues?state=open&sort=updated&direction=desc&per_page=50");
         if let Some(assignee) = assignee.map(str::trim).filter(|a| !a.is_empty()) {
             path.push_str("&assignee=");
@@ -751,11 +751,11 @@ impl GitHub {
         prerelease: bool,
     ) -> Result<ReleaseInfo, String> {
         self.require_token()?;
-        check_slug(owner, "Dono")?;
-        check_slug(repo, "Repositório")?;
+        check_slug(owner, ts!("Dono", "Owner"))?;
+        check_slug(repo, ts!("Repositório", "Repository"))?;
         let tag = tag.trim();
         if tag.is_empty() {
-            return Err("A tag da release não pode estar vazia.".into());
+            return Err(ts!("A tag da release não pode estar vazia.", "The release tag cannot be empty.").into());
         }
         let mut payload = json!({
             "tag_name": tag,
@@ -776,7 +776,7 @@ impl GitHub {
         self.require_token()?;
         let fname = filename.trim();
         if fname.is_empty() {
-            return Err("Nome do arquivo no Gist inválido.".into());
+            return Err(ts!("Nome do arquivo no Gist inválido.", "Invalid Gist file name.").into());
         }
         let payload = json!({
             "description": description,
@@ -794,7 +794,7 @@ impl GitHub {
         let gist_id = valid_gist_id(id)?;
         let fname = filename.trim();
         if fname.is_empty() {
-            return Err("Nome do arquivo no Gist inválido.".into());
+            return Err(ts!("Nome do arquivo no Gist inválido.", "Invalid Gist file name.").into());
         }
         let payload = json!({
             "description": description,
@@ -816,7 +816,7 @@ impl GitHub {
     fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
-            None => Err("Para publicar no PR, conecte o GitHub em IA e integrações.".into()),
+            None => Err(ts!("Para publicar no PR, conecte o GitHub em IA e integrações.", "To publish to the PR, connect GitHub in AI and integrations.").into()),
         }
     }
 }
@@ -842,7 +842,7 @@ fn valid_gist_id(raw: &str) -> Result<String, String> {
         None => trimmed,
     };
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err("ID de Gist inválido. Informe apenas o ID ou URL do Gist.".into());
+        return Err(ts!("ID de Gist inválido. Informe apenas o ID ou URL do Gist.", "Invalid Gist ID. Enter only the Gist ID or URL.").into());
     }
     Ok(id.to_string())
 }
@@ -852,7 +852,7 @@ fn parse_gist_info(v: &Value) -> Result<GistInfo, String> {
         .get("id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Resposta do Gist sem identificador.".to_string())?
+        .ok_or_else(|| ts!("Resposta do Gist sem identificador.", "The Gist response has no identifier.").to_string())?
         .to_string();
     let url = v
         .get("html_url")
@@ -872,15 +872,15 @@ fn parse_gist_content(v: &Value, filename: &str) -> Result<GistContent, String> 
     let files = v
         .get("files")
         .and_then(Value::as_object)
-        .ok_or_else(|| "O Gist não contém arquivos.".to_string())?;
+        .ok_or_else(|| ts!("O Gist não contém arquivos.", "The Gist contains no files.").to_string())?;
     let entry = files
         .get(filename)
         .or_else(|| files.iter().find(|(k, _)| k.ends_with(".json")).map(|(_, val)| val))
-        .ok_or_else(|| format!("Arquivo `{filename}` não encontrado neste Gist."))?;
+        .ok_or_else(|| tr!("Arquivo `{filename}` não encontrado neste Gist.", "File `{filename}` not found in this Gist."))?;
     let content = entry
         .get("content")
         .and_then(Value::as_str)
-        .ok_or_else(|| "Conteúdo do arquivo no Gist não disponível.".to_string())?
+        .ok_or_else(|| ts!("Conteúdo do arquivo no Gist não disponível.", "The file content in the Gist is not available.").to_string())?
         .to_string();
     Ok(GistContent { info, content })
 }

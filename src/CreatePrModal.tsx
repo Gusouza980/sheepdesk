@@ -4,6 +4,7 @@ import { ai } from "./ai";
 import { GitBranch } from "./api";
 import { IconAlert, IconPullRequest, IconSparkles, IconX } from "./Icons";
 import { notify } from "./notifications";
+import { tr } from "./i18n";
 
 type Props = {
   projectId: number;
@@ -48,7 +49,7 @@ export default function CreatePrModal({ projectId, headBranch, branches, provide
     setError("");
     try {
       const pr = await ai.createPr(projectId, title, body, base, draft);
-      notify(isGitLab ? `MR #${pr.number} aberto` : `PR #${pr.number} criado`, pr.title, "success");
+      notify(isGitLab ? tr.pulls.mrCreated(pr.number) : tr.pulls.prCreated(pr.number), pr.title, "success");
       if (pr.url) openUrl(pr.url);
       created(pr.number);
     } catch (e) {
@@ -63,14 +64,14 @@ export default function CreatePrModal({ projectId, headBranch, branches, provide
         className="modal wide"
         role="dialog"
         aria-modal="true"
-        aria-label={isGitLab ? "Criar Merge Request" : "Abrir Pull Request"}
+        aria-label={isGitLab ? tr.pulls.createMergeRequest : tr.pulls.openPullRequest}
         onSubmit={submit}
         onKeyDown={(e) => e.key === "Escape" && !saving && close()}
       >
         <div className="row">
           <IconPullRequest size={18} className="ok" />
-          <h2 className="grow">{isGitLab ? "Criar Merge Request" : "Abrir Pull Request"}</h2>
-          <button type="button" className="ghost" aria-label="Fechar modal" onClick={close}>
+          <h2 className="grow">{isGitLab ? tr.pulls.createMergeRequest : tr.pulls.openPullRequest}</h2>
+          <button type="button" className="ghost" aria-label={tr.common.closeDialog} onClick={close}>
             <IconX size={15} />
           </button>
         </div>
@@ -78,7 +79,7 @@ export default function CreatePrModal({ projectId, headBranch, branches, provide
         <div className="row">
           <span className="chip mono">{headBranch}</span>
           <span className="muted">→</span>
-          <select aria-label={isGitLab ? "Branch base do MR" : "Branch base do PR"} value={base} onChange={(e) => setBase(e.target.value)}>
+          <select aria-label={isGitLab ? tr.pulls.mrBaseBranch : tr.pulls.prBaseBranch} value={base} onChange={(e) => setBase(e.target.value)}>
             {candidates.map((b) => (
               <option key={b.name} value={b.name}>
                 {b.name}
@@ -89,23 +90,23 @@ export default function CreatePrModal({ projectId, headBranch, branches, provide
           <span className="grow" />
           <button type="button" disabled={generating || saving || !base} onClick={generate}>
             <IconSparkles size={14} />
-            {generating ? "Gerando com IA..." : "Gerar título e descrição"}
+            {generating ? tr.common.generatingWithAi : tr.pulls.generateTitleAndDescription}
           </button>
         </div>
 
         <label>
-          Título
-          <input value={title} onChange={(e) => setTitle(e.target.value)} required autoFocus placeholder="Resumo curto da alteração" />
+          {tr.common.title}
+          <input value={title} onChange={(e) => setTitle(e.target.value)} required autoFocus placeholder={tr.pulls.shortSummaryOfChange} />
         </label>
 
         <label>
-          Descrição (Markdown)
-          <textarea rows={9} value={body} onChange={(e) => setBody(e.target.value)} placeholder="O que foi alterado e como testar..." />
+          {tr.common.descriptionMarkdown}
+          <textarea rows={9} value={body} onChange={(e) => setBody(e.target.value)} placeholder={tr.pulls.whatChangedAndHowToTest} />
         </label>
 
         <label className="check small">
           <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
-          {isGitLab ? "Criar como rascunho (Draft MR)" : "Criar como rascunho (Draft PR)"}
+          {isGitLab ? tr.pulls.createAsDraftDraftMr : tr.pulls.createAsDraftDraftPr}
         </label>
 
         {error && (
@@ -117,11 +118,11 @@ export default function CreatePrModal({ projectId, headBranch, branches, provide
 
         <div className="row end">
           <button type="button" disabled={saving} onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button className="primary" disabled={saving || !title.trim() || headBranch === base}>
             <IconPullRequest size={14} />
-            {saving ? "Publicando..." : isGitLab ? "Criar MR" : "Criar Pull Request"}
+            {saving ? tr.common.publishing : isGitLab ? tr.pulls.createMr : tr.pulls.createPullRequest}
           </button>
         </div>
       </form>

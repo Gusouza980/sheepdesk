@@ -17,6 +17,7 @@ import {
   IconZap,
 } from "./Icons";
 import RedisInspector, { RedisService } from "./RedisInspector";
+import { locale, tr } from "./i18n";
 
 export type MailService = { service: string; kind: string; port: number };
 export type InfraOverview = {
@@ -120,7 +121,7 @@ function formatMailDate(raw: string): string {
   if (!raw) return "";
   const parsed = Date.parse(raw);
   if (Number.isNaN(parsed)) return raw;
-  return new Date(parsed).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  return new Date(parsed).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" });
 }
 
 export default function InfraTab({ projectId, overview, services, startService }: Props) {
@@ -261,7 +262,7 @@ export default function InfraTab({ projectId, overview, services, startService }
       setSelectedMsgId("");
       setMailDetail(null);
       setDetailError(null);
-      setMailNotice(`Caixa de e-mails de ${mailServiceName} limpa com sucesso.`);
+      setMailNotice(tr.infra.mailboxCleared(mailServiceName));
     } catch (e) {
       setConfirmClearMail(false);
       setMailError(String(e));
@@ -307,9 +308,9 @@ export default function InfraTab({ projectId, overview, services, startService }
     return (
       <div className="empty muted">
         <IconLayers size={28} />
-        <p>Nenhum serviço de cache, e-mail local ou fila detectado neste projeto.</p>
+        <p>{tr.infra.noCacheLocalEmailOrQueue}</p>
         <p className="small">
-          São detectados automaticamente: Redis / Valkey, Mailpit / Mailhog, RabbitMQ, Laravel Queue e BullMQ.
+          {tr.infra.detectedAutomaticallyRedisValkeyMailpitMailhog}
         </p>
       </div>
     );
@@ -318,7 +319,7 @@ export default function InfraTab({ projectId, overview, services, startService }
   return (
     <div className="section-block">
       {/* Sub-abas dinâmicas */}
-      <div className="row subtabs" role="tablist" aria-label="Recursos de infraestrutura">
+      <div className="row subtabs" role="tablist" aria-label={tr.infra.infrastructureResources}>
         {overview.redis.length > 0 && (
           <button
             type="button"
@@ -342,7 +343,7 @@ export default function InfraTab({ projectId, overview, services, startService }
             onClick={() => setChosenTab("mail")}
           >
             <IconMail size={13} />
-            E-mails Locais
+            {tr.infra.localEmail}
             <span className="tab-count">{overview.mail.length}</span>
           </button>
         )}
@@ -356,7 +357,7 @@ export default function InfraTab({ projectId, overview, services, startService }
             onClick={() => setChosenTab("queues")}
           >
             <IconLayers size={13} />
-            Filas &amp; Workers
+            {tr.infra.queuesWorkers}
             <span className="tab-count">{overview.queues_available.length}</span>
           </button>
         )}
@@ -378,7 +379,7 @@ export default function InfraTab({ projectId, overview, services, startService }
           <div className="toolbar-card">
             {overview.mail.length > 1 ? (
               <select
-                aria-label="Serviço de e-mail local"
+                aria-label={tr.infra.localEmailService}
                 value={mailServiceName}
                 onChange={(e) => setChosenMailService(e.target.value)}
               >
@@ -407,7 +408,7 @@ export default function InfraTab({ projectId, overview, services, startService }
               }}
             >
               <IconExternalLink size={14} />
-              Abrir Web UI
+              {tr.infra.openWebUi}
             </button>
 
             <button
@@ -416,7 +417,7 @@ export default function InfraTab({ projectId, overview, services, startService }
               onClick={() => void loadMessages()}
             >
               <IconRefresh size={14} />
-              {mailLoading ? "Atualizando..." : "Atualizar"}
+              {mailLoading ? tr.common.refreshing : tr.common.refresh}
             </button>
 
             <button
@@ -426,7 +427,7 @@ export default function InfraTab({ projectId, overview, services, startService }
               onClick={() => setConfirmClearMail(true)}
             >
               <IconTrash size={14} />
-              Limpar caixa
+              {tr.infra.clearMailbox}
             </button>
           </div>
 
@@ -434,12 +435,11 @@ export default function InfraTab({ projectId, overview, services, startService }
             <div className="banner warning">
               <IconAlert size={17} />
               <span className="grow">
-                O serviço de e-mail <b className="mono">{mailServiceName}</b> está parado. Inicie-o para visualizar os
-                e-mails capturados.
+                {tr.infra.emailServiceIsStoppedStartIt(mailServiceName)}
               </span>
               <button type="button" className="start" onClick={() => startService(mailServiceName)}>
                 <IconPlay size={14} />
-                Iniciar {mailServiceName}
+                {tr.infra.start2(mailServiceName)}
               </button>
             </div>
           )}
@@ -449,7 +449,7 @@ export default function InfraTab({ projectId, overview, services, startService }
               <span className="grow">{mailNotice}</span>
               <button type="button" className="ghost" onClick={() => setMailNotice(null)}>
                 <IconX size={14} />
-                Fechar
+                {tr.common.close}
               </button>
             </div>
           )}
@@ -468,7 +468,7 @@ export default function InfraTab({ projectId, overview, services, startService }
                 <div className="row">
                   <div className="section-title">
                     <IconMail size={15} />
-                    <h2>Caixa de entrada</h2>
+                    <h2>{tr.infra.inbox}</h2>
                     <span className="section-count">{messages.length}</span>
                   </div>
                 </div>
@@ -478,18 +478,18 @@ export default function InfraTab({ projectId, overview, services, startService }
                   <input
                     value={mailFilter}
                     onChange={(e) => setMailFilter(e.target.value)}
-                    placeholder="Filtrar por assunto, remetente..."
-                    aria-label="Filtrar e-mails capturados"
+                    placeholder={tr.infra.filterBySubjectSender}
+                    aria-label={tr.infra.filterCapturedEmails}
                   />
                 </div>
 
-                {mailLoading && <div className="muted small">Carregando e-mails...</div>}
+                {mailLoading && <div className="muted small">{tr.infra.loadingEmails}</div>}
 
                 {!mailLoading && !mailError && filteredMessages.length === 0 && (
                   <div className="muted small">
                     {messages.length === 0
-                      ? "Nenhum e-mail capturado até o momento."
-                      : "Nenhum e-mail corresponde ao filtro."}
+                      ? tr.infra.noEmailsCapturedSoFar
+                      : tr.infra.noEmailsMatchFilter}
                   </div>
                 )}
 
@@ -506,14 +506,14 @@ export default function InfraTab({ projectId, overview, services, startService }
                       onClick={() => void readMessage(msg.id)}
                     >
                       <div className="row" style={{ width: "100%" }}>
-                        {!msg.read && <span className="dot on" title="Não lido" />}
+                        {!msg.read && <span className="dot on" title={tr.infra.unread} />}
                         <span className="ellipsis grow small" style={{ fontWeight: msg.read ? 500 : 700 }}>
-                          {msg.from || "(Remetente desconhecido)"}
+                          {msg.from || tr.infra.unknownSender}
                         </span>
                         <span className="muted small mono">{formatMailDate(msg.created)}</span>
                       </div>
-                      <div className="mail-item-subject ellipsis">{msg.subject || "(Sem assunto)"}</div>
-                      <div className="muted small ellipsis">Para: {msg.to || "—"}</div>
+                      <div className="mail-item-subject ellipsis">{msg.subject || tr.infra.noSubject}</div>
+                      <div className="muted small ellipsis">{tr.infra.to(msg.to || "—")}</div>
                       {msg.snippet && <div className="muted small ellipsis">{msg.snippet}</div>}
                     </button>
                   ))}
@@ -525,11 +525,11 @@ export default function InfraTab({ projectId, overview, services, startService }
                 {!selectedMsgId && (
                   <div className="empty muted">
                     <IconMail size={26} />
-                    <p>Selecione um e-mail na lista ao lado para ler o conteúdo.</p>
+                    <p>{tr.infra.selectEmailFromListToRead}</p>
                   </div>
                 )}
 
-                {selectedMsgId && detailLoading && <div className="muted small">Carregando mensagem...</div>}
+                {selectedMsgId && detailLoading && <div className="muted small">{tr.infra.loadingMessage}</div>}
 
                 {selectedMsgId && detailError && (
                   <div className="banner danger" role="alert">
@@ -542,8 +542,8 @@ export default function InfraTab({ projectId, overview, services, startService }
                   <>
                     <div className="mail-reader-head">
                       <div className="row">
-                        <h2 className="grow wrap">{mailDetail.subject || "(Sem assunto)"}</h2>
-                        <div className="row" role="tablist" aria-label="Formato do e-mail">
+                        <h2 className="grow wrap">{mailDetail.subject || tr.infra.noSubject}</h2>
+                        <div className="row" role="tablist" aria-label={tr.infra.emailFormat}>
                           <button
                             type="button"
                             role="tab"
@@ -563,22 +563,22 @@ export default function InfraTab({ projectId, overview, services, startService }
                             onClick={() => setMailViewMode("text")}
                           >
                             <IconCode size={13} />
-                            Texto
+                            {tr.common.text}
                           </button>
                         </div>
                       </div>
 
                       <div className="mail-meta small">
                         <div>
-                          <span className="muted">De: </span>
+                          <span className="muted">{tr.infra.from} </span>
                           <span className="mono wrap">{mailDetail.from || "—"}</span>
                         </div>
                         <div>
-                          <span className="muted">Para: </span>
+                          <span className="muted">{tr.infra.to2} </span>
                           <span className="mono wrap">{mailDetail.to || "—"}</span>
                         </div>
                         <div>
-                          <span className="muted">Data: </span>
+                          <span className="muted">{tr.infra.date} </span>
                           <span className="mono">{formatMailDate(mailDetail.created)}</span>
                         </div>
                       </div>
@@ -589,7 +589,7 @@ export default function InfraTab({ projectId, overview, services, startService }
                         <iframe
                           sandbox=""
                           srcDoc={mailDetail.html}
-                          title={mailDetail.subject || "Conteúdo HTML do e-mail"}
+                          title={mailDetail.subject || tr.infra.emailHtmlContent}
                           className="mail-iframe"
                           style={{
                             width: "100%",
@@ -600,11 +600,11 @@ export default function InfraTab({ projectId, overview, services, startService }
                           }}
                         />
                       ) : (
-                        <div className="muted small">Este e-mail não possui corpo HTML.</div>
+                        <div className="muted small">{tr.infra.thisEmailHasNoHtmlBody}</div>
                       )
                     ) : (
                       <pre className="mail-text-body">
-                        {mailDetail.text || "(Este e-mail não possui conteúdo em texto puro.)"}
+                        {mailDetail.text || tr.infra.thisEmailHasNoPlainText}
                       </pre>
                     )}
                   </>
@@ -623,23 +623,22 @@ export default function InfraTab({ projectId, overview, services, startService }
               <div
                 className="modal"
                 role="alertdialog"
-                aria-label="Confirmar limpeza da caixa de e-mails"
+                aria-label={tr.infra.confirmMailboxCleanup}
                 onKeyDown={(e) => {
                   if (e.key === "Escape" && !clearingMail) setConfirmClearMail(false);
                 }}
               >
-                <h2>Limpar todos os e-mails de {mailServiceName}?</h2>
+                <h2>{tr.infra.deleteAllEmailsIn(mailServiceName)}</h2>
                 <div className="wrap">
-                  Todas as mensagens capturadas atualmente em <b className="mono">{mailServiceName}</b> serão apagadas
-                  permanentemente.
+                  {tr.infra.allMessagesCurrentlyCapturedInWill(mailServiceName)}
                 </div>
                 <div className="row end">
                   <button type="button" autoFocus disabled={clearingMail} onClick={() => setConfirmClearMail(false)}>
-                    Cancelar
+                    {tr.common.cancel}
                   </button>
                   <button type="button" className="stop" disabled={clearingMail} onClick={() => void handleClearMailbox()}>
                     <IconTrash size={14} />
-                    {clearingMail ? "Limpando..." : "Limpar caixa"}
+                    {clearingMail ? tr.common.cleaningUp : tr.infra.clearMailbox}
                   </button>
                 </div>
               </div>
@@ -654,7 +653,7 @@ export default function InfraTab({ projectId, overview, services, startService }
           <div className="toolbar-card">
             <div className="section-title">
               <IconLayers size={16} />
-              <h2>Filas &amp; Workers</h2>
+              <h2>{tr.infra.queuesWorkers}</h2>
               {queues.length > 0 && <span className="section-count">{queues.length}</span>}
             </div>
             <div className="row">
@@ -666,7 +665,7 @@ export default function InfraTab({ projectId, overview, services, startService }
             </div>
             <button type="button" onClick={() => void loadQueues()} disabled={queuesLoading}>
               <IconRefresh size={14} />
-              {queuesLoading ? "Atualizando..." : "Atualizar filas"}
+              {queuesLoading ? tr.common.refreshing : tr.infra.refreshQueues}
             </button>
           </div>
 
@@ -677,14 +676,14 @@ export default function InfraTab({ projectId, overview, services, startService }
             </div>
           )}
 
-          {queuesLoading && !queuesLoaded && <div className="muted">Consultando estatísticas das filas...</div>}
+          {queuesLoading && !queuesLoaded && <div className="muted">{tr.infra.fetchingQueueStatistics}</div>}
 
           {queuesLoaded && !queuesError && queues.length === 0 && (
             <div className="empty muted">
               <IconLayers size={26} />
-              <p>Nenhuma fila ativa encontrada no momento.</p>
+              <p>{tr.infra.noActiveQueuesFoundRightNow}</p>
               <p className="small">
-                Verifique se o broker ou worker ({overview.queues_available.join(", ")}) está em execução.
+                {tr.infra.checkThatBrokerOrWorkerIs(overview.queues_available.join(", "))}
               </p>
             </div>
           )}
@@ -703,15 +702,15 @@ export default function InfraTab({ projectId, overview, services, startService }
 
                   <div className="queue-metrics">
                     <div className="queue-metric">
-                      <span className="muted small">Pendentes</span>
+                      <span className="muted small">{tr.infra.pending}</span>
                       <strong className="mono">{q.pending}</strong>
                     </div>
                     <div className="queue-metric">
-                      <span className="muted small">Em execução</span>
+                      <span className="muted small">{tr.common.running2}</span>
                       <strong className="mono ok">{q.active}</strong>
                     </div>
                     <div className={"queue-metric" + (q.failed > 0 ? " queue-metric-failed" : "")}>
-                      <span className="muted small">Falhos</span>
+                      <span className="muted small">{tr.infra.failed}</span>
                       <strong className={"mono" + (q.failed > 0 ? " error" : "")}>{q.failed}</strong>
                     </div>
                   </div>

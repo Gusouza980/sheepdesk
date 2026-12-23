@@ -13,6 +13,7 @@ import {
   IconZap,
 } from "./Icons";
 import Markdown from "./Markdown";
+import { tr } from "./i18n";
 
 export type ChatMessage = {
   role: "user" | "assistant";
@@ -27,10 +28,10 @@ type Props = {
   openSettings: () => void;
 };
 
-const QUICK_SUGGESTIONS = [
-  "Resumir alterações pendentes",
-  "Investigar últimos erros nos logs",
-  "Explicar arquitetura do compose",
+const quickSuggestions = () => [
+  tr.workspace.summarizePendingChanges,
+  tr.workspace.investigateLatestErrorsInLogs,
+  tr.workspace.explainTheComposeArchitecture,
 ];
 
 // Histórico mantido em memória por projeto durante a sessão.
@@ -145,7 +146,7 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
         }
       }, 2000);
     } catch (e) {
-      setError(`Não foi possível copiar a resposta: ${String(e)}`);
+      setError(tr.workspace.couldNotCopyResponse(String(e)));
     }
   }
 
@@ -162,13 +163,13 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
         className="chat-drawer"
         role="dialog"
         aria-modal="true"
-        aria-label={`Chat com IA — ${projectName}`}
+        aria-label={tr.workspace.aiChat(projectName)}
       >
         <header className="chat-drawer-head">
           <div className="row">
             <IconSparkles size={17} className="ok" />
             <div className="grow">
-              <h2>Chat do Projeto</h2>
+              <h2>{tr.workspace.projectChat}</h2>
               <div className="row small muted">
                 <span className="ellipsis">{projectName}</span>
                 {branch && (
@@ -183,18 +184,18 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
               type="button"
               className="ghost small"
               disabled={messages.length === 0 || sending}
-              title="Limpar conversa deste projeto"
+              title={tr.workspace.clearThisProjectsConversation}
               onClick={clearHistory}
             >
               <IconTrash size={13} />
-              Limpar conversa
+              {tr.workspace.clearConversation}
             </button>
-            <button type="button" className="ghost" aria-label="Fechar chat" onClick={close}>
+            <button type="button" className="ghost" aria-label={tr.workspace.closeChat} onClick={close}>
               <IconX size={15} />
             </button>
           </div>
 
-          <div className="chat-context-pills" role="group" aria-label="Contexto enviado para a IA">
+          <div className="chat-context-pills" role="group" aria-label={tr.workspace.contextSentToAi}>
             <button
               type="button"
               className={"chip" + (includeGit ? " active" : "")}
@@ -211,7 +212,7 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
               onClick={() => setIncludeLogs((v) => !v)}
             >
               <IconLogs size={12} />
-              Logs recentes
+              {tr.workspace.recentLogs}
             </button>
             <button
               type="button"
@@ -229,12 +230,12 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
           {messages.length === 0 ? (
             <div className="empty">
               <IconSparkles size={24} className="ok" />
-              <strong>Converse com a IA sobre {projectName}</strong>
+              <strong>{tr.workspace.chatWithAiAbout(projectName)}</strong>
               <p className="small muted">
-                Os blocos selecionados acima ({[includeGit && "Git & Diff", includeLogs && "Logs", includeCompose && "Compose"].filter(Boolean).join(", ") || "nenhum contexto extra"}) são enviados junto da sua pergunta.
+                {tr.workspace.blocksSelectedAboveAreSentAlong([includeGit && "Git & Diff", includeLogs && "Logs", includeCompose && "Compose"].filter(Boolean).join(", ") || tr.workspace.noExtraContext)}
               </p>
               <div className="row wrap center">
-                {QUICK_SUGGESTIONS.map((suggestion) => (
+                {quickSuggestions().map((suggestion) => (
                   <button
                     key={suggestion}
                     type="button"
@@ -257,17 +258,17 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
                   className={`chat-bubble ${isUser ? "chat-bubble-user" : "chat-bubble-ai"}`}
                 >
                   <div className="row small muted">
-                    <span className={isUser ? "" : "ok"}>{isUser ? "Você" : "SheepDesk IA"}</span>
+                    <span className={isUser ? "" : "ok"}>{isUser ? tr.common.you : tr.workspace.sheepdeskAi}</span>
                     <span className="grow" />
                     {!isUser && (
                       <button
                         type="button"
                         className="ghost small"
-                        aria-label="Copiar resposta"
+                        aria-label={tr.common.copyResponse}
                         onClick={() => void copyReply(idx, msg.content)}
                       >
                         {copiedIndex === idx ? <IconCheck size={12} className="ok" /> : <IconCopy size={12} />}
-                        {copiedIndex === idx ? "Copiado!" : "Copiar"}
+                        {copiedIndex === idx ? tr.common.copied2 : tr.common.copy}
                       </button>
                     )}
                   </div>
@@ -287,7 +288,7 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
             <div className="chat-bubble chat-bubble-ai">
               <div className="row small ok">
                 <IconSparkles size={13} />
-                <span>Analisando contexto do projeto...</span>
+                <span>{tr.workspace.analyzingTheProjectContext}</span>
               </div>
             </div>
           )}
@@ -306,7 +307,7 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
                 openSettings();
               }}
             >
-              Configurar IA
+              {tr.common.setUpAi}
             </button>
           </div>
         )}
@@ -325,11 +326,11 @@ export default function ProjectChatDrawer({ projectId, projectName, branch, clos
             disabled={sending}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Pergunte sobre diffs, logs ou compose... (Enter envia, Shift+Enter quebra linha)"
+            placeholder={tr.workspace.askAboutDiffsLogsOrCompose}
           />
           <button type="submit" className="primary" disabled={sending || !input.trim()}>
             <IconZap size={14} />
-            {sending ? "Enviando..." : "Enviar"}
+            {sending ? tr.common.uploading : tr.common.send}
           </button>
         </form>
       </aside>

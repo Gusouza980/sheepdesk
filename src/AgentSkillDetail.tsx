@@ -18,6 +18,7 @@ import {
 import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconEdit, IconLock, IconTrash } from "./Icons";
 import Markdown from "./Markdown";
 import { notify } from "./notifications";
+import { tr } from "./i18n";
 
 type Props = {
   skill: AgentSkill;
@@ -37,10 +38,10 @@ type Props = {
 const RECORDS_USE = { claude: true, codex: true, cursor: false, gemini: false };
 
 function lastUse(state: AiState, skill: AgentSkill, usage: Usage[] | null) {
-  if (!usage) return "lendo o último uso...";
+  if (!usage) return tr.agentSkills.readingLastUse;
   const found = usage.find((u) => u.skill === skill.id && u.ai === state.ai);
-  if (found) return `usada ${when(found.last)}${found.count > 1 ? ` · ${found.count} vezes` : ""}`;
-  return RECORDS_USE[state.ai] ? "uso não registrado" : "esta IA não registra o uso";
+  if (found) return `${tr.agentSkills.usedWhen(when(found.last))}${found.count > 1 ? tr.agentSkills.times(found.count) : ""}`;
+  return RECORDS_USE[state.ai] ? tr.agentSkills.noUsageRecorded : tr.agentSkills.thisAiDoesNotRecordUsage;
 }
 
 export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, back, pick, reload, share, onRemoved }: Props) {
@@ -112,7 +113,7 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
       const enable = a.status === "off";
       const done = await agentSkills.toggle(skill.id, a.ai, enable, a.revision);
       await reload();
-      notify(`${skill.name} ${enable ? "ligada" : "desligada"} no ${AI_NAME[a.ai]}`, `Gravado em ${done.path}. Vale para as próximas sessões.`, "success");
+      notify(tr.agentSkills.toggled(skill.name, AI_NAME[a.ai], enable), tr.agentSkills.savedToAppliesToNewSessions(done.path), "success");
     });
 
   const save = () =>
@@ -121,7 +122,7 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
       const done = await agentSkills.save(skill.id, draft, detail.revision);
       change(null);
       await reload();
-      notify("Skill salva", done.path, "success");
+      notify(tr.common.skillSaved, done.path, "success");
     });
 
   const remove = () =>
@@ -145,7 +146,7 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
     <article className="sk-card">
       <button type="button" className="ghost sk-back" onClick={back}>
         <IconArrowLeft size={14} />
-        Todas as skills
+        {tr.agentSkills.allSkills}
       </button>
 
       <header className="sk-head">
@@ -156,43 +157,43 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
             {skill.project_name ? ` ${skill.project_name}` : skill.plugin ? ` ${skill.plugin.name}` : ""}
           </span>
         </div>
-        <p>{skill.description || "Sem descrição."}</p>
+        <p>{skill.description || tr.agentSkills.noDescription}</p>
         <div className="sk-path">
           <code>{skill.path}</code>
           <button
             type="button"
             className="ghost icon-btn"
-            title="Copiar caminho"
-            aria-label="Copiar caminho"
-            onClick={() => navigator.clipboard.writeText(skill.path).then(() => notify("Caminho copiado", skill.path, "info"), () => {})}
+            title={tr.common.copyPath}
+            aria-label={tr.common.copyPath}
+            onClick={() => navigator.clipboard.writeText(skill.path).then(() => notify(tr.common.pathCopied, skill.path, "info"), () => {})}
           >
             <IconCopy size={13} />
           </button>
         </div>
         {skill.link && (
           <p className="muted small">
-            É um link para <code>{skill.link.target}</code>
-            {skill.link.broken ? ", que não existe mais." : skill.link.outside ? "." : ". Editar aqui muda a original."}
+            {tr.agentSkills.thisIsLinkTo(skill.link.target)}
+            {skill.link.broken ? tr.agentSkills.whichNoLongerExists : skill.link.outside ? "." : tr.agentSkills.editingItHereChangesOriginal}
           </p>
         )}
         {skill.linked_from.length > 0 && !skill.link && (
           <p className="muted small">
-            Também aparece por link em <code>{skill.linked_from.join(", ")}</code>.
+            {tr.agentSkills.alsoLinkedFrom(skill.linked_from.join(", "))}.
           </p>
         )}
         <div className="row sk-actions">
           <button type="button" disabled={!!skill.read_only || !detail || editing} title={skill.read_only || undefined} onClick={() => detail && change(detail.text.replace(/\r\n/g, "\n"))}>
             <IconEdit size={14} />
-            Editar
+            {tr.common.edit}
           </button>
           <button type="button" disabled={!detail || editing} onClick={share}>
             <IconCopy size={14} />
-            Usar em outra IA
+            {tr.agentSkills.useInAnotherAi}
           </button>
           {skill.removable && !editing && (
             <button type="button" className="ghost sk-remove" onClick={() => setRemoving(true)}>
               <IconTrash size={14} />
-              {skill.link ? "Remover link" : "Remover"}
+              {skill.link ? tr.agentSkills.removeLink : tr.common.remove}
             </button>
           )}
         </div>
@@ -205,20 +206,20 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
       </header>
 
       {removing && (
-        <div className="banner warning small" role="alertdialog" aria-label="Confirmar remoção">
+        <div className="banner warning small" role="alertdialog" aria-label={tr.agentSkills.confirmRemoval}>
           <span className="grow">
             {skill.link
-              ? "Só o link sai daqui; a pasta original continua onde está."
-              : "A pasta inteira vai para a lixeira do SheepDesk, e você pode desfazer."}
-            {!skill.link && skill.ais.length > 1 && ` Ela deixa de aparecer em ${skill.ais.map((a) => AI_NAME[a.ai]).join(", ")}.`}
-            {!skill.link && skill.linked_from.length > 0 && ` Vai quebrar o link em ${skill.linked_from.join(", ")}.`}
+              ? tr.agentSkills.onlyLinkIsRemovedOriginalFolder
+              : tr.agentSkills.wholeFolderGoesToSheepdeskTrash}
+            {!skill.link && skill.ais.length > 1 && tr.agentSkills.itWillNoLongerShowUp(skill.ais.map((a) => AI_NAME[a.ai]).join(", "))}
+            {!skill.link && skill.linked_from.length > 0 && tr.agentSkills.thisWillBreakLinkIn(skill.linked_from.join(", "))}
           </span>
           <button type="button" className="stop" disabled={!!busy} onClick={() => void remove()}>
             {busy === "remove" ? <span className="spinner" /> : <IconTrash size={14} />}
-            Mover para a lixeira
+            {tr.agentSkills.moveToTrash}
           </button>
           <button type="button" className="ghost" onClick={() => setRemoving(false)}>
-            Cancelar
+            {tr.common.cancel}
           </button>
         </div>
       )}
@@ -231,7 +232,7 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
 
       {!editing && (
         <section className="sk-sec">
-          <h3>Quem enxerga</h3>
+          <h3>{tr.agentSkills.whoCanSeeIt}</h3>
           <div className="sk-table">
             {skill.ais.map((a) => (
               <div key={a.ai} className="sk-state">
@@ -245,37 +246,37 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
                       role="switch"
                       className="sk-switch"
                       aria-checked={a.status !== "off"}
-                      aria-label={`${skill.name} no ${AI_NAME[a.ai]}`}
-                      title={a.status === "off" ? "Ligar" : "Desligar"}
+                      aria-label={tr.agentSkills.in(skill.name, AI_NAME[a.ai])}
+                      title={a.status === "off" ? tr.agentSkills.turnOn : tr.agentSkills.turnOff}
                       disabled={!!busy}
                       onClick={() => void toggle(a)}
                     >
                       <span />
                     </button>
                   ) : (
-                    <span className="muted small">sem botão aqui</span>
+                    <span className="muted small">{tr.agentSkills.noSwitchHere}</span>
                   )}
                 </div>
                 {a.note && <p>{a.note}</p>}
-                <p className="muted">{a.can_toggle ? `Ao ligar ou desligar, o app grava ${a.how}.` : a.how}</p>
+                <p className="muted">{a.can_toggle ? tr.agentSkills.whenYouTurnItOnOr(a.how) : a.how}</p>
                 {a.effects.map((e) => (
                   <p key={e} className="muted">
                     {e}
                   </p>
                 ))}
                 <p className="muted">
-                  {a.tokens > 0 ? `Ocupa ${tokens(a.tokens)} em toda conversa` : "Não ocupa espaço nas conversas"} · {lastUse(a, skill, usage)}
+                  {a.tokens > 0 ? tr.agentSkills.takesUpInEveryConversation(tokens(a.tokens)) : tr.agentSkills.takesUpNoSpaceInConversations} · {lastUse(a, skill, usage)}
                 </p>
               </div>
             ))}
-            {!skill.ais.length && <p className="muted small sk-state">Nenhuma IA instalada procura skills nesta pasta.</p>}
+            {!skill.ais.length && <p className="muted small sk-state">{tr.agentSkills.noInstalledAiLooksForSkills}</p>}
           </div>
         </section>
       )}
 
       {!editing && twins.length > 0 && (
         <section className="sk-sec">
-          <h3>{skill.divergent ? "Outras versões com este nome" : "Cópias iguais"}</h3>
+          <h3>{skill.divergent ? tr.agentSkills.otherVersionsWithThisName : tr.agentSkills.identicalCopies}</h3>
           <ul className="sk-plain">
             {twins.map((t) => (
               <li key={t.id}>
@@ -290,17 +291,17 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
 
       {!editing && skill.problems.length > 0 && (
         <section className="sk-sec">
-          <h3>Avisos</h3>
+          <h3>{tr.agentSkills.warnings}</h3>
           <ProblemList items={skill.problems} />
         </section>
       )}
 
       {editing ? (
         <section className="sk-sec">
-          <h3>Editar SKILL.md</h3>
+          <h3>{tr.agentSkills.editSkillMd}</h3>
           <textarea
             className="mono sk-editor"
-            aria-label="Conteúdo do SKILL.md"
+            aria-label={tr.agentSkills.skillMdContent}
             spellCheck={false}
             autoFocus
             value={draft}
@@ -308,19 +309,19 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
           />
           <ProblemList items={problems} />
           <div className="row end">
-            <span className="muted small grow">O app guarda uma cópia do arquivo antes de salvar.</span>
+            <span className="muted small grow">{tr.agentSkills.appKeepsCopyOfFileBefore}</span>
             <button
               type="button"
               className="ghost"
               onClick={() => {
-                if (!dirty.current || window.confirm("Descartar as alterações?")) change(null);
+                if (!dirty.current || window.confirm(tr.agentSkills.discardChanges)) change(null);
               }}
             >
-              Cancelar
+              {tr.common.cancel}
             </button>
             <button type="button" className="primary" disabled={!!busy || blocking} onClick={() => void save()}>
               {busy === "save" ? <span className="spinner" /> : <IconCheck size={14} />}
-              Salvar
+              {tr.common.save}
             </button>
           </div>
         </section>
@@ -328,14 +329,14 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
         detail && (
           <section className="sk-sec">
             <div className="row">
-              <h3 className="grow">Conteúdo</h3>
-              <span className="muted small">{tokens(skill.body_tokens)} quando usada</span>
+              <h3 className="grow">{tr.agentSkills.content}</h3>
+              <span className="muted small">{tr.agentSkills.whenUsed(tokens(skill.body_tokens))}</span>
               <div className="segmented">
                 {(
                   [
-                    ["read", "Leitura"],
-                    ["raw", "Texto"],
-                    ["files", `Arquivos (${detail.files.length})`],
+                    ["read", tr.agentSkills.preview],
+                    ["raw", tr.common.text],
+                    ["files", tr.common.files(detail.files.length)],
                   ] as const
                 ).map(([id, label]) => (
                   <button key={id} type="button" className={view === id ? "active" : ""} aria-pressed={view === id} onClick={() => setView(id)}>
@@ -345,7 +346,7 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
               </div>
             </div>
             {view === "read" && (
-              <div className="sk-content">{detail.body.trim() ? <Markdown text={detail.body} /> : <p className="muted">Sem instruções.</p>}</div>
+              <div className="sk-content">{detail.body.trim() ? <Markdown text={detail.body} /> : <p className="muted">{tr.agentSkills.noInstructions}</p>}</div>
             )}
             {view === "raw" && <pre className="sk-content">{detail.text}</pre>}
             {view === "files" && (
@@ -353,17 +354,17 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
                 {detail.files.map((f) => (
                   <button key={f.path} type="button" className={"sk-file" + (file?.path === f.path ? " active" : "")} disabled={f.link} onClick={() => openFile(f.path)}>
                     <code>{f.path}</code>
-                    {f.script && <span className="sk-flag warn">executável</span>}
-                    {f.link && <span className={"sk-flag" + (f.broken ? " danger" : "")}>{f.broken ? "link quebrado" : "link"}</span>}
+                    {f.script && <span className="sk-flag warn">{tr.agentSkills.executable}</span>}
+                    {f.link && <span className={"sk-flag" + (f.broken ? " danger" : "")}>{f.broken ? tr.agentSkills.brokenLink : tr.agentSkills.link}</span>}
                     <span className="muted small">{f.link ? "" : bytes(f.size)}</span>
                   </button>
                 ))}
                 {detail.hidden > 0 && (
                   <p className="muted small">
-                    {detail.hidden === 1 ? "1 item oculto" : `${detail.hidden} itens ocultos`} por parecer guardar senha ou chave.
+                    {detail.hidden === 1 ? tr.agentSkills.n1ItemHidden : tr.agentSkills.itemsHidden(detail.hidden)} {tr.agentSkills.becauseItLooksLikeItHolds}
                   </p>
                 )}
-                {detail.truncated && <p className="muted small">A lista foi cortada: a skill tem arquivos demais.</p>}
+                {detail.truncated && <p className="muted small">{tr.agentSkills.listWasCutShortThisSkill}</p>}
                 {file && (
                   <div className="sk-viewer">
                     <strong className="mono small">{file.path}</strong>
@@ -372,11 +373,11 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
                     ) : !file.data ? (
                       <span className="spinner" />
                     ) : file.data.text == null ? (
-                      <p className="muted small">Não é um arquivo de texto ({bytes(file.data.size)}).</p>
+                      <p className="muted small">{tr.agentSkills.notATextFile(bytes(file.data.size))}</p>
                     ) : (
                       <>
                         <pre className="sk-content">{file.data.text}</pre>
-                        {file.data.truncated && <p className="muted small">Mostrando só o começo de {bytes(file.data.size)}.</p>}
+                        {file.data.truncated && <p className="muted small">{tr.agentSkills.showingOnlyBeginningOf(bytes(file.data.size))}</p>}
                       </>
                     )}
                   </div>

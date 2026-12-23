@@ -181,7 +181,7 @@ fn push_tail(tail: &mut Vec<String>, line: String) {
 
 fn start_cloudflared(port: u16) -> Result<(Child, String), String> {
     let tool = ai::find_tool("cloudflared").ok_or_else(|| {
-        "O comando `cloudflared` não foi encontrado. Instale-o para abrir túneis Cloudflare.".to_string()
+        ts!("O comando `cloudflared` não foi encontrado. Instale-o para abrir túneis Cloudflare.", "The command `cloudflared` was not found. Install it to open Cloudflare tunnels.").to_string()
     })?;
     let target = format!("http://127.0.0.1:{port}");
     let args = ["tunnel", "--no-autoupdate", "--url", target.as_str()];
@@ -192,11 +192,11 @@ fn start_cloudflared(port: u16) -> Result<(Child, String), String> {
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Não foi possível iniciar o cloudflared: {e}"))?;
+        .map_err(|e| tr!("Não foi possível iniciar o cloudflared: {e}", "Could not start cloudflared: {e}"))?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| "Não foi possível ler a saída do cloudflared".to_string())?;
+        .ok_or_else(|| ts!("Não foi possível ler a saída do cloudflared", "Could not read the cloudflared output").to_string())?;
     let rx = spawn_stderr_reader(stderr);
 
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -209,10 +209,10 @@ fn start_cloudflared(port: u16) -> Result<(Child, String), String> {
             let detail = if tail.is_empty() {
                 String::new()
             } else {
-                format!(" Detalhes: {}", tail.join(" | "))
+                tr!(" Detalhes: {}", " Details: {}", tail.join(" | "))
             };
-            return Err(format!(
-                "Tempo esgotado (15s) aguardando a URL pública do cloudflared.{detail}"
+            return Err(tr!(
+                "Tempo esgotado (15s) aguardando a URL pública do cloudflared.{detail}", "Timed out (15s) waiting for the cloudflared public URL.{detail}"
             ));
         }
 
@@ -229,11 +229,11 @@ fn start_cloudflared(port: u16) -> Result<(Child, String), String> {
                         push_tail(&mut tail, line);
                     }
                     let detail = if tail.is_empty() {
-                        format!("código {status}")
+                        tr!("código {status}", "code {status}")
                     } else {
                         tail.join(" | ")
                     };
-                    return Err(format!("O cloudflared encerrou inesperadamente: {detail}"));
+                    return Err(tr!("O cloudflared encerrou inesperadamente: {detail}", "cloudflared exited unexpectedly: {detail}"));
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -242,11 +242,11 @@ fn start_cloudflared(port: u16) -> Result<(Child, String), String> {
                     .map(|s| s.to_string())
                     .unwrap_or_else(|_| "desconhecido".into());
                 let detail = if tail.is_empty() {
-                    format!("código {status}")
+                    tr!("código {status}", "code {status}")
                 } else {
                     tail.join(" | ")
                 };
-                return Err(format!("O cloudflared encerrou antes de publicar o túnel: {detail}"));
+                return Err(tr!("O cloudflared encerrou antes de publicar o túnel: {detail}", "cloudflared exited before publishing the tunnel: {detail}"));
             }
         }
     }
@@ -254,7 +254,7 @@ fn start_cloudflared(port: u16) -> Result<(Child, String), String> {
 
 fn start_ngrok(port: u16) -> Result<(Child, String), String> {
     let tool = ai::find_tool("ngrok").ok_or_else(|| {
-        "O comando `ngrok` não foi encontrado. Instale-o e configure seu authtoken.".to_string()
+        ts!("O comando `ngrok` não foi encontrado. Instale-o e configure seu authtoken.", "The command `ngrok` was not found. Install it and set your authtoken.").to_string()
     })?;
     let port_str = port.to_string();
     let args = ["http", port_str.as_str()];
@@ -265,7 +265,7 @@ fn start_ngrok(port: u16) -> Result<(Child, String), String> {
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Não foi possível iniciar o ngrok: {e}"))?;
+        .map_err(|e| tr!("Não foi possível iniciar o ngrok: {e}", "Could not start ngrok: {e}"))?;
     let rx = child.stderr.take().map(spawn_stderr_reader);
 
     let agent = ngrok_agent();
@@ -286,11 +286,11 @@ fn start_ngrok(port: u16) -> Result<(Child, String), String> {
                 }
             }
             let detail = if tail.is_empty() {
-                format!("código {status}")
+                tr!("código {status}", "code {status}")
             } else {
                 tail.join(" | ")
             };
-            return Err(format!("O ngrok encerrou inesperadamente: {detail}"));
+            return Err(tr!("O ngrok encerrou inesperadamente: {detail}", "ngrok exited unexpectedly: {detail}"));
         }
 
         if let Some(body) = fetch_ngrok_tunnels(&agent) {
@@ -304,10 +304,10 @@ fn start_ngrok(port: u16) -> Result<(Child, String), String> {
             let detail = if tail.is_empty() {
                 String::new()
             } else {
-                format!(" Detalhes: {}", tail.join(" | "))
+                tr!(" Detalhes: {}", " Details: {}", tail.join(" | "))
             };
-            return Err(format!(
-                "Tempo esgotado (10s) aguardando a URL pública do ngrok em http://127.0.0.1:4040.{detail}"
+            return Err(tr!(
+                "Tempo esgotado (10s) aguardando a URL pública do ngrok em http://127.0.0.1:4040.{detail}", "Timed out (10s) waiting for the ngrok public URL at http://127.0.0.1:4040.{detail}"
             ));
         }
         std::thread::sleep(Duration::from_millis(300));
@@ -320,13 +320,13 @@ fn available_providers() -> Vec<TunnelProvider> {
             id: "cloudflared".into(),
             name: "Cloudflare Tunnel".into(),
             available: ai::find_tool("cloudflared").is_some(),
-            install_hint: "Instale o cloudflared (winget install Cloudflare.cloudflared / brew install cloudflared / https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)".into(),
+            install_hint: ts!("Instale o cloudflared (winget install Cloudflare.cloudflared / brew install cloudflared / https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)", "Install cloudflared (winget install Cloudflare.cloudflared / brew install cloudflared / https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)").into(),
         },
         TunnelProvider {
             id: "ngrok".into(),
             name: "ngrok".into(),
             available: ai::find_tool("ngrok").is_some(),
-            install_hint: "Instale o ngrok e autentique com `ngrok config add-authtoken <TOKEN>` (https://ngrok.com/download)".into(),
+            install_hint: ts!("Instale o ngrok e autentique com `ngrok config add-authtoken <TOKEN>` (https://ngrok.com/download)", "Install ngrok and authenticate with `ngrok config add-authtoken <TOKEN>` (https://ngrok.com/download)").into(),
         },
     ]
 }
@@ -379,10 +379,10 @@ pub async fn tunnel_start(
 ) -> Result<ActiveTunnel, String> {
     blocking(app, move |_| {
         if port == 0 {
-            return Err("Porta inválida para túnel (use 1 a 65535)".into());
+            return Err(ts!("Porta inválida para túnel (use 1 a 65535)", "Invalid port for the tunnel (use 1 to 65535)").into());
         }
         if provider != "cloudflared" && provider != "ngrok" {
-            return Err("Provedor de túnel inválido (use `cloudflared` ou `ngrok`)".into());
+            return Err(ts!("Provedor de túnel inválido (use `cloudflared` ou `ngrok`)", "Invalid tunnel provider (use `cloudflared` or `ngrok`)").into());
         }
 
         // Se já houver um túnel na mesma porta, encerra antes de abrir o novo.

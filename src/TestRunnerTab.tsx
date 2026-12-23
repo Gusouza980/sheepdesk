@@ -18,6 +18,7 @@ import {
   IconZap,
 } from "./Icons";
 import Markdown from "./Markdown";
+import { decimal, tr } from "./i18n";
 
 export type TestFramework = {
   id: string;
@@ -59,9 +60,9 @@ function formatDurationMs(ms: number | null): string {
   if (ms === null || Number.isNaN(ms)) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
   const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(2).replace(".", ",")} s`;
+  if (seconds < 60) return `${decimal(seconds, 2)} s`;
   const mins = Math.floor(seconds / 60);
-  const rem = (seconds % 60).toFixed(1).replace(".", ",");
+  const rem = decimal(seconds % 60, 1);
   return `${mins}min ${rem}s`;
 }
 
@@ -74,13 +75,13 @@ function normalizeStatus(status: string): "passed" | "failed" | "skipped" {
 
 function statusLabel(status: string): string {
   const norm = normalizeStatus(status);
-  if (norm === "passed") return "Passou";
-  if (norm === "failed") return "Falhou";
-  return "Ignorado";
+  if (norm === "passed") return tr.common.passed;
+  if (norm === "failed") return tr.common.failed;
+  return tr.common.skipped;
 }
 
 function isAiConfigError(message: string): boolean {
-  return /chave|key|api[_ -]?key|provedor|provider|configur|token|auth|login|modelo|model|ia\b/i.test(message);
+  return /chave|key|api[_ -]?key|provedor|provider|configur|token|auth|login|modelo|model|sign|ia\b|\bai\b/i.test(message);
 }
 
 export default function TestRunnerTab({ project, openSettings }: Props) {
@@ -244,7 +245,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
         <div className="row wrap grow">
           <span className="small muted">Framework:</span>
           {loadingFrameworks ? (
-            <span className="small muted">Detectando suítes de teste...</span>
+            <span className="small muted">{tr.quality.detectingTestSuites}</span>
           ) : frameworks.length > 0 ? (
             <div className="row wrap chips">
               {frameworks.map((fw) => {
@@ -260,7 +261,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                   >
                     <span>{fw.label}</span>
                     {fw.via_container && (
-                      <span className="pill ok-pill" title="Executa dentro do container Docker / Sail">
+                      <span className="pill ok-pill" title={tr.common.runsInsideDockerSailContainer}>
                         <IconBox size={11} />
                         Container
                       </span>
@@ -270,7 +271,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
               })}
             </div>
           ) : (
-            <span className="small muted">Nenhum framework detectado</span>
+            <span className="small muted">{tr.quality.noFrameworkDetected}</span>
           )}
         </div>
         <button
@@ -278,10 +279,10 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
           className="ghost"
           onClick={() => void loadFrameworks()}
           disabled={loadingFrameworks || running}
-          title="Detectar frameworks novamente"
+          title={tr.quality.detectFrameworksAgain}
         >
           <IconRefresh size={14} />
-          Redetectar
+          {tr.quality.detectAgain}
         </button>
       </div>
 
@@ -295,13 +296,13 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
       {!loadingFrameworks && frameworks.length === 0 && !frameworkError && (
         <div className="empty">
           <IconTerminal size={24} className="muted" />
-          <p>Nenhum framework de testes foi detectado em {project.name}.</p>
+          <p>{tr.quality.noTestFrameworkWasDetectedIn(project.name)}</p>
           <p className="small muted">
-            Verifique se o projeto possui PHPUnit, Pest, Vitest, Jest, Playwright, Pytest, Cargo ou Go test configurado.
+            {tr.quality.checkThatProjectHasPhpunitPest}
           </p>
           <button type="button" onClick={() => void loadFrameworks()}>
             <IconRefresh size={14} />
-            Detectar novamente
+            {tr.common.detectAgain}
           </button>
         </div>
       )}
@@ -324,8 +325,8 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                     }
                   }}
                   disabled={running}
-                  aria-label="Filtrar por arquivo ou nome do teste"
-                  placeholder="Filtrar por arquivo ou nome do teste (opcional)..."
+                  aria-label={tr.quality.filterByFileOrTestName}
+                  placeholder={tr.common.filterByFileOrTestName}
                 />
                 {filterText && (
                   <button
@@ -333,7 +334,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                     className="ghost icon-btn"
                     onClick={() => setFilterText("")}
                     disabled={running}
-                    aria-label="Limpar filtro"
+                    aria-label={tr.common.clearFilter}
                   >
                     <IconX size={13} />
                   </button>
@@ -347,7 +348,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                 onClick={() => void runTests(false)}
               >
                 <IconPlay size={14} />
-                {running && runningMode === "full" ? "Executando suíte..." : "Rodar suíte completa"}
+                {running && runningMode === "full" ? tr.common.runningSuite : tr.quality.runFullSuite}
               </button>
 
               <button
@@ -355,17 +356,17 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                 className="start"
                 disabled={running}
                 onClick={() => void runTests(true)}
-                title="Executa apenas os arquivos de teste modificados no Git"
+                title={tr.quality.runsOnlyTestFilesModifiedIn}
               >
                 <IconZap size={14} />
                 {running && runningMode === "changed"
-                  ? "Executando modificados..."
-                  : "Rodar só modificados (Git)"}
+                  ? tr.common.runningModified
+                  : tr.quality.runModifiedOnlyGit}
               </button>
             </div>
 
             <div className="row wrap small muted test-command-preview">
-              <span>Comando base:</span>
+              <span>{tr.quality.baseCommand}</span>
               <code className="mono">{selectedFramework.command}</code>
               {selectedFramework.via_container && (
                 <span className="tag">
@@ -379,8 +380,8 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
           {running && (
             <div className="banner info" role="status">
               <div className="grow">
-                Executando testes ({selectedFramework.label})
-                {runningMode === "changed" ? " — apenas arquivos modificados no Git" : ""}...
+                {tr.common.runningTests(selectedFramework.label)}
+                {runningMode === "changed" ? tr.quality.onlyFilesModifiedInGit : ""}...
                 <progress />
               </div>
             </div>
@@ -399,7 +400,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
               <div className="test-summary-grid">
                 <div className={`stat-card test-summary-card ${result.ok ? "is-ok" : "is-fail"}`}>
                   <div className="stat-top">
-                    <span>Status geral</span>
+                    <span>{tr.quality.overallStatus}</span>
                     {result.ok ? (
                       <IconCheck size={15} className="ok" />
                     ) : (
@@ -407,44 +408,44 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                     )}
                   </div>
                   <div className={`stat-val ${result.ok ? "ok" : "danger"}`}>
-                    {result.ok ? "Passou" : "Falhou"}
+                    {result.ok ? tr.common.passed : tr.common.failed}
                   </div>
                   <div className="stat-sub">
-                    {result.changed_only ? "Somente modificados (Git)" : "Suíte completa"}
+                    {result.changed_only ? tr.quality.modifiedOnlyGit : tr.common.fullSuite}
                   </div>
                 </div>
 
                 <div className="stat-card test-summary-card">
                   <div className="stat-top">
-                    <span>Passaram</span>
+                    <span>{tr.common.passed2}</span>
                     <IconCheck size={14} className="ok" />
                   </div>
                   <div className="stat-val ok">{result.passed}</div>
-                  <div className="stat-sub">testes aprovados</div>
+                  <div className="stat-sub">{tr.quality.testsPassing}</div>
                 </div>
 
                 <div className="stat-card test-summary-card">
                   <div className="stat-top">
-                    <span>Falharam</span>
+                    <span>{tr.common.failed2}</span>
                     <IconAlert size={14} className={result.failed > 0 ? "danger" : "muted"} />
                   </div>
                   <div className={`stat-val ${result.failed > 0 ? "danger" : ""}`}>
                     {result.failed}
                   </div>
-                  <div className="stat-sub">com erro ou asserção</div>
+                  <div className="stat-sub">{tr.quality.withErrorOrFailedAssertion}</div>
                 </div>
 
                 <div className="stat-card test-summary-card">
                   <div className="stat-top">
-                    <span>Ignorados</span>
+                    <span>{tr.common.skipped2}</span>
                   </div>
                   <div className="stat-val muted">{result.skipped}</div>
-                  <div className="stat-sub">pulados / pendentes</div>
+                  <div className="stat-sub">{tr.quality.skippedPending}</div>
                 </div>
 
                 <div className="stat-card test-summary-card">
                   <div className="stat-top">
-                    <span>Duração</span>
+                    <span>{tr.common.duration}</span>
                     <IconClock size={14} className="muted" />
                   </div>
                   <div className="stat-val">{formatDurationMs(result.duration_ms)}</div>
@@ -471,7 +472,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                   <div className="row wrap grow">
                     <IconAlert size={16} className="danger" />
                     <span className="small">
-                      Foram encontradas falhas na execução. A IA pode analisar a saída e apontar a causa provável.
+                      {tr.quality.runHadFailuresAiCanAnalyze}
                     </span>
                   </div>
                   <button
@@ -481,7 +482,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                     onClick={() => void explainFailure()}
                   >
                     <IconSparkles size={14} />
-                    {aiLoading ? "Analisando falhas..." : "✦ Explicar falha com IA"}
+                    {aiLoading ? tr.quality.analyzingFailures : tr.quality.explainFailureWithAi}
                   </button>
                 </div>
               )}
@@ -489,7 +490,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
               {aiLoading && (
                 <div className="banner info" role="status">
                   <div className="grow">
-                    Consultando IA para explicar a falha dos testes...
+                    {tr.quality.askingAiToExplainTestFailure}
                     <progress />
                   </div>
                 </div>
@@ -501,7 +502,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                   <pre className="grow">{aiError}</pre>
                   {isAiConfigError(aiError) && (
                     <button type="button" onClick={openSettings}>
-                      Configurar IA
+                      {tr.common.setUpAi}
                     </button>
                   )}
                 </div>
@@ -511,14 +512,14 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                 <div className="card test-ai-panel">
                   <div className="row wrap">
                     <IconSparkles size={16} className="ok" />
-                    <h2 className="grow">Explicação da falha com IA</h2>
+                    <h2 className="grow">{tr.quality.aiExplanationOfFailure}</h2>
                     <button
                       type="button"
                       className="ghost"
                       onClick={() => void copyText(aiExplanation, "ai")}
                     >
                       {copiedAi ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
-                      {copiedAi ? "Copiado!" : "Copiar análise"}
+                      {copiedAi ? tr.common.copied2 : tr.quality.copyAnalysis}
                     </button>
                   </div>
                   <div className="test-ai-content">
@@ -531,7 +532,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
               <div className="card test-cases-card">
                 <div className="row wrap">
                   <h2 className="grow">
-                    Casos de teste ({result.cases.length})
+                    {tr.common.testCases(result.cases.length)}
                   </h2>
                   <div className="row wrap chips">
                     <button
@@ -539,28 +540,28 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                       className={`chip${caseStatusFilter === "all" ? " active" : ""}`}
                       onClick={() => setCaseStatusFilter("all")}
                     >
-                      Todos ({caseCounts.total})
+                      {tr.common.all2(caseCounts.total)}
                     </button>
                     <button
                       type="button"
                       className={`chip${caseStatusFilter === "passed" ? " active" : ""}`}
                       onClick={() => setCaseStatusFilter("passed")}
                     >
-                      Passaram ({caseCounts.passed})
+                      {tr.common.passed3(caseCounts.passed)}
                     </button>
                     <button
                       type="button"
                       className={`chip${caseStatusFilter === "failed" ? " active" : ""}`}
                       onClick={() => setCaseStatusFilter("failed")}
                     >
-                      Falharam ({caseCounts.failed})
+                      {tr.common.failed3(caseCounts.failed)}
                     </button>
                     <button
                       type="button"
                       className={`chip${caseStatusFilter === "skipped" ? " active" : ""}`}
                       onClick={() => setCaseStatusFilter("skipped")}
                     >
-                      Ignorados ({caseCounts.skipped})
+                      {tr.common.skipped3(caseCounts.skipped)}
                     </button>
                   </div>
                 </div>
@@ -573,15 +574,15 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                       className="grow"
                       value={caseQuery}
                       onChange={(e) => setCaseQuery(e.target.value)}
-                      placeholder="Filtrar lista de casos pelo nome ou erro..."
-                      aria-label="Filtrar casos de teste"
+                      placeholder={tr.quality.filterCaseListByNameOr}
+                      aria-label={tr.quality.filterTestCases}
                     />
                     {caseQuery && (
                       <button
                         type="button"
                         className="ghost icon-btn"
                         onClick={() => setCaseQuery("")}
-                        aria-label="Limpar busca de casos"
+                        aria-label={tr.quality.clearCaseSearch}
                       >
                         <IconX size={13} />
                       </button>
@@ -591,11 +592,11 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
 
                 {result.cases.length === 0 ? (
                   <div className="small muted">
-                    Nenhum caso individual foi extraído da saída deste executor. Confira o console de saída abaixo.
+                    {tr.quality.noIndividualCasesCouldBeExtracted}
                   </div>
                 ) : filteredCases.length === 0 ? (
                   <div className="small muted">
-                    Nenhum caso corresponde aos filtros aplicados.
+                    {tr.quality.noCasesMatchCurrentFilters}
                   </div>
                 ) : (
                   <div className="test-cases-list">
@@ -641,7 +642,7 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                                   size={13}
                                   className={isExpanded ? "rotated-90" : ""}
                                 />
-                                {isExpanded ? "Ocultar detalhe" : "Ver detalhe"}
+                                {isExpanded ? tr.common.hideDetails : tr.common.viewDetails}
                               </button>
                             )}
                           </div>
@@ -667,9 +668,9 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                   >
                     <IconChevronRight size={14} className={consoleOpen ? "rotated-90" : ""} />
                     <IconTerminal size={14} />
-                    <span>Console de saída bruta</span>
+                    <span>{tr.quality.rawOutputConsole}</span>
                     <span className="small muted mono">
-                      ({result.output ? `${result.output.split("\n").length} linhas` : "vazio"})
+                      ({result.output ? tr.common.lines(result.output.split("\n").length) : tr.common.empty})
                     </span>
                   </button>
 
@@ -680,14 +681,14 @@ export default function TestRunnerTab({ project, openSettings }: Props) {
                       onClick={() => void copyText(result.output, "output")}
                     >
                       {copiedOutput ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
-                      {copiedOutput ? "Copiado!" : "Copiar saída"}
+                      {copiedOutput ? tr.common.copied2 : tr.common.copyOutput}
                     </button>
                   )}
                 </div>
 
                 {consoleOpen && (
                   <pre className="mono test-console-output">
-                    {result.output || "(Nenhuma saída produzida pelo comando.)"}
+                    {result.output || tr.common.commandProducedNoOutput}
                   </pre>
                 )}
               </div>

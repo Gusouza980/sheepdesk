@@ -2,6 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { IconDownload, IconPause, IconPlay, IconRefresh, IconSparkles, IconTrash } from "./Icons";
+import { locale, tr } from "./i18n";
 
 /** Linhas guardadas e linhas desenhadas: desenhar tudo travaria a tela. */
 const KEEP = 5000;
@@ -22,7 +23,7 @@ export function parseLine(raw: string, n: number): Line {
   return { n, source, time, text, level: ERROR.test(text) ? "error" : WARN.test(text) ? "warn" : "" };
 }
 
-const clock = (time: string) => (time ? new Date(time).toLocaleTimeString("pt-BR") : "");
+const clock = (time: string) => (time ? new Date(time).toLocaleTimeString(locale()) : "");
 const color = (source: string) => `hsl(${[...source].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 65% 72%)`;
 
 /** O fim do log, mais os erros que já tinham passado. */
@@ -107,7 +108,7 @@ export default function Logs({ projectId, services, service, select, running, ex
     try {
       regex = new RegExp(query, "i");
     } catch (err) {
-      regexError = err instanceof Error ? err.message : "Expressão regular inválida";
+      regexError = err instanceof Error ? err.message : tr.logs.invalidRegularExpression;
     }
   }
 
@@ -150,8 +151,8 @@ export default function Logs({ projectId, services, service, select, running, ex
   return (
     <>
       <div className="toolbar-card">
-        <select aria-label="Serviço" value={service} onChange={(e) => select(e.target.value)}>
-          <option value="">Todos os serviços</option>
+        <select aria-label={tr.common.service} value={service} onChange={(e) => select(e.target.value)}>
+          <option value="">{tr.logs.allServices}</option>
           {services.map((s) => (
             <option key={s}>{s}</option>
           ))}
@@ -159,8 +160,8 @@ export default function Logs({ projectId, services, service, select, running, ex
         <input
           className="grow"
           type="search"
-          aria-label="Buscar nos logs"
-          placeholder={useRegex ? "Buscar com regex (ex: timeout|50\\d)..." : "Buscar nos logs..."}
+          aria-label={tr.logs.searchTheLogs}
+          placeholder={useRegex ? tr.logs.searchWithRegexEGTimeout : tr.logs.searchTheLogs2}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -168,20 +169,20 @@ export default function Logs({ projectId, services, service, select, running, ex
           type="button"
           className={"pick mono" + (useRegex ? " active" : "")}
           aria-pressed={useRegex}
-          aria-label="Alternar busca por expressão regular"
-          title="Usar expressão regular (regex)"
+          aria-label={tr.logs.toggleRegularExpressionSearch}
+          title={tr.logs.useRegularExpressionRegex}
           onClick={() => setUseRegex((v) => !v)}
         >
           .*
         </button>
-        <div className="level-pills row" role="group" aria-label="Filtrar por nível">
+        <div className="level-pills row" role="group" aria-label={tr.logs.filterByLevel}>
           <button
             type="button"
             className={"pick" + (level === "all" ? " active" : "")}
             aria-pressed={level === "all"}
             onClick={() => setLevel("all")}
           >
-            Todos
+            {tr.common.all3}
           </button>
           <button
             type="button"
@@ -189,7 +190,7 @@ export default function Logs({ projectId, services, service, select, running, ex
             aria-pressed={level === "error"}
             onClick={() => setLevel("error")}
           >
-            Erros ({errors})
+            {tr.common.errors(errors)}
           </button>
           <button
             type="button"
@@ -197,7 +198,7 @@ export default function Logs({ projectId, services, service, select, running, ex
             aria-pressed={level === "warn"}
             onClick={() => setLevel("warn")}
           >
-            Avisos ({warns})
+            {tr.logs.warnings(warns)}
           </button>
           <button
             type="button"
@@ -205,32 +206,32 @@ export default function Logs({ projectId, services, service, select, running, ex
             aria-pressed={level === "error-warn"}
             onClick={() => setLevel("error-warn")}
           >
-            Erros + Avisos
+            {tr.logs.errorsWarnings}
           </button>
         </div>
         <label className="check small">
           <input type="checkbox" checked={times} onChange={(e) => setTimes(e.target.checked)} />
-          Horário
+          {tr.logs.time}
         </label>
         <button type="button" onClick={() => setFrozen(frozen ? null : lines)}>
           {frozen ? <IconPlay size={13} /> : <IconPause size={13} />}
-          {frozen ? `Continuar${fresh ? ` (+${fresh})` : ""}` : "Pausar"}
+          {frozen ? tr.logs.resume(fresh ? ` (+${fresh})` : "") : tr.common.pause}
         </button>
-        <button type="button" className="ghost" disabled={!found.length} onClick={exportLogs} title="Exportar linhas filtradas para .txt">
+        <button type="button" className="ghost" disabled={!found.length} onClick={exportLogs} title={tr.logs.exportFilteredLinesToTxt}>
           <IconDownload size={14} />
-          Exportar .txt
+          {tr.logs.exportTxt}
         </button>
         <button type="button" className="ghost" onClick={() => (setLines([]), setFrozen(null))}>
           <IconTrash size={14} />
-          Limpar
+          {tr.common.clear}
         </button>
         <button type="button" disabled={!source.length} onClick={() => explain(forExplanation(source))}>
           <IconSparkles size={14} />
-          Explicar com IA
+          {tr.common.explainWithAi}
         </button>
         {regexError && (
           <div className="regex-error small" role="status">
-            Regex inválida: {regexError}
+            {tr.logs.invalidRegex(regexError)}
           </div>
         )}
       </div>
@@ -244,7 +245,7 @@ export default function Logs({ projectId, services, service, select, running, ex
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
       >
-        {!shown.length && <div className="muted">{source.length ? "Nada encontrado com esse filtro." : "Sem logs."}</div>}
+        {!shown.length && <div className="muted">{source.length ? tr.common.nothingFoundWithThisFilter : tr.logs.noLogs}</div>}
         {shown.map((l) => (
           <div key={l.n} className={"logline " + l.level}>
             <span className="log-text">
@@ -256,12 +257,12 @@ export default function Logs({ projectId, services, service, select, running, ex
               <button
                 type="button"
                 className="log-explain ghost small"
-                title="Explicar este erro com IA (±15 linhas de contexto)"
-                aria-label="Explicar este erro com IA"
+                title={tr.logs.explainThisErrorWithAi15}
+                aria-label={tr.logs.explainThisErrorWithAi}
                 onClick={() => explain(forLineContext(source, l, 15))}
               >
                 <IconSparkles size={11} />
-                Explicar
+                {tr.logs.explain}
               </button>
             )}
           </div>
@@ -271,13 +272,13 @@ export default function Logs({ projectId, services, service, select, running, ex
       <div className="row muted small">
         <span className={"dot " + (frozen ? "partial" : ended ? "off" : "on")} />
         <span className="grow">
-          {found.length > shown.length && `Mostrando as últimas ${shown.length} de ${found.length} linhas. `}
-          {frozen ? "Pausado." : ended ? "A leitura terminou (nenhum container no ar)." : "Atualizando ao vivo."}
+          {found.length > shown.length && tr.logs.showingLastOfLines(shown.length, found.length)}
+          {frozen ? tr.logs.paused : ended ? tr.logs.readingEndedNoContainersRunning : tr.logs.updatingLive}
         </span>
         {ended && (
           <button type="button" onClick={() => setAttempt((a) => a + 1)}>
             <IconRefresh size={13} />
-            Ler de novo
+            {tr.logs.readAgain}
           </button>
         )}
       </div>

@@ -1,5 +1,5 @@
 // Peças de interface sem regra de negócio: elementos, ícones, avisos, folha (bottom sheet),
-// confirmação, seções recolhíveis e o desenho do diff. Carregado antes de app.js.
+// confirmação, seções recolhíveis e o desenho do diff. Carregado depois de i18n.js e antes de app.js.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -48,9 +48,6 @@ function icon(name) {
   svg.append(path);
   return svg;
 }
-
-const fmt = (n) => Number(n || 0).toLocaleString("pt-BR");
-const plural = (n, one, many) => `${fmt(n)} ${n === 1 ? one : many}`;
 
 // ---------------- Avisos ----------------
 
@@ -106,7 +103,7 @@ function disclosure({ key, def = false, title, meta = null, body, className = ""
 let sheet = null, sheetSeq = 0;
 
 function openSheet(build, { opener = null, tall = false, onClose = null } = {}) {
-  // Uma folha abrindo por cima de outra ("Ver no diff" num achado) reaproveita a entrada do
+  // Uma folha abrindo por cima de outra (msg("review.seeDiff") num achado) reaproveita a entrada do
   // histórico: assim o Voltar não para numa folha que já não existe.
   const replacing = !!sheet && !!history.state?.sheet;
   if (sheet) hideSheet();
@@ -143,12 +140,12 @@ function renderSheet(keep) {
   const top = keep && oldBody ? oldBody.scrollTop : 0;
   const atEnd = !oldBody || oldBody.scrollHeight - oldBody.scrollTop - oldBody.clientHeight < 40;
   const head = el("div", { className: "sheet-head" }, [
-    spec.back ? el("button", { type: "button", className: "icon-btn", onclick: () => history.back(), attrs: { "aria-label": "Voltar à lista" } }, [icon("back")]) : null,
+    spec.back ? el("button", { type: "button", className: "icon-btn", onclick: () => history.back(), attrs: { "aria-label": msg("sheet.backToList") } }, [icon("back")]) : null,
     el("div", { className: "sheet-titles" }, [
       el("h2", { id: "sheet-title", textContent: spec.title }),
       spec.subtitle ? el("div", { className: "sheet-sub", textContent: spec.subtitle }) : null,
     ]),
-    el("button", { type: "button", className: "sheet-close", onclick: closeSheet }, [icon("close"), el("span", { textContent: "Fechar" })]),
+    el("button", { type: "button", className: "sheet-close", onclick: closeSheet }, [icon("close"), el("span", { textContent: msg("common.close") })]),
   ]);
   const body = el("div", { className: "sheet-body" }, [spec.body]);
   const old = root.querySelector(".sheet-panel");
@@ -224,7 +221,7 @@ function confirmSheet({ title, text, ok, danger = true, opener = null }) {
       title,
       body: el("p", { className: "sheet-text", textContent: text }),
       footer: el("div", { className: "row actions" }, [
-        el("button", { type: "button", className: "secondary", textContent: "Cancelar", onclick: closeSheet }),
+        el("button", { type: "button", className: "secondary", textContent: msg("common.cancel"), onclick: closeSheet }),
         el("button", { type: "button", className: danger ? "danger-solid" : "primary", textContent: ok, onclick: () => { answered = true; closeSheet(); resolve(true); } }),
       ]),
     }), { opener, onClose: () => { if (!answered) resolve(false); } });
@@ -267,11 +264,11 @@ const WRAP = "sheepdesk-quebrar-linhas";
 const MAX_LINES = 3000;
 
 function diffView(lines) {
-  const box = el("div", { className: "code-diff" + (localStorage.getItem(WRAP) === "1" ? " wrap" : ""), attrs: { role: "region", "aria-label": "Diff do arquivo", tabindex: "0" } });
+  const box = el("div", { className: "code-diff" + (localStorage.getItem(WRAP) === "1" ? " wrap" : ""), attrs: { role: "region", "aria-label": msg("diff.region"), tabindex: "0" } });
   let o = 0, n = 0, inHunk = false, count = 0;
   const rows = [];
   for (const line of lines) {
-    if (count++ >= MAX_LINES) { rows.push(el("div", { className: "dl note" }, [el("span", { className: "ln" }), el("span", { className: "lc", textContent: `… mostrando as primeiras ${fmt(MAX_LINES)} linhas` })])); break; }
+    if (count++ >= MAX_LINES) { rows.push(el("div", { className: "dl note" }, [el("span", { className: "ln" }), el("span", { className: "lc", textContent: msg("diff.firstLines", { n: fmt(MAX_LINES) }) })])); break; }
     let cls = "", num = "";
     const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
     if (h) { o = +h[1]; n = +h[2]; inHunk = true; cls = "hunk"; }
@@ -285,7 +282,7 @@ function diffView(lines) {
     else { num = n; o++; n++; }
     rows.push(el("div", { className: "dl " + cls }, [el("span", { className: "ln", textContent: String(num) }), el("span", { className: "lc", textContent: line || " " })]));
   }
-  if (!rows.length) return el("p", { className: "muted pad", textContent: "Sem linhas para mostrar (arquivo binário ou só mudou a permissão)." });
+  if (!rows.length) return el("p", { className: "muted pad", textContent: msg("diff.nothing") });
   box.append(...rows);
   return box;
 }
@@ -295,5 +292,5 @@ function wrapToggle(onChange) {
   return el("button", { type: "button", className: "chip-btn" + (on ? " on" : ""), attrs: { "aria-pressed": String(on) }, onclick: () => {
     localStorage.setItem(WRAP, on ? "0" : "1");
     onChange();
-  } }, [icon("wrap"), el("span", { textContent: "Quebrar linhas" })]);
+  } }, [icon("wrap"), el("span", { textContent: msg("diff.wrap") })]);
 }

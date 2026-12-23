@@ -81,19 +81,19 @@ fn extract_content_length(head_bytes: &[u8]) -> usize {
 /// Faz o parsing de uma requisição HTTP/1.1 bruta para `WebhookHit`.
 pub fn parse_http_request(raw: &[u8], remote_addr: &str) -> Result<WebhookHit, String> {
     let (head_end, sep_len) = find_header_end(raw)
-        .ok_or_else(|| "Requisição HTTP sem terminador de cabeçalho".to_string())?;
+        .ok_or_else(|| ts!("Requisição HTTP sem terminador de cabeçalho", "HTTP request without a header terminator").to_string())?;
 
     let head = String::from_utf8_lossy(&raw[..head_end]);
     let mut lines = head.lines();
     let request_line = lines
         .next()
-        .ok_or_else(|| "Linha de requisição HTTP ausente".to_string())?;
+        .ok_or_else(|| ts!("Linha de requisição HTTP ausente", "Missing HTTP request line").to_string())?;
 
     let mut parts = request_line.split_whitespace();
     let method = parts
         .next()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Método HTTP ausente".to_string())?
+        .ok_or_else(|| ts!("Método HTTP ausente", "Missing HTTP method").to_string())?
         .to_ascii_uppercase();
     let target = parts.next().unwrap_or("/");
     let (path, query) = match target.split_once('?') {
@@ -232,21 +232,21 @@ pub fn webhook_start(port: Option<u16>) -> Result<WebhookStatus, String> {
         None | Some(0) => 0,
         Some(p) if p >= 1024 => p,
         Some(_) => {
-            return Err("A porta deve estar entre 1024 e 65535 (ou 0 para automática)".into());
+            return Err(ts!("A porta deve estar entre 1024 e 65535 (ou 0 para automática)", "The port must be between 1024 and 65535 (or 0 for automatic)").into());
         }
     };
 
     stop_existing();
 
     let listener = TcpListener::bind(("127.0.0.1", target_port))
-        .map_err(|e| format!("Falha ao iniciar servidor de webhooks na porta {target_port}: {e}"))?;
+        .map_err(|e| tr!("Falha ao iniciar servidor de webhooks na porta {target_port}: {e}", "Failed to start the webhook server on port {target_port}: {e}"))?;
     let actual_port = listener
         .local_addr()
-        .map_err(|e| format!("Falha ao obter porta local do servidor de webhooks: {e}"))?
+        .map_err(|e| tr!("Falha ao obter porta local do servidor de webhooks: {e}", "Failed to get the local port of the webhook server: {e}"))?
         .port();
     listener
         .set_nonblocking(true)
-        .map_err(|e| format!("Falha ao configurar listener non-blocking: {e}"))?;
+        .map_err(|e| tr!("Falha ao configurar listener non-blocking: {e}", "Failed to set up the non-blocking listener: {e}"))?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);

@@ -27,6 +27,7 @@ import {
   IconUnlock,
   IconX,
 } from "./Icons";
+import { tr } from "./i18n";
 
 const branchKey = (b: BranchTarget) => `${b.remote ? "R" : "L"}:${b.name}`;
 const shortName = (b: BranchTarget) => (b.remote && b.name.includes("/") ? b.name.slice(b.name.indexOf("/") + 1) : b.name);
@@ -208,16 +209,16 @@ export default function GitTab({
     setGeneratingCommit(false);
   }
 
-  if (status === undefined) return <div className="muted">Lendo o repositório...</div>;
+  if (status === undefined) return <div className="muted">{tr.git.readingTheRepository}</div>;
   if (status === null)
     return error ? (
       <div role="alert" className="banner danger">
         <IconAlert size={17} />
         <pre className="grow">{error}</pre>
-        <button onClick={() => act("Atualizando", async () => {})}>Tentar de novo</button>
+        <button onClick={() => act(tr.git.refreshing, async () => {})}>{tr.common.tryAgain2}</button>
       </div>
     ) : (
-      <div className="empty muted">A pasta deste projeto não é um repositório Git.</div>
+      <div className="empty muted">{tr.git.thisProjectsFolderIsNotGit}</div>
     );
 
   const { files, branches } = status;
@@ -248,17 +249,17 @@ export default function GitTab({
       <div key={k} className={"branch-row" + (locked ? " locked" : "")}>
         <input
           type="checkbox"
-          aria-label={`Selecionar branch ${b.name}`}
+          aria-label={tr.git.selectBranch(b.name)}
           disabled={!!busy || cantDelete}
           checked={selectedBranches.has(k)}
-          title={cantDelete ? (locked ? "Branch protegida por lock" : "Branch atual") : "Selecionar para exclusão"}
+          title={cantDelete ? (locked ? tr.git.branchProtectedByLock : tr.common.currentBranch) : tr.git.selectForDeletion}
           onChange={() => toggleSelect(b)}
         />
         <button
           className={"branch mono" + (b.current ? " active" : "")}
           disabled={!!busy || b.current}
-          title={b.current ? "Branch atual" : `Mudar para ${b.name}`}
-          onClick={() => act("Trocando de branch", () => api.gitSwitch(id, b.name, b.remote))}
+          title={b.current ? tr.common.currentBranch : tr.git.switchTo(b.name)}
+          onClick={() => act(tr.git.switchingBranch, () => api.gitSwitch(id, b.name, b.remote))}
         >
           {b.remote ? "" : b.current ? "● " : "○ "}
           {b.name}
@@ -268,8 +269,8 @@ export default function GitTab({
             type="button"
             className={"ghost" + (locked ? " lock-on" : "")}
             disabled={!!busy}
-            aria-label={locked ? `Remover lock de ${short}` : `Proteger ${short} com lock`}
-            title={locked ? `Desbloquear ${short} (protegida contra exclusão)` : `Colocar lock em ${short} para impedir exclusão`}
+            aria-label={locked ? tr.git.removeLockFrom(short) : tr.git.protectWithALock(short)}
+            title={locked ? tr.git.unlockProtectedFromDeletion(short) : tr.git.lockToPreventDeletion(short)}
             onClick={() => toggleLock(b)}
           >
             {locked ? <IconLock size={12} /> : <IconUnlock size={12} />}
@@ -278,13 +279,13 @@ export default function GitTab({
             type="button"
             className="ghost del-btn"
             disabled={!!busy || cantDelete}
-            aria-label={`Excluir branch ${b.name}`}
+            aria-label={tr.git.deleteBranch(b.name)}
             title={
               locked
-                ? `Branch ${short} está com lock`
+                ? tr.git.branchIsLocked(short)
                 : protectedCurrent
-                  ? "Não é possível excluir a branch atual"
-                  : `Excluir ${b.remote ? "branch remota" : "branch local"} ${b.name}`
+                  ? tr.git.currentBranchCannotBeDeleted
+                  : tr.git.delete(b.remote ? tr.git.remoteBranch : tr.git.localBranch, b.name)
             }
             onClick={() => setDeleting([{ name: b.name, remote: b.remote }])}
           >
@@ -306,7 +307,7 @@ export default function GitTab({
           Pull ↓ {status.behind}
         </button>
         <button className={status.ahead > 0 ? "start" : ""} disabled={!!busy} onClick={() => act("Push", () => api.gitSync(id, "push"))}>
-          {status.upstream ? `Push ↑ ${status.ahead}` : "Publicar branch"}
+          {status.upstream ? `Push ↑ ${status.ahead}` : tr.git.publishBranch}
         </button>
         <button type="button" disabled={!!busy} onClick={() => setStashOpen(true)}>
           <IconArchive size={14} />
@@ -318,7 +319,7 @@ export default function GitTab({
         </button>
         <button type="button" disabled={!!busy || !status.branch} onClick={() => setCreatingPr(true)}>
           <IconPullRequest size={14} />
-          Criar PR
+          {tr.git.createPr}
         </button>
         <button type="button" disabled={!!busy} onClick={() => setReleaseOpen(true)}>
           <IconTag size={14} />
@@ -328,7 +329,7 @@ export default function GitTab({
         <span className="pill">
           {busy
             ? `${busy}...`
-            : `${status.upstream ?? "sem branch remota"} · git ${["Windows", "Linux"].includes(status.engine) ? status.engine : `WSL (${status.engine})`}`}
+            : `${status.upstream ?? tr.git.noRemoteBranch} · git ${["Windows", "Linux"].includes(status.engine) ? status.engine : `WSL (${status.engine})`}`}
         </span>
       </div>
 
@@ -338,11 +339,11 @@ export default function GitTab({
           <pre className="grow">{error}</pre>
           <button onClick={openTerminal}>
             <IconTerminal size={14} />
-            Abrir terminal
+            {tr.git.openTerminal}
           </button>
           <button className="ghost" onClick={() => setError("")}>
             <IconX size={14} />
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       )}
@@ -364,18 +365,18 @@ export default function GitTab({
               type="button"
               className="pick"
               disabled={!!busy || !branches.length}
-              title="Encontrar e remover branches já mergeadas"
+              title={tr.git.findAndDeleteBranchesThatAre}
               onClick={() => setCleaningMerged(true)}
             >
               <IconTrash size={12} />
-              Limpar mergeadas
+              {tr.git.cleanUpMerged}
             </button>
           </div>
 
           {selectedBranches.size > 0 && (
             <div className="branch-bulk small">
               <span className="grow">
-                <b>{selectedBranches.size}</b> selecionada(s)
+                {tr.git.selected2(selectedBranches.size)}
               </span>
               <button
                 type="button"
@@ -384,20 +385,20 @@ export default function GitTab({
                 onClick={() => setDeleting([...selectedBranches.values()])}
               >
                 <IconTrash size={12} />
-                Excluir
+                {tr.common.delete}
               </button>
               <button type="button" className="ghost" onClick={() => setSelectedBranches(new Map())}>
-                Limpar
+                {tr.common.clear}
               </button>
             </div>
           )}
 
-          <div className="muted small">Locais ({locals.length})</div>
+          <div className="muted small">{tr.git.local(locals.length)}</div>
           <div className="branch-list">{locals.map(renderBranch)}</div>
 
           {remotes.length > 0 && (
             <>
-              <div className="muted small">Remotas ({remotes.length})</div>
+              <div className="muted small">{tr.git.remote(remotes.length)}</div>
               <div className="branch-list">{remotes.map(renderBranch)}</div>
             </>
           )}
@@ -406,53 +407,53 @@ export default function GitTab({
             className="stack"
             onSubmit={(e) => {
               e.preventDefault();
-              act("Criando branch", async () => {
+              act(tr.git.creatingBranch, async () => {
                 await api.gitCreateBranch(id, name, from);
                 setName("");
               });
             }}
           >
-            <div className="muted small">Nova branch a partir de</div>
-            <select aria-label="Branch de origem" value={from} onChange={(e) => setBase(e.target.value)}>
+            <div className="muted small">{tr.git.newBranchFrom}</div>
+            <select aria-label={tr.git.sourceBranch} value={from} onChange={(e) => setBase(e.target.value)}>
               {branches.map((b) => (
                 <option key={branchKey(b)} value={b.name}>
                   {b.name}
                 </option>
               ))}
             </select>
-            <input aria-label="Nome da nova branch" className="mono" placeholder="feature/nome" value={name} onChange={(e) => setName(e.target.value)} />
+            <input aria-label={tr.common.newBranchName} className="mono" placeholder={tr.git.featureName} value={name} onChange={(e) => setName(e.target.value)} />
             <button disabled={!!busy || !name.trim() || !branches.length}>
               <IconPlus size={14} />
-              Criar branch
+              {tr.git.createBranch}
             </button>
           </form>
         </section>
 
         <section className="panel changes">
           <div className="panel-head">
-            <strong className="grow">Alterações ({files.length})</strong>
+            <strong className="grow keep-text">{tr.common.changes(files.length)}</strong>
             <button disabled={!files.length} onClick={() => setViewing(files[0].path)}>
-              Ver alterações
+              {tr.git.viewChanges}
             </button>
             <button disabled={!!busy || !files.length} onClick={() => setStage(files.filter((f) => f.unstaged), true)}>
-              Marcar todas
+              {tr.git.selectAll}
             </button>
             <button disabled={!!busy || !staged.length} onClick={() => setStage(staged, false)}>
-              Desmarcar
+              {tr.git.deselect}
             </button>
           </div>
           <div className="files">
             {files.some((f) => f.conflict) && (
               <div className="banner warning small">
                 <IconAlert size={15} />
-                <span className="grow">Há arquivos em conflito de merge. Use o resolvedor visual para mesclar ou pedir sugestão à IA.</span>
+                <span className="grow">{tr.git.thereAreFilesWithMergeConflicts}</span>
               </div>
             )}
             {files.map((f) => (
               <div key={f.path} className="file">
                 <input
                   type="checkbox"
-                  aria-label={`Incluir ${f.path} no commit`}
+                  aria-label={tr.git.includeInTheCommit(f.path)}
                   disabled={!!busy}
                   checked={f.staged && !f.unstaged}
                   ref={(el) => {
@@ -460,10 +461,10 @@ export default function GitTab({
                   }}
                   onChange={() => setStage([f], f.unstaged)}
                 />
-                <span className={"badge " + f.code} title={f.conflict ? "Conflito" : ""}>
+                <span className={"badge " + f.code} title={f.conflict ? tr.git.conflict : ""}>
                   {f.code}
                 </span>
-                <button className="mono small wrap grow" title="Ver o que mudou" onClick={() => setViewing(f.path)}>
+                <button className="mono small wrap grow" title={tr.git.seeWhatChanged} onClick={() => setViewing(f.path)}>
                   {f.orig ? `${f.orig} → ` : ""}
                   {f.path}
                 </button>
@@ -471,16 +472,16 @@ export default function GitTab({
                   <button
                     type="button"
                     className="pick"
-                    title="Abrir resolvedor visual de conflitos"
+                    title={tr.git.openVisualConflictResolver}
                     onClick={() => setResolvingConflict(f.path)}
                   >
                     <IconSparkles size={12} />
-                    Resolver conflito
+                    {tr.git.resolveConflict}
                   </button>
                 )}
               </div>
             ))}
-            {!files.length && <div className="muted small">Nada para commitar.</div>}
+            {!files.length && <div className="muted small">{tr.git.nothingToCommit}</div>}
           </div>
           <form
             className="stack"
@@ -493,29 +494,29 @@ export default function GitTab({
             }}
           >
             <div className="row">
-              <span className="muted small grow">Mensagem do commit</span>
+              <span className="muted small grow">{tr.git.commitMessage}</span>
               <button
                 type="button"
                 className="pick"
                 disabled={!!busy || generatingCommit || !staged.length}
-                title="Gerar mensagem usando os arquivos marcados"
+                title={tr.git.generateMessageFromSelectedFiles}
                 onClick={generateCommit}
               >
                 <IconSparkles size={12} />
-                {generatingCommit ? "Gerando..." : "Gerar com IA"}
+                {generatingCommit ? tr.git.generating : tr.git.generateWithAi}
               </button>
             </div>
-            <textarea aria-label="Mensagem do commit" rows={3} placeholder="Mensagem do commit..." value={message} onChange={(e) => setMessage(e.target.value)} />
+            <textarea aria-label={tr.git.commitMessage} rows={3} placeholder={tr.git.commitMessage2} value={message} onChange={(e) => setMessage(e.target.value)} />
             <button className="primary" disabled={!!busy || staging > 0 || !staged.length || !message.trim()}>
               <IconCheck size={14} />
-              Commit ({staged.length} {staged.length === 1 ? "arquivo" : "arquivos"})
+              {tr.git.commitFiles(staged.length)}
             </button>
           </form>
         </section>
 
         <section className="panel">
           <div className="panel-head">
-            <strong>Histórico</strong>
+            <strong>{tr.git.history}</strong>
             <span className="section-count">
               {commits.length}
               {hasMoreLog ? "+" : ""}
@@ -527,7 +528,7 @@ export default function GitTab({
                 key={`${c.hash}-${idx}`}
                 type="button"
                 className="commit-btn"
-                title="Inspecionar arquivos e diff deste commit"
+                title={tr.git.inspectThisCommitsFilesAndDiff}
                 onClick={() => setViewingCommit(c.hash)}
               >
                 <div className="wrap">{c.subject}</div>
@@ -536,11 +537,11 @@ export default function GitTab({
                 </div>
               </button>
             ))}
-            {!commits.length && <div className="muted small">Sem commits.</div>}
+            {!commits.length && <div className="muted small">{tr.git.noCommits}</div>}
           </div>
           {hasMoreLog && (
             <button type="button" className="dashed" disabled={loadingMore} onClick={loadMoreCommits}>
-              {loadingMore ? "Carregando..." : "Ver mais commits"}
+              {loadingMore ? tr.common.loading : tr.git.viewMoreCommits}
             </button>
           )}
         </section>
@@ -619,7 +620,7 @@ export default function GitTab({
           confirm={(force) => {
             const list = deleting;
             setDeleting(null);
-            act("Excluindo branch(es)", async () => {
+            act(tr.git.deletingBranches, async () => {
               const res = await api.gitDeleteBranches(id, list, force);
               setSelectedBranches(new Map());
               return res;
@@ -635,7 +636,7 @@ export default function GitTab({
           close={() => setCleaningMerged(false)}
           confirm={(targets) => {
             setCleaningMerged(false);
-            act("Limpando branches mergeadas", async () => {
+            act(tr.git.cleaningUpMergedBranches, async () => {
               const res = await api.gitDeleteBranches(id, targets, false);
               setSelectedBranches(new Map());
               return res;
@@ -733,10 +734,10 @@ function StashModal({
 
   return (
     <div className="overlay">
-      <div className="modal wide" role="dialog" aria-label="Stashes do Git" onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
+      <div className="modal wide" role="dialog" aria-label={tr.git.gitStashes} onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
         <div className="row">
           <IconArchive size={18} className="ok" />
-          <h2 className="grow">Gerenciador de Stash</h2>
+          <h2 className="grow">{tr.git.stashManager}</h2>
           <button type="button" className="ghost" onClick={close}>
             <IconX size={15} />
           </button>
@@ -745,17 +746,17 @@ function StashModal({
         <form className="toolbar-card" onSubmit={saveStash}>
           <input
             className="grow"
-            placeholder="Descrição do stash (opcional)..."
+            placeholder={tr.git.stashDescriptionOptional}
             value={message}
             onChange={(e) => setMessage(e.target.value)}
           />
           <label className="check small">
             <input type="checkbox" checked={untracked} onChange={(e) => setUntracked(e.target.checked)} />
-            Incluir não rastreados
+            {tr.git.includeUntracked}
           </label>
           <button className="primary" disabled={busy || !hasChanges}>
             <IconPlus size={14} />
-            Guardar stash
+            {tr.git.stashChanges}
           </button>
         </form>
 
@@ -766,7 +767,7 @@ function StashModal({
         )}
 
         {!stashes.length ? (
-          <div className="muted small">Nenhum stash salvo neste repositório.</div>
+          <div className="muted small">{tr.git.noStashesSavedInThisRepository}</div>
         ) : (
           <div className="stack">
             {stashes.map((s) => (
@@ -778,14 +779,14 @@ function StashModal({
                 >
                   <span className="ok">{s.index}</span> · {s.message} <span className="muted">({s.date})</span>
                 </button>
-                <button type="button" disabled={busy} title="Aplicar mantendo o stash" onClick={() => run(s.index, "apply")}>
+                <button type="button" disabled={busy} title={tr.git.applyAndKeepStash} onClick={() => run(s.index, "apply")}>
                   <IconPlay size={13} />
                   Apply
                 </button>
-                <button type="button" className="start" disabled={busy} title="Aplicar e remover da lista" onClick={() => run(s.index, "pop")}>
+                <button type="button" className="start" disabled={busy} title={tr.git.applyAndRemoveFromList} onClick={() => run(s.index, "pop")}>
                   Pop
                 </button>
-                <button type="button" className="stop" disabled={busy} title="Descartar stash" onClick={() => run(s.index, "drop")}>
+                <button type="button" className="stop" disabled={busy} title={tr.git.dropStash} onClick={() => run(s.index, "drop")}>
                   <IconTrash size={13} />
                 </button>
               </div>
@@ -801,7 +802,7 @@ function StashModal({
 
         <div className="row end">
           <button type="button" disabled={busy} onClick={close}>
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       </div>
@@ -824,18 +825,18 @@ function DeleteBranchesModal({
 
   return (
     <div className="overlay">
-      <div className="modal" role="alertdialog" aria-label="Excluir branches" onKeyDown={(e) => e.key === "Escape" && close()}>
-        <h2>Excluir {targets.length === 1 ? "branch" : `${targets.length} branches`}?</h2>
+      <div className="modal" role="alertdialog" aria-label={tr.git.deleteBranches} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h2>{tr.common.delete} {targets.length === 1 ? "branch" : `${targets.length} branches`}?</h2>
         {hasRemote && (
           <div className="banner warning small">
             <IconAlert size={16} />
-            <span>Branches remotas selecionadas serão apagadas no servidor remoto (`git push --delete`).</span>
+            <span>{tr.git.selectedRemoteBranchesWillBeDeleted}</span>
           </div>
         )}
         <div className="branch-pick-list">
           {targets.map((t) => (
             <div key={branchKey(t)} className="row small">
-              <span className="tag">{t.remote ? "remota" : "local"}</span>
+              <span className="tag">{t.remote ? tr.git.remote2 : "local"}</span>
               <span className="mono wrap grow">{t.name}</span>
             </div>
           ))}
@@ -843,16 +844,16 @@ function DeleteBranchesModal({
         {hasLocal && (
           <label className="check small">
             <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
-            Forçar exclusão local (`-D`) mesmo se houver commits não mergeados
+            {tr.git.forceLocalDeletionDEvenIf}
           </label>
         )}
         <div className="row end">
           <button type="button" onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="button" className="stop" autoFocus onClick={() => confirm(force)}>
             <IconTrash size={14} />
-            Excluir
+            {tr.common.delete}
           </button>
         </div>
       </div>
@@ -910,19 +911,19 @@ function CleanMergedModal({
 
   return (
     <div className="overlay">
-      <div className="modal" role="dialog" aria-label="Limpar branches mergeadas" onKeyDown={(e) => e.key === "Escape" && close()}>
-        <h2>Limpar branches já mergeadas</h2>
+      <div className="modal" role="dialog" aria-label={tr.git.cleanUpMergedBranches} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h2>{tr.git.cleanUpMergedBranches2}</h2>
         <div className="muted small">
-          Branches já integradas em <b className="mono">{currentBranch}</b>. A branch atual e branches com lock não aparecem aqui.
+          {tr.git.branchesAlreadyMergedIntoCurrentBranch(currentBranch)}
         </div>
         <label className="check small">
           <input type="checkbox" checked={includeRemote} onChange={(e) => setIncludeRemote(e.target.checked)} />
-          Incluir branches remotas
+          {tr.git.includeRemoteBranches}
         </label>
-        {loading && <div className="muted small">Verificando branches mergeadas...</div>}
+        {loading && <div className="muted small">{tr.git.checkingMergedBranches}</div>}
         {error && <pre className="error small">{error}</pre>}
         {!loading && !error && !branches.length && (
-          <div className="muted small">Nenhuma branch elegível já mergeada em {currentBranch}.</div>
+          <div className="muted small">{tr.git.noEligibleBranchesAlreadyMergedInto(currentBranch)}</div>
         )}
         {!loading && branches.length > 0 && (
           <div className="branch-pick-list">
@@ -931,7 +932,7 @@ function CleanMergedModal({
               return (
                 <label key={k} className="check small">
                   <input type="checkbox" checked={chosen.has(k)} onChange={() => toggle(k)} />
-                  <span className="tag">{b.remote ? "remota" : "local"}</span>
+                  <span className="tag">{b.remote ? tr.git.remote2 : "local"}</span>
                   <span className="mono wrap">{b.name}</span>
                 </label>
               );
@@ -940,11 +941,11 @@ function CleanMergedModal({
         )}
         <div className="row end">
           <button type="button" onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button type="button" className="stop" disabled={!targets.length || loading} onClick={() => confirm(targets)}>
             <IconTrash size={14} />
-            Excluir {targets.length || ""} mergeada(s)
+            {tr.git.deleteMerged(targets.length || "")}
           </button>
         </div>
       </div>

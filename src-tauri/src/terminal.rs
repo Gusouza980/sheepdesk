@@ -35,7 +35,7 @@ pub fn spec(
     };
     match shell {
         "container" => {
-            let service = service.ok_or("Informe o serviço do container")?;
+            let service = service.ok_or(ts!("Informe o serviço do container", "Enter the container service"))?;
             // Prefere bash e cai para sh nas imagens mínimas.
             let inside = "command -v bash >/dev/null && exec bash || exec sh";
             let exec = ["compose", "exec", service, "sh", "-c", inside];
@@ -68,7 +68,7 @@ pub fn spec(
                 cwd: Some(location.host_dir.clone()),
             }),
         },
-        other => Err(format!("Tipo de terminal desconhecido: {other}")),
+        other => Err(tr!("Tipo de terminal desconhecido: {other}", "Unknown terminal type: {other}")),
     }
 }
 
@@ -91,7 +91,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
 impl Terminals {
     /// A saída chega ao `output` como bytes; um `null` avisa que o processo terminou.
     pub fn open(&self, spec: Spec, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, String> {
-        let text = |e: &dyn std::fmt::Display| format!("Não foi possível abrir o terminal: {e}");
+        let text = |e: &dyn std::fmt::Display| tr!("Não foi possível abrir o terminal: {e}", "Could not open the terminal: {e}");
         let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| text(&e))?;
         let mut cmd = CommandBuilder::new(&spec.program);
         cmd.args(&spec.args);

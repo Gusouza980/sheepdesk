@@ -3,8 +3,9 @@ import { api, FileChange } from "./api";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
 import { IconX } from "./Icons";
+import { tr } from "./i18n";
 
-const CODES: Record<string, string> = { M: "Modificado", A: "Adicionado", N: "Novo", D: "Removido", R: "Renomeado", U: "Conflito" };
+const CODES: Record<string, string> = { get M() { return tr.common.modified; }, get A() { return tr.common.added; }, get N() { return tr.common.new; }, get D() { return tr.common.removed; }, get R() { return tr.common.renamed; }, get U() { return tr.git.conflict; } };
 
 type Props = {
   projectId: number;
@@ -103,11 +104,11 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
   }
 
   return (
-    <div className="viewer" role="dialog" aria-label="Alterações" tabIndex={-1} ref={root} onKeyDown={onKeyDown}>
+    <div className="viewer" role="dialog" aria-label={tr.git.changes2} tabIndex={-1} ref={root} onKeyDown={onKeyDown}>
       <aside>
         <div className="row">
-          <strong className="grow">Alterações ({files.length})</strong>
-          <span className="muted small">{files.filter((f) => f.staged).length} marcados</span>
+          <strong className="grow">{tr.common.changes(files.length)}</strong>
+          <span className="muted small">{tr.git.selected(files.filter((f) => f.staged).length)}</span>
         </div>
         <div className="tree">
           {[...folders].map(([folder, list]) => (
@@ -117,7 +118,7 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
                 <div key={f.path} className={"entry" + (f === file ? " active" : "")}>
                   <input
                     type="checkbox"
-                    aria-label={`Incluir ${f.path} no commit`}
+                    aria-label={tr.git.includeInTheCommit(f.path)}
                     checked={f.staged && !f.unstaged}
                     ref={(el) => {
                       if (el) el.indeterminate = f.staged && f.unstaged;
@@ -141,7 +142,7 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
           ))}
         </div>
         <div className="muted small">
-          <kbd>j</kbd> <kbd>k</kbd> arquivo · <kbd>n</kbd> <kbd>p</kbd> trecho · <kbd>espaço</kbd> marcar · <kbd>Esc</kbd> fechar
+          <kbd>j</kbd> {tr.git.kFileNPHunkSpace}
         </div>
       </aside>
 
@@ -164,45 +165,45 @@ export default function DiffViewer({ projectId, files, path, select, stage, revi
             </div>
           </div>
           {partial && (
-            <div className="segmented" role="group" aria-label="Qual diferença">
+            <div className="segmented" role="group" aria-label={tr.git.whichDiff}>
               <button className={side === "worktree" ? "active" : ""} onClick={() => setSide("worktree")}>
-                Não marcado
+                {tr.git.unstaged}
               </button>
               <button className={side === "staged" ? "active" : ""} onClick={() => setSide("staged")}>
-                Marcado
+                {tr.git.staged}
               </button>
             </div>
           )}
-          <div className="segmented" role="group" aria-label="Disposição">
+          <div className="segmented" role="group" aria-label={tr.common.layout}>
             <button className={split ? "active" : ""} onClick={() => toggle("diff.split", true, setSplit)}>
-              Lado a lado
+              {tr.common.sideBySide}
             </button>
             <button className={split ? "" : "active"} onClick={() => toggle("diff.split", false, setSplit)}>
-              Unificado
+              {tr.common.unified}
             </button>
           </div>
           <label className="check small">
             <input type="checkbox" checked={full} disabled={file.untracked} onChange={(e) => setFull(e.target.checked)} />
-            Arquivo inteiro
+            {tr.git.wholeFile}
           </label>
           <label className="check small">
             <input type="checkbox" checked={wrap} onChange={(e) => toggle("diff.wrap", e.target.checked, setWrap)} />
-            Quebrar linhas
+            {tr.common.wrapLines}
           </label>
-          <button aria-label="Arquivo anterior" title="Arquivo anterior (k)" onClick={() => go(-1)}>
+          <button aria-label={tr.git.previousFile} title={tr.git.previousFileK} onClick={() => go(-1)}>
             ↑
           </button>
-          <button aria-label="Próximo arquivo" title="Próximo arquivo (j)" onClick={() => go(1)}>
+          <button aria-label={tr.git.nextFile} title={tr.git.nextFileJ} onClick={() => go(1)}>
             ↓
           </button>
           <button onClick={close}>
             <IconX size={14} />
-            Fechar
+            {tr.common.close}
           </button>
         </header>
 
         <div className={"code-view" + (split ? " split" : "") + (wrap ? " wrap-lines" : "")} ref={body}>
-          {!ready && <div className="empty muted">Carregando...</div>}
+          {!ready && <div className="empty muted">{tr.common.loading}</div>}
           {ready?.error && <pre className="error">{ready.value}</pre>}
           {parsed && <DiffView key={key} parsed={parsed} split={split} />}
         </div>

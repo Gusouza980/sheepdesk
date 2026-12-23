@@ -1662,6 +1662,12 @@ fieldset legend {
   flex-wrap: nowrap;
 }
 
+.task .actions {
+  flex-wrap: wrap;
+}
+.task .actions .grow {
+  flex: 1 0 auto;
+}
 .task .actions button {
   padding: 0 9px;
   min-height: 29px;
@@ -7052,3 +7058,25 @@ pre.tl-output {
   .sk .sk-back { display: inline-flex; }
 }
 @media (max-width: 620px) { .sk-two { grid-template-columns: minmax(0, 1fr); } }
+
+.language-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+input.new-task {
+  min-width: 220px;
+}
+
+/* Ocupa a sobra, mas nunca encolhe abaixo do próprio texto: a linha quebra antes. */
+.grow.keep-text,
+.usage-kpi-card > .row > .grow {
+  flex: 1 0 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.usage-kpi-card > .row,
+.changes > .panel-head {
+  flex-wrap: wrap;
+}

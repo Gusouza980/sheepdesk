@@ -1,10 +1,12 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
+import LanguageSettings from "./LanguageSettings";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Action, ai, AiKind, CliStatus, GitHubStatus, Provider, Settings, SettingsView } from "./ai";
 import ConfigBackup from "./ConfigBackup";
 import { IconCheck, IconCode, IconExternalLink, IconGitHub, IconGitLab, IconRefresh, IconSparkles, IconTerminal, IconX } from "./Icons";
 import { closeSession, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import { Screen } from "./TerminalsTab";
+import { language, tr } from "./i18n";
 
 /** Os terminais de login não pertencem a nenhum projeto. */
 const LOGIN = 0;
@@ -16,10 +18,10 @@ const INSTALL: Record<string, { windows: string; linux: string }> = {
 };
 
 const ACTIONS: { kind: AiKind | "explain" | "commit"; title: string; hint: string }[] = [
-  { kind: "review", title: "Code review", hint: "Encontra problemas no PR e os classifica por urgência." },
-  { kind: "summary", title: "Resumo do PR", hint: "Descreve o que foi feito e escreve o guia de testes." },
-  { kind: "explain", title: "Explicar erros", hint: "Analisa o erro e os logs de um container e sugere a correção." },
-  { kind: "commit", title: "Mensagem de commit", hint: "Gera mensagens Conventional Commits a partir dos arquivos marcados." },
+  { kind: "review", get title() { return tr.common.codeReview; }, get hint() { return tr.aiSettings.findsProblemsInPrAndRanks; } },
+  { kind: "summary", get title() { return tr.aiSettings.prSummary; }, get hint() { return tr.aiSettings.describesWhatWasDoneAndWrites; } },
+  { kind: "explain", get title() { return tr.aiSettings.explainErrors; }, get hint() { return tr.aiSettings.analyzesContainersErrorAndLogsAnd; } },
+  { kind: "commit", get title() { return tr.aiSettings.commitMessage; }, get hint() { return tr.aiSettings.writesConventionalCommitsMessagesFromSelected; } },
 ];
 
 /** A explicação de erros não tem skill editável. */
@@ -36,7 +38,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
     reload();
   }, [reload]);
 
-  async function save(patch: Partial<Settings>, message = "Salvo") {
+  async function save(patch: Partial<Settings>, message = tr.aiSettings.saved) {
     if (!view) return;
     const settings = { ...view.settings, ...patch };
     setView({ ...view, settings });
@@ -54,7 +56,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
     return true;
   }
 
-  if (!view) return error ? <div className="banner danger">{error}</div> : <div className="muted">Carregando...</div>;
+  if (!view) return error ? <div className="banner danger">{error}</div> : <div className="muted">{tr.common.loading}</div>;
 
   return (
     <>
@@ -63,7 +65,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
           <span className="grow">{error}</span>
           <button className="ghost" onClick={() => setError("")}>
             <IconX size={14} />
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       )}
@@ -74,11 +76,18 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         </div>
       )}
 
+      <LanguageSettings
+        changed={() => {
+          void reload();
+          onImported?.();
+        }}
+      />
+
       <section className="settings-section">
         <div className="section-head">
           <div className="section-title">
             <IconSparkles size={17} />
-            <h2>O que usar em cada ação</h2>
+            <h2>{tr.aiSettings.whatToUseForEachAction}</h2>
           </div>
         </div>
         <div className="cards">
@@ -99,12 +108,11 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         <div className="section-head">
           <div className="section-title">
             <IconTerminal size={17} />
-            <h2>Entrar com a sua conta</h2>
+            <h2>{tr.aiSettings.signInWithYourAccount}</h2>
           </div>
         </div>
         <p className="muted small flat">
-          Usa a ferramenta oficial de cada serviço, com a sua assinatura. A senha é digitada no navegador ou na própria ferramenta;
-          o SheepDesk nunca a vê.
+          {tr.aiSettings.usesEachServicesOfficialToolWith}
         </p>
         <div className="cards">
           {view.providers
@@ -119,10 +127,10 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         <div className="section-head">
           <div className="section-title">
             <IconCode size={17} />
-            <h2>Usar uma chave de API</h2>
+            <h2>{tr.aiSettings.useAnApiKey}</h2>
           </div>
         </div>
-        <p className="muted small flat">A chave fica no cofre de senhas do sistema e só é enviada ao próprio serviço.</p>
+        <p className="muted small flat">{tr.aiSettings.keyIsStoredInSystemKeychain}</p>
         <div className="cards">
           {view.providers
             .filter((p) => p.kind === "api")
@@ -131,7 +139,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
                 key={p.id}
                 provider={p}
                 url={p.id === "compatible" ? view.settings.compatible_url : null}
-                saveUrl={(compatible_url) => save({ compatible_url }, "Endereço salvo")}
+                saveUrl={(compatible_url) => save({ compatible_url }, tr.aiSettings.addressSaved)}
                 changed={reload}
               />
             ))}
@@ -147,7 +155,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         </div>
         <GitHubCard
           view={view}
-          setAuth={(github_auth) => save({ github_auth }, "Modo de autenticação salvo")}
+          setAuth={(github_auth) => save({ github_auth }, tr.aiSettings.authenticationModeSaved)}
           useGit={(use_git_login) => save({ use_git_login })}
           changed={reload}
         />
@@ -162,8 +170,8 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         </div>
         <GitLabCard
           view={view}
-          setUrl={(gitlab_url) => save({ gitlab_url }, "Instância GitLab salva")}
-          setAuth={(gitlab_auth) => save({ gitlab_auth }, "Modo de autenticação salvo")}
+          setUrl={(gitlab_url) => save({ gitlab_url }, tr.aiSettings.gitlabInstanceSaved)}
+          setAuth={(gitlab_auth) => save({ gitlab_auth }, tr.aiSettings.authenticationModeSaved)}
           useGit={(use_gitlab_git_login) => save({ use_gitlab_git_login })}
           changed={reload}
         />
@@ -176,7 +184,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
             <h2>Skills</h2>
           </div>
         </div>
-        <p className="muted small flat">As instruções que o modelo segue. Edite à vontade; dá para voltar ao original quando quiser.</p>
+        <p className="muted small flat">{tr.aiSettings.instructionsModelFollowsEditThemFreely}</p>
         <Skills view={view} save={save} />
       </section>
 
@@ -192,12 +200,12 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
   );
 }
 
-const EFFORTS: [string, string][] = [
-  ["low", "Baixo"],
-  ["medium", "Médio"],
-  ["high", "Alto"],
-  ["xhigh", "Extra alto"],
-  ["max", "Máximo"],
+const efforts = (): [string, string][] => [
+  ["low", tr.aiSettings.low],
+  ["medium", tr.aiSettings.medium],
+  ["high", tr.aiSettings.high],
+  ["xhigh", tr.aiSettings.extraHigh],
+  ["max", tr.aiSettings.maximum],
 ];
 
 /** Níveis de effort que o provedor e o modelo aceitam; vazio quando não há o que escolher. */
@@ -206,14 +214,14 @@ function effortsFor(provider: string, model: string): [string, string][] {
     case "claude-cli":
     case "anthropic":
       if (model.includes("haiku-4")) return [];
-      return model.endsWith("-4-6") ? EFFORTS.filter(([id]) => id !== "xhigh") : EFFORTS;
+      return model.endsWith("-4-6") ? efforts().filter(([id]) => id !== "xhigh") : efforts();
     case "codex-cli":
-      return EFFORTS;
+      return efforts();
     case "openai":
     case "gemini":
-      return model.startsWith("gpt-4") ? [] : EFFORTS.slice(0, 3);
+      return model.startsWith("gpt-4") ? [] : efforts().slice(0, 3);
     case "compatible":
-      return EFFORTS.slice(0, 3);
+      return efforts().slice(0, 3);
     default:
       return [];
   }
@@ -278,7 +286,7 @@ function ActionCard(props: {
       const found = await ai.models(props.action.provider);
       setModels(found);
       setTyping(false);
-      if (!found.length) setError("O serviço não informou nenhum modelo.");
+      if (!found.length) setError(tr.aiSettings.serviceDidNotReportAnyModels);
     } catch (e) {
       setError(String(e));
     }
@@ -292,7 +300,7 @@ function ActionCard(props: {
         <div className="muted small">{props.hint}</div>
       </div>
       <label>
-        IA
+        {tr.common.ai}
         <select
           value={props.action.provider}
           onChange={(e) => {
@@ -309,14 +317,14 @@ function ActionCard(props: {
         </select>
       </label>
       <label>
-        Modelo e versão
+        {tr.aiSettings.modelAndVersion}
         <div className="row">
           {typing ? (
             <input
               className="grow mono"
               autoFocus
               value={model}
-              placeholder="nome do modelo"
+              placeholder={tr.aiSettings.modelName}
               onChange={(e) => setModel(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
               onBlur={() => {
@@ -330,19 +338,19 @@ function ActionCard(props: {
               value={current}
               onChange={(e) => (e.target.value === CUSTOM_MODEL ? setTyping(true) : pick(e.target.value))}
             >
-              <option value="">{provider?.kind === "cli" ? "Padrão da ferramenta" : "Escolha um modelo"}</option>
+              <option value="">{provider?.kind === "cli" ? tr.aiSettings.toolDefault : tr.aiSettings.chooseAModel}</option>
               {current && !options.includes(current) && <option value={current}>{modelLabel(current)}</option>}
               {aliases.length > 0 && (
-                <optgroup label="Sempre a versão mais nova">
+                <optgroup label={tr.aiSettings.alwaysTheLatestVersion}>
                   {aliases.map((m) => (
                     <option key={m} value={m}>
-                      {ALIASES[m]} (mais recente)
+                      {tr.aiSettings.latest(ALIASES[m])}
                     </option>
                   ))}
                 </optgroup>
               )}
               {versions.length > 0 && (
-                <optgroup label={aliases.length ? "Versão fixa" : "Modelos"}>
+                <optgroup label={aliases.length ? tr.aiSettings.pinnedVersion : tr.aiSettings.models}>
                   {versions.map((m) => (
                     <option key={m} value={m}>
                       {modelLabel(m)}
@@ -350,21 +358,21 @@ function ActionCard(props: {
                   ))}
                 </optgroup>
               )}
-              <option value={CUSTOM_MODEL}>Outro (digitar o nome)...</option>
+              <option value={CUSTOM_MODEL}>{tr.aiSettings.otherTypeTheName}</option>
             </select>
           )}
           {props.action.provider !== "claude-cli" && (
             <button type="button" disabled={busy} onClick={fetchModels}>
-              {busy ? "Buscando..." : "Buscar"}
+              {busy ? tr.common.searching : tr.common.search}
             </button>
           )}
         </div>
       </label>
       {efforts.length > 0 && (
         <label>
-          Effort (quanto o modelo raciocina)
+          {tr.aiSettings.effortHowMuchModelReasons}
           <select value={props.action.effort ?? ""} onChange={(e) => props.change({ ...props.action, effort: e.target.value })}>
-            <option value="">Padrão do modelo</option>
+            <option value="">{tr.aiSettings.modelDefault}</option>
             {efforts.map(([id, label]) => (
               <option key={id} value={id}>
                 {label}
@@ -374,13 +382,13 @@ function ActionCard(props: {
         </label>
       )}
       {props.action.provider === "cursor-cli" && (
-        <div className="muted small">No Cursor o effort faz parte do modelo: escolha a variante low, medium, high...</div>
+        <div className="muted small">{tr.aiSettings.inCursorEffortIsPartOf}</div>
       )}
       {error && <div className="error small wrap">{error}</div>}
       {provider?.kind === "api" && !provider.has_key && provider.id !== "compatible" && (
-        <div className="small warn">Falta cadastrar a chave deste provedor, abaixo.</div>
+        <div className="small warn">{tr.aiSettings.thisProvidersKeyIsStillMissing}</div>
       )}
-      {provider?.kind === "api" && !props.action.model && <div className="small warn">Escolha um modelo.</div>}
+      {provider?.kind === "api" && !props.action.model && <div className="small warn">{tr.aiSettings.chooseAModel2}</div>}
     </section>
   );
 }
@@ -395,7 +403,7 @@ function CliCard({ provider }: { provider: Provider }) {
     setStatus(null);
     setError("");
     ai.cliStatus(provider.id).then(setStatus, (e) => setError(String(e)));
-  }, [provider.id]);
+  }, [provider.id, language()]);
   useEffect(check, [check]);
 
   const install = INSTALL[provider.id];
@@ -415,14 +423,14 @@ function CliCard({ provider }: { provider: Provider }) {
         {status?.place && <span className="tag">{status.place}</span>}
       </div>
       <div className="muted small wrap">
-        {!status && !error && "Verificando..."}
-        {status && !status.installed && "Não instalado."}
-        {status?.installed && (status.logged_in ? `Conectado${status.detail ? ` · ${status.detail}` : ""}` : "Instalado, sem login.")}
+        {!status && !error && tr.common.checking2}
+        {status && !status.installed && tr.aiSettings.notInstalled}
+        {status?.installed && (status.logged_in ? tr.aiSettings.connected(status.detail ? ` · ${status.detail}` : "") : tr.aiSettings.installedNotLoggedIn)}
         {error && <span className="error">{error}</span>}
       </div>
       {status && !status.installed && (
         <div className="small">
-          <div className="muted">Para instalar, rode no {windows ? "PowerShell" : "terminal"}:</div>
+          <div className="muted">{tr.aiSettings.toInstallItRunThisIn} {windows ? "PowerShell" : tr.aiSettings.terminal}:</div>
           <code className="command">{windows ? install.windows : install.linux}</code>
         </div>
       )}
@@ -432,12 +440,12 @@ function CliCard({ provider }: { provider: Provider }) {
             className={status.logged_in ? "" : "primary"}
             onClick={() => openTerminal({ projectId: LOGIN, title: provider.id, shell: "default", login: provider.id })}
           >
-            {status.logged_in ? "Trocar de conta" : "Fazer login"}
+            {status.logged_in ? tr.aiSettings.switchAccount : tr.aiSettings.logIn}
           </button>
         )}
         <button onClick={check}>
           <IconRefresh size={13} />
-          Verificar
+          {tr.aiSettings.check}
         </button>
       </div>
       {session && (
@@ -446,10 +454,10 @@ function CliCard({ provider }: { provider: Provider }) {
             <div className="row">
               <strong className="grow">Login · {provider.name}</strong>
               <button className="primary" onClick={close}>
-                Concluir
+                {tr.common.done}
               </button>
             </div>
-            <div className="muted small">Siga as instruções abaixo. Se aparecer um endereço, clique nele para abrir no navegador.</div>
+            <div className="muted small">{tr.aiSettings.followInstructionsBelowIfAddressAppears}</div>
             <div className="term-panel">
               <Screen session={session} />
             </div>
@@ -484,7 +492,7 @@ function ApiCard(props: { provider: Provider; url: string | null; saveUrl: (url:
     setMessage(null);
     try {
       const models = await ai.models(provider.id);
-      setMessage({ text: `Funcionando: ${models.length} modelos disponíveis.`, error: false });
+      setMessage({ text: tr.aiSettings.workingModelsAvailable(models.length), error: false });
     } catch (e) {
       setMessage({ text: String(e), error: true });
     }
@@ -496,11 +504,11 @@ function ApiCard(props: { provider: Provider; url: string | null; saveUrl: (url:
       <div className="row">
         <span className={"dot " + (provider.has_key ? "on" : "off")} />
         <strong className="card-title grow">{provider.name}</strong>
-        {provider.has_key && <span className="pill ok-pill">chave guardada</span>}
+        {provider.has_key && <span className="pill ok-pill">{tr.aiSettings.keyStored}</span>}
       </div>
       {props.url !== null && (
         <label>
-          Endereço da API
+          {tr.aiSettings.apiAddress}
           <input
             className="mono"
             value={url}
@@ -521,20 +529,20 @@ function ApiCard(props: { provider: Provider; url: string | null; saveUrl: (url:
           className="grow mono"
           type="password"
           autoComplete="off"
-          aria-label={`Chave de API de ${provider.name}`}
-          placeholder={provider.has_key ? "nova chave (substitui a atual)" : props.url !== null ? "chave (opcional)" : "cole a chave aqui"}
+          aria-label={tr.aiSettings.apiKey(provider.name)}
+          placeholder={provider.has_key ? tr.aiSettings.newKeyReplacesCurrentOne : props.url !== null ? tr.aiSettings.keyOptional : tr.aiSettings.pasteTheKeyHere}
           value={key}
           onChange={(e) => setKey(e.target.value)}
         />
-        <button disabled={!key.trim()}>Guardar</button>
+        <button disabled={!key.trim()}>{tr.aiSettings.store}</button>
       </form>
       <div className="card-foot">
         <button disabled={busy} onClick={test}>
-          {busy ? "Testando..." : "Testar"}
+          {busy ? tr.common.testing : tr.aiSettings.test}
         </button>
         {provider.has_key && (
           <button className="ghost" onClick={() => store("")}>
-            Remover chave
+            {tr.aiSettings.removeKey}
           </button>
         )}
       </div>
@@ -544,10 +552,10 @@ function ApiCard(props: { provider: Provider; url: string | null; saveUrl: (url:
 }
 
 const SOURCES = {
-  token: "token guardado no SheepDesk",
-  gh: "login do GitHub CLI (gh)",
-  git: "credencial do Git",
-  anonimo: "sem login",
+  get token() { return tr.aiSettings.tokenStoredInSheepdesk; },
+  get gh() { return tr.aiSettings.githubCliGhLogin; },
+  get git() { return tr.aiSettings.gitCredential; },
+  get anonimo() { return tr.aiSettings.notLoggedIn; },
 };
 
 function GitHubCard({
@@ -571,7 +579,7 @@ function GitHubCard({
     setStatus(null);
     ai.githubStatus().then(setStatus, (e) => setError(String(e)));
   }, []);
-  useEffect(check, [check, view.has_github_token, view.settings.use_git_login, view.settings.github_auth]);
+  useEffect(check, [check, language(), view.has_github_token, view.settings.use_git_login, view.settings.github_auth]);
 
   async function store(value: string) {
     setError("");
@@ -605,7 +613,7 @@ function GitHubCard({
       <div className="row">
         <span className={"dot " + (!status ? "wait" : status.login ? "on" : "partial")} />
         <strong className="grow">
-          {!status ? "Verificando..." : status.login ? `Conectado como ${status.login}` : "Sem login: só repositórios públicos"}
+          {!status ? tr.common.checking2 : status.login ? tr.aiSettings.connectedAs(status.login) : tr.aiSettings.notLoggedInPublicRepositoriesOnly}
         </strong>
         {status?.rate_limit?.remaining != null && status.rate_limit.limit != null && (
           <span className="pill mono">
@@ -616,17 +624,17 @@ function GitHubCard({
       </div>
       {status?.error && <div className="error small wrap">{status.error}</div>}
       <label>
-        Origem da autenticação padrão
+        {tr.aiSettings.defaultAuthenticationSource}
         <select value={view.settings.github_auth} onChange={(e) => setAuth(e.target.value)}>
-          <option value="auto">Automático (token salvo → gh → Git)</option>
-          <option value="gh">Sempre usar GitHub CLI (gh)</option>
-          <option value="token">Sempre usar token salvo</option>
-          <option value="git">Sempre usar credencial do Git</option>
+          <option value="auto">{tr.aiSettings.automaticSavedTokenGhGit}</option>
+          <option value="gh">{tr.aiSettings.alwaysUseGithubCliGh}</option>
+          <option value="token">{tr.aiSettings.alwaysUseSavedToken}</option>
+          <option value="git">{tr.aiSettings.alwaysUseGitCredential}</option>
         </select>
       </label>
       <label className="check small">
         <input type="checkbox" checked={view.settings.use_git_login} onChange={(e) => useGit(e.target.checked)} />
-        No modo automático, usar a credencial que o Git já usa no github.com
+        {tr.aiSettings.inAutomaticModeUseCredentialGit}
       </label>
       <form
         className="row"
@@ -639,20 +647,20 @@ function GitHubCard({
           className="grow mono"
           type="password"
           autoComplete="off"
-          aria-label="Token do GitHub"
-          placeholder="ou cole um token de acesso pessoal"
+          aria-label={tr.aiSettings.githubToken}
+          placeholder={tr.aiSettings.orPastePersonalAccessToken}
           value={token}
           onChange={(e) => setToken(e.target.value)}
         />
-        <button disabled={!token.trim()}>Guardar</button>
+        <button disabled={!token.trim()}>{tr.aiSettings.store}</button>
         {view.has_github_token && (
           <button type="button" onClick={() => store("")}>
-            Remover token
+            {tr.aiSettings.removeToken}
           </button>
         )}
       </form>
       <div className="muted small">
-        Para organizações diferentes ou múltiplas orgs, prefira um Classic Token com escopo <span className="mono">repo</span> ou tokens por organização abaixo.{" "}
+        {tr.aiSettings.forDifferentOrMultipleOrganizationsPrefer}{" "}
         <button className="link" onClick={() => openUrl("https://github.com/settings/tokens/new?scopes=repo")}>
           Classic Token <IconExternalLink size={12} />
         </button>{" "}
@@ -663,8 +671,8 @@ function GitHubCard({
       </div>
 
       <div className="stack" style={{ borderTop: "1px solid var(--line)", paddingTop: "10px" }}>
-        <strong className="small">Tokens específicos por organização</strong>
-        <div className="muted small">Se preenchido para uma org, tem prioridade automática nos repositórios dela.</div>
+        <strong className="small">{tr.aiSettings.perOrganizationTokens}</strong>
+        <div className="muted small">{tr.aiSettings.whenSetForOrgItAutomatically}</div>
         {view.settings.github_orgs.length > 0 && (
           <div className="row chips">
             {view.settings.github_orgs.map((org) => (
@@ -673,7 +681,7 @@ function GitHubCard({
                 <button
                   type="button"
                   className="ghost icon-btn"
-                  aria-label={`Remover token de ${org}`}
+                  aria-label={tr.aiSettings.removeTokenFor(org)}
                   onClick={() => ai.setOrgToken(org, "").then(changed, (err) => setError(String(err)))}
                 >
                   <IconX size={12} />
@@ -684,22 +692,22 @@ function GitHubCard({
         )}
         <form className="row" onSubmit={saveOrg}>
           <input
-            aria-label="Nome da organização"
+            aria-label={tr.aiSettings.organizationName}
             className="mono"
-            placeholder="nome-da-org"
+            placeholder={tr.aiSettings.orgName}
             value={orgName}
             onChange={(e) => setOrgName(e.target.value)}
           />
           <input
-            aria-label="Token da organização"
+            aria-label={tr.aiSettings.organizationToken}
             className="grow mono"
             type="password"
             autoComplete="off"
-            placeholder="token específico desta org"
+            placeholder={tr.aiSettings.tokenForThisOrg}
             value={orgToken}
             onChange={(e) => setOrgToken(e.target.value)}
           />
-          <button disabled={!orgName.trim() || !orgToken.trim()}>Salvar org</button>
+          <button disabled={!orgName.trim() || !orgToken.trim()}>{tr.aiSettings.saveOrg}</button>
         </form>
       </div>
 
@@ -709,10 +717,10 @@ function GitHubCard({
 }
 
 const GITLAB_SOURCES = {
-  token: "token guardado no SheepDesk",
-  glab: "login do GitLab CLI (glab)",
-  git: "credencial do Git",
-  anonimo: "sem login",
+  get token() { return tr.aiSettings.tokenStoredInSheepdesk; },
+  get glab() { return tr.aiSettings.gitlabCliGlabLogin; },
+  get git() { return tr.aiSettings.gitCredential; },
+  get anonimo() { return tr.aiSettings.notLoggedIn; },
 };
 
 function GitLabCard({
@@ -745,7 +753,7 @@ function GitLabCard({
   }, []);
   useEffect(
     check,
-    [check, view.has_gitlab_token, view.settings.use_gitlab_git_login, view.settings.gitlab_auth, view.settings.gitlab_url],
+    [check, language(), view.has_gitlab_token, view.settings.use_gitlab_git_login, view.settings.gitlab_auth, view.settings.gitlab_url],
   );
 
   async function store(value: string) {
@@ -781,7 +789,7 @@ function GitLabCard({
       <div className="row">
         <span className={"dot " + (!status ? "wait" : status.login ? "on" : "partial")} />
         <strong className="grow">
-          {!status ? "Verificando..." : status.login ? `Conectado como ${status.login}` : "Sem login: só projetos públicos"}
+          {!status ? tr.common.checking2 : status.login ? tr.aiSettings.connectedAs(status.login) : tr.aiSettings.notLoggedInPublicProjectsOnly}
         </strong>
         {status?.rate_limit?.remaining != null && status.rate_limit.limit != null && (
           <span className="pill mono">
@@ -800,25 +808,25 @@ function GitLabCard({
       >
         <input
           className="grow mono"
-          aria-label="Endereço da instância GitLab"
-          placeholder="https://gitlab.com ou https://gitlab.suaempresa.com"
+          aria-label={tr.aiSettings.gitlabInstanceAddress}
+          placeholder={tr.aiSettings.httpsGitlabComOrHttpsGitlab}
           value={instanceUrl}
           onChange={(e) => setInstanceUrl(e.target.value)}
         />
-        <button disabled={instanceUrl.trim() === (view.settings.gitlab_url || "https://gitlab.com")}>Salvar endereço</button>
+        <button disabled={instanceUrl.trim() === (view.settings.gitlab_url || "https://gitlab.com")}>{tr.aiSettings.saveAddress}</button>
       </form>
       <label>
-        Origem da autenticação padrão
+        {tr.aiSettings.defaultAuthenticationSource}
         <select value={view.settings.gitlab_auth} onChange={(e) => setAuth(e.target.value)}>
-          <option value="auto">Automático (token salvo → glab → Git)</option>
-          <option value="glab">Sempre usar GitLab CLI (glab)</option>
-          <option value="token">Sempre usar token salvo</option>
-          <option value="git">Sempre usar credencial do Git</option>
+          <option value="auto">{tr.aiSettings.automaticSavedTokenGlabGit}</option>
+          <option value="glab">{tr.aiSettings.alwaysUseGitlabCliGlab}</option>
+          <option value="token">{tr.aiSettings.alwaysUseSavedToken}</option>
+          <option value="git">{tr.aiSettings.alwaysUseGitCredential}</option>
         </select>
       </label>
       <label className="check small">
         <input type="checkbox" checked={view.settings.use_gitlab_git_login} onChange={(e) => useGit(e.target.checked)} />
-        No modo automático, usar a credencial que o Git já usa para este host
+        {tr.aiSettings.inAutomaticModeUseCredentialGit2}
       </label>
       <form
         className="row"
@@ -831,29 +839,29 @@ function GitLabCard({
           className="grow mono"
           type="password"
           autoComplete="off"
-          aria-label="Token do GitLab"
-          placeholder="cole um Personal Access Token (glpat-...)"
+          aria-label={tr.aiSettings.gitlabToken}
+          placeholder={tr.aiSettings.pastePersonalAccessTokenGlpat}
           value={token}
           onChange={(e) => setToken(e.target.value)}
         />
-        <button disabled={!token.trim()}>Guardar</button>
+        <button disabled={!token.trim()}>{tr.aiSettings.store}</button>
         {view.has_gitlab_token && (
           <button type="button" onClick={() => store("")}>
-            Remover token
+            {tr.aiSettings.removeToken}
           </button>
         )}
       </form>
       <div className="muted small">
-        Crie um Personal Access Token com escopo <span className="mono">api</span> (ou <span className="mono">read_api</span> apenas para leitura).{" "}
+        {tr.aiSettings.createPersonalAccessTokenWithApi}{" "}
         <button className="link" onClick={() => openUrl(`${baseUrl}/-/user_settings/personal_access_tokens?scopes=api`)}>
-          Criar token no GitLab <IconExternalLink size={12} />
+          {tr.aiSettings.createTokenOnGitlab} <IconExternalLink size={12} />
         </button>
       </div>
 
       <div className="stack" style={{ borderTop: "1px solid var(--line)", paddingTop: "10px" }}>
-        <strong className="small">Tokens específicos por grupo ou subgrupo</strong>
+        <strong className="small">{tr.aiSettings.perGroupOrSubgroupTokens}</strong>
         <div className="muted small">
-          Útil para Group Access Tokens ou empresas com múltiplos grupos (ex.: <span className="mono">empresa/backend</span>).
+          {tr.aiSettings.usefulForGroupAccessTokensOr} <span className="mono">{tr.aiSettings.companyBackend}</span>).
         </div>
         {view.settings.gitlab_groups.length > 0 && (
           <div className="row chips">
@@ -863,7 +871,7 @@ function GitLabCard({
                 <button
                   type="button"
                   className="ghost icon-btn"
-                  aria-label={`Remover token de ${grp}`}
+                  aria-label={tr.aiSettings.removeTokenFor2(grp)}
                   onClick={() => ai.setGitLabGroupToken(grp, "").then(changed, (err) => setError(String(err)))}
                 >
                   <IconX size={12} />
@@ -874,22 +882,22 @@ function GitLabCard({
         )}
         <form className="row" onSubmit={saveGroup}>
           <input
-            aria-label="Nome do grupo ou subgrupo GitLab"
+            aria-label={tr.aiSettings.gitlabGroupOrSubgroupName}
             className="mono"
-            placeholder="grupo ou grupo/subgrupo"
+            placeholder={tr.aiSettings.groupOrGroupSubgroup}
             value={groupName}
             onChange={(e) => setGroupName(e.target.value)}
           />
           <input
-            aria-label="Token do grupo GitLab"
+            aria-label={tr.aiSettings.gitlabGroupToken}
             className="grow mono"
             type="password"
             autoComplete="off"
-            placeholder="token específico deste grupo"
+            placeholder={tr.aiSettings.tokenForThisGroup}
             value={groupToken}
             onChange={(e) => setGroupToken(e.target.value)}
           />
-          <button disabled={!groupName.trim() || !groupToken.trim()}>Salvar grupo</button>
+          <button disabled={!groupName.trim() || !groupToken.trim()}>{tr.aiSettings.saveGroup}</button>
         </form>
       </div>
 
@@ -907,7 +915,7 @@ function Skills({ view, save }: { view: SettingsView; save: (patch: Partial<Sett
   const dirty = text !== (custom ?? original);
 
   async function apply(value: string | null) {
-    const ok = await save({ [`${kind}_skill`]: value }, value ? "Skill salva" : "Skill original restaurada");
+    const ok = await save({ [`${kind}_skill`]: value }, value ? tr.common.skillSaved : tr.aiSettings.originalSkillRestored);
     // Se não salvou, o texto digitado continua na tela.
     if (ok) setDrafts((d) => ({ ...d, [kind]: undefined }));
   }
@@ -924,27 +932,27 @@ function Skills({ view, save }: { view: SettingsView; save: (patch: Partial<Sett
           ))}
         </div>
         <span className="grow" />
-        <span className={custom ? "pill ok-pill" : "tag"}>{custom ? "personalizada" : "original"}</span>
+        <span className={custom ? "pill ok-pill" : "tag"}>{custom ? tr.aiSettings.customized : "original"}</span>
       </div>
       <textarea
         className="mono skill"
-        aria-label="Texto da skill"
+        aria-label={tr.aiSettings.skillText}
         value={text}
         onChange={(e) => setDrafts((d) => ({ ...d, [kind]: e.target.value }))}
       />
       {kind === "review" && (
         <details className="small">
-          <summary className="muted">Trecho que o SheepDesk acrescenta para entender os achados (fixo)</summary>
+          <summary className="muted">{tr.aiSettings.textSheepdeskAppendsSoItCan}</summary>
           <pre>{view.review_format}</pre>
         </details>
       )}
       <div className="row end">
         <button disabled={!custom && !dirty} onClick={() => apply(null)}>
-          Restaurar original
+          {tr.aiSettings.restoreOriginal}
         </button>
         <button className="primary" disabled={!dirty} onClick={() => apply(text)}>
           <IconCheck size={14} />
-          Salvar skill
+          {tr.aiSettings.saveSkill}
         </button>
       </div>
     </section>

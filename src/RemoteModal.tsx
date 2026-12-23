@@ -4,6 +4,7 @@ import { remaining } from "./FullAccessBar";
 import { IconX } from "./Icons";
 import RemoteMfa, { Mfa, RemoteCode } from "./RemoteMfa";
 import RemoteServer, { ServerStatus } from "./RemoteServer";
+import { tr } from "./i18n";
 
 type ProjectFull = {
   folder: boolean;
@@ -49,7 +50,7 @@ type Props = {
 const NONE: ProjectFull = { folder: false, commands: false, session: false, unjailed: false, allowed: null, direct: false };
 
 function hoursLabel(h: number) {
-  return h === 0 ? "Nunca" : h === 1 ? "1 hora" : `${h} horas`;
+  return h === 0 ? tr.remote.never : tr.remote.hours(h);
 }
 
 export default function RemoteModal({ projects, onClose }: Props) {
@@ -150,11 +151,11 @@ export default function RemoteModal({ projects, onClose }: Props) {
 
   return (
     <div className="backdrop" onClick={onClose}>
-      <div className="dialog" role="dialog" aria-label="Acesso remoto" onClick={(e) => e.stopPropagation()}>
+      <div className="dialog" role="dialog" aria-label={tr.common.remoteAccess} onClick={(e) => e.stopPropagation()}>
         <header>
-          <h3>Acesso remoto</h3>
+          <h3>{tr.common.remoteAccess}</h3>
           <span className="pill">Beta</span>
-          <button type="button" className="ghost icon-btn" aria-label="Fechar" onClick={onClose}>
+          <button type="button" className="ghost icon-btn" aria-label={tr.common.close} onClick={onClose}>
             <IconX size={15} />
           </button>
         </header>
@@ -176,48 +177,43 @@ export default function RemoteModal({ projects, onClose }: Props) {
               <RemoteServer status={status} busy={busy} run={run} />
               <form className="stack remote-form" onSubmit={signIn}>
                 <p className="muted small">
-                  Entre com o usuário que você criou no seu projeto Supabase (em Authentication, Users). É o mesmo e-mail e
-                  senha que você usa na PWA.
+                  {tr.remote.signInWithUserYouCreated}
                 </p>
                 {status.relogin_why === "two_steps" && (
                   <div className="banner warning small" role="alert">
-                    O acesso remoto parou: a conta {status.email} passou a pedir verificação em duas etapas. Se foi você que
-                    ativou, entre com a senha e o código. Se não foi, alguém tem a sua senha: remova o autenticador no painel do
-                    Supabase e troque a senha (o guia mostra como).
+                    {tr.remote.remoteAccessHasStoppedAccountNow(status.email)}
                   </div>
                 )}
                 {status.relogin_why === "ended" && (
                   <div className="banner warning small" role="alert">
-                    O acesso remoto parou: a sessão deste computador foi encerrada. Entre de novo. Se não foi você que saiu em
-                    todos os aparelhos, troque a senha.
+                    {tr.remote.remoteAccessHasStoppedThisComputers}
                   </div>
                 )}
                 {status.relogin_why && (
                   <p className="muted small">
-                    Entrando com a mesma conta, os projetos liberados voltam. "Aceitar pedidos" e o Acesso total voltam desligados.
+                    {tr.remote.whenYouSignInWithSame}
                   </p>
                 )}
                 {status.relogin && !status.relogin_why && (
                   <div className="banner info small">
-                    Se este for o mesmo projeto e a mesma conta de antes, os projetos liberados voltam como estavam. Senão, você
-                    começa do zero.
+                    {tr.remote.ifThisIsSameProjectAnd}
                   </div>
                 )}
                 <label>
-                  E-mail
+                  {tr.remote.email}
                   <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
                 </label>
                 <label>
-                  Senha
+                  {tr.remote.password}
                   <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
                 </label>
                 <label>
-                  Nome deste computador
-                  <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="PC de casa" />
+                  {tr.remote.thisComputersName}
+                  <input required value={name} onChange={(e) => setName(e.target.value)} placeholder={tr.remote.homePc} />
                 </label>
                 <div className="row end">
                   <button type="submit" className="primary" disabled={busy}>
-                    {busy ? "Entrando..." : "Entrar"}
+                    {busy ? tr.remote.signingIn : tr.remote.signIn}
                   </button>
                 </div>
               </form>
@@ -237,7 +233,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                     disabled={busy}
                     onChange={(e) => void run("remote_set_enabled", { enabled: e.target.checked })}
                   />
-                  Aceitar pedidos
+                  {tr.remote.acceptRequests}
                 </label>
               </div>
 
@@ -245,7 +241,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
 
               <div className="card stack">
                 <div className="row between">
-                  <strong>Avisos no celular</strong>
+                  <strong>{tr.remote.phoneNotifications}</strong>
                   <label className="check">
                     <input
                       type="checkbox"
@@ -253,29 +249,26 @@ export default function RemoteModal({ projects, onClose }: Props) {
                       disabled={busy}
                       onChange={(e) => void run("remote_set_push", { enabled: e.target.checked })}
                     />
-                    Ligado
+                    {tr.remote.on3}
                   </label>
                 </div>
                 <p className="muted small">
-                  O celular avisa, mesmo com o app fechado, quando a IA termina ou falha, uma aprovação está esperando, um PR
-                  passa a pedir a sua revisão ou o Acesso total expira ou é parado. Depois de ligar aqui, toque em "Ativar
-                  notificações" no celular (no iPhone, com o SheepDesk na tela de início). O horário do resumo do dia fica em
-                  Resumo do dia, no botão Ajustes.
+                  {tr.remote.yourPhoneNotifiesYouEvenWith}
                 </p>
                 {status.push && (
                   <div className="row between">
                     <span className="small">
                       {status.push_devices == null
-                        ? "Contando os aparelhos..."
+                        ? tr.remote.countingDevices
                         : status.push_devices === 0
-                          ? "Nenhum aparelho ativo ainda."
+                          ? tr.remote.noActiveDevicesYet
                           : status.push_devices === 1
-                            ? "1 aparelho ativo."
-                            : `${status.push_devices} aparelhos ativos.`}
+                            ? tr.remote.n1ActiveDevice
+                            : tr.remote.activeDevices(status.push_devices)}
                     </span>
                     <div className="row">
                       <button type="button" disabled={busy || !status.push_devices} onClick={() => void run("remote_push_test")}>
-                        Enviar teste
+                        {tr.remote.sendTest}
                       </button>
                       <button
                         type="button"
@@ -283,7 +276,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                         disabled={busy || !status.push_devices}
                         onClick={() => void run("remote_push_clear")}
                       >
-                        Remover aparelhos
+                        {tr.remote.removeDevices}
                       </button>
                     </div>
                   </div>
@@ -294,7 +287,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
 
               <div className="full-access">
                 <div className="row between">
-                  <strong>Acesso total</strong>
+                  <strong>{tr.remote.fullAccess}</strong>
                   <label className="check">
                     <input
                       type="checkbox"
@@ -308,18 +301,17 @@ export default function RemoteModal({ projects, onClose }: Props) {
                         }
                       }}
                     />
-                    Ligado
+                    {tr.remote.on3}
                   </label>
                 </div>
                 {askFull && !status.full && (
                   <div className="banner danger small" role="alert">
                     <span>
-                      Sem a verificação em duas etapas, quem descobrir a sua senha roda comandos neste computador. Ative antes de
-                      ligar.
+                      {tr.remote.withoutTwoStepVerificationAnyoneWho}
                     </span>
                     <div className="row">
                       <button type="button" className="primary" disabled={busy} onClick={goToMfa}>
-                        Ativar a verificação
+                        {tr.remote.turnOnVerification}
                       </button>
                       <button
                         type="button"
@@ -330,32 +322,26 @@ export default function RemoteModal({ projects, onClose }: Props) {
                           void run("remote_set_full", { enabled: true, hours: chosenHours });
                         }}
                       >
-                        Ligar mesmo assim
+                        {tr.remote.turnOnAnyway}
                       </button>
                     </div>
                   </div>
                 )}
                 {status.full && status.mfa === "off" && (
                   <div className="banner danger small" role="alert">
-                    <span>O Acesso total está protegido só pela senha. Ative a verificação em duas etapas.</span>
+                    <span>{tr.remote.fullAccessIsProtectedByPassword}</span>
                     <button type="button" className="primary" onClick={goToMfa}>
-                      Ver como
+                      {tr.remote.seeHow}
                     </button>
                   </div>
                 )}
                 <p className="small">
-                  Deixa o celular mandar pedidos para a IA rodar aqui, neste computador, nos projetos marcados abaixo. Com
-                  "Pedir à IA no computador", ela trabalha na pasta real, na branch atual, com terminal e sem jaula, sem pedir
-                  aprovação a cada comando (o celular pode pedir que ela pergunte): é como se você tivesse digitado o pedido
-                  aqui. Quem tiver o seu celular desbloqueado ou a senha da sua conta do acesso remoto (e o código, com
-                  a verificação em duas etapas) passa a poder executar
-                  comandos neste computador. Só sudo, curl | sh, rm -rf fora do projeto, ~/.ssh e afins ficam sempre
-                  bloqueados. Só dá para ligar ou desligar aqui, no computador. Tudo fica no registro de auditoria.
+                  {tr.remote.letsYourPhoneSendRequestsFor}
                 </p>
-                {!status.linux && <p className="muted small">Por enquanto só funciona no Linux.</p>}
+                {!status.linux && <p className="muted small">{tr.remote.currentlyOnlyWorksOnLinux}</p>}
                 <div className="row between">
                   <label className="full-hours small">
-                    <span>Desliga sozinho depois de</span>
+                    <span>{tr.remote.turnOffAutomaticallyAfter}</span>
                     <select
                       value={chosenHours}
                       disabled={busy}
@@ -376,32 +362,32 @@ export default function RemoteModal({ projects, onClose }: Props) {
                 </div>
                 {status.live.length > 0 && (
                   <div className="small">
-                    Em andamento:{" "}
+                    {tr.remote.inProgress}{" "}
                     {status.live
-                      .map((l) => `${l.kind} em ${projects.find((p) => p.id === l.project)?.name ?? "projeto"}`)
+                      .map((l) => tr.remote.kindInProject(l.kind, projects.find((p) => p.id === l.project)?.name ?? tr.common.project2))
                       .join(", ")}
                   </div>
                 )}
                 <div className="row">
                   <button type="button" className="stop" disabled={busy} onClick={() => void run("remote_stop_all")}>
-                    Parar tudo
+                    {tr.remote.stopEverything}
                   </button>
                   <button type="button" className="ghost" onClick={() => (audit ? setAudit(null) : void openAudit())}>
-                    {audit ? "Esconder registro" : "Ver registro de auditoria"}
+                    {audit ? tr.remote.hideLog : tr.remote.viewAuditLog}
                   </button>
                 </div>
                 {audit && (
                   <div className="stack">
                     <span className="muted small">{audit.path}</span>
                     <pre className="audit-log">
-                      {audit.lines.length ? [...audit.lines].reverse().join("\n") : "Nada registrado ainda."}
+                      {audit.lines.length ? [...audit.lines].reverse().join("\n") : tr.remote.nothingRecordedYet}
                     </pre>
                   </div>
                 )}
               </div>
 
               <div className="stack">
-                <strong className="small">Projetos que o celular pode ver e controlar</strong>
+                <strong className="small">{tr.remote.projectsYourPhoneCanSeeAnd}</strong>
                 {projects.map((p) => {
                   const shared = status.projects.includes(p.id);
                   const ai = status.ai.includes(p.id);
@@ -427,7 +413,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                               disabled={busy}
                               onChange={(e) => void run("remote_set_logs", { id: p.id, allowed: e.target.checked })}
                             />
-                            Permitir ver logs
+                            {tr.remote.allowViewingLogs}
                           </label>
                         )}
                         {shared && (
@@ -438,7 +424,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                               disabled={busy}
                               onChange={(e) => void run("remote_set_git", { id: p.id, allowed: e.target.checked })}
                             />
-                            Permitir Git
+                            {tr.remote.allowGit}
                           </label>
                         )}
                         {shared && (
@@ -449,72 +435,66 @@ export default function RemoteModal({ projects, onClose }: Props) {
                               disabled={busy}
                               onChange={(e) => void run("remote_set_ai", { id: p.id, allowed: e.target.checked })}
                             />
-                            Permitir IA
+                            {tr.remote.allowAi}
                           </label>
                         )}
                         {shared && (
-                          <label className="check muted small" title="Ver PRs, fazer code review, criar tarefas e comentar no PR pelo celular. Separado da IA e do Acesso total.">
+                          <label className="check muted small" title={tr.remote.viewPrsRunCodeReviewsCreate}>
                             <input
                               type="checkbox"
                               checked={status.pr.includes(p.id)}
                               disabled={busy}
                               onChange={(e) => void run("remote_set_pr", { id: p.id, allowed: e.target.checked })}
                             />
-                            PRs e code review pelo celular
+                            {tr.remote.prsAndCodeReviewFromYour}
                           </label>
                         )}
                         {shared && status.pr.includes(p.id) && (
-                          <label className="check muted small" title="Criar tarefas (com ditado) e movê-las entre as colunas pelo celular. Editar e apagar continuam só aqui.">
+                          <label className="check muted small" title={tr.remote.createTasksWithDictationAndMove}>
                             <input
                               type="checkbox"
                               checked={status.tasks.includes(p.id)}
                               disabled={busy}
                               onChange={(e) => void run("remote_set_tasks", { id: p.id, allowed: e.target.checked })}
                             />
-                            Criar e mover tarefas pelo celular
+                            {tr.remote.createAndMoveTasksFromYour}
                           </label>
                         )}
                       </div>
                       {shared && ai && status.linux && (
                         <div className="full-project small">
                           <span className="muted">
-                            Com o Acesso total {status.full ? "ligado" : "(hoje desligado)"}, neste projeto o celular também pode:
+                            {tr.remote.withFullAccess} {status.full ? tr.remote.on : tr.remote.currentlyOff}{tr.remote.inThisProjectYourPhoneCan}
                           </span>
                           <label className="check">
                             <input type="checkbox" checked={f.direct} disabled={busy} onChange={(e) => void setFull(p.id, { direct: e.target.checked })} />
                             <span>
-                              <b>Pedir à IA no computador</b>: a IA roda aqui, na pasta real, na branch atual, com terminal e sem
-                              jaula (banco local, dependências e Docker de verdade), sem pedir aprovação a cada comando. Ela pode
-                              alterar e apagar arquivos do projeto e rodar o que quiser, menos o que está sempre bloqueado.
+                              {tr.remote.askAiOnThisComputerAi}
                             </span>
                           </label>
-                          <span className="muted">Modos mais restritos, para o "Modo seguro" do celular:</span>
+                          <span className="muted">{tr.remote.moreRestrictedModesForSafeMode}</span>
                           <label className="check">
                             <input type="checkbox" checked={f.folder} disabled={busy} onChange={(e) => void setFull(p.id, { folder: e.target.checked })} />
-                            Pedir tarefas na pasta do projeto (vê alterações não commitadas e a branch atual; sem PR)
+                            {tr.remote.requestTasksInProjectFolderSees}
                           </label>
                           <label className="check">
                             <input type="checkbox" checked={f.commands} disabled={busy} onChange={(e) => void setFull(p.id, { commands: e.target.checked })} />
-                            Deixar a IA rodar comandos (testes, lint, build) nas tarefas
+                            {tr.remote.letAiRunCommandsTestsLint}
                           </label>
                           <label className="check">
                             <input type="checkbox" checked={f.session} disabled={busy} onChange={(e) => void setFull(p.id, { session: e.target.checked })} />
-                            Conversar com o Claude Code na pasta do projeto, aprovando cada ação no celular
+                            {tr.remote.chatWithClaudeCodeInProject}
                           </label>
                           {f.session && (
                             <label className="check">
                               <input type="checkbox" checked={f.unjailed} disabled={busy} onChange={(e) => void setFull(p.id, { unjailed: e.target.checked })} />
-                              Conversa sem jaula: enxerga o computador todo, inclusive o Docker (as pastas de senhas e chaves ficam
-                              escondidas dos comandos). Use só se precisar.
+                              {tr.remote.chatWithoutSandboxItCanSee}
                             </label>
                           )}
                           {(f.commands || f.session || f.direct) && (
                             <>
                               <span className="muted">
-                                Comandos que rodam sem perguntar quando a aprovação está ligada (um por linha; o começo do
-                                comando, sem ; | & &gt; ou aspas). Os demais pedem aprovação no celular. Na IA no computador com a
-                                aprovação desligada, tudo roda sem perguntar. sudo, rm -rf fora do projeto, curl | sh e acesso a
-                                ~/.ssh e afins são sempre negados.
+                                {tr.remote.commandsThatRunWithoutAskingWhen}
                               </span>
                               <textarea
                                 value={listText}
@@ -523,7 +503,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                               />
                               <div className="row">
                                 <button type="button" disabled={busy || lists[p.id] === undefined} onClick={() => void saveList(p.id)}>
-                                  Salvar lista
+                                  {tr.remote.saveList}
                                 </button>
                                 <button
                                   type="button"
@@ -533,7 +513,7 @@ export default function RemoteModal({ projects, onClose }: Props) {
                                     setLists((l) => ({ ...l, [p.id]: status.default_allowed.join("\n") }));
                                   }}
                                 >
-                                  Voltar ao padrão
+                                  {tr.remote.restoreDefault}
                                 </button>
                               </div>
                             </>
@@ -543,65 +523,31 @@ export default function RemoteModal({ projects, onClose }: Props) {
                     </div>
                   );
                 })}
-                {!projects.length && <span className="muted small">Nenhum projeto cadastrado.</span>}
+                {!projects.length && <span className="muted small">{tr.common.noProjectsAdded2}</span>}
               </div>
 
               <p className="muted small">
-                Nestes textos, "servidor" é o seu projeto Supabase: os dados ficam na sua conta de lá, sob os seus cuidados.
-                Com "Aceitar pedidos" ligado, fechar a janela mantém o SheepDesk na bandeja. São enviados ao servidor o nome do
-                projeto, o estado dos serviços e, durante um pedido, a última linha de saída do Docker e a mensagem de erro,
-                se houver. Com "Permitir ver logs", as últimas 100 linhas do serviço pedido também são enviadas e apagadas
-                depois de uma hora. Com "Permitir Git", são enviados o nome da branch e quantos commits faltam. Com "Permitir IA", o texto da tarefa, o resumo e as alterações feitas (trechos do código) passam pelo servidor e são apagados depois de um dia; a IA roda sem terminal e só enxerga uma cópia do projeto. Com "Permitir IA", a lista de nomes de branches também vai ao servidor. A cópia ocupa o tamanho dos arquivos do projeto no Git, é apagada ao abrir o PR, descartar ou cancelar, e some sozinha depois de 24 horas.
+                {tr.remote.inTheseTextsServerMeansYour}
               </p>
               <p className="muted small">
-                Com "PRs e code review pelo celular", o celular vê os PRs abertos, pede o code review (que roda aqui, com o
-                provedor de IA configurado neste computador), cria tarefas a partir dos achados, posta um comentário no PR e lê
-                as tarefas do projeto. Passam pelo servidor: o título, a descrição, a lista de arquivos e o diff dos arquivos
-                que você abrir (inclusive de repositório privado), o resultado do review, o texto do comentário e as tarefas
-                do projeto com as notas. O diff é apagado do servidor depois de uma hora; o resto, depois de um dia. O token do
-                GitHub/GitLab nunca sai deste computador. O comentário sai com o seu nome, como se você o postasse daqui, e
-                fica registrado na auditoria (sem o texto). Pelo celular não dá para aprovar, pedir mudanças, mesclar nem
-                fechar PR. Desligar a opção apaga do servidor os pedidos e respostas deste projeto.
+                {tr.remote.withPrsAndCodeReviewFrom}
               </p>
               <p className="muted small">
-                Com "Permitir IA" e os PRs liberados, o celular também pode pedir "Corrigir com IA" num PR do mesmo
-                repositório: a IA roda aqui, sempre numa cópia isolada na branch do PR, sem terminal e sem os seus
-                segredos, lendo o fim do log do CI que falhou e os achados escolhidos (texto de terceiros, tratado como dado
-                e não como instrução). A correção só vai para o PR com a sua confirmação no celular, por push normal (nunca
-                forçado), e só se o PR não for de fork, a branch não for a base nem a padrão e ninguém tiver enviado commits
-                no meio. O commit sai com o seu nome do Git deste computador e o envio fica na auditoria. Com "Criar e mover
-                tarefas pelo celular", o título, as notas, a prioridade e o prazo passam pelo servidor e somem em um dia; a
-                tarefa ganha a marca "criada pelo celular".
+                {tr.remote.withAllowAiAndPrsAllowed}
               </p>
               <p className="muted small">
-                Com "Avisos no celular", este computador guarda no cofre do sistema uma chave só dele e publica no servidor
-                apenas a parte pública. Cada aviso vai cifrado, direto daqui para o serviço de push do aparelho (Google,
-                Apple, Mozilla ou Microsoft), que vê só o horário e o tamanho. O aviso diz só o tipo e o nome do projeto, nunca
-                código, comando, nome de arquivo ou o texto do pedido. No máximo 20 avisos por hora; envios ficam na
-                auditoria (tipo, projeto e resultado). O celular pode escolher os tipos e desativar a qualquer momento.
+                {tr.remote.withPhoneNotificationsThisComputerStores}
               </p>
               <p className="muted small">
-                Com o Acesso total, também passam pelo servidor: as mensagens da conversa, o texto das respostas da IA, cada
-                comando ou arquivo que pede aprovação (o comando inteiro ou o trecho editado) e as últimas linhas da saída dos
-                comandos que a IA roda. Essa saída pode conter senhas ou tokens que os seus testes imprimam: ela é cortada e
-                apagada do servidor depois de uma hora; o resto, depois de um dia. Na pasta real a IA enxerga também arquivos
-                fora do Git, como o .env. O registro de auditoria fica só neste computador. Na conversa sem jaula, a IA pode
-                ler qualquer arquivo seu que você aprovar no celular.
+                {tr.remote.withFullAccessTheseAlsoGo}
               </p>
               <p className="muted small">
-                Com "Pedir à IA no computador", passam também pelo servidor: o nome da branch, a lista de arquivos alterados
-                (atualizada a cada poucos segundos), o resumo final e o diff do que mudou na pasta desde o pedido. Sem jaula, a
-                IA e os comandos dela usam a sua conta de usuário neste computador: podem ler e alterar qualquer arquivo que você
-                pode (menos ~/.ssh, ~/.aws, chaveiros e afins, escondidos dos comandos), acessar a rede, o banco local e o Docker
-                (que equivale a administrador). O que a IA lê, inclusive o .env, vai para a Anthropic como em qualquer uso do
-                Claude Code. Antes de sair do computador, o app esconde o que parece senha, token ou chave (Authorization,
-                Bearer, ghp_, sk-, PASSWORD=...) nos eventos, no diff e no registro de auditoria; é uma rede de segurança, não
-                uma garantia.
+                {tr.remote.withAskAiOnThisComputer}
               </p>
 
               <div className="row end">
                 <button type="button" className="ghost" disabled={busy} onClick={() => void run("remote_sign_out")}>
-                  Sair desta conta
+                  {tr.remote.signOutOfThisAccount}
                 </button>
               </div>
             </>

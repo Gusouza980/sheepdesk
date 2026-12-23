@@ -14,6 +14,7 @@ import {
   IconX,
   IconZap,
 } from "./Icons";
+import { decimal, locale, tr } from "./i18n";
 
 export type WebhookHeader = {
   key: string;
@@ -57,14 +58,14 @@ function methodClass(method: string): string {
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024) return `${decimal(bytes / 1024, 1)} KB`;
+  return `${decimal(bytes / (1024 * 1024), 2)} MB`;
 }
 
 function formatHitTime(timestamp: number): string {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return "--:--:--";
   const ms = timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
-  return new Date(ms).toLocaleTimeString("pt-BR", {
+  return new Date(ms).toLocaleTimeString(locale(), {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
@@ -74,7 +75,7 @@ function formatHitTime(timestamp: number): string {
 function formatHitDateTime(timestamp: number): string {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
   const ms = timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
-  return new Date(ms).toLocaleString("pt-BR", {
+  return new Date(ms).toLocaleString(locale(), {
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
@@ -202,12 +203,12 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
     let parsedPort: number | null = null;
     if (trimmed.length > 0) {
       if (!/^\d+$/.test(trimmed)) {
-        setError("Informe uma porta válida entre 1024 e 65535 (ou deixe em branco para automática).");
+        setError(tr.http.enterValidPortBetween1024And);
         return;
       }
       const num = Number(trimmed);
       if (!Number.isInteger(num) || num < 1024 || num > 65535) {
-        setError("A porta deve estar entre 1024 e 65535.");
+        setError(tr.http.portMustBeBetween1024And);
         return;
       }
       parsedPort = num;
@@ -261,7 +262,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
       await navigator.clipboard.writeText(text);
       setCopiedTarget(target);
     } catch (err) {
-      setError(`Não foi possível copiar: ${err instanceof Error ? err.message : String(err)}`);
+      setError(tr.http.couldNotCopy(err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -278,11 +279,11 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
         <div className="row" style={{ gap: 8 }}>
           <span className={`status-badge${status.running ? " on" : ""}`}>
             <IconZap size={12} />
-            {status.running ? "Receptor ativo" : "Receptor parado"}
+            {status.running ? tr.http.receiverRunning : tr.http.receiverStopped}
           </span>
 
           <label className="row webhook-port-field" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <span className="small muted">Porta:</span>
+            <span className="small muted">{tr.http.port}</span>
             <input
               type="text"
               inputMode="numeric"
@@ -291,8 +292,8 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
               onChange={(e) => setPortInput(e.target.value)}
               onKeyDown={handlePortKeyDown}
               disabled={status.running || toggling}
-              placeholder="Automática (ex.: 9090)"
-              aria-label="Porta do receptor local de webhooks"
+              placeholder={tr.http.automaticEG9090}
+              aria-label={tr.http.localWebhookReceiverPort}
               style={{ width: 170 }}
             />
           </label>
@@ -305,7 +306,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
               disabled={toggling}
             >
               <IconStop size={14} />
-              {toggling ? "Parando..." : "Parar"}
+              {toggling ? tr.common.stopping : tr.common.stop}
             </button>
           ) : (
             <button
@@ -315,7 +316,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
               disabled={toggling}
             >
               <IconPlay size={14} />
-              {toggling ? "Iniciando..." : "Iniciar receptor"}
+              {toggling ? tr.http.starting : tr.http.startReceiver}
             </button>
           )}
         </div>
@@ -326,10 +327,10 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
               type="button"
               className="chip mono webhook-url-copy"
               onClick={() => void handleCopy("url", localUrl)}
-              title="Clique para copiar a URL local do webhook"
+              title={tr.http.clickToCopyLocalWebhookUrl}
             >
               {copiedTarget === "url" ? <IconCheck size={13} /> : <IconCopy size={13} />}
-              <span>{copiedTarget === "url" ? "URL copiada!" : localUrl}</span>
+              <span>{copiedTarget === "url" ? tr.http.urlCopied : localUrl}</span>
             </button>
           )}
 
@@ -338,10 +339,10 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
               type="button"
               className="primary"
               onClick={() => onOpenTunnel(status.port!)}
-              title="Expor esta porta local via túnel público"
+              title={tr.http.exposeThisLocalPortThroughPublic}
             >
               <IconExternalLink size={14} />
-              Expor via Túnel Público
+              {tr.http.exposeViaPublicTunnel}
             </button>
           )}
 
@@ -350,10 +351,10 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
             className="ghost"
             onClick={() => void refreshAll(false)}
             disabled={loading}
-            title="Atualizar histórico de webhooks"
+            title={tr.http.refreshWebhookHistory}
           >
             <IconRefresh size={14} />
-            Atualizar
+            {tr.common.refresh}
           </button>
 
           <button
@@ -361,10 +362,10 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
             className="ghost"
             onClick={() => void handleClear()}
             disabled={clearing || hits.length === 0}
-            title="Limpar histórico de requisições recebidas"
+            title={tr.http.clearHistoryOfReceivedRequests}
           >
             <IconTrash size={14} />
-            {clearing ? "Limpando..." : "Limpar histórico"}
+            {clearing ? tr.common.cleaningUp : tr.common.clearHistory}
           </button>
         </div>
       </div>
@@ -377,7 +378,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
             type="button"
             className="ghost icon-btn"
             onClick={() => setError(null)}
-            aria-label="Fechar erro"
+            aria-label={tr.common.dismissError}
           >
             <IconX size={13} />
           </button>
@@ -385,10 +386,10 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
       )}
 
       <div className="webhook-layout">
-        <aside className="card webhook-list-panel" aria-label="Requisições recebidas">
+        <aside className="card webhook-list-panel" aria-label={tr.http.receivedRequests}>
           <div className="row" style={{ justifyContent: "space-between" }}>
             <div className="row" style={{ gap: 6 }}>
-              <strong>Recebidos</strong>
+              <strong>{tr.http.received}</strong>
               <span className="section-count">{Math.max(hits.length, status.count)}</span>
             </div>
             {status.running && (
@@ -397,17 +398,17 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
           </div>
 
           {loading && hits.length === 0 ? (
-            <div className="muted small">Carregando requisições recebidas...</div>
+            <div className="muted small">{tr.http.loadingReceivedRequests}</div>
           ) : hits.length === 0 ? (
             <div className="empty">
               <IconZap size={22} />
               <p className="muted small">
                 {localUrl ? (
                   <>
-                    Aguardando chamadas em <span className="mono">{localUrl}</span>.
+                    {tr.http.waitingForCallsAt} <span className="mono">{localUrl}</span>.
                   </>
                 ) : (
-                  "Inicie o receptor local para capturar webhooks recebidos."
+                  tr.http.startLocalReceiverToCaptureIncoming
                 )}
               </p>
             </div>
@@ -442,12 +443,12 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
           )}
         </aside>
 
-        <section className="card webhook-detail" aria-label="Detalhes do webhook">
+        <section className="card webhook-detail" aria-label={tr.http.webhookDetails}>
           {!selectedHit ? (
             <div className="empty">
               <IconZap size={24} />
               <p className="muted">
-                Selecione uma requisição recebida à esquerda para inspecionar headers e payload.
+                {tr.http.selectReceivedRequestToInspectIts}
               </p>
             </div>
           ) : (
@@ -471,7 +472,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
               </div>
 
               <div className="row" style={{ justifyContent: "space-between" }}>
-                <div className="tabs" role="tablist" aria-label="Abas do payload">
+                <div className="tabs" role="tablist" aria-label={tr.http.payloadTabs}>
                   <button
                     type="button"
                     role="tab"
@@ -500,7 +501,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
                       className="ghost small"
                       onClick={() => setPrettyBody((v) => !v)}
                     >
-                      {prettyBody ? "Ver bruto" : "Formatar JSON"}
+                      {prettyBody ? tr.common.viewRaw : tr.common.formatJson}
                     </button>
                   )}
 
@@ -511,7 +512,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
                       disabled={selectedHit.body.length === 0}
                     >
                       {copiedTarget === "body" ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                      {copiedTarget === "body" ? "Copiado!" : "Copiar body"}
+                      {copiedTarget === "body" ? tr.common.copied2 : tr.http.copyBody}
                     </button>
                   ) : (
                     <button
@@ -525,7 +526,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
                       disabled={selectedHit.headers.length === 0}
                     >
                       {copiedTarget === "headers" ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                      {copiedTarget === "headers" ? "Copiado!" : "Copiar headers"}
+                      {copiedTarget === "headers" ? tr.common.copied2 : tr.http.copyHeaders}
                     </button>
                   )}
                 </div>
@@ -534,14 +535,14 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
               {detailTab === "body" ? (
                 selectedHit.body.length === 0 ? (
                   <div className="empty">
-                    <p className="muted small">Corpo da requisição vazio.</p>
+                    <p className="muted small">{tr.http.emptyRequestBody}</p>
                   </div>
                 ) : (
                   <pre className="mono http-response-body">{displayedBody}</pre>
                 )
               ) : selectedHit.headers.length === 0 ? (
                 <div className="empty">
-                  <p className="muted small">Nenhum header registrado.</p>
+                  <p className="muted small">{tr.http.noHeadersRecorded}</p>
                 </div>
               ) : (
                 <div className="http-response-headers-wrap">
@@ -549,7 +550,7 @@ export default function WebhookCatcher({ onOpenTunnel }: Props) {
                     <thead>
                       <tr>
                         <th>Header</th>
-                        <th>Valor</th>
+                        <th>{tr.http.value}</th>
                       </tr>
                     </thead>
                     <tbody>

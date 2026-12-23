@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { IconFolder, IconGitBranch, IconTerminal } from "./Icons";
 import { GENERAL, openTerminal } from "./terminals";
+import { decimal, tr } from "./i18n";
 
 type ExternalWorktree = {
   path: string;
@@ -15,7 +16,7 @@ type ExternalWorktree = {
 };
 
 function formatSize(bytes: number): string {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1).replace(".", ",")} GB`;
+  if (bytes >= 1024 ** 3) return `${decimal(bytes / 1024 ** 3, 1)} GB`;
   if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
   return `${Math.round(bytes / 1024)} KB`;
 }
@@ -77,15 +78,14 @@ export default function OtherWorktrees({ projectFilter, refreshKey, onFocusTermi
   const visible = (list ?? []).filter((wt) => projectFilter === "all" || wt.project_id === Number(projectFilter));
 
   return (
-    <section className="other-worktrees" aria-label="Outros worktrees">
+    <section className="other-worktrees" aria-label={tr.worktrees.otherWorktrees}>
       <div className="other-worktrees-head">
         <h3>
-          Outros worktrees
+          {tr.worktrees.otherWorktrees}
           {list && <span className="tab-count">{visible.length}</span>}
         </h3>
         <p className="muted small">
-          Criados fora do SheepDesk (app do Claude, outras IAs ou o próprio Git), nos seus projetos e nas pastas em que
-          suas IAs já trabalharam.
+          {tr.worktrees.createdOutsideSheepdeskByClaudeApp}
         </p>
       </div>
       {error ? (
@@ -95,10 +95,10 @@ export default function OtherWorktrees({ projectFilter, refreshKey, onFocusTermi
       ) : list === null ? (
         <div className="muted small row">
           <span className="spinner" />
-          Procurando worktrees...
+          {tr.worktrees.lookingForWorktrees}
         </div>
       ) : visible.length === 0 ? (
-        <div className="muted small">Nenhum worktree encontrado.</div>
+        <div className="muted small">{tr.worktrees.noWorktreesFound}</div>
       ) : (
         <div className="other-worktrees-list">
           {visible.map((wt) => (
@@ -108,19 +108,19 @@ export default function OtherWorktrees({ projectFilter, refreshKey, onFocusTermi
                   <strong>{wt.repo_name}</strong>
                   <span className="chip">{wt.origin}</span>
                   {wt.changed_files == null ? (
-                    <span className="pill badge-warn">Não foi possível ler</span>
+                    <span className="pill badge-warn">{tr.worktrees.couldNotRead}</span>
                   ) : wt.changed_files > 0 ? (
                     <span className="pill badge-warn">
-                      {wt.changed_files} {wt.changed_files === 1 ? "alteração pendente" : "alterações pendentes"}
+                      {wt.changed_files} {wt.changed_files === 1 ? tr.worktrees.pendingChange : tr.worktrees.pendingChanges}
                     </span>
                   ) : (
-                    <span className="pill ok-pill">Limpo</span>
+                    <span className="pill ok-pill">{tr.worktrees.clean}</span>
                   )}
                   {sizes[wt.path] != null && <span className="chip mono">{formatSize(sizes[wt.path])}</span>}
                 </div>
                 <div className="other-worktree-line mono small">
                   <IconGitBranch size={12} />
-                  <span>{wt.branch ?? `HEAD solto em ${wt.head.slice(0, 7)}`}</span>
+                  <span>{wt.branch ?? tr.worktrees.detachedHeadAt(wt.head.slice(0, 7))}</span>
                 </div>
                 <div className="other-worktree-line mono small muted">
                   <IconFolder size={12} />
@@ -133,7 +133,7 @@ export default function OtherWorktrees({ projectFilter, refreshKey, onFocusTermi
                   Terminal
                 </button>
                 <button type="button" className="ghost" onClick={() => copy(wt.path)}>
-                  {copied === wt.path ? "Copiado" : "Copiar caminho"}
+                  {copied === wt.path ? tr.common.copied : tr.common.copyPath}
                 </button>
               </div>
             </article>

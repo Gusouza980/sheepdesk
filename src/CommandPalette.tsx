@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { IconSearch } from "./Icons";
+import { tr } from "./i18n";
 
 export type PaletteAction = {
   id: string;
@@ -52,13 +53,13 @@ export default function CommandPalette({ actions, close }: { actions: PaletteAct
 
   return (
     <div className="palette-overlay" onClick={close}>
-      <div className="palette" role="dialog" aria-label="Paleta de comandos" onClick={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
+      <div className="palette" role="dialog" aria-label={tr.workspace.commandPalette} onClick={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
         <div className="palette-head">
           <IconSearch size={16} className="ok" />
           <input
             ref={inputRef}
-            aria-label="Buscar comando ou projeto"
-            placeholder="Ir para projeto, aba, ação Docker ou tarefa..."
+            aria-label={tr.workspace.searchForCommandOrProject}
+            placeholder={tr.workspace.goToProjectTabDockerAction}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -82,7 +83,7 @@ export default function CommandPalette({ actions, close }: { actions: PaletteAct
               <span className="tag">{item.group}</span>
             </button>
           ))}
-          {!filtered.length && <div className="muted small" style={{ padding: "14px 12px" }}>Nenhum comando encontrado.</div>}
+          {!filtered.length && <div className="muted small" style={{ padding: "14px 12px" }}>{tr.workspace.noCommandsFound}</div>}
         </div>
       </div>
     </div>

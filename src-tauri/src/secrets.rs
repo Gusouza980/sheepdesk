@@ -22,7 +22,7 @@ impl Secrets {
         if self.service.starts_with("dev.sheepdesk.test-arquivo") {
             return Err("sem cofre no teste".into());
         }
-        keyring::Entry::new(&self.service, name).map_err(|e| format!("Cofre de senhas indisponível: {e}"))
+        keyring::Entry::new(&self.service, name).map_err(|e| tr!("Cofre de senhas indisponível: {e}", "Password keychain unavailable: {e}"))
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
@@ -40,14 +40,14 @@ impl Secrets {
             // Linux sem cofre (sessão sem chaveiro): arquivo que só o dono lê.
             // Nos testes vale em qualquer sistema: eles nunca tocam no cofre de quem os roda.
             Err(_) if cfg!(any(unix, test)) => self.write_file(name, Some(value)),
-            Err(e) => Err(format!("Não foi possível guardar no cofre do sistema: {e}")),
+            Err(e) => Err(tr!("Não foi possível guardar no cofre do sistema: {e}", "Could not store it in the system keychain: {e}")),
         }
     }
 
     /// Só o cofre do sistema, sem o arquivo de reserva: para senhas que não podem ficar em arquivo
     /// (a do banco de um servidor). Confere lendo de volta.
     pub fn set_vault(&self, name: &str, value: &str) -> Result<(), String> {
-        const NO_VAULT: &str = "O cofre de senhas do sistema não está disponível (Secret Service/chaveiro no Linux, Gerenciador de Credenciais no Windows). A senha do banco não é guardada fora dele: desbloqueie o chaveiro do sistema e tente de novo.";
+        const NO_VAULT: crate::i18n::Msg = msg!("O cofre de senhas do sistema não está disponível (Secret Service/chaveiro no Linux, Gerenciador de Credenciais no Windows). A senha do banco não é guardada fora dele: desbloqueie o chaveiro do sistema e tente de novo.", "The system password keychain is not available (Secret Service/keyring on Linux, Credential Manager on Windows). The database password is not stored anywhere else: unlock the system keychain and try again.");
         let entry = self.entry(name).map_err(|_| NO_VAULT.to_string())?;
         entry.set_password(value).map_err(|_| NO_VAULT.to_string())?;
         match entry.get_password() {

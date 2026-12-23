@@ -64,16 +64,16 @@ fn top_level(yaml: &str) -> Result<Vec<(String, Option<String>)>, String> {
     let mut out: Vec<(String, Option<String>)> = Vec::new();
     let mut key: Option<String> = None;
     loop {
-        let (event, mark) = parser.next_token().map_err(|e| format!("YAML inválido: {e}"))?;
+        let (event, mark) = parser.next_token().map_err(|e| tr!("YAML inválido: {e}", "Invalid YAML: {e}"))?;
         match event {
             Event::StreamEnd | Event::DocumentEnd => break,
             Event::MappingStart(..) | Event::SequenceStart(..) => {
                 if depth == 0 && matches!(event, Event::SequenceStart(..)) {
-                    return Err("o frontmatter precisa ser uma lista de campos (`nome: valor`)".into());
+                    return Err(ts!("o frontmatter precisa ser uma lista de campos (`nome: valor`)", "the frontmatter must be a list of fields (`name: value`)").into());
                 }
                 depth += 1;
                 if depth > MAX_DEPTH {
-                    return Err("YAML aninhado demais".into());
+                    return Err(ts!("YAML aninhado demais", "YAML nested too deeply").into());
                 }
             }
             Event::MappingEnd | Event::SequenceEnd => {
@@ -86,11 +86,11 @@ fn top_level(yaml: &str) -> Result<Vec<(String, Option<String>)>, String> {
             }
             Event::Scalar(value, ..) => match depth {
                 0 if value.is_empty() || value == "~" => {}
-                0 => return Err("o frontmatter precisa ser uma lista de campos (`nome: valor`)".into()),
+                0 => return Err(ts!("o frontmatter precisa ser uma lista de campos (`nome: valor`)", "the frontmatter must be a list of fields (`name: value`)").into()),
                 1 => match key.take() {
                     None => {
                         if out.iter().any(|(k, _)| *k == value) {
-                            return Err(format!("campo `{value}` repetido (linha {})", mark.line() + 1));
+                            return Err(tr!("campo `{value}` repetido (linha {})", "field `{value}` repeated (line {})", mark.line() + 1));
                         }
                         key = Some(value);
                     }
@@ -158,13 +158,13 @@ pub fn parse(text: &str) -> Parsed {
     let Some((yaml, body)) = split(text) else {
         return Parsed {
             body: text.to_string(),
-            error: Some("Sem frontmatter: o arquivo precisa começar com um bloco entre `---`.".into()),
+            error: Some(ts!("Sem frontmatter: o arquivo precisa começar com um bloco entre `---`.", "No frontmatter: the file must start with a block between `---` lines.").into()),
             ..Default::default()
         };
     };
     let mut parsed = Parsed { body: body.to_string(), ..Default::default() };
     if yaml.len() > MAX_FRONTMATTER {
-        parsed.error = Some("Frontmatter grande demais.".into());
+        parsed.error = Some(ts!("Frontmatter grande demais.", "Frontmatter too large.").into());
         return parsed;
     }
     match top_level(yaml) {
@@ -181,7 +181,7 @@ pub fn parse(text: &str) -> Parsed {
                 }
             }
         }
-        Err(e) => parsed.error = Some(format!("Frontmatter inválido: {e}.")),
+        Err(e) => parsed.error = Some(tr!("Frontmatter inválido: {e}.", "Invalid frontmatter: {e}.")),
     }
     parsed
 }
@@ -194,22 +194,22 @@ pub fn runs_commands(body: &str) -> bool {
 /// Nome aceito pelo padrão aberto e que também serve de nome de pasta no Windows.
 pub fn check_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
-        return Err("Informe o nome da skill.".into());
+        return Err(ts!("Informe o nome da skill.", "Enter the skill name.").into());
     }
     if name.chars().count() > MAX_NAME {
-        return Err(format!("O nome passa de {MAX_NAME} caracteres."));
+        return Err(tr!("O nome passa de {MAX_NAME} caracteres.", "The name is longer than {MAX_NAME} characters."));
     }
     let valid = name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.starts_with('-')
         && !name.ends_with('-')
         && !name.contains("--");
     if !valid {
-        return Err("Use só letras minúsculas sem acento, números e hífens simples (ex.: revisar-pr).".into());
+        return Err(ts!("Use só letras minúsculas sem acento, números e hífens simples (ex.: revisar-pr).", "Use only unaccented lowercase letters, numbers and single hyphens (e.g. review-pr).").into());
     }
     let device = matches!(name, "con" | "prn" | "aux" | "nul")
         || (name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && name.as_bytes()[3].is_ascii_digit());
     if device || name == "synced" || name.starts_with("anthropic-skills") {
-        return Err(format!("O nome `{name}` é reservado."));
+        return Err(tr!("O nome `{name}` é reservado.", "The name `{name}` is reserved."));
     }
     Ok(())
 }
@@ -222,32 +222,32 @@ pub fn check(parsed: &Parsed, folder: &str) -> Vec<Problem> {
         return out;
     }
     match &parsed.name {
-        None => out.push(warn("Falta o campo `name`: o Claude Code usa o nome da pasta, mas o padrão exige o campo.")),
+        None => out.push(warn(ts!("Falta o campo `name`: o Claude Code usa o nome da pasta, mas o padrão exige o campo.", "The `name` field is missing: Claude Code uses the folder name, but the standard requires the field."))),
         Some(name) => {
             if let Err(e) = check_name(name) {
-                out.push(warn(format!("Nome fora do padrão: {e}")));
+                out.push(warn(tr!("Nome fora do padrão: {e}", "Nonstandard name: {e}")));
             } else if name != folder {
-                out.push(warn(format!("O nome `{name}` é diferente da pasta `{folder}`; o padrão pede que sejam iguais.")));
+                out.push(warn(tr!("O nome `{name}` é diferente da pasta `{folder}`; o padrão pede que sejam iguais.", "The name `{name}` differs from the folder `{folder}`; the standard asks for them to match.")));
             }
         }
     }
     match &parsed.description {
-        None => out.push(error("Falta o campo `description`: sem ela o Codex ignora a skill e as outras IAs não sabem quando usar.")),
+        None => out.push(error(ts!("Falta o campo `description`: sem ela o Codex ignora a skill e as outras IAs não sabem quando usar.", "The `description` field is missing: without it Codex ignores the skill and the other AIs do not know when to use it."))),
         Some(d) => {
             let size = d.chars().count();
             if size > MAX_DESCRIPTION {
-                out.push(warn(format!("Descrição longa: {size} caracteres (o padrão é até {MAX_DESCRIPTION}).")));
+                out.push(warn(tr!("Descrição longa: {size} caracteres (o padrão é até {MAX_DESCRIPTION}).", "Long description: {size} characters (the standard allows up to {MAX_DESCRIPTION}).")));
             }
         }
     }
     if parsed.body.trim().is_empty() {
-        out.push(warn("A skill não tem instruções depois do frontmatter."));
+        out.push(warn(ts!("A skill não tem instruções depois do frontmatter.", "The skill has no instructions after the frontmatter.")));
     }
     if runs_commands(&parsed.body) {
-        out.push(warn("Tem comandos `!` que o Claude Code executa ao carregar a skill."));
+        out.push(warn(ts!("Tem comandos `!` que o Claude Code executa ao carregar a skill.", "It has `!` commands that Claude Code runs when loading the skill.")));
     }
     if parsed.has_hooks {
-        out.push(warn("Declara hooks: o Claude Code pode rodar comandos enquanto a skill está ativa."));
+        out.push(warn(ts!("Declara hooks: o Claude Code pode rodar comandos enquanto a skill está ativa.", "It declares hooks: Claude Code may run commands while the skill is active.")));
     }
     out
 }

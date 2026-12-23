@@ -1,5 +1,6 @@
 import { Fragment, ReactNode, useState } from "react";
 import { Line, pairLines, Parsed, Row } from "./diff";
+import { tr } from "./i18n";
 
 const LIMIT = 2000;
 
@@ -27,7 +28,7 @@ export default function DiffView({ parsed, split, notes }: { parsed: Parsed; spl
   return (
     <>
       {parsed.note && <div className="note">{parsed.note}</div>}
-      {!parsed.hunks.length && !parsed.note && <div className="empty muted">Sem diferenças em texto.</div>}
+      {!parsed.hunks.length && !parsed.note && <div className="empty muted">{tr.git.noTextDifferences}</div>}
       {parsed.hunks.map((hunk, i) => {
         const rows: (Line | Row)[] = split ? pairLines(hunk.lines) : hunk.lines;
         const shown = rows.slice(0, Math.max(0, budget));
@@ -36,7 +37,7 @@ export default function DiffView({ parsed, split, notes }: { parsed: Parsed; spl
         return (
           <div key={i} className="hunk-block" data-hunk>
             <div className="hunk-title mono">
-              Linha {hunk.lines.find((l) => l.new)?.new ?? hunk.lines[0]?.old}
+              {tr.git.line(hunk.lines.find((l) => l.new)?.new ?? hunk.lines[0]?.old)}
               {hunk.header && <span className="muted"> · {hunk.header}</span>}
             </div>
             <div className="grid mono">
@@ -69,7 +70,7 @@ export default function DiffView({ parsed, split, notes }: { parsed: Parsed; spl
       })}
       {budget < 0 && (
         <button className="dashed" onClick={() => setShowAll(true)}>
-          Mostrar as {-budget} linhas restantes
+          {tr.git.showTheRemainingLines(-budget)}
         </button>
       )}
     </>

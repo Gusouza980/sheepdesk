@@ -66,11 +66,11 @@ impl DbConfig {
 fn valid_name(text: &str, what: &str) -> Result<String, String> {
     let t = text.trim();
     if t.is_empty() {
-        return Err(format!("Informe o {what} do banco."));
+        return Err(tr!("Informe o {what} do banco.", "Enter the database {what}."));
     }
     // Sem "=", espaço ou aspas: o psql leria "nome=valor" como texto de conexão.
     if t.len() > 63 || t.starts_with('-') || !t.chars().all(|c| c.is_ascii_alphanumeric() || "_.$-".contains(c)) {
-        return Err(format!("{} do banco inválido: use letras, números, \"_\", \".\", \"$\" ou \"-\" (sem começar com \"-\").", capitalize(what)));
+        return Err(tr!("{} do banco inválido: use letras, números, \"_\", \".\", \"$\" ou \"-\" (sem começar com \"-\").", "Invalid database {}: use letters, numbers, \"_\", \".\", \"$\" or \"-\" (not starting with \"-\").", if crate::i18n::lang() == crate::i18n::Lang::En { what.to_string() } else { capitalize(what) }));
     }
     Ok(t.to_string())
 }
@@ -83,13 +83,13 @@ fn capitalize(s: &str) -> String {
 /// Confere os bancos do cadastro e dá um id aos novos.
 pub fn validate_all(input: &[DbConfig]) -> Result<Vec<DbConfig>, String> {
     if input.len() > MAX_DATABASES {
-        return Err(format!("No máximo {MAX_DATABASES} bancos por servidor."));
+        return Err(tr!("No máximo {MAX_DATABASES} bancos por servidor.", "At most {MAX_DATABASES} databases per server."));
     }
     let mut out: Vec<DbConfig> = Vec::new();
     for d in input {
         let engine = Engine::parse(d.engine.trim())?;
         let host = if d.host.trim().is_empty() { "127.0.0.1".to_string() } else { d.host.trim().to_string() };
-        ssh::valid_host(&host).map_err(|e| format!("Banco: {e}"))?;
+        ssh::valid_host(&host).map_err(|e| tr!("Banco: {e}", "Database: {e}"))?;
         let port = if d.port == 0 {
             if engine == Engine::Postgres { 5432 } else { 3306 }
         } else {
@@ -97,13 +97,13 @@ pub fn validate_all(input: &[DbConfig]) -> Result<Vec<DbConfig>, String> {
         };
         let label = d.label.trim().to_string();
         if label.chars().count() > 60 || label.chars().any(char::is_control) {
-            return Err("O nome do banco no cadastro tem de ter até 60 caracteres.".into());
+            return Err(ts!("O nome do banco no cadastro tem de ter até 60 caracteres.", "The database name in the settings must have up to 60 characters.").into());
         }
-        let database = valid_name(&d.database, "nome")?;
-        let user = valid_name(&d.user, "usuário")?;
+        let database = valid_name(&d.database, ts!("nome", "name"))?;
+        let user = valid_name(&d.user, ts!("usuário", "user"))?;
         let id = d.id.trim().to_string();
         if !id.is_empty() && (id.len() > 20 || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')) {
-            return Err("Identificador de banco inválido.".into());
+            return Err(ts!("Identificador de banco inválido.", "Invalid database identifier.").into());
         }
         let mask_columns = sqlguard::valid_terms(&d.mask_columns)?;
         out.push(DbConfig {
@@ -142,10 +142,10 @@ pub fn vault_name(server_id: i64, db_id: &str) -> String {
 
 pub fn valid_password(password: &str) -> Result<(), String> {
     if password.is_empty() {
-        return Err("Informe a senha.".into());
+        return Err(ts!("Informe a senha.", "Enter the password.").into());
     }
     if password.len() > 1024 || password.contains(['\n', '\r', '\0']) {
-        return Err("A senha não pode ter quebra de linha (nem passar de 1024 caracteres).".into());
+        return Err(ts!("A senha não pode ter quebra de linha (nem passar de 1024 caracteres).", "The password cannot have a line break (or be longer than 1024 characters).").into());
     }
     Ok(())
 }
@@ -162,8 +162,8 @@ pub const MY_SCRIPT: &str = "IFS= read -r MYSQL_PWD || exit 97; export MYSQL_PWD
 pub fn argv(cfg: &DbConfig) -> Result<Vec<String>, String> {
     let engine = cfg.engine()?;
     ssh::valid_host(&cfg.host)?;
-    valid_name(&cfg.database, "nome")?;
-    valid_name(&cfg.user, "usuário")?;
+    valid_name(&cfg.database, ts!("nome", "name"))?;
+    valid_name(&cfg.user, ts!("usuário", "user"))?;
     let port = cfg.port.to_string();
     let mut a: Vec<String> = vec!["sh".into(), "-c".into()];
     match engine {
@@ -232,31 +232,31 @@ pub fn friendly(raw: &str, cfg: &DbConfig, port: u16) -> String {
     let clean = ssh::sanitize(raw);
     let l = clean.to_lowercase();
     let has = |s: &str| l.contains(s);
-    let client = if cfg.engine == "postgres" { "psql (pacote postgresql-client)" } else { "mysql (pacote mysql-client ou mariadb-client)" };
+    let client = if cfg.engine == "postgres" { ts!("psql (pacote postgresql-client)", "psql (postgresql-client package)") } else { ts!("mysql (pacote mysql-client ou mariadb-client)", "mysql (mysql-client or mariadb-client package)") };
     let msg = if has("caching_sha2_password") && (has("could not be loaded") || has("cannot be loaded")) {
-        "O cliente mysql do servidor não tem o plugin de autenticação do MySQL 8 (caching_sha2_password). Instale o pacote do conector (ex.: mariadb-connector-c no Alpine) ou use o cliente do MySQL.".to_string()
+        ts!("O cliente mysql do servidor não tem o plugin de autenticação do MySQL 8 (caching_sha2_password). Instale o pacote do conector (ex.: mariadb-connector-c no Alpine) ou use o cliente do MySQL.", "The server's mysql client does not have the MySQL 8 authentication plugin (caching_sha2_password). Install the connector package (e.g. mariadb-connector-c on Alpine) or use the MySQL client.").to_string()
     } else if has("password authentication failed") || has("access denied for user") || has("error 1045") || has("no password supplied") {
-        "O banco recusou o usuário ou a senha. Confira o usuário no cadastro e a senha guardada no cofre.".to_string()
+        ts!("O banco recusou o usuário ou a senha. Confira o usuário no cadastro e a senha guardada no cofre.", "The database refused the user or the password. Check the user in the settings and the password stored in the keychain.").to_string()
     } else if has("psql: not found") || has("mysql: not found") || has("command not found") || (has("exec:") && has("not found")) {
-        format!("O cliente do banco não está instalado no servidor: instale o {client}.")
+        tr!("O cliente do banco não está instalado no servidor: instale o {client}.", "The database client is not installed on the server: install {client}.")
     } else if has("connection refused") || has("can't connect") || has("could not connect") || has("error 2003") || has("error 2002") {
-        format!("O banco não respondeu em {}:{} dentro do servidor. Confira o endereço e a porta no cadastro.", cfg.host, cfg.port)
+        tr!("O banco não respondeu em {}:{} dentro do servidor. Confira o endereço e a porta no cadastro.", "The database did not respond at {}:{} inside the server. Check the address and port in the settings.", cfg.host, cfg.port)
     } else if has("read-only transaction") || has("read only transaction") || has("error 1792") || has("cannot execute statement in a read only") {
-        "O banco recusou: a sessão é somente leitura (nada pode ser alterado).".to_string()
+        ts!("O banco recusou: a sessão é somente leitura (nada pode ser alterado).", "The database refused: the session is read-only (nothing can be changed).").to_string()
     } else if has("statement timeout") || has("max_execution_time") || has("max_statement_time") || has("query execution was interrupted") || has("error 3024") {
-        format!("A consulta passou de {STATEMENT_SECS} s e foi interrompida pelo banco. Use filtros ou menos linhas.")
+        tr!("A consulta passou de {STATEMENT_SECS} s e foi interrompida pelo banco. Use filtros ou menos linhas.", "The query went over {STATEMENT_SECS} s and was interrupted by the database. Use filters or fewer rows.")
     } else if has("permission denied for") || has("command denied") || has("error 1142") || has("error 1044") {
-        "Sem permissão no banco para isso (o usuário do banco não pode ler essa tabela ou visão).".to_string()
+        ts!("Sem permissão no banco para isso (o usuário do banco não pode ler essa tabela ou visão).", "No permission in the database for this (the database user cannot read this table or view).").to_string()
     } else if has("does not exist") && has("database") || has("unknown database") {
-        format!("O banco \"{}\" não existe no servidor de banco.", cfg.database)
+        tr!("O banco \"{}\" não existe no servidor de banco.", "The database \"{}\" does not exist on the database server.", cfg.database)
     } else if has("syntax error") || has("error 1064") {
-        "Erro de sintaxe na consulta.".to_string()
+        ts!("Erro de sintaxe na consulta.", "Syntax error in the query.").to_string()
     } else if has("does not exist") || has("doesn't exist") || has("unknown column") || has("error 1146") || has("error 1054") {
-        "Tabela ou coluna não encontrada.".to_string()
+        ts!("Tabela ou coluna não encontrada.", "Table or column not found.").to_string()
     } else if l.trim().is_empty() {
-        "O cliente do banco falhou sem mensagem.".to_string()
+        ts!("O cliente do banco falhou sem mensagem.", "The database client failed without a message.").to_string()
     } else {
-        "O banco devolveu um erro.".to_string()
+        ts!("O banco devolveu um erro.", "The database returned an error.").to_string()
     };
     let detail: Vec<&str> = clean
         .lines()
@@ -282,7 +282,7 @@ pub fn run_script(ssh: &Ssh, t: &Target, cfg: &DbConfig, password: &str, sql: &s
     input.extend_from_slice(sql.as_bytes());
     let out = ssh.exec_input(t, &refs, Some(input), limits)?;
     if out.code == Some(97) {
-        return Err("O servidor não recebeu a senha do banco (entrada fechada).".into());
+        return Err(ts!("O servidor não recebeu a senha do banco (entrada fechada).", "The server did not receive the database password (input closed).").into());
     }
     if out.code.is_some() && out.code != Some(0) {
         let raw = if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr };
@@ -464,22 +464,22 @@ FROM pg_roles r WHERE r.rolname = current_user";
 
 /// Interpreta a consulta de privilégios do Postgres.
 pub fn pg_privileges(table: &Table) -> Result<Privileges, String> {
-    let row = table.rows.first().ok_or("O banco não informou os privilégios.")?;
+    let row = table.rows.first().ok_or(ts!("O banco não informou os privilégios.", "The database did not report the privileges."))?;
     let get = |name: &str| table.columns.iter().position(|c| c == name).and_then(|i| row.get(i)).map(String::as_str).unwrap_or("");
     let mut w = Vec::new();
     if get("superusuario") == "true" {
-        w.push("O usuário do banco é SUPERUSUÁRIO: pode tudo, inclusive ler arquivos do servidor. Use um usuário só de leitura.".to_string());
+        w.push(ts!("O usuário do banco é SUPERUSUÁRIO: pode tudo, inclusive ler arquivos do servidor. Use um usuário só de leitura.", "The database user is a SUPERUSER: it can do anything, including reading files on the server. Use a read-only user.").to_string());
     }
     let tables: u64 = get("tabelas_com_escrita").parse().unwrap_or(0);
     if tables > 0 {
-        w.push(format!("O usuário pode escrever (INSERT/UPDATE/DELETE/TRUNCATE) em {tables} tabela(s). A sessão é somente leitura, mas o recomendado é um usuário só com SELECT."));
+        w.push(tr!("O usuário pode escrever (INSERT/UPDATE/DELETE/TRUNCATE) em {tables} tabela(s). A sessão é somente leitura, mas o recomendado é um usuário só com SELECT.", "The user can write (INSERT/UPDATE/DELETE/TRUNCATE) to {tables} table(s). The session is read-only, but a user with only SELECT is recommended."));
     }
     if get("cria_banco") == "true" || get("cria_papel") == "true" {
-        w.push("O usuário pode criar bancos ou papéis.".to_string());
+        w.push(ts!("O usuário pode criar bancos ou papéis.", "The user can create databases or roles.").to_string());
     }
     let schemas: u64 = get("esquemas_com_criacao").parse().unwrap_or(0);
     if get("cria_no_banco") == "true" || schemas > 0 {
-        w.push("O usuário pode criar objetos (esquemas ou tabelas) neste banco.".to_string());
+        w.push(ts!("O usuário pode criar objetos (esquemas ou tabelas) neste banco.", "The user can create objects (schemas or tables) in this database.").to_string());
     }
     Ok(Privileges { user: ssh::cut(get("usuario"), 64), read_only: w.is_empty(), warnings: w })
 }
@@ -505,13 +505,13 @@ pub fn my_privileges(table: &Table) -> Privileges {
         let dangers: Vec<&str> = list.iter().copied().filter(|p| DANGER.iter().any(|x| p.starts_with(x)) || p.ends_with("_ADMIN")).collect();
         let on = rest.split(" ON ").nth(1).and_then(|r| r.split(" TO ").next()).unwrap_or("").trim();
         if !writes.is_empty() {
-            w.push(format!("O usuário tem permissão de escrita ({}) em {on}. A sessão é somente leitura, mas o recomendado é um usuário só com SELECT.", writes.join(", ")));
+            w.push(tr!("O usuário tem permissão de escrita ({}) em {on}. A sessão é somente leitura, mas o recomendado é um usuário só com SELECT.", "The user has write permission ({}) on {on}. The session is read-only, but a user with only SELECT is recommended.", writes.join(", ")));
         }
         if !dangers.is_empty() {
-            w.push(format!("O usuário tem privilégios administrativos ({}) em {on}. FILE permite ler arquivos do servidor.", dangers.join(", ")));
+            w.push(tr!("O usuário tem privilégios administrativos ({}) em {on}. FILE permite ler arquivos do servidor.", "The user has administrative privileges ({}) on {on}. FILE allows reading files on the server.", dangers.join(", ")));
         }
         if up.contains("WITH GRANT OPTION") && !dangers.iter().any(|d| d.starts_with("GRANT OPTION")) {
-            w.push(format!("O usuário pode repassar permissões (WITH GRANT OPTION) em {on}."));
+            w.push(tr!("O usuário pode repassar permissões (WITH GRANT OPTION) em {on}.", "The user can pass permissions on (WITH GRANT OPTION) on {on}."));
         }
     }
     Privileges { user: ssh::sanitize(&user), read_only: w.is_empty(), warnings: w }
@@ -646,27 +646,27 @@ use tauri::State;
 
 fn context(a: &App, id: i64, db: &str) -> Result<(Server, DbConfig), String> {
     let s = servers::load(a, id)?;
-    let cfg = s.databases.iter().find(|d| d.id == db).cloned().ok_or("Banco não encontrado no cadastro do servidor.")?;
+    let cfg = s.databases.iter().find(|d| d.id == db).cloned().ok_or(ts!("Banco não encontrado no cadastro do servidor.", "Database not found in the server settings."))?;
     Ok((s, cfg))
 }
 
 fn password_of(a: &App, s: &Server, cfg: &DbConfig) -> Result<String, String> {
     a.secrets
         .get_vault(&vault_name(s.id, &cfg.id))
-        .ok_or_else(|| "Sem senha guardada para este banco (ou o cofre do sistema está bloqueado). Edite o servidor e informe a senha no passo \"O que liberar\".".to_string())
+        .ok_or_else(|| ts!("Sem senha guardada para este banco (ou o cofre do sistema está bloqueado). Edite o servidor e informe a senha no passo \"O que liberar\".", "No password stored for this database (or the system keychain is locked). Edit the server and enter the password in the \"What to allow\" step.").to_string())
 }
 
 /// Produção: a primeira consulta a cada banco, em cada sessão do app, precisa de confirmação.
 pub fn require_confirmation(s: &Server, cfg: &DbConfig) -> Result<(), String> {
     if s.environment == "producao" && !confirmed(s.id, &cfg.id) {
-        return Err(format!("{CONFIRM_NEEDED}: confirme antes a consulta ao banco de PRODUÇÃO."));
+        return Err(tr!("{CONFIRM_NEEDED}: confirme antes a consulta ao banco de PRODUÇÃO.", "{CONFIRM_NEEDED}: confirm the query to the PRODUCTION database first."));
     }
     Ok(())
 }
 
 fn label(s: &Server, cfg: &DbConfig) -> String {
     let _ = s;
-    format!("Banco {} ({} {}@{}:{}/{})", ssh::cut(&cfg.label, 40), cfg.engine, cfg.user, cfg.host, cfg.port, cfg.database)
+    tr!("Banco {} ({} {}@{}:{}/{})", "Database {} ({} {}@{}:{}/{})", ssh::cut(&cfg.label, 40), cfg.engine, cfg.user, cfg.host, cfg.port, cfg.database)
 }
 
 /// Guarda a senha do banco no cofre do sistema (nunca em arquivo nem no banco do app).
@@ -676,7 +676,7 @@ pub async fn server_db_set_password(app: State<'_, App>, id: i64, db: String, pa
         let (s, cfg) = context(&a, id, &db)?;
         valid_password(&password)?;
         let result = a.secrets.set_vault(&vault_name(id, &cfg.id), &password);
-        servers::audit(&a, &s, &format!("{}: senha guardada no cofre", label(&s, &cfg)), &result.as_ref().map(|_| "ok".to_string()).map_err(Clone::clone));
+        servers::audit(&a, &s, &tr!("{}: senha guardada no cofre", "{}: password stored in the keychain", label(&s, &cfg)), &result.as_ref().map(|_| "ok".to_string()).map_err(Clone::clone));
         result
     })
     .await
@@ -687,7 +687,7 @@ pub async fn server_db_clear_password(app: State<'_, App>, id: i64, db: String) 
     blocking(app, move |a| {
         let (s, cfg) = context(&a, id, &db)?;
         a.secrets.delete(&vault_name(id, &cfg.id))?;
-        servers::audit(&a, &s, &format!("{}: senha apagada do cofre", label(&s, &cfg)), &Ok("ok".into()));
+        servers::audit(&a, &s, &tr!("{}: senha apagada do cofre", "{}: password deleted from the keychain", label(&s, &cfg)), &Ok("ok".into()));
         Ok(())
     })
     .await
@@ -699,7 +699,7 @@ pub async fn server_db_confirm(app: State<'_, App>, id: i64, db: String) -> Resu
     blocking(app, move |a| {
         let (s, cfg) = context(&a, id, &db)?;
         confirm(id, &cfg.id);
-        servers::audit(&a, &s, &format!("{}: consulta ao banco de produção confirmada", label(&s, &cfg)), &Ok("confirmado pelo usuário nesta sessão do app".into()));
+        servers::audit(&a, &s, &tr!("{}: consulta ao banco de produção confirmada", "{}: query to the production database confirmed", label(&s, &cfg)), &Ok(ts!("confirmado pelo usuário nesta sessão do app", "confirmed by the user in this app session").into()));
         Ok(())
     })
     .await
@@ -737,8 +737,8 @@ pub fn with_db<T>(a: &App, id: i64, db: &str, what: &str, run: impl FnOnce(&Ssh,
 #[tauri::command]
 pub async fn server_db_privileges(app: State<'_, App>, id: i64, db: String) -> Result<Privileges, String> {
     blocking(app, move |a| {
-        with_db(&a, id, &db, "conferir privilégios do usuário", |ssh, s, cfg, pw| privileges(ssh, &s.target(), cfg, pw), |p| {
-            if p.read_only { "ok, só leitura".into() } else { format!("ok, {} aviso(s) de escrita", p.warnings.len()) }
+        with_db(&a, id, &db, ts!("conferir privilégios do usuário", "check user privileges"), |ssh, s, cfg, pw| privileges(ssh, &s.target(), cfg, pw), |p| {
+            if p.read_only { ts!("ok, só leitura", "ok, read-only").into() } else { tr!("ok, {} aviso(s) de escrita", "ok, {} write warning(s)", p.warnings.len()) }
         })
     })
     .await
@@ -747,7 +747,7 @@ pub async fn server_db_privileges(app: State<'_, App>, id: i64, db: String) -> R
 #[tauri::command]
 pub async fn server_db_schema(app: State<'_, App>, id: i64, db: String) -> Result<Schema, String> {
     blocking(app, move |a| {
-        with_db(&a, id, &db, "esquema (tabelas e colunas)", |ssh, s, cfg, pw| schema(ssh, &s.target(), cfg, pw), |sc| format!("ok, {} tabela(s)", sc.tables.len()))
+        with_db(&a, id, &db, ts!("esquema (tabelas e colunas)", "schema (tables and columns)"), |ssh, s, cfg, pw| schema(ssh, &s.target(), cfg, pw), |sc| tr!("ok, {} tabela(s)", "ok, {} table(s)", sc.tables.len()))
     })
     .await
 }
@@ -760,13 +760,13 @@ pub fn audit_sql(sql: &str) -> String {
 /// O que a auditoria guarda do resultado: linhas, tamanho e um hash. Nunca o resultado.
 pub fn audit_result(r: &QueryResult) -> String {
     let text = r.rows.iter().map(|row| row.join("\u{1f}")).collect::<Vec<_>>().join("\n");
-    format!("ok, {} linha(s){}, {}, sha256 {}", r.row_count, if r.truncated { " (cortado)" } else { "" }, servers::size(r.bytes), digest(&text))
+    tr!("ok, {} linha(s){}, {}, sha256 {}", "ok, {} row(s){}, {}, sha256 {}", r.row_count, if r.truncated { " (cortado)" } else { "" }, servers::size(r.bytes), digest(&text))
 }
 
 #[tauri::command]
 pub async fn server_db_query(app: State<'_, App>, id: i64, db: String, sql: String, max_rows: Option<usize>) -> Result<QueryResult, String> {
     blocking(app, move |a| {
-        let what = format!("consulta \"{}\"", audit_sql(&sql));
+        let what = tr!("consulta \"{}\"", "query \"{}\"", audit_sql(&sql));
         // A consulta recusada pelo filtro também fica na auditoria (sem ir ao servidor).
         if let Ok((s, cfg)) = context(&a, id, &db) {
             if let Err(e) = cfg.engine().and_then(|e| sqlguard::check(&sql, e)) {

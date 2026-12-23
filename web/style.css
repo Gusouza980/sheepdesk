@@ -42,6 +42,14 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
 header { display: flex; align-items: center; gap: 12px; min-height: 48px; margin-bottom: 16px; }
 header img { width: 32px; height: 32px; border-radius: var(--r-sm); }
 h1 { font-size: 18px; flex: 1; }
+.lang { display: flex; flex: none; border: 1px solid var(--line); border-radius: 99px; }
+.lang button { min-height: 44px; min-width: 44px; padding: 0 8px; border: 0; border-radius: 99px; background: transparent; color: var(--muted); font-size: 14px; }
+.lang button[aria-pressed="true"] { background: var(--raise); color: var(--text); }
+#logout { flex: none; white-space: nowrap; }
+@media (max-width: 379px) {
+  header { gap: 8px; }
+  .lang button { min-width: 36px; padding: 0 6px; }
+}
 
 /* Página sem projeto configurado, e aviso de banco desatualizado */
 .setup { display: grid; gap: 16px; margin-top: 6vh; }

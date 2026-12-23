@@ -5,6 +5,7 @@ import { Marked, parseLine, type Line } from "./Logs";
 import { CommitDetails } from "./OnlineCommit";
 import { ConnectBar, ViaBadge } from "./OnlineConnection";
 import {
+  linkLabel,
   ENV_LABEL,
   KIND_LABEL,
   ago,
@@ -16,6 +17,7 @@ import {
   type Server,
   type StatusView,
 } from "./servers";
+import { locale, tr } from "./i18n";
 
 /** Faixa fixa em toda tela ligada a um servidor de produção. */
 export function ProdBand({ server }: { server: Pick<Server, "name" | "environment"> }) {
@@ -23,8 +25,8 @@ export function ProdBand({ server }: { server: Pick<Server, "name" | "environmen
   return (
     <div className="prod-band" role="note">
       <IconShield size={15} />
-      <b>PRODUÇÃO</b>
-      <span className="grow">{server.name} · somente leitura: nada é alterado no servidor</span>
+      <b>{tr.common.production}</b>
+      <span className="grow">{tr.online.readOnlyNothingIsChangedOn(server.name)}</span>
     </div>
   );
 }
@@ -42,7 +44,7 @@ export function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => v
         <div>{message}</div>
         {detail && (
           <details className="small muted">
-            <summary>Detalhe técnico</summary>
+            <summary>{tr.online.technicalDetails}</summary>
             <code className="mono">{detail}</code>
           </details>
         )}
@@ -50,7 +52,7 @@ export function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => v
       {onRetry && (
         <button type="button" onClick={onRetry}>
           <IconRefresh size={13} />
-          Tentar de novo
+          {tr.common.tryAgain2}
         </button>
       )}
     </div>
@@ -87,11 +89,11 @@ export function DisconnectButton({ blocked, changed }: { blocked: boolean; chang
         type="button"
         className={blocked ? "start" : "stop"}
         disabled={busy}
-        title={blocked ? "Volta a permitir consultas aos servidores" : "Fecha todas as conexões SSH e bloqueia novas até você religar"}
+        title={blocked ? tr.online.allowsServerQueriesAgain : tr.online.closesAllSshConnectionsAndBlocks}
         onClick={() => void run()}
       >
         <IconUnplug size={14} />
-        {busy ? "Aguarde..." : blocked ? "Religar conexões" : "Desconectar tudo"}
+        {busy ? tr.common.pleaseWait : blocked ? tr.online.allowConnectionsAgain : tr.online.disconnectAll}
       </button>
       {error !== null && <span className="danger-text small">{splitError(error).message}</span>}
     </>
@@ -137,7 +139,7 @@ export default function OnlinePanel({
       <div className="toolbar-card online-head">
         <IconServer size={16} />
         {servers.length > 1 ? (
-          <select aria-label="Servidor" value={server.id} onChange={(e) => setChosen(Number(e.target.value))}>
+          <select aria-label={tr.common.server} value={server.id} onChange={(e) => setChosen(Number(e.target.value))}>
             {servers.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name} ({ENV_LABEL[s.environment]})
@@ -153,13 +155,13 @@ export default function OnlinePanel({
           {server.user}@{server.host}
           {server.port !== 22 ? `:${server.port}` : ""}
         </span>
-        <span className="row small muted grow">
+        <span className="row small muted grow keep-text">
           <span className={"dot " + dotClass(server, blocked)} />
-          {blocked ? "bloqueado" : server.connected ? "conectado" : server.link.state !== "desconectado" ? server.link.state : `última conexão: ${ago(server.last_connected)}`}
+          {blocked ? tr.common.blocked : server.connected ? tr.online.connected2 : server.link.state !== "desconectado" ? linkLabel(server.link.state) : tr.online.lastConnection(ago(server.last_connected))}
         </span>
         {onEdit && (
           <button type="button" className="ghost" onClick={() => onEdit(server)}>
-            Editar
+            {tr.common.edit}
           </button>
         )}
         <DisconnectButton blocked={blocked} changed={changed} />
@@ -169,7 +171,7 @@ export default function OnlinePanel({
         <div className="banner warning" role="status">
           <IconUnplug size={16} />
           <span className="grow">
-            As conexões com servidores estão <b>bloqueadas</b> ("Desconectar tudo"). Nenhuma consulta é feita até você religar.
+            {tr.online.serverConnectionsAreBlockedDisconnectAll}
           </span>
         </div>
       )}
@@ -177,12 +179,11 @@ export default function OnlinePanel({
         <div className="banner warning" role="status">
           <IconShield size={16} />
           <span className="grow">
-            A impressão digital deste servidor ainda não foi confirmada. Abra o cadastro, use <b>Testar conexão</b> e confira a
-            chave antes de consultar.
+            {tr.online.thisServersFingerprintHasNotBeen}
           </span>
           {onEdit && (
             <button type="button" onClick={() => onEdit(server)}>
-              Testar conexão
+              {tr.common.testConnection}
             </button>
           )}
         </div>
@@ -198,19 +199,19 @@ export default function OnlinePanel({
           Status
         </button>
         <button className={sub === "files" ? "active" : ""} onClick={() => setSub("files")}>
-          Arquivos
+          {tr.common.files2}
         </button>
         <button className={sub === "db" ? "active" : ""} onClick={() => setSub("db")}>
-          Banco
+          {tr.common.database}
         </button>
         <button className={sub === "investigate" ? "active" : ""} onClick={() => setSub("investigate")}>
-          Investigar com IA
+          {tr.online.investigateWithAi}
         </button>
       </div>
 
       {sub === "logs" && <ServerLogs key={server.id} server={server} disabled={disabled} changed={changed} />}
       {sub === "status" && <ServerStatus key={server.id} server={server} projectId={projectId} disabled={disabled} changed={changed} />}
-      <Suspense fallback={<div className="row muted small"><span className="spinner" /><span>Carregando...</span></div>}>
+      <Suspense fallback={<div className="row muted small"><span className="spinner" /><span>{tr.common.loading}</span></div>}>
         {sub === "files" && <OnlineFiles key={server.id} server={server} disabled={disabled} changed={changed} />}
         {sub === "db" && <OnlineDb key={server.id} server={server} disabled={disabled} changed={changed} />}
         {sub === "investigate" && (
@@ -232,15 +233,15 @@ export default function OnlinePanel({
 }
 
 const SINCE: { label: string; minutes: number | null }[] = [
-  { label: "Sem limite de horário", minutes: null },
-  { label: "Últimos 15 min", minutes: 15 },
-  { label: "Última hora", minutes: 60 },
-  { label: "Últimas 6 h", minutes: 360 },
-  { label: "Últimas 24 h", minutes: 1440 },
+  { get label() { return tr.online.noTimeLimit; }, minutes: null },
+  { get label() { return tr.online.last15Min; }, minutes: 15 },
+  { get label() { return tr.online.lastHour; }, minutes: 60 },
+  { get label() { return tr.online.last6H; }, minutes: 360 },
+  { get label() { return tr.online.last24H; }, minutes: 1440 },
 ];
 const FOLLOW_MS = 10_000;
 const when = (iso: string) =>
-  new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  new Date(iso).toLocaleString(locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 function ServerLogs({ server, disabled, changed }: { server: Server; disabled: boolean; changed: () => void }) {
   const [source, setSource] = useState(0);
@@ -306,9 +307,9 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
     return (
       <div className="empty">
         <p>
-          <b>Nenhuma fonte de log liberada neste servidor.</b>
+          <b>{tr.online.noLogSourcesAllowedOnThis}</b>
         </p>
-        <p className="muted small">Edite o servidor e, no passo "O que liberar", adicione pastas de log, containers ou serviços do systemd.</p>
+        <p className="muted small">{tr.online.editServerAndInWhatTo3}</p>
       </div>
     );
   }
@@ -334,7 +335,7 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
       <div className="toolbar-card">
         <select
           className="source-pick"
-          aria-label="Fonte de log"
+          aria-label={tr.online.logSource}
           value={source}
           onChange={(e) => {
             setSource(Number(e.target.value));
@@ -351,29 +352,29 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
         {isDir && (
           <select
             className="file-pick"
-            aria-label="Arquivo da pasta"
+            aria-label={tr.online.fileInTheFolder}
             value={file ?? ""}
-            title="Escolha o arquivo (o dia). Em “Mais recente”, Atualizar e Seguir pegam sozinhos o arquivo novo do dia."
+            title={tr.online.chooseFileDayOnLatestRefresh}
             onChange={(e) => setFile(e.target.value || null)}
           >
-            <option value="">Mais recente{file === null && view?.file ? `: ${view.file}` : ""}</option>
+            <option value="">{tr.online.latest}{file === null && view?.file ? `: ${view.file}` : ""}</option>
             {files.map((f) => (
               <option key={f.name} value={f.name} disabled={f.compressed}>
                 {f.name} · {fileSize(f.size)} · {ago(f.modified)}
-                {f.compressed ? " · compactado, não lido" : ""}
+                {f.compressed ? tr.common.compressedNotRead : ""}
               </option>
             ))}
             {file !== null && !files.some((f) => f.name === file) && <option value={file}>{file}</option>}
           </select>
         )}
-        <select aria-label="Quantidade de linhas" value={lines} onChange={(e) => setLines(Number(e.target.value))}>
+        <select aria-label={tr.online.numberOfLines} value={lines} onChange={(e) => setLines(Number(e.target.value))}>
           {[100, 200, 500, 1000, 2000, 5000].map((n) => (
             <option key={n} value={n}>
-              Últimas {n} linhas
+              {tr.online.lastLines(n)}
             </option>
           ))}
         </select>
-        <select aria-label="Desde" value={since ?? ""} onChange={(e) => setSince(e.target.value ? Number(e.target.value) : null)}>
+        <select aria-label={tr.online.since} value={since ?? ""} onChange={(e) => setSince(e.target.value ? Number(e.target.value) : null)}>
           {SINCE.map((s) => (
             <option key={s.label} value={s.minutes ?? ""}>
               {s.label}
@@ -383,8 +384,8 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
         <input
           className="grow log-filter"
           type="search"
-          aria-label="Filtrar as linhas"
-          placeholder="Filtrar (no seu computador, nada vai ao servidor)..."
+          aria-label={tr.online.filterLines}
+          placeholder={tr.online.filterOnYourComputerNothingGoes}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -394,29 +395,29 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
           aria-pressed={errorsOnly}
           onClick={() => setErrorsOnly((v) => !v)}
         >
-          Erros ({errors})
+          {tr.common.errors(errors)}
         </button>
         <button type="button" className="primary" disabled={disabled || loading} onClick={() => void load()}>
           <IconRefresh size={14} />
-          {loading ? "Lendo..." : started ? "Atualizar" : "Ler logs"}
+          {loading ? tr.online.reading2 : started ? tr.common.refresh : tr.online.readLogs}
         </button>
         <button
           type="button"
           className={follow ? "toggled" : ""}
           disabled={disabled || !server.link.single}
           aria-pressed={follow}
-          title={server.link.single ? `Lê de novo a cada ${FOLLOW_MS / 1000} s, pela conexão aberta` : "Indisponível neste sistema: cada leitura abriria conexões novas"}
+          title={server.link.single ? tr.online.readsAgainEverySOverOpen(FOLLOW_MS / 1000) : tr.online.unavailableOnThisSystemEachRead}
           onClick={() => {
             setFollow((v) => !v);
             if (!follow && !started) void load();
           }}
         >
           {follow ? <IconPause size={13} /> : <IconPlay size={13} />}
-          {follow ? "Seguindo" : "Seguir"}
+          {follow ? tr.online.following : tr.online.follow}
         </button>
         <button type="button" className="ghost" disabled={!shown.length} onClick={() => void copy()}>
           {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-          {copied ? "Copiado" : "Copiar"}
+          {copied ? tr.common.copied : tr.common.copy}
         </button>
       </div>
 
@@ -425,15 +426,14 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
       {!started ? (
         <div className="empty">
           <p>
-            <b>Os logs são lidos sob demanda, só leitura.</b>
+            <b>{tr.online.logsAreReadOnDemandRead}</b>
           </p>
           <p className="muted small">
-            Escolha a fonte e clique em <b>Ler logs</b>.{isDir && " Em pastas de log, o arquivo mais recente é aberto e você pode trocar de dia na lista."} Segredos conhecidos (senhas, tokens, chaves) aparecem como [oculto] e a
-            leitura fica registrada na auditoria (sem o conteúdo).
+            {tr.online.chooseSourceAndClickReadLogs}.{isDir && tr.online.forLogFoldersMostRecentFile} {tr.online.knownSecretsPasswordsTokensKeysAppear}
           </p>
           <button type="button" className="primary" disabled={disabled || loading} onClick={() => void load()}>
             <IconRefresh size={14} />
-            {loading ? "Lendo..." : "Ler logs"}
+            {loading ? tr.online.reading2 : tr.online.readLogs}
           </button>
         </div>
       ) : view === null ? null : (
@@ -448,17 +448,16 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
         >
           {emptyDir ? (
             <div className="log-empty">
-              <b>A pasta está vazia.</b>
+              <b>{tr.online.theFolderIsEmpty}</b>
               <div className="muted">
-                Nenhum arquivo de log em <code>{current?.value}</code>
-                {current?.pattern ? ` com o padrão ${current.pattern}` : " (.log, .log.1, .txt ou .out)"}. Confira se o projeto grava os logs
-                aqui ou ajuste a pasta no cadastro.
+                {tr.online.noLogFilesIn(current?.value)}
+                {current?.pattern ? tr.online.matchingThePattern(current.pattern) : tr.online.logLog1TxtOrOut}{tr.online.checkThatProjectWritesItsLogs}
               </div>
             </div>
           ) : (
             !shown.length && (
               <div className="muted">
-                {parsed.length ? "Nada encontrado com esse filtro." : isDir && view.file ? `O arquivo ${view.file} está vazio.` : "Sem linhas nesse intervalo."}
+                {parsed.length ? tr.common.nothingFoundWithThisFilter : isDir && view.file ? tr.online.theFileIsEmpty(view.file) : tr.online.noLinesInThisRange}
               </div>
             )
           )}
@@ -480,15 +479,15 @@ function ServerLogs({ server, disabled, changed }: { server: Server; disabled: b
           <span className="grow">
             {readFile && (
               <>
-                <b className="mono">{readFile.name}</b> ({file === null ? "mais recente, " : ""}
-                {fileSize(readFile.size)}, alterado {ago(readFile.modified)}) ·{" "}
+                <b className="mono">{readFile.name}</b> ({file === null ? tr.online.latest2 : ""}
+                {tr.online.changed(fileSize(readFile.size), ago(readFile.modified))}) ·{" "}
               </>
             )}
-            {shown.length} de {view.total} linhas · {bytes(Math.max(1, Math.round(view.bytes / 1024)))} recebidos
-            {at && ` · lido às ${at.toLocaleTimeString("pt-BR")}`}
-            {follow && " · seguindo"}
+            {tr.online.ofLinesReceived({ n: shown.length, total: view.total, bytes: bytes(Math.max(1, Math.round(view.bytes / 1024))) })}
+            {at && tr.online.readAt(at.toLocaleTimeString(locale()))}
+            {follow && tr.online.following2}
           </span>
-          {view.truncated && <span className="warn-text">A saída passou do limite e foi cortada: peça menos linhas.</span>}
+          {view.truncated && <span className="warn-text">{tr.online.outputExceededLimitAndWasCut}</span>}
           {view.note && <span>{view.note}</span>}
         </div>
       )}
@@ -554,12 +553,12 @@ function ServerStatus({
     <>
       <div className="toolbar-card">
         <span className="grow muted small">
-          Disco, memória, containers em execução, serviços liberados e o commit implantado.
-          {at && ` Lido às ${at.toLocaleTimeString("pt-BR")}.`}
+          {tr.online.diskMemoryRunningContainersAllowedServices}
+          {at && tr.online.readAt2(at.toLocaleTimeString(locale()))}
         </span>
         <button type="button" className="primary" disabled={disabled || loading} onClick={() => void load()}>
           <IconRefresh size={14} />
-          {loading ? "Consultando..." : view ? "Atualizar" : "Consultar status"}
+          {loading ? tr.common.checking : view ? tr.common.refresh : tr.online.checkStatus}
         </button>
       </div>
 
@@ -568,18 +567,18 @@ function ServerStatus({
       {!view && error === null && (
         <div className="empty">
           <p>
-            <b>Status sob demanda.</b>
+            <b>{tr.online.statusOnDemand}</b>
           </p>
-          <p className="muted small">Clique em Consultar status. São só leituras (df, /proc/meminfo, docker ps, systemctl is-active e git rev-parse).</p>
+          <p className="muted small">{tr.online.clickCheckStatusTheseAreOnly}</p>
         </div>
       )}
 
       {view && (
         <div className="status-grid">
           <section className="card">
-            <div className="card-title">Commit implantado</div>
+            <div className="card-title">{tr.online.deployedCommit}</div>
             {view.commit === null ? (
-              <p className="muted small">Informe a pasta do projeto no servidor para comparar com o commit local.</p>
+              <p className="muted small">{tr.online.enterProjectFolderOnServerTo}</p>
             ) : commit ? (
               <CommitDetails server={server} projectId={projectId} commit={commit} />
             ) : (
@@ -588,18 +587,18 @@ function ServerStatus({
           </section>
 
           <section className="card">
-            <div className="card-title">Memória</div>
+            <div className="card-title">{tr.online.memory}</div>
             {mem ? (
               <>
                 <div className="row small">
                   <Meter percent={memPct} />
                   <span>
-                    {bytes(mem.total_kb - mem.available_kb)} de {bytes(mem.total_kb)} em uso ({memPct}%)
+                    {tr.online.ofInUse({ bytes: bytes(mem.total_kb - mem.available_kb), bytes2: bytes(mem.total_kb), memPct })}
                   </span>
                 </div>
                 {mem.swap_total_kb > 0 && (
                   <div className="muted small">
-                    Swap: {bytes(mem.swap_total_kb - mem.swap_free_kb)} de {bytes(mem.swap_total_kb)}
+                    {tr.online.swapOf(bytes(mem.swap_total_kb - mem.swap_free_kb), bytes(mem.swap_total_kb))}
                   </div>
                 )}
               </>
@@ -609,7 +608,7 @@ function ServerStatus({
           </section>
 
           <section className="card wide">
-            <div className="card-title">Disco</div>
+            <div className="card-title">{tr.online.disk}</div>
             {view.disks.value ? (
               <div className="disk-rows">
                 {view.disks.value.map((d) => (
@@ -619,7 +618,7 @@ function ServerStatus({
                     </code>
                     <Meter percent={d.percent} />
                     <span className="mono">
-                      {d.percent}% · {bytes(d.avail_kb)} livres de {bytes(d.size_kb)}
+                      {d.percent}% · {tr.online.freeOf(bytes(d.avail_kb), bytes(d.size_kb))}
                     </span>
                   </div>
                 ))}
@@ -631,7 +630,7 @@ function ServerStatus({
 
           {view.containers && (
             <section className="card wide">
-              <div className="card-title">Containers em execução</div>
+              <div className="card-title">{tr.online.runningContainers}</div>
               {view.containers.value ? (
                 view.containers.value.length ? (
                   <div className="disk-rows">
@@ -645,7 +644,7 @@ function ServerStatus({
                     ))}
                   </div>
                 ) : (
-                  <p className="muted small">Nenhum container em execução.</p>
+                  <p className="muted small">{tr.online.noRunningContainers}</p>
                 )
               ) : (
                 <PieceError error={view.containers.error} />
@@ -655,13 +654,13 @@ function ServerStatus({
 
           {view.units && (
             <section className="card">
-              <div className="card-title">Serviços do systemd</div>
+              <div className="card-title">{tr.online.systemdServices}</div>
               {view.units.value ? (
                 view.units.value.map((u) => (
                   <div key={u.name} className="row small">
                     <span className={"dot " + (u.state === "active" ? "on" : u.state === "activating" ? "partial" : u.state === "failed" ? "err" : "off")} />
                     <code className="mono grow">{u.name}</code>
-                    <span>{u.state === "active" ? "ativo" : u.state === "inactive" ? "parado" : u.state === "failed" ? "com falha" : u.state}</span>
+                    <span>{u.state === "active" ? tr.online.active : u.state === "inactive" ? tr.online.stopped : u.state === "failed" ? tr.online.failed : u.state}</span>
                   </div>
                 ))
               ) : (

@@ -357,8 +357,8 @@ pub(crate) fn ask_tracked(
                                     )
                                 }
                                 Err(fb_err) => {
-                                    return Err(format!(
-                                        "Provedor principal ({provider_id}) atingiu cota/rate limit ({primary_err}); fallback ({fb_provider}) também falhou: {fb_err}"
+                                    return Err(tr!(
+                                        "Provedor principal ({provider_id}) atingiu cota/rate limit ({primary_err}); fallback ({fb_provider}) também falhou: {fb_err}", "The main provider ({provider_id}) hit its quota/rate limit ({primary_err}); the fallback ({fb_provider}) also failed: {fb_err}"
                                     ));
                                 }
                             }
@@ -1425,7 +1425,7 @@ fn save_budget(db: &Connection, budget: &AiBudget) -> Result<AiBudget, String> {
 fn validate_budget(value: Option<f64>, label: &str) -> Result<Option<f64>, String> {
     match value {
         None => Ok(None),
-        Some(v) if !v.is_finite() || v < 0.0 => Err(format!("Orçamento {label} inválido")),
+        Some(v) if !v.is_finite() || v < 0.0 => Err(tr!("Orçamento {label} inválido", "Invalid {label} budget")),
         Some(v) => Ok(Some(v)),
     }
 }
@@ -1433,7 +1433,7 @@ fn validate_budget(value: Option<f64>, label: &str) -> Result<Option<f64>, Strin
 fn validate_token_budget(value: Option<u64>, label: &str) -> Result<Option<u64>, String> {
     match value {
         None => Ok(None),
-        Some(v) if v > i64::MAX as u64 => Err(format!("Meta de tokens ({label}) inválida")),
+        Some(v) if v > i64::MAX as u64 => Err(tr!("Meta de tokens ({label}) inválida", "Invalid token target ({label})")),
         Some(v) => Ok(Some(v)),
     }
 }
@@ -1514,7 +1514,7 @@ fn is_path_prefix(cwd: &str, project_path: &str) -> bool {
 fn match_project_name(cwd: &str, projects: &[Project]) -> String {
     let cwd_variants = normalize_path_variants(cwd);
     if cwd_variants.is_empty() {
-        return "Sem projeto".into();
+        return ts!("Sem projeto", "No project").into();
     }
     let mut best: Option<(usize, &str)> = None;
     for project in projects {
@@ -1527,7 +1527,7 @@ fn match_project_name(cwd: &str, projects: &[Project]) -> String {
             }
         }
     }
-    best.map_or_else(|| "Sem projeto".into(), |(_, name)| name.to_string())
+    best.map_or_else(|| ts!("Sem projeto", "No project").into(), |(_, name)| name.to_string())
 }
 
 fn provider_label(provider: &str) -> String {
@@ -1543,18 +1543,19 @@ fn action_source_label(action: &str) -> String {
     let base = trimmed.strip_suffix("_fallback").unwrap_or(trimmed);
     match base {
         "review" => "SheepDesk · Code Review".into(),
-        "summary" => "SheepDesk · Resumo de PR".into(),
-        "explain" => "SheepDesk · Explicar Erro".into(),
-        "commit" => "SheepDesk · Mensagem de Commit".into(),
-        "pr_draft" => "SheepDesk · Rascunho de PR".into(),
+        "summary" => ts!("SheepDesk · Resumo de PR", "SheepDesk · PR Summary").into(),
+        "explain" => ts!("SheepDesk · Explicar Erro", "SheepDesk · Explain Error").into(),
+        "commit" => ts!("SheepDesk · Mensagem de Commit", "SheepDesk · Commit Message").into(),
+        "pr_draft" => ts!("SheepDesk · Rascunho de PR", "SheepDesk · PR Draft").into(),
         "daily" => "SheepDesk · Daily".into(),
-        "conflict" | "merge" => "SheepDesk · Conflito Git".into(),
+        "conflict" | "merge" => ts!("SheepDesk · Conflito Git", "SheepDesk · Git Conflict").into(),
         "changelog" => "SheepDesk · Changelog".into(),
-        "chat" => "SheepDesk · Chat do Projeto".into(),
-        "tests" | "test_fix" | "test_explain" => "SheepDesk · Testes".into(),
+        "chat" => ts!("SheepDesk · Chat do Projeto", "SheepDesk · Project Chat").into(),
+        "tests" | "test_fix" | "test_explain" => ts!("SheepDesk · Testes", "SheepDesk · Tests").into(),
         "ci_explain" => "SheepDesk · CI/CD".into(),
-        "log_correlate" => "SheepDesk · Correlação de Logs".into(),
+        "log_correlate" => ts!("SheepDesk · Correlação de Logs", "SheepDesk · Log Correlation").into(),
         "worktree_review" => "SheepDesk · Cross-Review".into(),
+        "resumo do dia" => ts!("SheepDesk · Resumo do dia", "SheepDesk · Daily Summary").into(),
         "custom_skill" => "SheepDesk · Skill".into(),
         "" | "fallback" => "SheepDesk".into(),
         other => format!("SheepDesk · {other}"),
@@ -1619,13 +1620,13 @@ fn build_usage_summary(
         let project = match row.project_id {
             Some(pid) => project_names
                 .get(&pid)
-                .map_or_else(|| "Projeto removido".to_string(), |n| (*n).to_string()),
-            None => "Sem projeto".into(),
+                .map_or_else(|| ts!("Projeto removido", "Project removed").to_string(), |n| (*n).to_string()),
+            None => ts!("Sem projeto", "No project").into(),
         };
         events.push(UsageEvent {
             created_at: row.created_at,
             provider: provider_label(&row.provider),
-            model: if row.model.is_empty() { "padrão".into() } else { row.model },
+            model: if row.model.is_empty() { ts!("padrão", "default").into() } else { row.model },
             source: action_source_label(&row.action),
             project,
             input_tokens: row.input_tokens,
@@ -1818,12 +1819,12 @@ pub async fn ai_save_budget(
     seven_day_tokens_limit: Option<u64>,
 ) -> Result<AiBudget, String> {
     let budget = AiBudget {
-        daily_usd: validate_budget(daily_usd, "diário")?,
-        monthly_usd: validate_budget(monthly_usd, "mensal")?,
-        daily_tokens: validate_token_budget(daily_tokens, "diário")?,
-        monthly_tokens: validate_token_budget(monthly_tokens, "mensal")?,
-        window_5h_tokens_limit: validate_token_budget(five_hour_tokens_limit, "janela 5h")?,
-        window_7d_tokens_limit: validate_token_budget(seven_day_tokens_limit, "janela 7d")?,
+        daily_usd: validate_budget(daily_usd, ts!("diário", "daily"))?,
+        monthly_usd: validate_budget(monthly_usd, ts!("mensal", "monthly"))?,
+        daily_tokens: validate_token_budget(daily_tokens, ts!("diário", "daily"))?,
+        monthly_tokens: validate_token_budget(monthly_tokens, ts!("mensal", "monthly"))?,
+        window_5h_tokens_limit: validate_token_budget(five_hour_tokens_limit, ts!("janela 5h", "5h window"))?,
+        window_7d_tokens_limit: validate_token_budget(seven_day_tokens_limit, ts!("janela 7d", "7d window"))?,
     };
     blocking(app, move |a| {
         let db = a.db.lock().unwrap();
@@ -2193,7 +2194,7 @@ mod tests {
         assert_eq!(project_id, None);
 
         assert!(validate_budget(Some(-1.0), "diário").is_err());
-        assert!(validate_budget(Some(f64::NAN), "mensal").is_err());
+        assert!(validate_budget(Some(f64::NAN), ts!("mensal", "monthly")).is_err());
         assert!(validate_token_budget(Some(u64::MAX), "diário").is_err());
         let expected_budget = AiBudget {
             daily_usd: Some(5.0),

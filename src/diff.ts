@@ -18,6 +18,7 @@ import sql from "highlight.js/lib/languages/sql";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
+import { tr } from "./i18n";
 
 const languages = { bash, css, dockerfile, go, ini, java, javascript, json, markdown, php, "php-template": phpTemplate, python, rust, scss, sql, typescript, xml, yaml };
 Object.entries(languages).forEach(([name, language]) => hljs.registerLanguage(name, language));
@@ -98,9 +99,9 @@ export function parseDiff(text: string, path: string): Parsed {
       continue;
     }
     if (!hunk) {
-      if (raw.startsWith("Binary files")) result.note = "Arquivo binário: não há texto para comparar.";
-      else if (raw.startsWith("@@@")) result.note = "Arquivo em conflito: resolva no editor.";
-      else if (raw.startsWith("rename from ")) result.note = `Renomeado de ${raw.slice(12)}`;
+      if (raw.startsWith("Binary files")) result.note = tr.git.binaryFileThereIsNoText;
+      else if (raw.startsWith("@@@")) result.note = tr.git.fileInConflictResolveItIn;
+      else if (raw.startsWith("rename from ")) result.note = tr.git.renamedFrom(raw.slice(12));
       continue;
     }
     const mark = raw[0];

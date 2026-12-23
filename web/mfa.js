@@ -9,14 +9,15 @@ const MFA = (() => {
   const WAITING = "sheepdesk-codigo";
   const PATIENCE = 600_000;
   const UUID = /^[0-9a-f-]{36}$/;
-  const TEXTS = {
-    mfa_verification_failed: "Código incorreto ou vencido. Digite o que aparece agora no autenticador. Se continuar, confira se a data e a hora do celular estão no automático.",
-    mfa_challenge_expired: "A verificação expirou. Digite o código que aparece agora.",
-    mfa_ip_address_mismatch: "A conexão mudou no meio da verificação. Digite o código que aparece agora.",
-    mfa_totp_enroll_not_enabled: "A verificação por aplicativo está desligada neste projeto. No painel do Supabase, em Authentication › Multi-Factor, deixe TOTP (App Authenticator) como Enabled.",
-    mfa_totp_verify_not_enabled: "A verificação por aplicativo está desligada neste projeto. No painel do Supabase, em Authentication › Multi-Factor, deixe TOTP (App Authenticator) como Enabled.",
-    too_many_enrolled_mfa_factors: "Esta conta já tem autenticadores demais. Remova os antigos no painel do Supabase.",
-  };
+  // Código de erro do Auth -> texto (só os que o usuário pode resolver).
+  const errorText = (code) => ({
+    mfa_verification_failed: msg("mfa.wrong"),
+    mfa_challenge_expired: msg("mfa.expired"),
+    mfa_ip_address_mismatch: msg("mfa.moved"),
+    mfa_totp_enroll_not_enabled: msg("mfa.disabled"),
+    mfa_totp_verify_not_enabled: msg("mfa.disabled"),
+    too_many_enrolled_mfa_factors: msg("mfa.tooMany"),
+  })[code];
   // "on", "off" ou "" (ainda não se sabe).
   const st = { known: "", at: 0 };
 
@@ -29,7 +30,7 @@ const MFA = (() => {
     const data = await res.json().catch(() => ({}));
     if (res.ok) return data;
     const code = data.error_code || data.code;
-    const error = new Error(TEXTS[code] || (res.status === 429 ? "Tentativas demais. Espere um minuto e tente de novo." : data.msg || `Erro ${res.status}`));
+    const error = new Error(errorText(code) || (res.status === 429 ? msg("mfa.rate") : data.msg || msg("err.status", { status: res.status })));
     error.code = code;
     error.status = res.status;
     throw error;
@@ -44,7 +45,7 @@ const MFA = (() => {
 
   function wait(access, user) {
     const factors = verified(user).filter((f) => f.factor_type === "totp" && UUID.test(f.id)).map((f) => f.id);
-    if (!factors.length) throw new Error("Esta conta usa uma segunda etapa que o SheepDesk não atende (só aplicativo autenticador). Remova-a no painel do Supabase.");
+    if (!factors.length) throw new Error(msg("mfa.unsupported"));
     // Só nesta aba: trocar para o autenticador pode recarregar a página, e a senha não é pedida de novo.
     sessionStorage.setItem(WAITING, JSON.stringify({ access, factors, at: Date.now(), url: URL_BASE }));
   }
@@ -60,7 +61,7 @@ const MFA = (() => {
 
   function cleanCode(text) {
     const code = text.replace(/\s/g, "");
-    if (!/^\d{6}$/.test(code)) throw new Error("O código tem 6 números. Digite o que aparece agora no autenticador.");
+    if (!/^\d{6}$/.test(code)) throw new Error(msg("mfa.sixDigits"));
     return code;
   }
 
@@ -84,11 +85,11 @@ const MFA = (() => {
   async function confirm(text) {
     cleanCode(text);
     const w = waiting();
-    if (!w) throw Object.assign(new Error("O login expirou antes do código. Digite o e-mail e a senha de novo."), { restart: true });
+    if (!w) throw Object.assign(new Error(msg("mfa.loginExpired")), { restart: true });
     try {
       saveSession(await verify(w.access, w.factors, text));
     } catch (e) {
-      if (e.status === 401 || e.status === 403) { forget(); e.message = "O login expirou antes do código. Digite o e-mail e a senha de novo."; e.restart = true; }
+      if (e.status === 401 || e.status === 403) { forget(); e.message = msg("mfa.loginExpired"); e.restart = true; }
       throw e;
     }
     forget();
@@ -105,7 +106,7 @@ const MFA = (() => {
       if (!session || session.access !== access) return;
       signOut();
       try { if (user && verified(user).length) { wait(access, user); render(); return; } } catch (e) { showError(e.message); return; }
-      showError("Esta conta passou a pedir verificação em duas etapas. Entre com a senha e depois o código. Se não foi você que ativou, alguém tem a sua senha: veja o guia.");
+      showError(msg("mfa.nowRequired"));
     })().finally(() => { stepping = null; });
   }
 
@@ -125,7 +126,7 @@ const MFA = (() => {
 
   const codeInput = (value, oninput) => el("input", {
     type: "text", className: "code-input", value, maxLength: 7, placeholder: "000000", oninput: (e) => oninput(e.target.value),
-    attrs: { inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]*", "aria-label": "Código de 6 números" },
+    attrs: { inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]*", "aria-label": msg("code.field") },
   });
 
   // Folha com um campo de código e um botão; o erro aparece dentro dela.
@@ -149,7 +150,7 @@ const MFA = (() => {
       title,
       body: el("div", { className: "stack pad" }, [
         ...intro(),
-        el("label", { className: "field" }, [el("span", { textContent: "Código de 6 números" }), codeInput(code, (v) => { code = v; })]),
+        el("label", { className: "field" }, [el("span", { textContent: msg("code.field") }), codeInput(code, (v) => { code = v; })]),
         error ? el("div", { className: "err-box", attrs: { role: "alert" }, textContent: error }) : null,
         el("button", { type: "button", className: `${cls} big${busy ? " busy" : ""}`, disabled: busy, onclick: go }, [el("span", { textContent: ok.label })]),
       ]),
@@ -157,30 +158,30 @@ const MFA = (() => {
   }
 
   async function activate(button) {
-    const yes = await confirmSheet({ title: "Ativar a verificação em duas etapas?", ok: "Continuar", danger: false, opener: "mfa",
-      text: "Você vai precisar de um aplicativo autenticador. Ao ativar, o SheepDesk do computador para e só volta quando você entrar de novo nele, com a senha e o código. Se não puder ir até o computador agora, ative depois." });
+    const yes = await confirmSheet({ title: msg("mfa.onTitle"), ok: msg("mfa.continue"), danger: false, opener: "mfa",
+      text: msg("mfa.onText") });
     if (!yes) return;
     // A folha da confirmação ainda está fechando (histórico do navegador).
     await new Promise((r) => setTimeout(r, 350));
     let made;
     act(async () => {
-      if (!schema.ok) throw new Error("Atualize o banco antes: é ele que exige a segunda etapa. O SQL sai do SheepDesk do computador, em Acesso remoto.");
+      if (!schema.ok) throw new Error(msg("mfa.dbFirst"));
       const token = await access();
       const user = await call("GET", "user", token);
-      if (verified(user).length) { await load(true); throw new Error("A verificação em duas etapas já está ativa nesta conta."); }
+      if (verified(user).length) { await load(true); throw new Error(msg("mfa.already")); }
       for (const f of user.factors || []) if (f.status === "unverified" && f.friendly_name === "SheepDesk" && UUID.test(f.id)) await call("DELETE", `factors/${f.id}`, token);
       made = await call("POST", "factors", token, { factor_type: "totp", friendly_name: "SheepDesk", issuer: "SheepDesk" });
       const { secret, uri } = made.totp || {};
-      if (!UUID.test(made.id || "") || !/^[A-Z2-7]{16,128}$/.test(secret || "") || !/^otpauth:\/\/totp\//.test(uri || "")) throw new Error("O servidor devolveu um cadastro que não entendi.");
+      if (!UUID.test(made.id || "") || !/^[A-Z2-7]{16,128}$/.test(secret || "") || !/^otpauth:\/\/totp\//.test(uri || "")) throw new Error(msg("mfa.badEnroll"));
       codeSheet({
-        title: "Cadastrar o autenticador", cls: "primary", ok: { label: "Confirmar e ativar", toast: "Verificação em duas etapas ativada" },
+        title: msg("mfa.enroll"), cls: "primary", ok: { label: msg("mfa.confirmOn"), toast: msg("mfa.isOn") },
         intro: () => [
-          el("p", { className: "muted", textContent: "1. Adicione o SheepDesk ao autenticador. Prefira um que faça backup: sem ele, perder o celular tranca a conta até você usar o painel do Supabase." }),
-          el("a", { className: "button-link secondary big", href: uri }, [el("span", { textContent: "Abrir no autenticador" }), icon("external")]),
-          el("p", { className: "muted", textContent: "Não abriu? Copie este código e cole no aplicativo:" }),
+          el("p", { className: "muted", textContent: msg("mfa.step1") }),
+          el("a", { className: "button-link secondary big", href: uri }, [el("span", { textContent: msg("mfa.openApp") }), icon("external")]),
+          el("p", { className: "muted", textContent: msg("mfa.orCopy") }),
           el("code", { className: "secret", textContent: secret.match(/.{1,4}/g).join(" ") }),
-          el("button", { type: "button", className: "secondary", textContent: "Copiar código", onclick: () => navigator.clipboard.writeText(secret).then(() => toast("Código copiado"), () => showError("Não consegui copiar. Selecione o código e copie.")) }),
-          el("p", { className: "muted", textContent: "2. Digite o código de 6 números que o aplicativo mostra." }),
+          el("button", { type: "button", className: "secondary", textContent: msg("mfa.copy"), onclick: () => navigator.clipboard.writeText(secret).then(() => toast(msg("mfa.copied")), () => showError(msg("mfa.copyFailed"))) }),
+          el("p", { className: "muted", textContent: msg("mfa.step2") }),
         ],
         work: async (code) => saveSession(await verify(await access(), [made.id], code)),
         onClose: () => { made = null; },
@@ -190,8 +191,8 @@ const MFA = (() => {
 
   function deactivate() {
     codeSheet({
-      title: "Desativar a verificação?", cls: "danger-solid", ok: { label: "Desativar", toast: "Verificação em duas etapas desativada" },
-      intro: () => [el("p", { className: "muted", textContent: "Sem ela, a senha sozinha volta a bastar para controlar o que você liberou. Confirme com o código do autenticador." })],
+      title: msg("mfa.offTitle"), cls: "danger-solid", ok: { label: msg("push.deactivate"), toast: msg("mfa.isOff") },
+      intro: () => [el("p", { className: "muted", textContent: msg("mfa.offText") })],
       work: async (code) => {
         const factors = verified(await call("GET", "user", await access())).filter((f) => f.factor_type === "totp" && UUID.test(f.id)).map((f) => f.id);
         if (!factors.length) return;
@@ -207,15 +208,15 @@ const MFA = (() => {
     const full = latest.some((m) => m.remote_projects.some((p) => p.ai_modes));
     const line = (text, cls = "muted") => el("p", { className: cls, textContent: text });
     const body = on
-      ? [line("Entrar pede a senha e o código do autenticador."), el("button", { type: "button", className: "secondary", textContent: "Desativar", onclick: deactivate })]
+      ? [line(msg("mfa.onInfo")), el("button", { type: "button", className: "secondary", textContent: msg("push.deactivate"), onclick: deactivate })]
       : [
-        full ? line("O Acesso total está ligado e protegido só pela sua senha: quem a descobrir roda comandos no seu computador.", "warn") : null,
-        line("Com ela, uma senha vazada não basta: também é preciso o código de um aplicativo autenticador."),
-        el("button", { type: "button", className: "primary big", onclick: (e) => activate(e.currentTarget) }, [el("span", { textContent: "Ativar verificação em duas etapas" })]),
+        full ? line(msg("mfa.fullRisk"), "warn") : null,
+        line(msg("mfa.why")),
+        el("button", { type: "button", className: "primary big", onclick: (e) => activate(e.currentTarget) }, [el("span", { textContent: msg("mfa.turnOn") })]),
       ];
-    const meta = on ? chip("Ativa", "done") : st.known === "off" ? chip("Desativada", full ? "failed" : "muted-chip") : null;
-    const section = el("section", { className: "card notices", id: "duas-etapas", hidden: !st.known, attrs: { "aria-label": "Verificação em duas etapas" } }, [
-      disclosure({ key: "duas-etapas", def: st.known === "off" && full, title: "Duas etapas", meta, body }),
+    const meta = on ? chip(msg("mfa.active"), "done") : st.known === "off" ? chip(msg("mfa.inactive"), full ? "failed" : "muted-chip") : null;
+    const section = el("section", { className: "card notices", id: "duas-etapas", hidden: !st.known, attrs: { "aria-label": msg("mfa.title") } }, [
+      disclosure({ key: "duas-etapas", def: st.known === "off" && full, title: msg("mfa.short"), meta, body }),
     ]);
     section.querySelector(".disc-btn").dataset.key = "mfa";
     return section;

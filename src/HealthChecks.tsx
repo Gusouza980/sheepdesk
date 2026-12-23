@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { IconAlert, IconCheck, IconClock, IconEdit, IconPlus, IconRefresh, IconTrash, IconX } from "./Icons";
+import { language, tr } from "./i18n";
 
 export type HealthCheck = {
   id: number;
@@ -48,7 +49,7 @@ function buildSuggestions(ports: SuggestedPort[]): Suggestion[] {
   for (const item of ports) {
     if (!Number.isFinite(item.port) || item.port <= 0 || seen.has(item.port)) continue;
     seen.add(item.port);
-    const baseLabel = item.label?.trim() || `Porta ${item.port}`;
+    const baseLabel = item.label?.trim() || tr.common.port(item.port);
     out.push(
       {
         key: `${item.port}-health`,
@@ -79,7 +80,7 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<HealthCheck | null>(null);
 
-  const suggestions = useMemo(() => buildSuggestions(suggestedPorts), [suggestedPorts]);
+  const suggestions = useMemo(() => buildSuggestions(suggestedPorts), [suggestedPorts, language()]);
 
   useEffect(() => {
     if (results) setLocalResults(results);
@@ -165,15 +166,15 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
     const expectedStatus = Number.parseInt(form.expectedStatus.trim(), 10);
 
     if (!label) {
-      setFormError("Informe um nome para identificar o endpoint.");
+      setFormError(tr.infra.enterNameToIdentifyEndpoint);
       return;
     }
     if (!/^https?:\/\/\S+$/i.test(url)) {
-      setFormError("Informe uma URL HTTP/HTTPS válida (ex.: http://localhost:8080/health).");
+      setFormError(tr.infra.enterValidHttpHttpsUrlE);
       return;
     }
     if (!Number.isFinite(expectedStatus) || expectedStatus < 100 || expectedStatus > 599) {
-      setFormError("O status HTTP esperado deve estar entre 100 e 599.");
+      setFormError(tr.infra.expectedHttpStatusMustBeBetween);
       return;
     }
 
@@ -224,30 +225,30 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
     <div className="health-checks">
       <div className="toolbar-card">
         <div className="row grow">
-          <h2>Health Checks</h2>
+          <h2>{tr.infra.healthChecks}</h2>
           <span className="tag mono">{checks.length}</span>
           {okCount > 0 && <span className="pill ok-pill mono">{okCount} ok</span>}
-          {failCount > 0 && <span className="pill err-pill mono">{failCount} falha{failCount > 1 ? "s" : ""}</span>}
+          {failCount > 0 && <span className="pill err-pill mono">{tr.infra.failures(failCount)}</span>}
         </div>
         <button type="button" disabled={checking || checks.length === 0} onClick={runChecks}>
           {checking ? <span className="spinner" aria-hidden="true" /> : <IconRefresh size={14} />}
-          {checking ? "Testando..." : "Testar agora"}
+          {checking ? tr.common.testing : tr.infra.testNow}
         </button>
         <button type="button" className="primary" onClick={() => openNew()}>
           <IconPlus size={14} />
-          Adicionar endpoint
+          {tr.infra.addEndpoint}
         </button>
       </div>
 
       {suggestions.length > 0 && (
-        <div className="chips row health-suggestions" aria-label="Sugestões rápidas de endpoints">
-          <span className="muted small">Sugestões:</span>
+        <div className="chips row health-suggestions" aria-label={tr.infra.quickEndpointSuggestions}>
+          <span className="muted small">{tr.common.suggestions}</span>
           {suggestions.map((s) => (
             <button
               key={s.key}
               type="button"
               className="chip port-chip"
-              title={`Adicionar ${s.url}`}
+              title={tr.infra.add(s.url)}
               onClick={() => openNew(s)}
             >
               {s.chip}
@@ -260,7 +261,7 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
         <div className="banner danger" role="alert">
           <IconAlert size={16} />
           <span className="grow">{error}</span>
-          <button type="button" className="ghost small" aria-label="Fechar erro" onClick={() => setError(null)}>
+          <button type="button" className="ghost small" aria-label={tr.common.dismissError} onClick={() => setError(null)}>
             <IconX size={14} />
           </button>
         </div>
@@ -269,15 +270,15 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
       {loading ? (
         <div className="empty">
           <span className="spinner" aria-hidden="true" />
-          <p className="muted">Carregando health checks...</p>
+          <p className="muted">{tr.infra.loadingHealthChecks}</p>
         </div>
       ) : checks.length === 0 ? (
         <div className="empty">
-          <p className="muted">Nenhum endpoint HTTP cadastrado para este projeto.</p>
+          <p className="muted">{tr.infra.noHttpEndpointsAddedToThis}</p>
           <div className="row">
             <button type="button" className="primary" onClick={() => openNew()}>
               <IconPlus size={14} />
-              Cadastrar primeiro endpoint
+              {tr.infra.addTheFirstEndpoint}
             </button>
           </div>
         </div>
@@ -301,7 +302,7 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
                 {!res ? (
                   <span className="pill">
                     <IconClock size={12} />
-                    Não testado
+                    {tr.infra.notTested}
                   </span>
                 ) : res.ok ? (
                   <span className="pill ok-pill mono">
@@ -311,7 +312,7 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
                 ) : (
                   <span className="pill err-pill mono" title={res.error ?? undefined}>
                     <IconAlert size={12} />
-                    {res.status !== null ? `${res.status} · ${res.latency_ms}ms` : res.error || "Erro"}
+                    {res.status !== null ? `${res.status} · ${res.latency_ms}ms` : res.error || tr.common.error}
                   </span>
                 )}
 
@@ -319,8 +320,8 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
                   <button
                     type="button"
                     className="ghost small"
-                    aria-label={`Editar ${item.label}`}
-                    title="Editar"
+                    aria-label={tr.infra.edit(item.label)}
+                    title={tr.common.edit}
                     onClick={() => openEdit(item)}
                   >
                     <IconEdit size={14} />
@@ -328,8 +329,8 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
                   <button
                     type="button"
                     className="ghost small"
-                    aria-label={`Excluir ${item.label}`}
-                    title="Excluir"
+                    aria-label={tr.infra.delete(item.label)}
+                    title={tr.common.delete}
                     onClick={() => setConfirmDelete(item)}
                   >
                     <IconTrash size={14} />
@@ -355,15 +356,15 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
             className="modal"
             role="dialog"
             aria-modal="true"
-            aria-label={form.id === null ? "Adicionar health check" : "Editar health check"}
+            aria-label={form.id === null ? tr.infra.addHealthCheck : tr.infra.editHealthCheck}
             onSubmit={handleSave}
           >
             <div className="row">
-              <h2 className="grow">{form.id === null ? "Novo Health Check" : "Editar Health Check"}</h2>
+              <h2 className="grow">{form.id === null ? tr.infra.newHealthCheck : tr.infra.editHealthCheck2}</h2>
               <button
                 type="button"
                 className="ghost small"
-                aria-label="Fechar modal"
+                aria-label={tr.common.closeDialog}
                 disabled={saving}
                 onClick={() => {
                   setForm(null);
@@ -382,10 +383,10 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
             )}
 
             <label>
-              <span>Nome</span>
+              <span>{tr.common.name}</span>
               <input
                 type="text"
-                placeholder="Ex.: API Health"
+                placeholder={tr.infra.eGApiHealth}
                 value={form.label}
                 autoFocus
                 onChange={(e) => setForm({ ...form, label: e.target.value })}
@@ -405,7 +406,7 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
 
             {suggestions.length > 0 && (
               <div className="chips row">
-                <span className="muted small">Preencher:</span>
+                <span className="muted small">{tr.infra.fillIn}</span>
                 {suggestions.map((s) => (
                   <button
                     key={s.key}
@@ -430,7 +431,7 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
             )}
 
             <label>
-              <span>Status HTTP esperado</span>
+              <span>{tr.infra.expectedHttpStatus}</span>
               <input
                 type="number"
                 min={100}
@@ -451,11 +452,11 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
                   setFormError(null);
                 }}
               >
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button type="submit" className="primary" disabled={saving}>
                 {saving ? <span className="spinner" aria-hidden="true" /> : <IconCheck size={14} />}
-                {saving ? "Salvando..." : "Salvar"}
+                {saving ? tr.common.saving : tr.common.save}
               </button>
             </div>
           </form>
@@ -473,14 +474,14 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
             className="modal"
             role="alertdialog"
             aria-modal="true"
-            aria-label="Excluir health check"
+            aria-label={tr.infra.deleteHealthCheck}
           >
             <div className="row">
-              <h2 className="grow">Excluir endpoint?</h2>
+              <h2 className="grow">{tr.infra.deleteEndpoint}</h2>
               <button
                 type="button"
                 className="ghost small"
-                aria-label="Fechar confirmação"
+                aria-label={tr.infra.closeConfirmation}
                 disabled={deleting}
                 onClick={() => setConfirmDelete(null)}
               >
@@ -488,16 +489,16 @@ export default function HealthChecks({ projectId, suggestedPorts, results, onRef
               </button>
             </div>
             <p className="muted">
-              Remover <strong>{confirmDelete.label}</strong> (<span className="mono">{confirmDelete.url}</span>) deste projeto?
+              {tr.infra.removeFromThisProject(confirmDelete.label, confirmDelete.url)}
             </p>
             <div className="row card-foot">
               <div className="grow" />
               <button type="button" className="ghost" disabled={deleting} onClick={() => setConfirmDelete(null)}>
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button type="button" className="stop" disabled={deleting} onClick={handleDelete}>
                 {deleting ? <span className="spinner" aria-hidden="true" /> : <IconTrash size={14} />}
-                {deleting ? "Excluindo..." : "Excluir"}
+                {deleting ? tr.common.deleting : tr.common.delete}
               </button>
             </div>
           </div>

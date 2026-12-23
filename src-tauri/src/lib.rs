@@ -1,3 +1,6 @@
+// Primeiro: as macros de texto (ts!, tr!, msg!...) valem para os módulos abaixo.
+#[macro_use]
+mod i18n;
 mod agent_skills;
 mod ai;
 mod ai_history;
@@ -211,7 +214,7 @@ impl App {
                     if !has_compose {
                         // Pasta sumida (movida, apagada, disco desmontado) é erro de verdade.
                         if !std::path::Path::new(&location.host_dir).is_dir() {
-                            view.error = Some(format!("Pasta do projeto não encontrada: {}", p.path));
+                            view.error = Some(tr!("Pasta do projeto não encontrada: {}", "Project folder not found: {}", p.path));
                         }
                         views.push(view);
                         continue;
@@ -248,7 +251,7 @@ impl App {
                                     name.clone(),
                                     ServiceView {
                                         name,
-                                        image: s.image,
+                                        image: if s.image == docker::LOCAL_BUILD { ts!("build local", "local build").into() } else { s.image },
                                         state: "stopped".into(),
                                         ports,
                                         restarts: 0,
@@ -363,7 +366,7 @@ impl App {
 
     fn repo(&self, id: i64) -> Result<git::Repo, String> {
         let location = self.load(&self.project(id)?, false)?.location;
-        git::locate(&location)?.at_root()?.ok_or_else(|| "A pasta não é um repositório Git".into())
+        git::locate(&location)?.at_root()?.ok_or_else(|| ts!("A pasta não é um repositório Git", "The folder is not a Git repository").into())
     }
 
     /// O que instalar ou migrar em um projeto depois de um pull ou troca de branch.
@@ -454,11 +457,11 @@ async fn add_project(app: State<'_, App>, name: String, path: String) -> Result<
     blocking(app, move |a| {
         let (name, path) = (name.trim(), path.trim());
         if name.is_empty() {
-            return Err("Informe o nome do projeto".into());
+            return Err(ts!("Informe o nome do projeto", "Enter the project name").into());
         }
         let location = runner::resolve(path)?;
         if !std::path::Path::new(&location.host_dir).is_dir() {
-            return Err("Pasta não encontrada".into());
+            return Err(ts!("Pasta não encontrada", "Folder not found").into());
         }
         db::add(&a.db.lock().unwrap(), name, path)
     })
@@ -519,7 +522,7 @@ async fn stop_port_container(app: State<'_, App>, container_id: String, engine: 
     blocking(app, move |_| {
         let id = container_id.trim();
         if id.is_empty() || id.starts_with('-') {
-            return Err("Container inválido".into());
+            return Err(ts!("Container inválido", "Invalid container").into());
         }
         let runner = if engine.is_empty() { Runner::Native } else { Runner::Wsl(engine) };
         runner.run(None, "docker", &["stop", id]).map(|_| ())
@@ -692,10 +695,10 @@ async fn git_delete_branches(
         for b in &branches {
             let short = git::short_name(&b.name, b.remote);
             if locked.contains(short) {
-                return Err(format!("A branch `{}` está protegida por lock e não pode ser removida.", b.name));
+                return Err(tr!("A branch `{}` está protegida por lock e não pode ser removida.", "The branch `{}` is locked and cannot be removed.", b.name));
             }
             if !b.remote && b.name == current {
-                return Err(format!("Não é possível remover a branch atual (`{}`).", b.name));
+                return Err(tr!("Não é possível remover a branch atual (`{}`).", "Cannot remove the current branch (`{}`).", b.name));
             }
         }
         let mut removed = 0usize;
@@ -707,9 +710,9 @@ async fn git_delete_branches(
             }
         }
         if failures.is_empty() {
-            Ok(format!("{removed} branch(es) removida(s)."))
+            Ok(tr!("{removed} branch(es) removida(s).", "{removed} branch(es) removed."))
         } else {
-            Err(format!("Removidas: {removed}. Falhas:\n{}", failures.join("\n")))
+            Err(tr!("Removidas: {removed}. Falhas:\n{}", "Removed: {removed}. Failures:\n{}", failures.join("\n")))
         }
     })
     .await
@@ -830,7 +833,7 @@ async fn git_sync(app: State<'_, App>, id: i64, action: String) -> Result<String
             "fetch" => repo.fetch(),
             "pull" => repo.pull(),
             "push" => repo.push(),
-            other => Err(format!("Ação desconhecida: {other}")),
+            other => Err(tr!("Ação desconhecida: {other}", "Unknown action: {other}")),
         }
     })
     .await
@@ -888,7 +891,7 @@ async fn add_command(
     blocking(app, move |a| {
         let (label, command) = (label.trim(), command.trim());
         if command.is_empty() {
-            return Err("Informe o comando".into());
+            return Err(ts!("Informe o comando", "Enter the command").into());
         }
         let label = if label.is_empty() { command } else { label };
         db::add_command(&a.db.lock().unwrap(), id, label, command, &shell, service.as_deref())
@@ -933,7 +936,7 @@ async fn term_open(
             // Terminais gerais (id negativo) não pertencem a um projeto: começam na pasta do usuário.
             None if id < 0 => {
                 let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                    .map_err(|_| "Não foi possível descobrir a pasta do usuário".to_string())?;
+                    .map_err(|_| ts!("Não foi possível descobrir a pasta do usuário", "Could not find the user folder").to_string())?;
                 runner::resolve(&home)?
             }
             None => a.load(&a.project(id)?, false)?.location,
@@ -1174,71 +1177,89 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-static LAST_TRAY: std::sync::LazyLock<Mutex<String>> = std::sync::LazyLock::new(Default::default);
+/// O que o menu da bandeja mostra, guardado para refazê-lo quando o idioma muda.
+#[derive(Clone, Default, PartialEq)]
+struct TrayState {
+    projects: Vec<TrayProject>,
+    ports: usize,
+}
+
+#[derive(Clone, PartialEq)]
+struct TrayProject {
+    id: i64,
+    name: String,
+    up: usize,
+    total: usize,
+}
+
+static LAST_TRAY: std::sync::LazyLock<Mutex<(TrayState, i18n::Lang)>> = std::sync::LazyLock::new(|| Mutex::new((TrayState::default(), i18n::lang())));
 
 fn refresh_tray_menu(handle: &AppHandle, snap: &Snapshot) {
-    let sig = snap
-        .projects
-        .iter()
-        .map(|p| {
-            let up = p.services.iter().filter(|s| s.state == "running").count();
-            format!("{}:{}:{}/{}:{}", p.id, p.name, up, p.services.len(), p.has_compose)
-        })
-        .collect::<Vec<_>>()
-        .join("|")
-        + &format!("#ports:{}", snap.ports.len());
+    let state = TrayState {
+        // Subir e parar só fazem sentido em projetos com compose.
+        projects: snap
+            .projects
+            .iter()
+            .filter(|p| p.has_compose)
+            .take(8)
+            .map(|p| TrayProject { id: p.id, name: p.name.clone(), up: p.services.iter().filter(|s| s.state == "running").count(), total: p.services.len() })
+            .collect(),
+        ports: snap.ports.len(),
+    };
     {
         let mut last = LAST_TRAY.lock().unwrap();
-        if *last == sig {
+        let now = (state, i18n::lang());
+        if *last == now {
             return;
         }
-        *last = sig;
+        *last = now;
     }
-    let Some(tray) = handle.tray_by_id("main") else { return };
-    let mut builder = MenuBuilder::new(handle)
-        .text("open", "Abrir SheepDesk")
-        .text("palette", "Comando rápido (Ctrl+K)")
-        .separator();
-    // Subir e parar só fazem sentido em projetos com compose.
-    for p in snap.projects.iter().filter(|p| p.has_compose).take(8) {
-        let up = p.services.iter().filter(|s| s.state == "running").count();
-        let total = p.services.len();
-        if up > 0 {
-            builder = builder.text(format!("proj-down:{}", p.id), format!("● {} ({up}/{total}) — Parar", p.name));
-        } else {
-            builder = builder.text(format!("proj-up:{}", p.id), format!("○ {} (parado) — Subir", p.name));
-        }
-    }
-    if !snap.ports.is_empty() {
-        builder = builder.separator();
-        if let Ok(item) = MenuItem::with_id(
-            handle,
-            "ports-info",
-            format!("{} porta(s) ativa(s)", snap.ports.len()),
-            false,
-            None::<&str>,
-        ) {
-            builder = builder.item(&item);
-        }
-    }
-    let quit_label = if cfg!(windows) {
-        "Sair (para o cronômetro; containers do WSL podem parar)"
-    } else {
-        "Sair (para o cronômetro)"
+    redraw_tray(handle);
+}
+
+/// Refaz o menu com o último estado conhecido, no idioma atual.
+pub(crate) fn redraw_tray(handle: &AppHandle) {
+    let state = {
+        let mut last = LAST_TRAY.lock().unwrap();
+        last.1 = i18n::lang();
+        last.0.clone()
     };
-    if let Ok(menu) = builder.separator().text("quit", quit_label).build() {
+    let Some(tray) = handle.tray_by_id("main") else { return };
+    if let Ok(menu) = tray_menu(handle, &state) {
         let _ = tray.set_menu(Some(menu));
     }
 }
 
+fn tray_menu<M: Manager<tauri::Wry>>(app: &M, state: &TrayState) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let mut builder = MenuBuilder::new(app)
+        .text("open", ts!("Abrir SheepDesk", "Open SheepDesk"))
+        .text("palette", ts!("Comando rápido (Ctrl+K)", "Quick command (Ctrl+K)"))
+        .separator();
+    for p in &state.projects {
+        let (up, total) = (p.up, p.total);
+        builder = if up > 0 {
+            builder.text(format!("proj-down:{}", p.id), tr!("● {} ({up}/{total}) — Parar", "● {} ({up}/{total}) — Stop", p.name))
+        } else {
+            builder.text(format!("proj-up:{}", p.id), tr!("○ {} (parado) — Subir", "○ {} (stopped) — Start", p.name))
+        };
+    }
+    if state.ports > 0 {
+        let label = tr!("{} porta(s) ativa(s)", "{} active port(s)", state.ports);
+        builder = builder.separator().item(&MenuItem::with_id(app, "ports-info", label, false, None::<&str>)?);
+    }
+    if !state.projects.is_empty() || state.ports > 0 {
+        builder = builder.separator();
+    }
+    let quit = if cfg!(windows) {
+        ts!("Sair (para o cronômetro; containers do WSL podem parar)", "Quit (stops the timer; WSL containers may stop)")
+    } else {
+        ts!("Sair (para o cronômetro)", "Quit (stops the timer)")
+    };
+    builder.text("quit", quit).build()
+}
+
 fn create_tray(app: &tauri::App) -> tauri::Result<()> {
-    let quit_label = if cfg!(windows) { "Sair (para o cronômetro; containers do WSL podem parar)" } else { "Sair (para o cronômetro)" };
-    let menu = MenuBuilder::new(app)
-        .text("open", "Abrir SheepDesk")
-        .text("palette", "Comando rápido (Ctrl+K)")
-        .separator()
-        .text("quit", quit_label)
-        .build()?;
+    let menu = tray_menu(app, &TrayState::default())?;
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("SheepDesk")
         .menu(&menu)
@@ -1274,7 +1295,7 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
                 let restoring = app.state::<App>().jobs.lock().unwrap().keys().any(|k| k.starts_with("db:"));
                 if restoring {
                     show_window(app);
-                    let message = "Há um backup ou uma restauração em andamento. Espere terminar para sair.";
+                    let message = ts!("Há um backup ou uma restauração em andamento. Espere terminar para sair.", "A backup or a restore is in progress. Wait for it to finish before quitting.");
                     app.dialog().message(message).title("SheepDesk").show(|_| {});
                 } else {
                     app.exit(0);
@@ -1307,6 +1328,8 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let db = db::open(&data_dir.join("sheepdesk.db"))?;
+            // Antes de tudo: a bandeja e o que roda em segundo plano já saem no idioma certo.
+            i18n::load(&db);
             let state = App {
                 db: Arc::new(Mutex::new(db)),
                 cache: Default::default(),
@@ -1344,6 +1367,8 @@ pub fn run() {
             remove_project,
             up,
             compose_cancel,
+            i18n::language_get,
+            i18n::language_set,
             remote::remote_status,
             remote::remote_set_server,
             remote::remote_check_server,
@@ -1658,7 +1683,7 @@ pub fn run() {
             timesheet::timesheet_report
         ])
         .build(tauri::generate_context!())
-        .expect("erro ao iniciar o SheepDesk")
+        .expect(ts!("erro ao iniciar o SheepDesk", "error while starting SheepDesk"))
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let state = app.state::<App>();

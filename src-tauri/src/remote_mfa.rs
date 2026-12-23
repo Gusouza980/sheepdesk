@@ -15,9 +15,9 @@ const REFUSED: &str = "PT403";
 const NAME: &str = "SheepDesk";
 /// Senha digitada e código nunca enviado: a espera acaba.
 const PATIENCE: Duration = Duration::from_secs(600);
-const START_OVER: &str = "O login expirou antes do código. Digite o e-mail e a senha de novo.";
-const ENDED: &str = "A sessão deste computador terminou. Entre de novo em Acesso remoto.";
-const TWO_STEPS: &str = "Esta conta pede verificação em duas etapas. Entre de novo em Acesso remoto, com o código do autenticador.";
+const START_OVER: crate::i18n::Msg = msg!("O login expirou antes do código. Digite o e-mail e a senha de novo.", "The login expired before the code. Enter the email and password again.");
+const ENDED: crate::i18n::Msg = msg!("A sessão deste computador terminou. Entre de novo em Acesso remoto.", "This computer's session ended. Sign in again in Remote access.");
+const TWO_STEPS: crate::i18n::Msg = msg!("Esta conta pede verificação em duas etapas. Entre de novo em Acesso remoto, com o código do autenticador.", "This account requires two-step verification. Sign in again in Remote access, with the code from the authenticator.");
 
 /// Por que a sessão deste computador deixou de valer.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,16 +78,16 @@ impl AuthError {
 impl From<AuthError> for String {
     fn from(e: AuthError) -> String {
         match e.code.as_str() {
-            "invalid_credentials" => "E-mail ou senha incorretos.".into(),
-            "mfa_verification_failed" => "Código incorreto ou vencido. Digite o que aparece agora no autenticador. Se continuar, confira se a data e a hora do celular estão no automático.".into(),
-            "mfa_challenge_expired" | "mfa_ip_address_mismatch" => "A verificação expirou ou a conexão mudou no meio. Digite o código que aparece agora.".into(),
-            "mfa_verification_rejected" => "O projeto recusou a verificação. Entre de novo.".into(),
-            "mfa_totp_enroll_not_enabled" | "mfa_totp_verify_not_enabled" => "A verificação por aplicativo está desligada neste projeto. No painel do Supabase, em Authentication › Multi-Factor, deixe TOTP (App Authenticator) como Enabled.".into(),
-            "too_many_enrolled_mfa_factors" => "Esta conta já tem autenticadores demais. Remova os antigos no painel do Supabase.".into(),
+            "invalid_credentials" => ts!("E-mail ou senha incorretos.", "Wrong email or password.").into(),
+            "mfa_verification_failed" => ts!("Código incorreto ou vencido. Digite o que aparece agora no autenticador. Se continuar, confira se a data e a hora do celular estão no automático.", "Wrong or expired code. Enter the one showing now in the authenticator. If it persists, check that the phone's date and time are set automatically.").into(),
+            "mfa_challenge_expired" | "mfa_ip_address_mismatch" => ts!("A verificação expirou ou a conexão mudou no meio. Digite o código que aparece agora.", "The verification expired or the connection changed midway. Enter the code showing now.").into(),
+            "mfa_verification_rejected" => ts!("O projeto recusou a verificação. Entre de novo.", "The project refused the verification. Sign in again.").into(),
+            "mfa_totp_enroll_not_enabled" | "mfa_totp_verify_not_enabled" => ts!("A verificação por aplicativo está desligada neste projeto. No painel do Supabase, em Authentication › Multi-Factor, deixe TOTP (App Authenticator) como Enabled.", "App-based verification is turned off in this project. In the Supabase dashboard, under Authentication › Multi-Factor, set TOTP (App Authenticator) to Enabled.").into(),
+            "too_many_enrolled_mfa_factors" => ts!("Esta conta já tem autenticadores demais. Remova os antigos no painel do Supabase.", "This account already has too many authenticators. Remove the old ones in the Supabase dashboard.").into(),
             "insufficient_aal" => TWO_STEPS.into(),
             // Auth antigo: o mesmo código para senha errada e renovação vencida.
-            "invalid_grant" if e.text.contains("credentials") => "E-mail ou senha incorretos.".into(),
-            _ if e.status == 429 => "Tentativas demais. Espere um minuto e tente de novo.".into(),
+            "invalid_grant" if e.text.contains("credentials") => ts!("E-mail ou senha incorretos.", "Wrong email or password.").into(),
+            _ if e.status == 429 => ts!("Tentativas demais. Espere um minuto e tente de novo.", "Too many attempts. Wait a minute and try again.").into(),
             _ if e.is_final() => ENDED.into(),
             _ => e.text,
         }
@@ -121,7 +121,7 @@ pub(super) fn auth(server: &Server, method: &str, path: &str, token: Option<&str
             request.send(body.to_string())
         }
     };
-    let mut res = sent.map_err(|e| failed(format!("Sem conexão com o servidor: {e}")))?;
+    let mut res = sent.map_err(|e| failed(tr!("Sem conexão com o servidor: {e}", "No connection to the server: {e}")))?;
     let status = res.status();
     let text = res.body_mut().read_to_string().map_err(|e| failed(e.to_string()))?;
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -133,7 +133,7 @@ pub(super) fn auth(server: &Server, method: &str, path: &str, token: Option<&str
         status: status.as_u16(),
         // O nome do campo mudou entre versões do Auth.
         code: pick(&["error_code", "code", "error"]).unwrap_or_default(),
-        text: pick(&["msg", "error_description", "message"]).unwrap_or_else(|| format!("O servidor recusou (código {})", status.as_u16())),
+        text: pick(&["msg", "error_description", "message"]).unwrap_or_else(|| tr!("O servidor recusou (código {})", "The server refused (code {})", status.as_u16())),
     })
 }
 
@@ -156,13 +156,13 @@ fn check_code(text: &str) -> Result<String, String> {
     if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
         Ok(code)
     } else {
-        Err("O código tem 6 números. Digite o que aparece agora no autenticador.".into())
+        Err(ts!("O código tem 6 números. Digite o que aparece agora no autenticador.", "The code has 6 digits. Enter the one showing now in the authenticator.").into())
     }
 }
 
 /// Confere o código com o Auth e devolve a sessão nova, já com as duas etapas.
 fn verify(server: &Server, access: &str, factors: &[String], code: &str) -> Result<Value, AuthError> {
-    let mut last = AuthError { status: 0, code: String::new(), text: "Esta conta não tem autenticador cadastrado".into() };
+    let mut last = AuthError { status: 0, code: String::new(), text: ts!("Esta conta não tem autenticador cadastrado", "This account has no authenticator registered").into() };
     for factor in factors {
         let challenge = auth(server, "POST", &format!("factors/{factor}/challenge"), Some(access), json!({}))?;
         match auth(server, "POST", &format!("factors/{factor}/verify"), Some(access), json!({ "challenge_id": challenge["id"], "code": code })) {
@@ -176,7 +176,7 @@ fn verify(server: &Server, access: &str, factors: &[String], code: &str) -> Resu
 }
 
 fn qr_rows(uri: &str) -> Result<Vec<String>, String> {
-    let qr = qrcodegen::QrCode::encode_text(uri, qrcodegen::QrCodeEcc::Medium).map_err(|_| "Não consegui montar o QR code. Use o código para digitar.")?;
+    let qr = qrcodegen::QrCode::encode_text(uri, qrcodegen::QrCodeEcc::Medium).map_err(|_| ts!("Não consegui montar o QR code. Use o código para digitar.", "Could not build the QR code. Use the code to type in."))?;
     Ok((0..qr.size()).map(|y| (0..qr.size()).map(|x| if qr.get_module(x, y) { '1' } else { '0' }).collect()).collect())
 }
 
@@ -264,7 +264,7 @@ impl Remote {
         self.epoch.fetch_add(1, Ordering::SeqCst);
         *self.mfa.known.lock().unwrap() = Mfa::Unknown;
         *self.error.lock().unwrap() = None;
-        self.audit("-", "-", "Acesso remoto", if why == Lost::TwoSteps { "parado: a conta passou a pedir verificação em duas etapas" } else { "parado: a sessão deste computador foi encerrada" }, "automático");
+        self.audit("-", "-", ts!("Acesso remoto", "Remote access"), if why == Lost::TwoSteps { ts!("parado: a conta passou a pedir verificação em duas etapas", "stopped: the account now requires two-step verification") } else { ts!("parado: a sessão deste computador foi encerrada", "stopped: this computer's session was ended") }, ts!("automático", "automatic"));
         true
     }
 
@@ -278,7 +278,7 @@ impl Remote {
         let factors = totp_ids(&value["user"]);
         if factors.is_empty() {
             let _ = auth(server, "POST", "logout?scope=local", Some(&access), json!({}));
-            return Err("Esta conta usa uma segunda etapa que o SheepDesk não atende (só aplicativo autenticador). Remova-a no painel do Supabase.".into());
+            return Err(ts!("Esta conta usa uma segunda etapa que o SheepDesk não atende (só aplicativo autenticador). Remova-a no painel do Supabase.", "This account uses a second step that SheepDesk does not support (authenticator app only). Remove it in the Supabase dashboard.").into());
         }
         *self.mfa.waiting.lock().unwrap() = Some(Waiting { server: server.clone(), access, factors, email: email.into(), name: name.into(), since: Instant::now() });
         Ok(true)
@@ -333,12 +333,12 @@ impl Remote {
     fn mfa_enroll(&self) -> Result<Enroll, String> {
         // Sem a regra no banco, a segunda etapa só trancaria as telas.
         if !matches!(self.read_schema()?, server::Schema::Current | server::Schema::Newer(_)) {
-            return Err("Atualize o banco antes: é ele que exige a segunda etapa. Copie o SQL de atualização, aqui em Acesso remoto, e rode no SQL Editor do Supabase.".into());
+            return Err(ts!("Atualize o banco antes: é ele que exige a segunda etapa. Copie o SQL de atualização, aqui em Acesso remoto, e rode no SQL Editor do Supabase.", "Update the database first: it is what enforces the second step. Copy the update SQL, here in Remote access, and run it in the Supabase SQL Editor.").into());
         }
         let (server, token, user) = self.account()?;
         if verified(&user).next().is_some() {
             *self.mfa.known.lock().unwrap() = Mfa::On;
-            return Err("A verificação em duas etapas já está ativa nesta conta.".into());
+            return Err(ts!("A verificação em duas etapas já está ativa nesta conta.", "Two-step verification is already active on this account.").into());
         }
         // Cadastros começados e não confirmados, daqui ou do celular.
         for f in user["factors"].as_array().into_iter().flatten().filter(|f| f["status"] == "unverified" && f["friendly_name"] == NAME) {
@@ -347,11 +347,11 @@ impl Remote {
             }
         }
         let made = auth(&server, "POST", "factors", Some(&token), json!({ "factor_type": "totp", "friendly_name": NAME, "issuer": NAME })).map_err(String::from)?;
-        let factor = made["id"].as_str().filter(|i| ai::valid_id(i)).ok_or("O servidor não devolveu o cadastro")?.to_string();
+        let factor = made["id"].as_str().filter(|i| ai::valid_id(i)).ok_or(ts!("O servidor não devolveu o cadastro", "The server did not return the registration"))?.to_string();
         let secret = made["totp"]["secret"].as_str().unwrap_or("");
         let uri = made["totp"]["uri"].as_str().unwrap_or("");
         if secret.is_empty() || secret.len() > 128 || !secret.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7')) || !uri.starts_with("otpauth://totp/") || uri.len() > 1000 {
-            return Err("O servidor devolveu um cadastro que não entendi".into());
+            return Err(ts!("O servidor devolveu um cadastro que não entendi", "The server returned a registration that could not be understood").into());
         }
         Ok(Enroll { factor, secret: secret.into(), qr: qr_rows(uri)? })
     }
@@ -372,10 +372,10 @@ impl Remote {
 
     fn mfa_activate(&self, factor: &str, code: &str) -> Result<(), String> {
         if !ai::valid_id(factor) {
-            return Err("Cadastro inválido. Comece de novo.".into());
+            return Err(ts!("Cadastro inválido. Comece de novo.", "Invalid registration. Start again.").into());
         }
         self.step_up(&[factor.to_string()], code)?;
-        self.audit("-", "-", "Verificação em duas etapas", "ativada", "computador");
+        self.audit("-", "-", ts!("Verificação em duas etapas", "Two-step verification"), ts!("ativada", "turned on"), here());
         Ok(())
     }
 
@@ -398,7 +398,7 @@ impl Remote {
             for factor in &factors {
                 auth(&server, "DELETE", &format!("factors/{factor}"), Some(&token), Value::Null).map_err(String::from)?;
             }
-            self.audit("-", "-", "Verificação em duas etapas", "desativada", "computador");
+            self.audit("-", "-", ts!("Verificação em duas etapas", "Two-step verification"), ts!("desativada", "turned off"), here());
             // O próximo token já vem com o nível certo.
             self.session.lock().unwrap().valid_until = None;
         }

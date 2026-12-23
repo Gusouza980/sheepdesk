@@ -15,6 +15,7 @@ import {
   type DbSchema,
   type Server,
 } from "./servers";
+import { BACKEND_TEXT, locale, tr } from "./i18n";
 
 type HistoryItem = { sql: string; at: Date; ok: boolean; rows: number; ms: number; error: string | null };
 
@@ -33,11 +34,10 @@ export default function OnlineDb({ server, disabled, changed }: { server: Server
     return (
       <div className="empty">
         <p>
-          <b>Nenhum banco liberado neste servidor.</b>
+          <b>{tr.online.noDatabasesAllowedOnThisServer}</b>
         </p>
         <p className="muted small">
-          Edite o servidor e, no passo "O que liberar", cadastre o banco (Postgres, MySQL ou MariaDB), de preferência com um usuário só de leitura. A senha fica no
-          cofre do sistema.
+          {tr.online.editServerAndInWhatTo2}
         </p>
       </div>
     );
@@ -100,7 +100,7 @@ function DbView({
     const text = sql.trim();
     if (!text || blocked) return;
     await guarded(
-      "Consultando...",
+      "query",
       async () => {
         const r = await serversApi.dbQuery(server.id, db.id, text, maxRows);
         setResult(r);
@@ -117,7 +117,7 @@ function DbView({
 
   async function loadSchema() {
     await guarded(
-      "Lendo o esquema...",
+      "schema",
       async () => {
         setSchema(await serversApi.dbSchema(server.id, db.id));
         setSchemaError(null);
@@ -128,7 +128,7 @@ function DbView({
 
   async function checkUser() {
     await guarded(
-      "Conferindo o usuário...",
+      "user",
       async () => {
         setPrivileges(await serversApi.dbPrivileges(server.id, db.id));
       },
@@ -165,7 +165,7 @@ function DbView({
       <div className="toolbar-card">
         <IconDatabase size={15} />
         {dbs.length > 1 ? (
-          <select aria-label="Banco" value={db.id} onChange={(e) => setDbId(e.target.value)}>
+          <select aria-label={tr.common.database} value={db.id} onChange={(e) => setDbId(e.target.value)}>
             {dbs.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.label} ({ENGINE_LABEL[d.engine]})
@@ -178,13 +178,13 @@ function DbView({
         <span className="mono small muted">
           {ENGINE_LABEL[db.engine]} · {db.user}@{db.host}:{db.port}/{db.database}
         </span>
-        <span className="status-badge on" title="Sessão em modo somente leitura, filtro de consultas e tetos">
-          <IconLock size={11} /> somente leitura
+        <span className="status-badge on" title={tr.online.readOnlySessionQueryFilterAnd}>
+          <IconLock size={11} /> {tr.online.readOnly}
         </span>
         <span className="grow" />
-        <button type="button" disabled={blocked || !!busy} onClick={() => void checkUser()} title="Consulta os privilégios do usuário do banco e avisa se ele pode escrever">
+        <button type="button" disabled={blocked || !!busy} onClick={() => void checkUser()} title={tr.online.checksDatabaseUsersPrivilegesAndWarns}>
           <IconShield size={13} />
-          Conferir usuário
+          {tr.online.checkUser}
         </button>
       </div>
 
@@ -192,7 +192,7 @@ function DbView({
         <div className="banner warning" role="status">
           <IconLock size={16} />
           <span className="grow">
-            Sem senha guardada para este banco no cofre do sistema. Edite o servidor e informe a senha (ela não fica no banco do app nem em arquivo).
+            {tr.online.thereIsNoPasswordForThis}
           </span>
         </div>
       )}
@@ -203,12 +203,11 @@ function DbView({
           <div className="grow small">
             {privileges.read_only ? (
               <>
-                O usuário <b className="mono">{privileges.user}</b> só lê: nenhum privilégio de escrita encontrado.
+                {tr.online.userIsReadOnlyNoWrite(privileges.user)}
               </>
             ) : (
               <>
-                <b>O usuário {privileges.user} pode escrever neste banco.</b> A sessão continua somente leitura (e o filtro recusa o resto), mas o recomendado é
-                um usuário só com SELECT:
+                {tr.online.userCanWriteToThisDatabase(privileges.user)}
                 <ul className="tight">
                   {privileges.warnings.map((w) => (
                     <li key={w}>{w}</li>
@@ -217,7 +216,7 @@ function DbView({
               </>
             )}
           </div>
-          <button type="button" className="ghost" aria-label="Fechar" onClick={() => setPrivileges(null)}>
+          <button type="button" className="ghost" aria-label={tr.common.close} onClick={() => setPrivileges(null)}>
             <IconX size={13} />
           </button>
         </div>
@@ -226,17 +225,17 @@ function DbView({
       <div className="db-workbench" style={{ "--db-side": "290px" } as React.CSSProperties}>
         <aside className="db-sidebar">
           <div className="row">
-            <b className="grow small">Esquema</b>
+            <b className="grow small">{tr.online.schema}</b>
             <button type="button" className="ghost small" disabled={blocked || !!busy} onClick={() => void loadSchema()}>
               <IconRefresh size={12} />
-              {schema ? "Atualizar" : "Carregar"}
+              {schema ? tr.common.refresh : tr.common.load}
             </button>
           </div>
           {schemaError !== null && <ErrorBox error={schemaError} />}
-          {!schema && schemaError === null && <p className="muted small">Tabelas, colunas e contagem aproximada (estatística do banco; nenhuma linha é lida).</p>}
+          {!schema && schemaError === null && <p className="muted small">{tr.online.tablesColumnsAndApproximateCountsDatabase}</p>}
           {schema && (
             <>
-              <input type="search" className="side-search" placeholder="Filtrar tabelas e colunas..." aria-label="Filtrar esquema" value={filter} onChange={(e) => setFilter(e.target.value)} />
+              <input type="search" className="side-search" placeholder={tr.online.filterTablesAndColumns} aria-label={tr.online.filterSchema} value={filter} onChange={(e) => setFilter(e.target.value)} />
               <div className="db-table-list">
                 {tables.map((t) => {
                   const key = `${t.schema}.${t.name}`;
@@ -248,12 +247,12 @@ function DbView({
                         className="db-table-item"
                         onClick={() => setOpen((o) => (o.has(key) ? new Set([...o].filter((x) => x !== key)) : new Set([...o, key])))}
                         onDoubleClick={() => queryTable(t.schema, t.name)}
-                        title="Clique para ver as colunas; duplo clique para consultar"
+                        title={tr.online.clickToSeeColumnsDoubleClick}
                       >
                         <IconChevronRight size={12} className={isOpen ? "rot90" : ""} />
                         <span className="mono grow ellipsis">{t.schema && t.schema !== "public" && db.engine === "postgres" ? key : t.name}</span>
-                        {t.kind === "view" && <span className="tag">visão</span>}
-                        <span className="muted small">{t.rows_estimate !== null ? `~${t.rows_estimate.toLocaleString("pt-BR")}` : ""}</span>
+                        {t.kind === "view" && <span className="tag">{tr.online.view}</span>}
+                        <span className="muted small">{t.rows_estimate !== null ? `~${t.rows_estimate.toLocaleString(locale())}` : ""}</span>
                       </button>
                       {isOpen && (
                         <div className="schema-cols">
@@ -261,24 +260,24 @@ function DbView({
                             <div key={c.name} className="row small">
                               <span className="mono grow ellipsis">{c.name}</span>
                               {c.masked && (
-                                <span className="tag warn" title="Vem mascarada nas consultas">
-                                  mascarada
+                                <span className="tag warn" title={tr.online.comesMaskedInQueries}>
+                                  {tr.online.masked}
                                 </span>
                               )}
                               <span className="muted mono">{c.data_type}</span>
                             </div>
                           ))}
                           <button type="button" className="link small" onClick={() => queryTable(t.schema, t.name)}>
-                            Consultar 50 linhas
+                            {tr.online.query50Rows}
                           </button>
                         </div>
                       )}
                     </div>
                   );
                 })}
-                {!tables.length && <p className="muted small">Nenhuma tabela.</p>}
+                {!tables.length && <p className="muted small">{tr.online.noTables}</p>}
               </div>
-              {schema.truncated && <p className="small warn-text">Esquema grande: mostrando as primeiras 500 tabelas.</p>}
+              {schema.truncated && <p className="small warn-text">{tr.online.largeSchemaShowingFirst500Tables}</p>}
             </>
           )}
         </aside>
@@ -288,7 +287,7 @@ function DbView({
             <textarea
               ref={editor}
               className="mono db-sql"
-              aria-label="Consulta SQL"
+              aria-label={tr.online.sqlQuery}
               spellCheck={false}
               placeholder={"SELECT id, status, total FROM orders WHERE created_at > now() - interval '1 hour' ORDER BY id DESC"}
               value={sql}
@@ -302,25 +301,25 @@ function DbView({
             />
             <div className="row small">
               <span className="muted grow">
-                Uma instrução: <b>SELECT</b>, <b>EXPLAIN</b> (sem ANALYZE), <b>SHOW</b> ou <b>DESCRIBE</b>. Sem <code>;</code> no meio e sem barra invertida. Tempo máximo de 15 s.
+                {tr.online.singleStatementSelectExplainWithoutAnalyze}
               </span>
-              <select aria-label="Máximo de linhas" value={maxRows} onChange={(e) => setMaxRows(Number(e.target.value))}>
+              <select aria-label={tr.online.maximumRows} value={maxRows} onChange={(e) => setMaxRows(Number(e.target.value))}>
                 {[50, 200, 500, 1000].map((n) => (
                   <option key={n} value={n}>
-                    até {n} linhas
+                    {tr.online.upToRows(n)}
                   </option>
                 ))}
               </select>
               <button type="button" className="primary" disabled={blocked || !!busy || !sql.trim()} onClick={() => void run()} title="Ctrl+Enter">
                 <IconPlay size={13} />
-                {busy === "Consultando..." ? "Consultando..." : "Executar"}
+                {busy === "query" ? tr.common.checking : tr.common.run2}
               </button>
             </div>
           </section>
 
           {busy && (
             <div className="row muted small">
-              <span className="spinner" /> {busy}
+              <span className="spinner" /> {busy === "query" ? tr.common.checking : busy === "schema" ? tr.online.readingTheSchema : tr.online.checkingTheUser}
             </div>
           )}
           {error !== null && <ErrorBox error={error} />}
@@ -329,12 +328,12 @@ function DbView({
             <section className="db-results">
               <div className="row small">
                 <span className="grow">
-                  <b>{result.row_count}</b> linha(s) · {result.elapsed_ms} ms · {fileSize(result.bytes)}
-                  {result.truncated && <span className="warn-text"> · cortado no teto de {result.max_rows} linhas</span>}
+                  {tr.online.rowsMs({ row_count: result.row_count, elapsed_ms: result.elapsed_ms, fileSize: fileSize(result.bytes) })}
+                  {result.truncated && <span className="warn-text"> {tr.online.cutAtLimitOfRows(result.max_rows)}</span>}
                 </span>
                 <button type="button" className="ghost" disabled={!result.rows.length} onClick={() => void copy()}>
                   {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                  {copied ? "Copiado" : "Copiar"}
+                  {copied ? tr.common.copied : tr.common.copy}
                 </button>
               </div>
               {(result.masked_columns.length > 0 || result.masked_cells > 0) && (
@@ -342,10 +341,10 @@ function DbView({
                   <IconLock size={12} />
                   {result.masked_columns.length > 0 && (
                     <span>
-                      {result.masked_columns.length} coluna(s) mascarada(s): <span className="mono">{result.masked_columns.join(", ")}</span>.
+                      {tr.online.maskedColumns(result.masked_columns.length)} <span className="mono">{result.masked_columns.join(", ")}</span>.
                     </span>
                   )}
-                  {result.masked_cells > 0 && <span> {result.masked_cells} célula(s) com dado sensível mascarado (CPF, cartão, token, e-mail...).</span>}
+                  {result.masked_cells > 0 && <span> {tr.online.cellsWithMaskedSensitiveDataCpf(result.masked_cells)}</span>}
                 </div>
               )}
               {result.columns.length ? (
@@ -364,7 +363,7 @@ function DbView({
                       {result.rows.map((r, i) => (
                         <tr key={i}>
                           {r.map((cell, j) => (
-                            <td key={j} className={"mono" + (cell === "NULL" ? " muted" : "") + (cell.includes("[mascarado]") || cell.includes("[oculto]") ? " masked-cell" : "")} title={cell}>
+                            <td key={j} className={"mono" + (cell === "NULL" ? " muted" : "") + (BACKEND_TEXT.masked.some((m) => cell.includes(m)) ? " masked-cell" : "")} title={cell}>
                               {cell}
                             </td>
                           ))}
@@ -374,20 +373,20 @@ function DbView({
                   </table>
                 </div>
               ) : (
-                <p className="muted small">A consulta não devolveu colunas.</p>
+                <p className="muted small">{tr.online.queryReturnedNoColumns}</p>
               )}
             </section>
           )}
 
           {history.length > 0 && (
             <section className="db-queries">
-              <b className="small">Histórico desta sessão</b>
+              <b className="small">{tr.online.thisSessionsHistory}</b>
               {history.map((h, i) => (
-                <button key={i} type="button" className="history-row" onClick={() => setSql(h.sql)} title="Usar de novo">
+                <button key={i} type="button" className="history-row" onClick={() => setSql(h.sql)} title={tr.online.useAgain}>
                   <span className={"dot " + (h.ok ? "on" : "err")} />
                   <span className="mono grow ellipsis">{h.sql}</span>
-                  <span className="muted small">{h.ok ? `${h.rows} linha(s), ${h.ms} ms` : h.error}</span>
-                  <span className="muted small">{h.at.toLocaleTimeString("pt-BR")}</span>
+                  <span className="muted small">{h.ok ? tr.online.rowsMs2(h.rows, h.ms) : h.error}</span>
+                  <span className="muted small">{h.at.toLocaleTimeString(locale())}</span>
                 </button>
               ))}
             </section>
@@ -396,40 +395,40 @@ function DbView({
       </div>
 
       {confirming && (
-        <div className="overlay" role="dialog" aria-modal="true" aria-label="Confirmar consulta ao banco de produção">
+        <div className="overlay" role="dialog" aria-modal="true" aria-label={tr.online.confirmQueryOnProductionDatabase}>
           <div className="modal">
             <div className="prod-band">
               <IconShield size={15} />
-              <b>PRODUÇÃO</b>
+              <b>{tr.common.production}</b>
               <span className="grow">{server.name}</span>
             </div>
-            <h2>Consultar o banco de produção?</h2>
+            <h2>{tr.online.queryTheProductionDatabase}</h2>
             <div className="kv small">
-              <span className="muted">Servidor</span>
+              <span className="muted">{tr.common.server}</span>
               <span>
                 {server.name} ({ENV_LABEL[server.environment]}) · <span className="mono">{server.host}</span>
               </span>
-              <span className="muted">Banco</span>
+              <span className="muted">{tr.common.database}</span>
               <span className="mono">
-                {ENGINE_LABEL[db.engine]} {db.database} em {db.host}:{db.port}
+                {tr.online.at({ ENGINE_LABEL: ENGINE_LABEL[db.engine], database: db.database, host: db.host, port: db.port })}
               </span>
-              <span className="muted">Usuário</span>
+              <span className="muted">{tr.common.user}</span>
               <span className="mono">{db.user}</span>
             </div>
             <ul className="small security-list">
-              <li>Só leitura: a sessão abre em modo somente leitura e termina com ROLLBACK; só uma instrução SELECT, EXPLAIN, SHOW ou DESCRIBE é aceita.</li>
-              <li>Até {maxRows} linhas, 15 s por consulta e limite de consultas por minuto.</li>
-              <li>Colunas sensíveis e padrões (CPF, cartão, tokens, e-mails) vêm mascarados.</li>
-              <li>A consulta fica na auditoria (texto com segredos escondidos, linhas, tamanho e um hash; nunca o resultado).</li>
+              <li>{tr.online.readOnlySessionOpensInRead}</li>
+              <li>{tr.online.upToRows15SPer(maxRows)}</li>
+              <li>{tr.online.sensitiveColumnsAndPatternsCpfCard}</li>
+              <li>{tr.online.queryIsRecordedInAuditLog}</li>
             </ul>
-            <p className="small muted">Vale para este banco até você fechar o app ou usar "Desconectar tudo".</p>
+            <p className="small muted">{tr.online.appliesToThisDatabaseUntilYou}</p>
             <div className="row">
               <span className="grow" />
               <button type="button" className="ghost" onClick={() => setConfirming(null)}>
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button type="button" className="primary" onClick={() => void confirming()}>
-                Confirmar e consultar
+                {tr.online.confirmAndQuery}
               </button>
             </div>
           </div>

@@ -1,275 +1,277 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128@2x.png" width="112" alt="Logo do SheepDesk">
+**English** · [Português](README.pt-BR.md)
+
+<img src="src-tauri/icons/128x128@2x.png" width="112" alt="SheepDesk logo">
 
 # SheepDesk
 
-**Todos os seus projetos com Docker, Git, tarefas e agentes de IA em um único app desktop.**
+**All your projects with Docker, Git, tasks, and AI agents in a single desktop app.**
 
-[![Última versão](https://img.shields.io/github/v/release/Gusouza980/sheepdesk?label=vers%C3%A3o&color=22c55e)](https://github.com/Gusouza980/sheepdesk/releases/latest)
-![Plataformas](https://img.shields.io/badge/Windows%20%7C%20WSL%20%7C%20Linux-22c55e?label=plataformas)
+[![Latest release](https://img.shields.io/github/v/release/Gusouza980/sheepdesk?label=release&color=22c55e)](https://github.com/Gusouza980/sheepdesk/releases/latest)
+![Platforms](https://img.shields.io/badge/Windows%20%7C%20WSL%20%7C%20Linux-22c55e?label=platforms)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
 
-[**Baixar**](https://github.com/Gusouza980/sheepdesk/releases/latest) · [Funcionalidades](#funcionalidades) · [Instalação](#instalação) · [Desenvolvimento](#desenvolvimento)
+[**Download**](https://github.com/Gusouza980/sheepdesk/releases/latest) · [Features](#features) · [Installation](#installation) · [Development](#development)
 
-<img src="docs/screenshots/visao-geral.png" alt="Visão geral do SheepDesk, com projetos, containers, portas e tarefas do dia">
+<img src="docs/screenshots/visao-geral.png" alt="SheepDesk overview with projects, containers, ports, and today's tasks">
 
 </div>
 
-> Os prints deste README usam dados fictícios.
+> The screenshots in this README use made-up data and show the app in Portuguese.
 
-## O que é
+## What it is
 
-O SheepDesk é um painel local para quem desenvolve em vários projetos, com ou sem Docker Compose. Você aponta para as pastas dos seus projetos e passa a subir o ambiente, ler logs, mexer no banco, fazer commit, revisar PR, cronometrar tarefas e acompanhar o uso das suas IAs sem sair da mesma janela.
+SheepDesk is a local dashboard for developers who work on several projects, with or without Docker Compose. Point it at your project folders and you can start the environment, read logs, work with the database, commit, review PRs, time your tasks, and keep an eye on your AI usage without leaving the window.
 
-Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mudar nada nos seus projetos.
+It runs on your machine, uses the Docker and Git you already have, and doesn't require any changes to your projects.
 
-## Que dores ele resolve
+## What it solves
 
-| O problema | Com o SheepDesk |
+| The problem | With SheepDesk |
 |---|---|
-| "Em que pasta estava esse projeto e qual era o comando para subir?" | Todos os projetos na barra lateral. Um clique sobe o ambiente, com os terminais e comandos salvos. |
-| "A porta 3306 já está em uso." | Ele mostra quem está usando, sugere outra porta ou para o container culpado, sem editar o seu `docker-compose.yml`. |
-| "Preciso trocar de cliente e derrubar tudo do outro." | **Perfis de trabalho** derrubam o que não é do perfil e sobem o que é. |
-| "O container caiu e o log é um paredão de texto." | Notificação na hora, logs com busca e **Explicar com IA** para analisar o erro. |
-| "Dei `git pull` e o projeto quebrou." | Ele percebe lockfiles alterados e migrations novas e sugere o comando que falta. |
-| "Tenho medo de restaurar esse dump." | Antes de restaurar, o banco atual é salvo automaticamente. |
-| "O que eu fiz ontem mesmo?" | Quadro de tarefas com cronômetro, commits por tarefa e **Daily / Standup com IA**. |
-| "Quanto ainda me resta de Claude, Codex e Cursor esta semana?" | A **Central de IAs** mostra os limites das assinaturas e o consumo por projeto e modelo. |
-| "Onde estava aquela conversa com a IA sobre esse bug?" | Histórico unificado das sessões de Claude Code, Codex, Cursor e Gemini CLI, com retomada e handoff. |
+| "Which folder was that project in, and what was the command to start it?" | Every project is in the sidebar. One click starts the environment, along with its terminals and saved commands. |
+| "Port 3306 is already in use." | It shows what's using the port, and can suggest another one or stop the culprit container, without editing your `docker-compose.yml`. |
+| "I need to switch clients and shut down everything from the other one." | **Work profiles** stop what isn't in the profile and start what is. |
+| "The container crashed and the log is a wall of text." | An instant notification, searchable logs, and **Explain with AI** to analyze the error. |
+| "I ran `git pull` and the project broke." | It notices changed lockfiles and new migrations and suggests the missing command. |
+| "I'm afraid to restore this dump." | The current database is saved automatically before restoring. |
+| "What did I do yesterday, again?" | A task board with a timer, commits per task, and **Daily / Standup with AI**. |
+| "How much Claude, Codex, and Cursor do I have left this week?" | The **AI Hub** shows your subscription limits and usage by project and model. |
+| "Where was that AI conversation about this bug?" | A unified history of Claude Code, Codex, Cursor, and Gemini CLI sessions, with resume and handoff. |
 
-## Funcionalidades
+## Features
 
-### 🐳 Projetos e containers
+### 🐳 Projects and containers
 
-<img src="docs/screenshots/projeto.png" alt="Tela de um projeto com seus containers, portas e uso de CPU e memória">
+<img src="docs/screenshots/projeto.png" alt="A project screen with its containers, ports, and CPU and memory usage">
 
-- Subir, parar, reiniciar e reconstruir o projeto inteiro ou um serviço específico
-- CPU e memória por container, alertas de queda, reinício em loop e falta de memória
-- Portas clicáveis, com etiquetas, e resolução de conflitos de porta
-- Health checks de URLs do projeto
-- Navegação pelos arquivos do container, redes, volumes e limpeza de disco do Docker
-- Túnel para expor uma porta local
-- Funciona com Docker no Linux, no Windows e dentro do WSL
-- Suporte a Laravel Sail
+- Start, stop, restart, and rebuild the whole project or a single service
+- CPU and memory per container, with alerts for crashes, restart loops, and out-of-memory kills
+- Clickable, labeled ports, and port conflict resolution
+- Health checks for your project's URLs
+- Browse container files, networks, and volumes, and clean up Docker disk space
+- A tunnel to expose a local port
+- Works with Docker on Linux, on Windows, and inside WSL
+- Laravel Sail support
 
-### 🧰 O dia a dia do projeto, em abas
+### 🧰 Everyday project work, in tabs
 
-- **Logs** ao vivo, com filtro por serviço, busca e erros em destaque
-- **Banco** (MySQL, MariaDB, PostgreSQL): console, explorador, migrations, backup e restauração
-- **Infra**: Redis, caixa de e-mail de desenvolvimento e filas
-- **.env**: cria a partir do `.env.example`, aponta variáveis faltando e guarda presets
-- **HTTP**: cliente para testar a API, com requisições salvas por projeto
-- **Testes**: detecta e roda a suíte do projeto
-- **Terminais** do sistema e de dentro dos containers, com comandos salvos
+- **Logs**: live, with per-service filters, search, and highlighted errors
+- **Database** (MySQL, MariaDB, PostgreSQL): console, explorer, migrations, backup, and restore
+- **Infra**: Redis, development mailbox, and queues
+- **.env**: creates it from `.env.example`, points out missing variables, and keeps presets
+- **HTTP**: a client to test your API, with requests saved per project
+- **Tests**: detects and runs the project's test suite
+- **Terminals** on your system and inside containers, with saved commands
 
-### 🌿 Git e pull requests
+### 🌿 Git and pull requests
 
-<img src="docs/screenshots/git.png" alt="Aba Git com branches, arquivos alterados, commit e histórico">
+<img src="docs/screenshots/git.png" alt="Git tab with branches, changed files, commit, and history">
 
-- Stage, commit, fetch, pull, push, branches, stashes e worktrees
-- **Mensagem de commit gerada por IA**, seguindo Conventional Commits ou a sua própria skill
-- Resolução de conflitos na própria interface
-- Criação de PR, release e changelog
-- **Code review com IA**: achados por urgência, na linha do diff, que podem virar tarefas
-- **Resumo do PR com IA**, com guia de testes, para revisar antes de publicar
-- Clone de repositórios do **GitHub e do GitLab**, direto para a lista de projetos
+- Stage, commit, fetch, pull, push, branches, stashes, and worktrees
+- **AI-generated commit messages** that follow Conventional Commits or your own skill
+- Conflict resolution right in the interface
+- PR, release, and changelog creation
+- **AI code review**: findings by severity, on the diff line, that can become tasks
+- **AI PR summary**, with a testing guide, to review before publishing
+- Clone repositories from **GitHub and GitLab** straight into your project list
 
-### ✅ Tarefas e tempo
+### ✅ Tasks and time
 
-<img src="docs/screenshots/tarefas.png" alt="Quadro kanban de tarefas com prioridades, prazos e cronômetro">
+<img src="docs/screenshots/tarefas.png" alt="Kanban task board with priorities, due dates, and a timer">
 
-- Kanban por projeto e um quadro geral com todos eles
-- Cronômetro por tarefa, que continua rodando com o app na bandeja
-- Prioridade, prazo e importação de issues
-- Iniciar a tarefa já criando a branch, e guardar os commits feitos nela
-- **Resumo do dia**: o que precisa de você agora em todos os projetos (revisões, PRs travados, tarefas vencendo, aprovações da IA), o que mudou desde ontem e o que ficou sem commit ou push
-- **Daily / Standup com IA** a partir do que você trabalhou
+- A kanban board per project and an overall board with all of them
+- A timer per task that keeps running while the app is in the tray
+- Priorities, due dates, and issue import
+- Start a task by creating its branch, and keep track of the commits made on it
+- **Daily digest**: what needs you right now across all your projects (reviews, blocked PRs, tasks due, AI approvals), what changed since yesterday, and what was left uncommitted or unpushed
+- **Daily / Standup with AI**, based on what you worked on
 
-### 🤖 Central de IAs
+### 🤖 AI Hub
 
-<img src="docs/screenshots/ia-consumo.png" alt="Central de IAs mostrando os limites das assinaturas do Claude Code, Codex e Cursor">
+<img src="docs/screenshots/ia-consumo.png" alt="AI Hub showing the subscription limits for Claude Code, Codex, and Cursor">
 
-- **Limites das assinaturas** de Claude Code, Codex e Cursor: quanto já usou e quando reinicia
-- **Consumo e custos** por projeto, modelo, provedor e origem, com orçamentos
-- **Sessões em worktrees**: rode um agente numa branch isolada, veja o diff, rode os testes e então faça o merge ou abra o PR
-- **Instruções e MCP** dos seus agentes em um lugar
-- **Skills** do Claude Code, Codex e Cursor: veja quais cada IA enxerga, quanto ocupam e quais estão repetidas; ligue, desligue, crie, edite, copie de uma IA para outra e desfaça uma remoção
-- **Prompts do app**: as instruções que o próprio SheepDesk usa em review, resumo de PR e commit
-- **Saúde e perfis**: o que está instalado e conectado, e perfis de custo e qualidade
+- **Subscription limits** for Claude Code, Codex, and Cursor: how much you've used and when it resets
+- **Usage and costs** by project, model, provider, and source, with budgets
+- **Worktree sessions**: run an agent on an isolated branch, see the diff, run the tests, then merge or open the PR
+- Your agents' **instructions and MCP** in one place
+- **Skills** for Claude Code, Codex, and Cursor: see which ones each AI can find, how much room they take, and which are duplicated; turn them on or off, create, edit, copy them from one AI to another, and undo a removal
+- **App prompts**: the instructions SheepDesk itself uses for reviews, PR summaries, and commits
+- **Health and profiles**: what's installed and connected, plus cost and quality profiles
 
-<img src="docs/screenshots/ia-historico.png" alt="Histórico de sessões de Claude Code e Codex com opções de retomar e fazer handoff">
+<img src="docs/screenshots/ia-historico.png" alt="History of Claude Code and Codex sessions with resume and handoff options">
 
-- **Histórico unificado** de Claude Code, Codex, Cursor e Gemini CLI
-- **Retomar** uma conversa de onde parou ou fazer **handoff** dela para outra IA
+- **Unified history** for Claude Code, Codex, Cursor, and Gemini CLI
+- **Resume** a conversation where it left off, or **hand it off** to another AI
 
-### ✨ A IA certa para cada ação
+### ✨ The right AI for each action
 
-<img src="docs/screenshots/ia-configuracao.png" alt="Configuração de provedor, modelo e effort para cada ação de IA">
+<img src="docs/screenshots/ia-configuracao.png" alt="Provider, model, and effort settings for each AI action">
 
-Para code review, resumo de PR, explicação de erros e mensagem de commit você escolhe, separadamente, o provedor, a versão do modelo e o effort. As instruções de cada ação são editáveis em **Prompts do app**.
+For code reviews, PR summaries, error explanations, and commit messages, you choose the provider, model version, and effort separately. Each action's instructions can be edited in **App prompts**.
 
-| Como conectar | Provedores |
+| How to connect | Providers |
 |---|---|
-| Com a sua assinatura, pelo login da ferramenta oficial | Claude Code, OpenAI Codex, Cursor (experimental) |
-| Com chave de API | Claude, OpenAI, Google Gemini |
-| Com o seu servidor | Qualquer API compatível com OpenAI, como o Ollama |
+| With your subscription, through the official tool's login | Claude Code, OpenAI Codex, Cursor (experimental) |
+| With an API key | Claude, OpenAI, Google Gemini |
+| With your own server | Any OpenAI-compatible API, such as Ollama |
 
-### ⚡ E mais
+### ⚡ And more
 
-- Paleta de comandos com `Ctrl+K`
-- Chat com IA no contexto do projeto
-- Auditoria de dependências
-- Exportar e importar as suas configurações
-- Ícone na bandeja e atualização automática do app
+- Command palette with `Ctrl+K`
+- AI chat with your project as context
+- Dependency audits
+- Export and import your settings
+- Tray icon and automatic app updates
 
-### 🛰️ Servidores online e celular
+### 🛰️ Remote servers and your phone
 
-- **Servidores por SSH, somente leitura**: logs (inclusive pastas de log diários), status, arquivos, banco e investigação por IA
-- **Pelo celular**: serviços, Git, pedidos à IA, PRs e code review, tarefas, resumo do dia e avisos, com verificação em duas etapas opcional
+- **Servers over SSH, read-only**: logs (including daily log folders), status, files, database, and AI investigation
+- **From your phone**: services, Git, AI requests, PRs and code review, tasks, the daily digest, and notifications, with optional two-step verification
 
-## É para você?
+## Is it for you?
 
-**Provavelmente sim**, se você mantém mais de um projeto, alterna entre clientes ou produtos, usa Windows com WSL ou Linux, ou trabalha com Claude Code, Codex ou Cursor e quer enxergar tudo isso junto.
+**Probably yes** if you maintain more than one project, switch between clients or products, use Windows with WSL or Linux, or work with Claude Code, Codex, or Cursor and want to see all of it together.
 
-**Provavelmente não**, se você procura administrar servidores (o acesso a eles é só de leitura) ou Kubernetes, ou se usa macOS (ainda não há build).
+**Probably not** if you're looking for a way to manage servers (access to them is read-only) or Kubernetes, or if you use macOS (there's no build yet).
 
-## Instalação
+## Installation
 
-Baixe na [página de releases](https://github.com/Gusouza980/sheepdesk/releases/latest):
+Download it from the [releases page](https://github.com/Gusouza980/sheepdesk/releases/latest):
 
-| Sistema | Arquivo |
+| System | File |
 |---|---|
 | Windows 10/11 | `.exe` |
 | Ubuntu / Debian | `.deb` |
 | Fedora | `.rpm` |
-| Outras distros | `.AppImage` |
+| Other distros | `.AppImage` |
 
-No Ubuntu/Debian, depois de baixar:
+On Ubuntu/Debian, after downloading:
 
 ```bash
 sudo apt install ./SheepDesk_*_amd64.deb
 ```
 
-**Você vai precisar de:**
+**You'll need:**
 
-- Opcional, para projetos com containers: Docker com `docker compose` (no Linux, funcionando sem `sudo`; no Windows, nativo ou dentro do WSL)
+- Optional, for projects with containers: Docker with `docker compose` (on Linux, working without `sudo`; on Windows, native or inside WSL)
 - Git
-- Opcional, para os recursos de IA: Claude Code, Codex ou Cursor instalados e logados, ou uma chave de API
+- Optional, for the AI features: Claude Code, Codex, or Cursor installed and signed in, or an API key
 
-As próximas versões o próprio app oferece para instalar.
+After that, the app itself offers new versions as they come out.
 
-## Primeiros passos
+## Getting started
 
-1. Abra o SheepDesk e clique em **Adicionar projeto**, escolhendo uma pasta com `docker-compose.yml`. Ou vá em **Repositórios** para clonar do GitHub ou GitLab.
-2. Clique em **Iniciar ambiente**.
-3. Se for usar IA, abra **IA e integrações** e conecte o provedor que você já usa.
+1. Open SheepDesk and click **Add project**, then pick a folder with a `docker-compose.yml`. Or go to **Repositories** to clone from GitHub or GitLab.
+2. Click **Start environment**.
+3. To use AI, open **AI & integrations** and connect the provider you already use.
 
-## Acesso remoto pelo celular (opcional)
+## Remote access from your phone (optional)
 
-Veja e controle os seus projetos pelo celular usando **o seu próprio** projeto Supabase e uma página que **você** publica. Não há servidor compartilhado: sem configurar, fica desligado e nada é enviado. O passo a passo está em [docs/acesso-remoto.md](docs/acesso-remoto.md).
+See and control your projects from your phone using **your own** Supabase project and a page that **you** host. There's no shared server: until you set it up, it stays off and nothing is sent. The phone page works in English and Portuguese. The step-by-step guide is in [docs/remote-access.md](docs/remote-access.md).
 
-## Privacidade e segurança
+## Privacy and security
 
-- O SheepDesk roda localmente. Projetos, tarefas e configurações ficam na sua máquina. Com o acesso remoto ligado, o que o celular usa passa pelo seu projeto Supabase.
-- Chaves e tokens ficam no Gerenciador de Credenciais do Windows ou no chaveiro do Linux (sem chaveiro, num arquivo que só o seu usuário lê).
-- Ao usar uma ação de IA, o conteúdo dela (diff, log, etc.) é enviado ao provedor que você escolheu. Em **Explicar com IA**, o texto é mostrado para revisão antes; senhas e chaves reconhecidas são ocultadas, mas o reconhecimento não é completo.
-- Codex (sandbox só de leitura) e Cursor (modo `ask`) conseguem ler arquivos da máquina: um PR mal-intencionado pode tentar fazer a resposta incluir esses dados. Leia o texto antes de publicar.
-- Nos modelos da API do Claude que permitem, o app liga o `fallbacks` do servidor: se um filtro recusar o pedido, outro modelo responde.
+- SheepDesk runs locally. Projects, tasks, and settings stay on your machine. With remote access on, what your phone uses goes through your Supabase project.
+- Keys and tokens are kept in Windows Credential Manager or the Linux keyring (without a keyring, in a file only your user can read).
+- When you use an AI action, its content (diff, log, etc.) is sent to the provider you chose. In **Explain with AI**, you can review the text first; recognized passwords and keys are hidden, but the detection isn't complete.
+- Codex (read-only sandbox) and Cursor (`ask` mode) can read files on your machine: a malicious PR could try to get that data into the response. Read the text before publishing it.
+- For Claude API models that support it, the app turns on server-side `fallbacks`: if a filter refuses the request, another model answers.
 
-## Detalhes de funcionamento
+## How it works in detail
 
 <details>
-<summary><b>Onde o Docker e o Git rodam no Windows</b></summary>
+<summary><b>Where Docker and Git run on Windows</b></summary>
 
-| Caminho do projeto | Execução |
+| Project path | Runs on |
 |---|---|
-| `C:\...` | Docker do Windows, se existir; senão o da distro padrão do WSL (`/mnt/c/...`) |
-| `/home/...` ou `~/...` | distro padrão do WSL |
-| `\\wsl.localhost\Distro\...` | a distro indicada |
+| `C:\...` | Windows Docker, if available; otherwise the one in the default WSL distro (`/mnt/c/...`) |
+| `/home/...` or `~/...` | the default WSL distro |
+| `\\wsl.localhost\Distro\...` | the distro in the path |
 
-Pastas do Windows usam o Git do Windows, se houver; senão o do WSL. As credenciais (SSH ou credential helper) são as do Git em uso, e o app não pergunta senha: se falhar, use o terminal. No WSL, configure uma vez o autor dos commits:
+Windows folders use Git for Windows if it's installed, otherwise the one in WSL. Credentials (SSH or a credential helper) are the ones from the Git in use, and the app never asks for a password: if something fails, use the terminal. In WSL, set the commit author once:
 
 ```powershell
-wsl git config --global user.name "Seu Nome"
+wsl git config --global user.name "Your Name"
 ```
 
 ```powershell
-wsl git config --global user.email "voce@exemplo.com"
+wsl git config --global user.email "you@example.com"
 ```
 
 </details>
 
 <details>
-<summary><b>Portas e arquivos do projeto</b></summary>
+<summary><b>Ports and project files</b></summary>
 
-A troca de porta é salva no app e enviada ao `docker compose` pela entrada padrão (`-f -`); os arquivos do seu projeto não são modificados.
-
-</details>
-
-<details>
-<summary><b>Arquivos <code>.env</code></b></summary>
-
-Se o projeto só tem o exemplo (`.env.example`, `.sample`, `.dist` ou `.template`), o SheepDesk avisa e cria o `.env` com um clique, sem nunca substituir um que já existe. A aba **.env** edita os arquivos da raiz e das subpastas imediatas e, com o projeto no ar, recria os containers para aplicar os novos valores.
+Port changes are saved in the app and passed to `docker compose` through standard input (`-f -`); your project's files aren't modified.
 
 </details>
 
 <details>
-<summary><b>Banco de dados</b></summary>
+<summary><b><code>.env</code> files</b></summary>
 
-Restaurar **apaga e recria o banco**; antes disso o estado atual é salvo sozinho e, se o arquivo falhar, ele volta. Um arquivo `.sql` que mexa em outro banco é recusado. Tudo roda dentro do container, com as credenciais que ele já tem. Os backups ficam na pasta de dados do SheepDesk, sem criptografia.
-
-</details>
-
-<details>
-<summary><b>Janela, bandeja e cronômetro</b></summary>
-
-Enquanto há containers rodando no WSL, o app mantém a distro ativa (senão o WSL a desliga por ociosidade e o Docker para). Com containers ou terminais ativos, fechar a janela só a esconde; use **Sair** no ícone da bandeja para encerrar.
-
-Só um cronômetro roda por vez. Ele continua com a janela escondida e é parado ao sair do app. Se o app for encerrado à força, o tempo segue contando; corrija abrindo a tarefa. Remover um projeto apaga as tarefas e o tempo dele.
-
-No GNOME, o ícone da bandeja exige a extensão AppIndicator; sem ela, abra o app de novo pelo menu para mostrar a janela escondida.
+If a project only has the example file (`.env.example`, `.sample`, `.dist`, or `.template`), SheepDesk lets you know and creates the `.env` in one click, never replacing an existing one. The **.env** tab edits the files in the root and its immediate subfolders and, with the project running, recreates the containers to apply the new values.
 
 </details>
 
 <details>
-<summary><b>Token do GitHub</b></summary>
+<summary><b>Database</b></summary>
 
-O app usa, nesta ordem, o token guardado, o login do `gh` e, se você ligar a opção, a credencial do Git; sem nenhum, só repositórios públicos. No clone, o token é entregue ao git só durante a operação e não fica gravado no repositório; para `pull` e `push` depois, vale o login que o seu Git já tem.
+Restoring **drops and recreates the database**; the current state is saved automatically first, and if the file fails, it's put back. A `.sql` file that touches another database is refused. Everything runs inside the container, with the credentials it already has. Backups are stored in SheepDesk's data folder, unencrypted.
 
 </details>
 
 <details>
-<summary><b>Skills das IAs</b></summary>
+<summary><b>Window, tray, and timer</b></summary>
 
-| IA | Onde ela procura | Ligar e desligar |
+While containers are running in WSL, the app keeps the distro active (otherwise WSL shuts it down when idle and Docker stops). With active containers or terminals, closing the window only hides it; use **Quit** in the tray icon to exit.
+
+Only one timer runs at a time. It keeps going while the window is hidden and stops when you quit the app. If the app is killed, the time keeps counting; fix it by opening the task. Removing a project deletes its tasks and time.
+
+On GNOME, the tray icon needs the AppIndicator extension; without it, open the app again from the menu to show the hidden window.
+
+</details>
+
+<details>
+<summary><b>GitHub token</b></summary>
+
+The app uses, in this order, the saved token, the `gh` login and, if you turn the option on, the Git credential; with none of them, only public repositories. When cloning, the token is passed to Git only during the operation and isn't stored in the repository; for later `pull` and `push`, your existing Git login applies.
+
+</details>
+
+<details>
+<summary><b>AI skills</b></summary>
+
+| AI | Where it looks | Turning them on and off |
 |---|---|---|
-| Claude Code | `.claude/skills` | `skillOverrides`, no `settings.json` do usuário ou no `.claude/settings.local.json` do projeto |
-| Codex | `.agents/skills` e `.codex/skills` | `[[skills.config]]`, sempre no `~/.codex/config.toml` |
-| Cursor | `.cursor/skills`, `.agents/skills`, `.claude/skills` e `.codex/skills` | não existe para uma skill só |
+| Claude Code | `.claude/skills` | `skillOverrides`, in the user's `settings.json` or the project's `.claude/settings.local.json` |
+| Codex | `.agents/skills` and `.codex/skills` | `[[skills.config]]`, always in `~/.codex/config.toml` |
+| Cursor | `.cursor/skills`, `.agents/skills`, `.claude/skills`, and `.codex/skills` | not available for a single skill |
 
-As pastas valem tanto no seu usuário quanto em cada projeto cadastrado. A mudança vale para as próximas sessões; reinicie o Codex.
+These folders apply both to your user and to each project you've added. Changes take effect in the next sessions; restart Codex.
 
-O app muda só a entrada da skill e mantém o resto do arquivo, inclusive comentários. Antes de gravar, guarda uma cópia; se o arquivo for inválido ou tiver mudado desde a leitura, recusa. Skills removidas ou substituídas vão para uma lixeira do SheepDesk. Skills de plugin, sincronizadas e embutidas são só leitura. Nada que vem de uma skill é executado pelo app, e arquivos que parecem guardar senha ou chave não aparecem nem são copiados.
+The app changes only the skill's entry and keeps the rest of the file, comments included. It saves a copy before writing, and refuses if the file is invalid or has changed since it was read. Removed or replaced skills go to a SheepDesk trash. Plugin, synced, and built-in skills are read-only. Nothing in a skill is ever executed by the app, and files that look like they hold passwords or keys aren't shown or copied.
 
-O peso é uma estimativa. O último uso só aparece quando a IA registra: o Codex anota apenas as skills chamadas pelo nome, e o Cursor não tem registro que o app saiba ler.
+The size is an estimate. Last use only appears when the AI records it: Codex only logs skills called by name, and Cursor has no record the app can read.
 
 </details>
 
 <details>
 <summary><b>Laravel Sail</b></summary>
 
-O script `sail` define `WWWUSER` e `WWWGROUP`. O SheepDesk chama o `docker compose` direto, então preenche as duas com o seu usuário quando o compose é do Sail e o `.env` não as define. No terminal do container você entra como `root`: use `gosu sail ...` para comandos que criam arquivos.
+The `sail` script sets `WWWUSER` and `WWWGROUP`. SheepDesk calls `docker compose` directly, so it fills in both with your user when the compose file is Sail's and `.env` doesn't set them. In the container terminal you're `root`: use `gosu sail ...` for commands that create files.
 
 </details>
 
-## Desenvolvimento
+## Development
 
-Feito com **Tauri 2** (Rust), **React 19** e **TypeScript**.
+Built with **Tauri 2** (Rust), **React 19**, and **TypeScript**.
 
 ### Linux (Ubuntu/Debian)
 
-Instale as bibliotecas, o Node.js LTS e o Rust:
+Install the libraries, Node.js LTS, and Rust:
 
 ```bash
 sudo sh scripts/linux-deps.sh
@@ -279,19 +281,19 @@ sudo sh scripts/linux-deps.sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-Para gerar os pacotes:
+To build the packages:
 
 ```bash
 sh scripts/linux-build.sh
 ```
 
-Se a pasta `.cargo` do Windows veio junto, use `CARGO_TARGET_DIR=src-tauri/target npm run tauri dev`. Prefira o `.deb`/`.rpm` ao AppImage, cujo ambiente pode afetar comandos nos terminais.
+If the `.cargo` folder came over from Windows, use `CARGO_TARGET_DIR=src-tauri/target npm run tauri dev`. Prefer the `.deb`/`.rpm` over the AppImage, whose environment can affect commands in the terminals.
 
 ### Windows
 
-Requer WebView2, Node.js LTS, Rust (rustup) e Visual Studio Build Tools com "Desenvolvimento para desktop com C++".
+Requires WebView2, Node.js LTS, Rust (rustup), and Visual Studio Build Tools with "Desktop development with C++".
 
-### Comandos
+### Commands
 
 ```bash
 npm install
@@ -309,28 +311,32 @@ npm run tauri build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-### Publicar uma versão
+```bash
+node --test web/i18n.test.mjs
+```
 
-O GitHub Actions gera os instaladores de Windows e Linux quando uma tag `v*` chega, publica a release quando os dois builds terminam, e os apps instalados passam a oferecer a atualização. No Linux, atualizar um `.deb` ou `.rpm` pede a senha de administrador.
+### Publishing a version
+
+GitHub Actions builds the Windows and Linux installers when a `v*` tag arrives, publishes the release once both builds finish, and installed apps start offering the update. On Linux, updating a `.deb` or `.rpm` asks for the administrator password.
 
 <details>
-<summary>Passo a passo</summary>
+<summary>Step by step</summary>
 
-Uma vez só, crie a chave que assina as atualizações (ela pede uma senha):
+Once only, create the key that signs updates (it asks for a password):
 
 ```powershell
 npx.cmd tauri signer generate -w "$env:USERPROFILE\.tauri\sheepdesk.key"
 ```
 
-- A chave pública (`sheepdesk.key.pub`) vai em `plugins.updater.pubkey` no `tauri.conf.json`.
-- No GitHub, em Settings → Secrets and variables → Actions, crie `TAURI_SIGNING_PRIVATE_KEY` (conteúdo de `sheepdesk.key`) e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (a senha).
-- Nunca coloque a chave privada no repositório. Guarde uma cópia: sem ela, os apps já instalados não aceitam novas versões.
+- The public key (`sheepdesk.key.pub`) goes in `plugins.updater.pubkey` in `tauri.conf.json`.
+- On GitHub, under Settings → Secrets and variables → Actions, create `TAURI_SIGNING_PRIVATE_KEY` (the contents of `sheepdesk.key`) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (the password).
+- Never put the private key in the repository. Keep a copy: without it, apps already installed won't accept new versions.
 
-A cada versão:
+For each version:
 
 ```bash
 npm version X.Y.Z --no-git-tag-version
-# atualize também a versão em src-tauri/Cargo.toml
+# also update the version in src-tauri/Cargo.toml
 git commit -am "chore(release): vX.Y.Z"
 git tag vX.Y.Z
 git push origin main vX.Y.Z

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, Editor } from "./api";
 import { IconCode } from "./Icons";
+import { tr } from "./i18n";
 
 const KEY = "editor";
 
@@ -18,7 +19,7 @@ export default function EditorButton({ projectId, onError }: { projectId: number
   const openBtn = (
     <button onClick={() => api.openEditor(projectId, editor.id).catch((e) => onError(String(e)))}>
       <IconCode size={15} />
-      Abrir no {editor.name}
+      {tr.system.openIn(editor.name)}
     </button>
   );
 
@@ -28,7 +29,7 @@ export default function EditorButton({ projectId, onError }: { projectId: number
     <div className="split-control">
       {openBtn}
       <select
-        aria-label="Editor preferido"
+        aria-label={tr.system.preferredEditor}
         value={editor.id}
         onChange={(e) => {
           localStorage.setItem(KEY, e.target.value);

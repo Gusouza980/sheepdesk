@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "./api";
 import { IconCheck, IconCopy, IconExternalLink, IconFolder, IconSearch, IconX } from "./Icons";
 import { notify } from "./notifications";
+import { tr } from "./i18n";
 
 export type SearchMatch = {
   project_id: number;
@@ -117,7 +118,7 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
         editorId: null,
       });
     } catch (e) {
-      notify("Não foi possível abrir no editor", String(e), "danger");
+      notify(tr.workspace.couldNotOpenInEditor, String(e), "danger");
     }
   }, []);
 
@@ -128,7 +129,7 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(null), 1600);
     } catch {
-      notify("Erro ao copiar", "Não foi possível copiar o caminho.", "warn");
+      notify(tr.common.copyFailed, tr.workspace.couldNotCopyPath, "warn");
     }
   }
 
@@ -162,16 +163,16 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
       <div
         className="modal wide global-search-modal"
         role="dialog"
-        aria-label="Busca global nos projetos"
+        aria-label={tr.common.globalSearchAcrossProjects}
         onKeyDown={handleKeyDown}
       >
         <div className="row" style={{ gap: 8 }}>
           <IconSearch size={17} className="ok" />
           <h2 className="grow" style={{ margin: 0 }}>
-            Busca Global Cross-Projeto
+            {tr.workspace.globalCrossProjectSearch}
           </h2>
           <span className="kbd-hint">Ctrl+Shift+F</span>
-          <button type="button" className="ghost icon-btn" aria-label="Fechar" onClick={close}>
+          <button type="button" className="ghost icon-btn" aria-label={tr.common.close} onClick={close}>
             <IconX size={16} />
           </button>
         </div>
@@ -183,15 +184,15 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Pesquisar código, chaves .env, rotas ou símbolos..."
-              aria-label="Texto da busca global"
+              placeholder={tr.workspace.searchCodeEnvKeysRoutesOr}
+              aria-label={tr.workspace.globalSearchText}
             />
           </div>
 
           <button
             type="button"
             className={"pick mono" + (caseSensitive ? " active" : "")}
-            title="Diferenciar maiúsculas e minúsculas"
+            title={tr.workspace.matchCase}
             aria-pressed={caseSensitive}
             onClick={() => setCaseSensitive((v) => !v)}
           >
@@ -201,7 +202,7 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
           <button
             type="button"
             className={"pick mono" + (wholeWord ? " active" : "")}
-            title="Palavra inteira"
+            title={tr.workspace.wholeWord}
             aria-pressed={wholeWord}
             onClick={() => setWholeWord((v) => !v)}
           >
@@ -210,8 +211,8 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
         </div>
 
         <div className="row" style={{ gap: 8 }}>
-          <select aria-label="Filtrar por projeto" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-            <option value="all">Todos os projetos ({projects.length})</option>
+          <select aria-label={tr.common.filterByProject} value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+            <option value="all">{tr.workspace.allProjects(projects.length)}</option>
             {projects.map((p) => (
               <option key={p.id} value={String(p.id)}>
                 {p.name}
@@ -223,13 +224,13 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
             className="grow mono small"
             value={fileFilter}
             onChange={(e) => setFileFilter(e.target.value)}
-            placeholder="Filtro de arquivos (ex.: .ts, .tsx, .rs, .env)"
-            aria-label="Filtro de arquivos"
+            placeholder={tr.workspace.fileFilterEGTsTsx}
+            aria-label={tr.workspace.fileFilter}
           />
 
           <button type="button" className="primary" disabled={loading || query.trim().length < 2} onClick={() => void runSearch(query)}>
             {loading ? <span className="spinner" aria-hidden="true" /> : <IconSearch size={14} />}
-            Buscar
+            {tr.common.search}
           </button>
         </div>
 
@@ -242,28 +243,26 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
         {result && (
           <div className="row muted small" style={{ justifyContent: "space-between" }}>
             <span>
-              {result.matches.length} {result.matches.length === 1 ? "ocorrência" : "ocorrências"} em{" "}
-              {result.total_files_scanned} arquivos ({result.projects_searched}{" "}
-              {result.projects_searched === 1 ? "projeto" : "projetos"}) · {result.elapsed_ms} ms
-              {result.truncated ? " · limite de 200 resultados atingido" : ""}
+              {tr.workspace.matchesInFilesProjectsMs({ n: result.matches.length, total_files_scanned: result.total_files_scanned, projects_searched: result.projects_searched, elapsed_ms: result.elapsed_ms })}
+              {result.truncated ? tr.workspace.limitOf200ResultsReached : ""}
             </span>
-            <span className="muted small">↑↓ navegar · Enter abrir no editor · Esc fechar</span>
+            <span className="muted small">{tr.workspace.navigateEnterOpenInEditorEsc}</span>
           </div>
         )}
 
         <div className="global-search-results">
           {query.trim().length < 2 ? (
             <div className="empty" style={{ padding: "28px 16px" }}>
-              <p className="muted small">Digite pelo menos 2 caracteres para buscar em todos os seus repositórios locais.</p>
+              <p className="muted small">{tr.workspace.typeAtLeast2CharactersTo}</p>
             </div>
           ) : loading && !result ? (
             <div className="row muted small" style={{ padding: 20 }}>
               <span className="spinner" aria-hidden="true" />
-              <span>Pesquisando arquivos...</span>
+              <span>{tr.workspace.searchingFiles}</span>
             </div>
           ) : result && matches.length === 0 ? (
             <div className="empty" style={{ padding: "28px 16px" }}>
-              <p className="muted small">Nenhuma ocorrência encontrada para "{query.trim()}".</p>
+              <p className="muted small">{tr.workspace.noMatchesFoundFor(query.trim())}</p>
             </div>
           ) : (
             grouped.map((group) => (
@@ -281,7 +280,7 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
                       close();
                     }}
                   >
-                    Abrir projeto
+                    {tr.workspace.openProject}
                   </button>
                 </div>
 
@@ -301,7 +300,7 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
                         type="button"
                         className="global-search-hit grow"
                         onClick={() => void openMatchInEditor(match)}
-                        title={`Abrir ${match.rel_path}:${match.line} no editor`}
+                        title={tr.workspace.openInTheEditor(match.rel_path, match.line)}
                       >
                         <div className="row" style={{ gap: 6 }}>
                           <span className="mono small ok">{match.rel_path}:{match.line}</span>
@@ -317,7 +316,7 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
                       <button
                         type="button"
                         className="ghost icon-btn"
-                        title="Copiar caminho completo e linha"
+                        title={tr.workspace.copyFullPathAndLine}
                         onClick={() => void copyLocation(match)}
                       >
                         {copiedKey === copyId ? <IconCheck size={13} className="ok" /> : <IconCopy size={13} />}
@@ -325,7 +324,7 @@ export default function GlobalSearchModal({ projects, currentProjectId, onSelect
                       <button
                         type="button"
                         className="ghost icon-btn"
-                        title="Abrir arquivo no editor"
+                        title={tr.workspace.openFileInEditor}
                         onClick={() => void openMatchInEditor(match)}
                       >
                         <IconExternalLink size={13} />

@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { IconAlert, IconCheck, IconColumns, IconEdit, IconGitBranch, IconRefresh, IconSparkles, IconX } from "./Icons";
+import { tr } from "./i18n";
 
 export type ConflictHunk = {
   index: number;
@@ -161,20 +162,20 @@ function hasRemainingConflictMarkers(content: string, allHunksChosen: boolean): 
 function choiceLabel(choice: HunkChoice): string {
   switch (choice) {
     case "ours":
-      return "Atual (ours)";
+      return tr.git.currentOurs;
     case "theirs":
-      return "Recebida (theirs)";
+      return tr.git.incomingTheirs;
     case "both":
-      return "Ambas";
+      return tr.git.both;
     case "ai":
-      return "Sugestão IA";
+      return tr.git.aiSuggestion;
     case "custom":
-      return "Editado";
+      return tr.git.edited;
   }
 }
 
 function isAiConfigError(message: string): boolean {
-  return /chave|key|api[_ -]?key|provedor|provider|configur|token|auth|login|modelo|model|ia\b/i.test(message);
+  return /chave|key|api[_ -]?key|provedor|provider|configur|token|auth|login|modelo|model|sign|ia\b|\bai\b/i.test(message);
 }
 
 export default function ConflictResolverModal({
@@ -332,13 +333,13 @@ export default function ConflictResolverModal({
         className="modal wide conflict-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={`Resolver conflitos em ${filePath}`}
+        aria-label={tr.git.resolveConflictsIn(filePath)}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="row wrap">
           <IconColumns size={18} className="ok" />
           <div className="grow">
-            <h2>Resolver conflito de merge</h2>
+            <h2>{tr.git.resolveMergeConflict}</h2>
             <div className="row wrap small muted">
               <span className="mono">{filePath}</span>
               {branch && (
@@ -351,7 +352,7 @@ export default function ConflictResolverModal({
           </div>
           {conflictFile && (
             <span className={`pill ${allHunksChosen && !markersRemaining ? "ok-pill" : "stale"}`}>
-              {resolvedCount} de {hunks.length} {hunks.length === 1 ? "bloco" : "blocos"} resolvidos
+              {tr.git.ofBlocksResolved(resolvedCount, hunks.length)}
             </span>
           )}
           <button
@@ -359,7 +360,7 @@ export default function ConflictResolverModal({
             className="ghost icon-btn"
             onClick={() => !saving && close()}
             disabled={saving}
-            aria-label="Fechar modal"
+            aria-label={tr.common.closeDialog}
           >
             <IconX size={16} />
           </button>
@@ -368,7 +369,7 @@ export default function ConflictResolverModal({
         {loading && (
           <div className="banner info" role="status">
             <div className="grow">
-              Carregando blocos de conflito...
+              {tr.git.loadingConflictBlocks}
               <progress />
             </div>
           </div>
@@ -380,7 +381,7 @@ export default function ConflictResolverModal({
             <pre className="grow">{loadError}</pre>
             <button type="button" onClick={() => void loadConflict()}>
               <IconRefresh size={14} />
-              Tentar novamente
+              {tr.common.tryAgain}
             </button>
           </div>
         )}
@@ -391,7 +392,7 @@ export default function ConflictResolverModal({
               <div className="banner warning" role="status">
                 <IconAlert size={16} />
                 <div className="grow small">
-                  Nenhum marcador padrão de conflito foi detectado. Você pode revisar e editar o arquivo completo abaixo antes de marcar como resolvido.
+                  {tr.git.noStandardConflictMarkersWereDetected}
                 </div>
               </div>
             ) : (
@@ -409,13 +410,13 @@ export default function ConflictResolverModal({
                     >
                       <div className="row wrap">
                         <strong className="small">
-                          Bloco #{pos + 1}
+                          {tr.git.block(pos + 1)}
                         </strong>
                         <span className="tag mono">
-                          Linhas {hunk.start_line}–{hunk.end_line}
+                          {tr.git.lines(hunk.start_line, hunk.end_line)}
                         </span>
                         <span className={`pill ${res ? "ok-pill" : "stale"}`}>
-                          {res ? choiceLabel(res.choice) : "Pendente"}
+                          {res ? choiceLabel(res.choice) : tr.common.pending}
                         </span>
                         <span className="grow" />
                         {res && (
@@ -425,7 +426,7 @@ export default function ConflictResolverModal({
                             disabled={saving}
                             onClick={() => clearHunkChoice(hunk.index)}
                           >
-                            Limpar escolha
+                            {tr.git.clearChoice}
                           </button>
                         )}
                       </div>
@@ -434,28 +435,28 @@ export default function ConflictResolverModal({
                         <div className="conflict-side conflict-side-ours">
                           <div className="row wrap conflict-side-head">
                             <span className="small">
-                              <strong>Atual (ours)</strong>
+                              <strong>{tr.git.currentOurs}</strong>
                             </span>
                             <span className="tag mono">
                               {hunk.ours_label || branch || "HEAD"}
                             </span>
                           </div>
                           <pre className="mono conflict-code">
-                            {hunk.ours || "(bloco vazio)"}
+                            {hunk.ours || tr.git.emptyBlock}
                           </pre>
                         </div>
 
                         <div className="conflict-side conflict-side-theirs">
                           <div className="row wrap conflict-side-head">
                             <span className="small">
-                              <strong>Recebida (theirs)</strong>
+                              <strong>{tr.git.incomingTheirs}</strong>
                             </span>
                             <span className="tag mono">
                               {hunk.theirs_label || "incoming"}
                             </span>
                           </div>
                           <pre className="mono conflict-code">
-                            {hunk.theirs || "(bloco vazio)"}
+                            {hunk.theirs || tr.git.emptyBlock}
                           </pre>
                         </div>
                       </div>
@@ -467,7 +468,7 @@ export default function ConflictResolverModal({
                           disabled={saving}
                           onClick={() => applyHunkChoice(hunk.index, "ours", hunk.ours)}
                         >
-                          Aceitar atual
+                          {tr.git.acceptCurrent}
                         </button>
                         <button
                           type="button"
@@ -475,7 +476,7 @@ export default function ConflictResolverModal({
                           disabled={saving}
                           onClick={() => applyHunkChoice(hunk.index, "theirs", hunk.theirs)}
                         >
-                          Aceitar recebida
+                          {tr.git.acceptIncoming}
                         </button>
                         <button
                           type="button"
@@ -489,7 +490,7 @@ export default function ConflictResolverModal({
                             )
                           }
                         >
-                          Aceitar ambas
+                          {tr.git.acceptBoth}
                         </button>
                         <button
                           type="button"
@@ -498,7 +499,7 @@ export default function ConflictResolverModal({
                           onClick={() => void suggestWithAi(hunk)}
                         >
                           <IconSparkles size={14} />
-                          {isAiBusy ? "Gerando sugestão..." : "✦ Sugerir merge com IA"}
+                          {isAiBusy ? tr.git.generatingSuggestion : tr.git.suggestMergeWithAi}
                         </button>
                       </div>
 
@@ -514,7 +515,7 @@ export default function ConflictResolverModal({
                                 openSettings();
                               }}
                             >
-                              Configurar IA
+                              {tr.common.setUpAi}
                             </button>
                           )}
                         </div>
@@ -525,7 +526,7 @@ export default function ConflictResolverModal({
                           <div className="row wrap">
                             <IconSparkles size={14} className="ok" />
                             <span className="small grow">
-                              <strong>Sugestão de merge da IA</strong> (edite antes de aceitar se desejar)
+                              {tr.git.aiMergeSuggestionEditBeforeAccepting}
                             </span>
                             <button
                               type="button"
@@ -538,7 +539,7 @@ export default function ConflictResolverModal({
                                 })
                               }
                             >
-                              Descartar
+                              {tr.git.discard}
                             </button>
                             <button
                               type="button"
@@ -546,14 +547,14 @@ export default function ConflictResolverModal({
                               onClick={() => applyHunkChoice(hunk.index, "ai", aiDraft)}
                             >
                               <IconCheck size={13} />
-                              Aceitar sugestão
+                              {tr.git.acceptSuggestion}
                             </button>
                           </div>
                           <textarea
                             className="mono conflict-hunk-editor"
                             rows={Math.min(12, Math.max(3, aiDraft.split(/\r?\n/).length))}
                             spellCheck={false}
-                            aria-label={`Sugestão da IA para bloco ${pos + 1}`}
+                            aria-label={tr.git.aiSuggestionForBlock(pos + 1)}
                             value={aiDraft}
                             onChange={(e) =>
                               setAiDrafts((prev) => ({
@@ -570,8 +571,8 @@ export default function ConflictResolverModal({
                           <IconEdit size={13} className="muted" />
                           <span className="small muted grow">
                             {res
-                              ? "Resultado escolhido para este bloco (editável):"
-                              : "Ou edite manualmente o resultado deste bloco:"}
+                              ? tr.git.chosenResultForThisBlockEditable
+                              : tr.git.orEditThisBlocksResultBy}
                           </span>
                         </div>
                         <textarea
@@ -585,8 +586,8 @@ export default function ConflictResolverModal({
                           )}
                           spellCheck={false}
                           disabled={saving}
-                          aria-label={`Resultado do bloco ${pos + 1}`}
-                          placeholder="Escolha uma das opções acima ou digite aqui a resolução deste bloco..."
+                          aria-label={tr.git.blockResult(pos + 1)}
+                          placeholder={tr.git.chooseOneOfOptionsAboveOr}
                           value={res ? res.content : ""}
                           onChange={(e) =>
                             applyHunkChoice(hunk.index, "custom", e.target.value)
@@ -611,8 +612,8 @@ export default function ConflictResolverModal({
                   <IconEdit size={14} />
                   <span>
                     {showFullPreview || hunks.length === 0
-                      ? "Ocultar prévia completa do arquivo"
-                      : "Prévia final e edição manual do arquivo"}
+                      ? tr.git.hideFullFilePreview
+                      : tr.git.finalPreviewAndManualFileEditing}
                   </span>
                 </button>
                 {manualContent !== null && (
@@ -621,7 +622,7 @@ export default function ConflictResolverModal({
                     className="ghost small"
                     onClick={() => setManualContent(null)}
                   >
-                    Sincronizar com blocos
+                    {tr.git.syncWithBlocks}
                   </button>
                 )}
               </div>
@@ -632,7 +633,7 @@ export default function ConflictResolverModal({
                   rows={14}
                   spellCheck={false}
                   disabled={saving}
-                  aria-label="Prévia completa do arquivo resolvido"
+                  aria-label={tr.git.fullPreviewOfResolvedFile}
                   value={mergedContent}
                   onChange={(e) => setManualContent(e.target.value)}
                 />
@@ -645,7 +646,7 @@ export default function ConflictResolverModal({
           <div className="banner warning" role="status">
             <IconAlert size={16} />
             <span className="small grow">
-              Ainda existem blocos pendentes ou marcadores de conflito (<code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code> / <code>&gt;&gt;&gt;&gt;&gt;&gt;&gt;</code>) no arquivo final.
+              {tr.git.thereAreStillPendingBlocksOr}
             </span>
           </div>
         )}
@@ -659,7 +660,7 @@ export default function ConflictResolverModal({
 
         <div className="row wrap end">
           <button type="button" disabled={saving} onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button
             type="button"
@@ -668,7 +669,7 @@ export default function ConflictResolverModal({
             onClick={() => void saveResolved()}
           >
             <IconCheck size={14} />
-            {saving ? "Salvando..." : "Salvar e marcar como resolvido (git add)"}
+            {saving ? tr.common.saving : tr.git.saveAndMarkAsResolvedGit}
           </button>
         </div>
       </div>

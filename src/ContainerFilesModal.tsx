@@ -12,6 +12,7 @@ import {
   IconSearch,
   IconX,
 } from "./Icons";
+import { decimal, language, locale, tr } from "./i18n";
 
 export type ContainerEntry = {
   name: string;
@@ -109,11 +110,11 @@ function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
-  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  if (kb < 1024) return `${kb < 10 ? decimal(kb, 1) : Math.round(kb)} KB`;
   const mb = kb / 1024;
-  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  if (mb < 1024) return `${mb < 10 ? decimal(mb, 1) : Math.round(mb)} MB`;
   const gb = mb / 1024;
-  return `${gb.toFixed(2)} GB`;
+  return `${decimal(gb, 2)} GB`;
 }
 
 export default function ContainerFilesModal({ projectId, service, close }: Props) {
@@ -212,11 +213,11 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
     const q = search.trim().toLowerCase();
     const sorted = [...entries].sort((a, b) => {
       if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-      return a.name.localeCompare(b.name, "pt-BR");
+      return a.name.localeCompare(b.name, locale());
     });
     if (!q) return sorted;
     return sorted.filter((entry) => entry.name.toLowerCase().includes(q));
-  }, [entries, search]);
+  }, [entries, search, language()]);
 
   const fileLines = useMemo(() => {
     if (!fileContent || fileContent.binary) return [];
@@ -232,7 +233,7 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
       if (copyTimer.current !== null) clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
     } catch (e) {
-      setFileError(`Não foi possível copiar o conteúdo: ${e instanceof Error ? e.message : String(e)}`);
+      setFileError(tr.infra.couldNotCopyContent(e instanceof Error ? e.message : String(e)));
     }
   }
 
@@ -241,7 +242,7 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
       <div
         className="modal wide files-modal"
         role="dialog"
-        aria-label={`Explorador de arquivos do serviço ${service}`}
+        aria-label={tr.infra.fileExplorerForService(service)}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.stopPropagation();
@@ -253,16 +254,16 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
         <div className="row">
           <IconBox size={18} className="ok" />
           <div className="grow">
-            <h2>Arquivos do container</h2>
+            <h2>{tr.infra.containerFiles}</h2>
             <div className="muted small">
-              Serviço <span className="mono">{service}</span>
+              {tr.common.service} <span className="mono">{service}</span>
             </div>
           </div>
           <button
             type="button"
             disabled={currentPath === "/" || loadingDir}
             onClick={() => void loadDir(getParentPath(currentPath))}
-            title="Subir um nível (..)"
+            title={tr.infra.upOneLevel}
           >
             <IconLevelUp size={14} />
             ..
@@ -271,16 +272,16 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
             type="button"
             disabled={loadingDir}
             onClick={() => void loadDir(currentPath)}
-            title="Recarregar pasta atual"
+            title={tr.infra.reloadCurrentFolder}
           >
             <IconRefresh size={14} />
-            Recarregar
+            {tr.common.reload}
           </button>
           <button
             type="button"
             className="ghost icon-btn"
-            aria-label="Fechar modal"
-            title="Fechar"
+            aria-label={tr.common.closeDialog}
+            title={tr.common.close}
             onClick={close}
           >
             <IconX size={15} />
@@ -289,7 +290,7 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
 
         {/* Barra de navegação: breadcrumbs + atalhos rápidos + busca */}
         <div className="toolbar-card files-nav-bar">
-          <div className="row files-breadcrumbs" aria-label="Caminho atual">
+          <div className="row files-breadcrumbs" aria-label={tr.infra.currentPath}>
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
               return (
@@ -309,7 +310,7 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
           </div>
 
           <div className="row files-shortcuts">
-            <span className="small muted">Atalhos:</span>
+            <span className="small muted">{tr.infra.shortcuts}</span>
             {QUICK_PATHS.map((shortcut) => (
               <button
                 key={shortcut}
@@ -326,21 +327,21 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
 
         {/* Grade 2 colunas: lista à esquerda e visualizador à direita */}
         <div className="files-modal-grid">
-          <section className="panel files-list-pane" aria-label="Conteúdo da pasta">
+          <section className="panel files-list-pane" aria-label={tr.infra.folderContents}>
             <div className="files-search-box">
               <IconSearch size={14} className="muted" />
               <input
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filtrar arquivos e pastas..."
-                aria-label="Buscar na pasta atual"
+                placeholder={tr.infra.filterFilesAndFolders}
+                aria-label={tr.infra.searchInCurrentFolder}
               />
               {search && (
                 <button
                   type="button"
                   className="ghost icon-btn"
-                  aria-label="Limpar busca"
+                  aria-label={tr.infra.clearSearch}
                   onClick={() => setSearch("")}
                 >
                   <IconX size={13} />
@@ -358,11 +359,11 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
             {loadingDir ? (
               <div className="row small muted" style={{ padding: "12px 4px" }}>
                 <span className="spinner" aria-hidden="true" />
-                <span>Carregando pasta...</span>
+                <span>{tr.infra.loadingFolder}</span>
               </div>
             ) : !dirError && filteredEntries.length === 0 ? (
               <div className="muted small" style={{ padding: "12px 4px" }}>
-                {entries.length === 0 ? "Pasta vazia." : "Nenhum item corresponde à busca."}
+                {entries.length === 0 ? tr.infra.emptyFolder : tr.infra.noItemsMatchSearch}
               </div>
             ) : (
               <div className="files-entry-list">
@@ -389,7 +390,7 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
                       )}
                       <span className="grow ellipsis files-entry-name">{entry.name}</span>
                       {entry.is_dir ? (
-                        <span className="tag">pasta</span>
+                        <span className="tag">{tr.common.folder}</span>
                       ) : (
                         <span className="muted small mono">{formatBytes(entry.size)}</span>
                       )}
@@ -400,16 +401,16 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
             )}
           </section>
 
-          <section className="panel files-viewer-pane" aria-label="Visualizador de arquivo">
+          <section className="panel files-viewer-pane" aria-label={tr.infra.fileViewer}>
             {!selectedPath ? (
               <div className="empty files-viewer-empty">
                 <IconFile size={22} className="muted" />
-                <p className="muted small">Selecione um arquivo na lista ao lado para visualizar o conteúdo.</p>
+                <p className="muted small">{tr.infra.selectFileFromListToSee}</p>
               </div>
             ) : loadingFile ? (
               <div className="row small muted" style={{ padding: "16px 4px" }}>
                 <span className="spinner" aria-hidden="true" />
-                <span>Lendo arquivo...</span>
+                <span>{tr.infra.readingFile}</span>
               </div>
             ) : fileError ? (
               <div className="banner danger" role="alert">
@@ -427,7 +428,7 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
                   <span className="tag mono">{formatBytes(fileContent.size)}</span>
                   {!fileContent.binary && (
                     <span className="tag mono">
-                      {fileLines.length} {fileLines.length === 1 ? "linha" : "linhas"}
+                      {fileLines.length} {fileLines.length === 1 ? tr.common.row : tr.common.rows}
                     </span>
                   )}
                   <button
@@ -436,7 +437,7 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
                     onClick={() => void handleCopyContent()}
                   >
                     {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                    {copied ? "Copiado!" : "Copiar conteúdo"}
+                    {copied ? tr.common.copied2 : tr.infra.copyContent}
                   </button>
                 </div>
 
@@ -444,7 +445,7 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
                   <div className="banner warning">
                     <IconAlert size={16} />
                     <div className="grow small">
-                      <strong>Arquivo binário</strong> — a visualização de texto não está disponível para este arquivo.
+                      {tr.infra.binaryFileTextPreviewIsNot}
                     </div>
                   </div>
                 ) : (
@@ -453,14 +454,14 @@ export default function ContainerFilesModal({ projectId, service, close }: Props
                       <div className="banner warning">
                         <IconAlert size={15} />
                         <div className="grow small">
-                          Arquivo truncado em 256 KB — exibindo apenas a parte inicial do conteúdo.
+                          {tr.infra.fileTruncatedAt256KbShowing}
                         </div>
                       </div>
                     )}
 
                     {fileLines.length === 0 ? (
                       <div className="muted small" style={{ padding: "12px 4px" }}>
-                        Arquivo vazio (0 bytes).
+                        {tr.infra.emptyFile0Bytes}
                       </div>
                     ) : (
                       <div className="files-code-wrap" tabIndex={0}>

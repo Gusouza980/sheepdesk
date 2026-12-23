@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconAlert, IconArchive, IconChevronRight, IconLayers, IconRefresh, IconTrash } from "./Icons";
+import { tr } from "./i18n";
 
 export type NetworkEndpoint = {
   name: string;
@@ -87,7 +88,7 @@ export default function DockerResources({ projectId, signal }: Props) {
   const orphanCount = volumes.filter((v) => !v.in_use).length;
 
   return (
-    <section className="resources-section" aria-label="Redes e volumes Docker">
+    <section className="resources-section" aria-label={tr.infra.dockerNetworksAndVolumes}>
       <div className="section-head resources-head">
         <button
           type="button"
@@ -97,18 +98,18 @@ export default function DockerResources({ projectId, signal }: Props) {
         >
           <IconChevronRight size={15} className={`resources-chevron ${expanded ? "open" : ""}`} />
           <IconLayers size={16} className="ok" />
-          <h2>Redes & Volumes</h2>
+          <h2>{tr.infra.networksVolumes}</h2>
         </button>
 
         <span className="section-count">
-          {networks.length} {networks.length === 1 ? "rede" : "redes"}
+          {networks.length} {networks.length === 1 ? tr.infra.network : tr.infra.networks}
         </span>
         <span className="section-count">
           {volumes.length} {volumes.length === 1 ? "volume" : "volumes"}
         </span>
         {orphanCount > 0 && (
           <span className="pill stale">
-            {orphanCount} {orphanCount === 1 ? "órfão" : "órfãos"}
+            {orphanCount} {orphanCount === 1 ? tr.infra.orphan : tr.infra.orphans}
           </span>
         )}
 
@@ -118,10 +119,10 @@ export default function DockerResources({ projectId, signal }: Props) {
           type="button"
           disabled={loading || !!removingVolume}
           onClick={() => void loadResources()}
-          title="Atualizar redes e volumes"
+          title={tr.infra.refreshNetworksAndVolumes}
         >
           {loading ? <span className="spinner" aria-hidden="true" /> : <IconRefresh size={14} />}
-          Atualizar
+          {tr.common.refresh}
         </button>
       </div>
 
@@ -138,7 +139,7 @@ export default function DockerResources({ projectId, signal }: Props) {
             <div className="panel">
               <div className="row small muted">
                 <span className="spinner" aria-hidden="true" />
-                <span>Consultando redes e volumes do projeto...</span>
+                <span>{tr.infra.fetchingProjectsNetworksAndVolumes}</span>
               </div>
             </div>
           ) : (
@@ -148,13 +149,13 @@ export default function DockerResources({ projectId, signal }: Props) {
                 <div className="panel-head">
                   <div className="row">
                     <IconLayers size={15} className="ok" />
-                    <strong>Redes do projeto</strong>
+                    <strong>{tr.infra.projectNetworks}</strong>
                   </div>
                   <span className="section-count">{networks.length}</span>
                 </div>
 
                 {networks.length === 0 ? (
-                  <div className="muted small">Nenhuma rede Docker encontrada para este projeto.</div>
+                  <div className="muted small">{tr.infra.noDockerNetworksFoundForThis}</div>
                 ) : (
                   <div className="stack">
                     {networks.map((net) => (
@@ -166,7 +167,7 @@ export default function DockerResources({ projectId, signal }: Props) {
                         </div>
 
                         {net.containers.length === 0 ? (
-                          <div className="muted small">Nenhum container conectado.</div>
+                          <div className="muted small">{tr.infra.noContainersConnected}</div>
                         ) : (
                           <div className="row chips">
                             {net.containers.map((ep) => (
@@ -188,13 +189,13 @@ export default function DockerResources({ projectId, signal }: Props) {
                 <div className="panel-head">
                   <div className="row">
                     <IconArchive size={15} className="ok" />
-                    <strong>Volumes do projeto</strong>
+                    <strong>{tr.infra.projectVolumes}</strong>
                   </div>
                   <span className="section-count">{volumes.length}</span>
                 </div>
 
                 {volumes.length === 0 ? (
-                  <div className="muted small">Nenhum volume Docker encontrado para este projeto.</div>
+                  <div className="muted small">{tr.infra.noDockerVolumesFoundForThis}</div>
                 ) : (
                   <div className="stack">
                     {volumes.map((vol) => {
@@ -207,9 +208,9 @@ export default function DockerResources({ projectId, signal }: Props) {
                             <span className="tag mono">{vol.driver || "local"}</span>
                             {vol.size && <span className="tag mono">{vol.size}</span>}
                             {vol.in_use ? (
-                              <span className="pill ok-pill">Em uso</span>
+                              <span className="pill ok-pill">{tr.common.inUse}</span>
                             ) : (
-                              <span className="pill">Órfão</span>
+                              <span className="pill">{tr.infra.orphan2}</span>
                             )}
                           </div>
 
@@ -223,7 +224,7 @@ export default function DockerResources({ projectId, signal }: Props) {
                             <div className="row end">
                               {isConfirming ? (
                                 <>
-                                  <span className="small muted grow">Apagar volume permanentemente?</span>
+                                  <span className="small muted grow">{tr.infra.permanentlyDeleteVolume}</span>
                                   <button
                                     type="button"
                                     className="stop"
@@ -231,14 +232,14 @@ export default function DockerResources({ projectId, signal }: Props) {
                                     onClick={() => void handleRemoveVolume(vol.name)}
                                   >
                                     {isRemoving && <span className="spinner" aria-hidden="true" />}
-                                    {isRemoving ? "Removendo..." : "Confirmar"}
+                                    {isRemoving ? tr.infra.removing : tr.common.confirm}
                                   </button>
                                   <button
                                     type="button"
                                     disabled={!!removingVolume}
                                     onClick={() => setConfirmVolume(null)}
                                   >
-                                    Cancelar
+                                    {tr.common.cancel}
                                   </button>
                                 </>
                               ) : (
@@ -249,7 +250,7 @@ export default function DockerResources({ projectId, signal }: Props) {
                                   onClick={() => setConfirmVolume(vol.name)}
                                 >
                                   <IconTrash size={13} />
-                                  Remover
+                                  {tr.common.remove}
                                 </button>
                               )}
                             </div>

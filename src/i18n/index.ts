@@ -1,0 +1,56 @@
+import { agentSkills } from "./messages/agentSkills";
+import { aiHub } from "./messages/aiHub";
+import { aiSessions } from "./messages/aiSessions";
+import { aiSettings } from "./messages/aiSettings";
+import { aiUsage } from "./messages/aiUsage";
+import { app } from "./messages/app";
+import { common } from "./messages/common";
+import { database } from "./messages/database";
+import { digest } from "./messages/digest";
+import { env } from "./messages/env";
+import { git } from "./messages/git";
+import { http } from "./messages/http";
+import { infra } from "./messages/infra";
+import { logs } from "./messages/logs";
+import { online } from "./messages/online";
+import { pulls } from "./messages/pulls";
+import { quality } from "./messages/quality";
+import { remote } from "./messages/remote";
+import { servers } from "./messages/servers";
+import { system } from "./messages/system";
+import { tasks } from "./messages/tasks";
+import { terminals } from "./messages/terminals";
+import { workspace } from "./messages/workspace";
+import { worktrees } from "./messages/worktrees";
+
+export { decimal, isoDate, language, list, loadLanguage, locale, plural, saveLanguage, useLanguage } from "./core";
+export type { CommitLanguage, Language, LanguageInfo, LanguagePreference } from "./core";
+export { BACKEND_TEXT, isBackendMessage } from "./backend";
+
+/** Os textos da tela, por área. */
+export const tr = {
+  agentSkills,
+  aiHub,
+  aiSessions,
+  aiSettings,
+  aiUsage,
+  app,
+  common,
+  database,
+  digest,
+  env,
+  git,
+  http,
+  infra,
+  logs,
+  online,
+  pulls,
+  quality,
+  remote,
+  servers,
+  system,
+  tasks,
+  terminals,
+  workspace,
+  worktrees,
+};

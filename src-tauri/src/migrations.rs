@@ -30,13 +30,13 @@ pub struct MigrationFramework {
 fn short_error(msg: &str) -> String {
     let lines: Vec<&str> = msg.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
     if lines.is_empty() {
-        return "Falha ao verificar status das migrations".into();
+        return ts!("Falha ao verificar status das migrations", "Failed to check the migrations status").into();
     }
     // O começo é o que importa: o Laravel imprime a exceção no topo e o stack trace depois.
     const MAX_LINES: usize = 200;
     let mut text = lines[..lines.len().min(MAX_LINES)].join("\n");
     if lines.len() > MAX_LINES {
-        text.push_str(&format!("\n... (+{} linhas)", lines.len() - MAX_LINES));
+        text.push_str(&tr!("\n... (+{} linhas)", "\n... (+{} lines)", lines.len() - MAX_LINES));
     }
     text
 }

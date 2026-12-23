@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-pub const CANCELLED: &str = "Cancelado.";
+pub const CANCELLED: crate::i18n::Msg = msg!("Cancelado.", "Canceled.");
 
 /// Contagem de tokens retornada por uma chamada de API.
 #[derive(Debug, Default, Clone, Copy, Serialize, PartialEq)]
@@ -34,29 +34,34 @@ pub enum Kind {
 
 pub struct Provider {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: crate::i18n::Msg,
     pub kind: Kind,
     /// Comando (nas ferramentas) ou endereço (nas APIs).
     pub target: &'static str,
 }
 
+/// Nome próprio: igual nos dois idiomas.
+const fn same(name: &'static str) -> crate::i18n::Msg {
+    msg!(name, name)
+}
+
 pub const PROVIDERS: [Provider; 7] = [
-    Provider { id: "claude-cli", name: "Claude Code (login)", kind: Kind::Cli, target: "claude" },
-    Provider { id: "cursor-cli", name: "Cursor (login, experimental)", kind: Kind::Cli, target: "cursor-agent" },
-    Provider { id: "codex-cli", name: "OpenAI Codex (login)", kind: Kind::Cli, target: "codex" },
-    Provider { id: "anthropic", name: "Claude (chave de API)", kind: Kind::Anthropic, target: "https://api.anthropic.com" },
-    Provider { id: "openai", name: "OpenAI (chave de API)", kind: Kind::OpenAi, target: "https://api.openai.com/v1" },
+    Provider { id: "claude-cli", name: same("Claude Code (login)"), kind: Kind::Cli, target: "claude" },
+    Provider { id: "cursor-cli", name: same("Cursor (login, experimental)"), kind: Kind::Cli, target: "cursor-agent" },
+    Provider { id: "codex-cli", name: same("OpenAI Codex (login)"), kind: Kind::Cli, target: "codex" },
+    Provider { id: "anthropic", name: msg!("Claude (chave de API)", "Claude (API key)"), kind: Kind::Anthropic, target: "https://api.anthropic.com" },
+    Provider { id: "openai", name: msg!("OpenAI (chave de API)", "OpenAI (API key)"), kind: Kind::OpenAi, target: "https://api.openai.com/v1" },
     Provider {
         id: "gemini",
-        name: "Google Gemini (chave de API)",
+        name: msg!("Google Gemini (chave de API)", "Google Gemini (API key)"),
         kind: Kind::OpenAi,
         target: "https://generativelanguage.googleapis.com/v1beta/openai",
     },
-    Provider { id: "compatible", name: "Compatível com OpenAI", kind: Kind::OpenAi, target: "" },
+    Provider { id: "compatible", name: msg!("Compatível com OpenAI", "OpenAI-compatible"), kind: Kind::OpenAi, target: "" },
 ];
 
 pub fn provider(id: &str) -> Result<&'static Provider, String> {
-    PROVIDERS.iter().find(|p| p.id == id).ok_or_else(|| "Provedor de IA desconhecido".to_string())
+    PROVIDERS.iter().find(|p| p.id == id).ok_or_else(|| ts!("Provedor de IA desconhecido", "Unknown AI provider").to_string())
 }
 
 /// O que é preciso para falar com os provedores.
@@ -81,7 +86,7 @@ impl Context {
         if url.starts_with("http://") || url.starts_with("https://") {
             Ok(url)
         } else {
-            Err("Informe o endereço da API (https://...) em IA e integrações".into())
+            Err(ts!("Informe o endereço da API (https://...) em IA e integrações", "Enter the API address (https://...) in AI and integrations").into())
         }
     }
 
@@ -90,7 +95,7 @@ impl Context {
             Some(key) => Ok(Some(key)),
             // Servidores locais (Ollama, LM Studio) não pedem chave.
             None if p.id == "compatible" => Ok(None),
-            None => Err(format!("Falta a chave de API de {}. Cadastre em IA e integrações.", p.name)),
+            None => Err(tr!("Falta a chave de API de {}. Cadastre em IA e integrações.", "The {} API key is missing. Add it in AI and integrations.", p.name)),
         }
     }
 }
@@ -216,10 +221,10 @@ fn execute(
     progress: &mut dyn FnMut(usize),
 ) -> Result<(bool, String, String), String> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| format!("Não foi possível executar a ferramenta: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("sem entrada")?;
-    let mut stdout = child.stdout.take().ok_or("sem saída")?;
-    let mut stderr = child.stderr.take().ok_or("sem saída de erro")?;
+    let mut child = command.spawn().map_err(|e| tr!("Não foi possível executar a ferramenta: {e}", "Could not run the tool: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or(ts!("sem entrada", "no input"))?;
+    let mut stdout = child.stdout.take().ok_or(ts!("sem saída", "no output"))?;
+    let mut stderr = child.stderr.take().ok_or(ts!("sem saída de erro", "no error output"))?;
     let input = input.as_bytes().to_vec();
     std::thread::spawn(move || {
         let _ = stdin.write_all(&input);
@@ -248,7 +253,7 @@ fn execute(
         }
         if started.elapsed() > limit {
             kill(&mut child);
-            return Err(format!("A ferramenta não respondeu em {} minutos.", limit.as_secs() / 60));
+            return Err(tr!("A ferramenta não respondeu em {} minutos.", "The tool did not respond in {} minutes.", limit.as_secs() / 60));
         }
         match chunks.recv_timeout(Duration::from_millis(200)) {
             Ok(chunk) => {
@@ -308,7 +313,7 @@ fn run_cli(
     progress: &mut dyn FnMut(usize),
 ) -> Result<String, String> {
     let tool = find_tool(p.target).ok_or_else(|| {
-        format!("O comando `{}` não foi encontrado. Instale a ferramenta e conecte a conta em IA e integrações.", p.target)
+        tr!("O comando `{}` não foi encontrado. Instale a ferramenta e conecte a conta em IA e integrações.", "The command `{}` was not found. Install the tool and connect the account in AI and integrations.", p.target)
     })?;
     let _ = std::fs::create_dir_all(&context.sandbox);
     let args = cli_args(p.id, model, effort);
@@ -318,9 +323,9 @@ fn run_cli(
     if ok && !out.trim().is_empty() {
         return Ok(out);
     }
-    let detail = [errors.trim(), out.trim()].into_iter().find(|t| !t.is_empty()).unwrap_or("sem mensagem");
+    let detail = [errors.trim(), out.trim()].into_iter().find(|t| !t.is_empty()).unwrap_or(ts!("sem mensagem", "no message"));
     let tail: String = detail.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
-    Err(format!("{} falhou: {tail}", p.name))
+    Err(tr!("{} falhou: {tail}", "{} failed: {tail}", p.name))
 }
 
 #[derive(Serialize)]
@@ -383,10 +388,10 @@ fn account(output: &str) -> String {
 fn request_error(p: &Provider, status: u16, body: &str) -> String {
     let detail = http::error_message(body);
     match status {
-        401 | 403 => format!("{} recusou a chave: {detail}", p.name),
-        404 => format!("{}: modelo ou endereço não encontrado. {detail}", p.name),
-        429 => format!("{}: limite de uso atingido. {detail}", p.name),
-        _ => format!("{} respondeu {status}: {detail}", p.name),
+        401 | 403 => tr!("{} recusou a chave: {detail}", "{} refused the key: {detail}", p.name),
+        404 => tr!("{}: modelo ou endereço não encontrado. {detail}", "{}: model or address not found. {detail}", p.name),
+        429 => tr!("{}: limite de uso atingido. {detail}", "{}: usage limit reached. {detail}", p.name),
+        _ => tr!("{} respondeu {status}: {detail}", "{} responded {status}: {detail}", p.name),
     }
 }
 
@@ -475,8 +480,8 @@ fn read_event(kind: Kind, event: &Value, text: &mut String, usage: &mut Usage) -
             text.push_str(str_at("/delta/text").unwrap_or_default());
         }
         match str_at("/delta/stop_reason") {
-            Some("refusal") => return Err("O modelo se recusou a responder a este pedido.".into()),
-            Some("max_tokens") => return Err("A resposta passou do limite e foi cortada. Tente um PR menor.".into()),
+            Some("refusal") => return Err(ts!("O modelo se recusou a responder a este pedido.", "The model refused to answer this request.").into()),
+            Some("max_tokens") => return Err(ts!("A resposta passou do limite e foi cortada. Tente um PR menor.", "The answer went over the limit and was cut. Try a smaller PR.").into()),
             _ => {}
         }
     } else {
@@ -493,7 +498,7 @@ fn read_event(kind: Kind, event: &Value, text: &mut String, usage: &mut Usage) -
         }
         text.push_str(str_at("/choices/0/delta/content").unwrap_or_default());
         if str_at("/choices/0/finish_reason") == Some("length") {
-            return Err("A resposta passou do limite e foi cortada. Tente um PR menor.".into());
+            return Err(ts!("A resposta passou do limite e foi cortada. Tente um PR menor.", "The answer went over the limit and was cut. Try a smaller PR.").into());
         }
     }
     Ok(())
@@ -510,12 +515,12 @@ fn run_api(
     progress: &mut dyn FnMut(usize),
 ) -> Result<(String, Usage), String> {
     if model.is_empty() {
-        return Err(format!("Escolha o modelo de {} em IA e integrações", p.name));
+        return Err(tr!("Escolha o modelo de {} em IA e integrações", "Choose the {} model in AI and integrations", p.name));
     }
     let base = context.base(p)?;
     let key = context.key(p)?;
     let agent = http::agent();
-    let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com {}: {e}", p.name);
+    let failed = |e: &dyn std::fmt::Display| tr!("Não foi possível falar com {}: {e}", "Could not reach {}: {e}", p.name);
 
     let response = if p.kind == Kind::Anthropic {
         let (body, fallback) = anthropic_body(model, effort, system, user);
@@ -561,7 +566,7 @@ fn run_api(
         }
     }
     if text.trim().is_empty() {
-        return Err(format!("{} devolveu uma resposta vazia", p.name));
+        return Err(tr!("{} devolveu uma resposta vazia", "{} returned an empty answer", p.name));
     }
     Ok((text, usage))
 }
@@ -582,12 +587,12 @@ pub fn ask_with_usage(
     let model = model.trim();
     let effort = effort.trim();
     if !matches!(effort, "" | "low" | "medium" | "high" | "xhigh" | "max") {
-        return Err("Nível de effort inválido".into());
+        return Err(ts!("Nível de effort inválido", "Invalid effort level").into());
     }
     if p.kind == Kind::Cli {
         // Nomes de modelo vão na linha de comando.
         if !model.chars().all(|c| c.is_ascii_alphanumeric() || "-._:/[]".contains(c)) {
-            return Err("Nome de modelo inválido".into());
+            return Err(ts!("Nome de modelo inválido", "Invalid model name").into());
         }
         let prompt = defuse(&format!("{system}\n\n{user}"));
         run_cli(p, model, effort, &prompt, context, cancel, progress)
@@ -642,7 +647,7 @@ fn cancellable(
             Ok(Message::Progress(chars)) => progress(chars),
             Ok(Message::Done(result)) => return result,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("O pedido foi interrompido".into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ts!("O pedido foi interrompido", "The request was interrupted").into()),
         }
     }
 }
@@ -696,7 +701,7 @@ pub fn list_models(provider_id: &str, context: &Context) -> Result<Vec<String>, 
         if p.id != "cursor-cli" {
             return Ok(default_models(p.id).into_iter().map(String::from).collect());
         }
-        let tool = find_tool(p.target).ok_or("O `cursor-agent` não foi encontrado")?;
+        let tool = find_tool(p.target).ok_or(ts!("O `cursor-agent` não foi encontrado", "`cursor-agent` was not found"))?;
         let _ = std::fs::create_dir_all(&context.sandbox);
         let command = tool_command(&tool, &["--list-models"], &context.sandbox);
         let (ok, out, errors) = execute(command, "", Duration::from_secs(60), &AtomicBool::new(false), &mut |_| {})?;
@@ -721,7 +726,7 @@ pub fn list_models(provider_id: &str, context: &Context) -> Result<Vec<String>, 
             request.header("authorization", format!("Bearer {key}"))
         };
     }
-    let mut response = request.call().map_err(|e| format!("Não foi possível falar com {}: {e}", p.name))?;
+    let mut response = request.call().map_err(|e| tr!("Não foi possível falar com {}: {e}", "Could not reach {}: {e}", p.name))?;
     let status = response.status().as_u16();
     let body = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
     if !(200..300).contains(&status) {

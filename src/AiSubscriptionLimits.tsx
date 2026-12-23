@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { IconClock, IconRefresh } from "./Icons";
+import { locale, tr } from "./i18n";
 
 type LimitWindow = { label: string; used_percent: number; resets_at: number | null };
 
@@ -15,9 +16,9 @@ type ProviderLimits = {
 
 function formatMoment(epochSecs: number): string {
   const date = new Date(epochSecs * 1000);
-  const time = date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-  if (date.toDateString() === new Date().toDateString()) return `hoje às ${time}`;
-  return `${date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} às ${time}`;
+  const time = date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  if (date.toDateString() === new Date().toDateString()) return tr.aiUsage.todayAt(time);
+  return tr.aiUsage.at(date.toLocaleDateString(locale(), { day: "2-digit", month: "2-digit" }), time);
 }
 
 function WindowBar({ win }: { win: LimitWindow }) {
@@ -29,7 +30,7 @@ function WindowBar({ win }: { win: LimitWindow }) {
     <div className="usage-budget-item">
       <div className="row small">
         <span className="grow">{win.label}</span>
-        <span className="mono">{Math.round(pct)}% usado</span>
+        <span className="mono">{tr.aiUsage.used(Math.round(pct))}</span>
       </div>
       <div
         className="usage-progress-track"
@@ -43,10 +44,10 @@ function WindowBar({ win }: { win: LimitWindow }) {
       </div>
       <span className="small muted">
         {expired
-          ? "Reiniciou desde a última leitura"
+          ? tr.aiUsage.resetSinceLastReading
           : win.resets_at != null
-            ? `Reinicia ${formatMoment(win.resets_at)}`
-            : "Janela ainda não iniciada"}
+            ? tr.aiUsage.resets(formatMoment(win.resets_at))
+            : tr.aiUsage.windowNotStartedYet}
       </span>
     </div>
   );
@@ -74,13 +75,13 @@ export default function AiSubscriptionLimits() {
   }, [load]);
 
   return (
-    <section className="card usage-budget-card" aria-label="Limites das assinaturas">
+    <section className="card usage-budget-card" aria-label={tr.aiUsage.subscriptionLimits}>
       <div className="row">
         <IconClock size={15} className="ok" />
-        <h2 className="grow">Limites das assinaturas</h2>
+        <h2 className="grow">{tr.aiUsage.subscriptionLimits}</h2>
         <button type="button" className="ghost" disabled={loading} onClick={() => void load(true)}>
           <IconRefresh size={14} />
-          {loading ? "Consultando..." : "Atualizar"}
+          {loading ? tr.common.checking : tr.common.refresh}
         </button>
       </div>
       {error && <p className="small error">{error}</p>}
@@ -100,7 +101,7 @@ export default function AiSubscriptionLimits() {
                     <WindowBar key={w.label} win={w} />
                   ))}
                   {p.read_at != null && (
-                    <span className="small muted">Leitura de {formatMoment(p.read_at)}</span>
+                    <span className="small muted">{tr.aiUsage.read(formatMoment(p.read_at))}</span>
                   )}
                 </>
               )}

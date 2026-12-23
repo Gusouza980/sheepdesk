@@ -64,10 +64,10 @@ fn valid_date(text: &str) -> bool {
 fn clean_text(text: &str, max: usize, lines: bool) -> Result<String, String> {
     let text = text.trim();
     if text.chars().count() > max {
-        return Err(format!("Texto grande demais (máximo de {max} caracteres)."));
+        return Err(tr!("Texto grande demais (máximo de {max} caracteres).", "Text too long (at most {max} characters)."));
     }
     if text.chars().any(|c| c.is_control() && !(lines && (c == '\n' || c == '\t'))) {
-        return Err("Texto com caracteres inválidos.".into());
+        return Err(ts!("Texto com caracteres inválidos.", "Text with invalid characters.").into());
     }
     Ok(text.to_string())
 }
@@ -99,21 +99,21 @@ impl PrAction {
     /// Lê o pedido. Tudo o que vem do servidor é tratado como hostil.
     fn parse(kind: &str, params: &Value) -> Result<Self, String> {
         if !(params.is_object() || params.is_null()) {
-            return Err("Pedido inválido".into());
+            return Err(ts!("Pedido inválido", "Invalid request").into());
         }
         let number = || -> Result<u64, String> {
-            params["number"].as_u64().filter(|n| (1..=NUMBER_MAX).contains(n)).ok_or_else(|| "Número de PR inválido".to_string())
+            params["number"].as_u64().filter(|n| (1..=NUMBER_MAX).contains(n)).ok_or_else(|| ts!("Número de PR inválido", "Invalid PR number").to_string())
         };
         let indexes = || -> Result<Vec<usize>, String> {
-            let list = params["indexes"].as_array().ok_or("Escolha pelo menos um achado.")?;
+            let list = params["indexes"].as_array().ok_or(ts!("Escolha pelo menos um achado.", "Choose at least one finding."))?;
             if list.is_empty() || list.len() > crate::review::COMMENT_FINDINGS_MAX {
-                return Err("Escolha entre 1 e 200 achados.".into());
+                return Err(ts!("Escolha entre 1 e 200 achados.", "Choose between 1 and 200 findings.").into());
             }
             let mut out: Vec<usize> = Vec::new();
             for v in list {
-                let i = v.as_u64().filter(|i| *i < 10_000).ok_or("Achado inválido")? as usize;
+                let i = v.as_u64().filter(|i| *i < 10_000).ok_or(ts!("Achado inválido", "Invalid finding"))? as usize;
                 if out.contains(&i) {
-                    return Err("Achado repetido na escolha.".into());
+                    return Err(ts!("Achado repetido na escolha.", "Finding repeated in the selection.").into());
                 }
                 out.push(i);
             }
@@ -122,34 +122,34 @@ impl PrAction {
         let column = |required: bool| -> Result<i64, String> {
             match &params["column"] {
                 Value::Null if !required => Ok(0),
-                v => v.as_u64().filter(|c| *c <= 3 && v.is_u64()).map(|c| c as i64).ok_or_else(|| "Coluna inválida".to_string()),
+                v => v.as_u64().filter(|c| *c <= 3 && v.is_u64()).map(|c| c as i64).ok_or_else(|| ts!("Coluna inválida", "Invalid column").to_string()),
             }
         };
         Ok(match kind {
             "task_create" => {
-                let title = clean_text(params["title"].as_str().ok_or("Escreva o título da tarefa.")?, TITLE_MAX, false)?;
+                let title = clean_text(params["title"].as_str().ok_or(ts!("Escreva o título da tarefa.", "Write the task title."))?, TITLE_MAX, false)?;
                 if title.is_empty() {
-                    return Err("Escreva o título da tarefa.".into());
+                    return Err(ts!("Escreva o título da tarefa.", "Write the task title.").into());
                 }
                 let notes = match &params["notes"] {
                     Value::Null => String::new(),
                     Value::String(n) => clean_text(n, NOTES_MAX, true)?,
-                    _ => return Err("Notas inválidas".into()),
+                    _ => return Err(ts!("Notas inválidas", "Invalid notes").into()),
                 };
                 let priority = match &params["priority"] {
                     Value::Null => None,
                     Value::String(p) if ["urgente", "alto", "medio", "baixo"].contains(&p.as_str()) => Some(p.clone()),
-                    _ => return Err("Prioridade inválida".into()),
+                    _ => return Err(ts!("Prioridade inválida", "Invalid priority").into()),
                 };
                 let due = match &params["due"] {
                     Value::Null => None,
                     Value::String(d) if valid_date(d) => Some(d.clone()),
-                    _ => return Err("Prazo inválido".into()),
+                    _ => return Err(ts!("Prazo inválido", "Invalid duration").into()),
                 };
                 PrAction::TaskCreate(NewTask { title, notes, priority, column: column(false)?, due })
             }
             "task_move" => {
-                let id = params["id"].as_u64().filter(|i| (1..=i64::MAX as u64).contains(i)).ok_or("Tarefa inválida")? as i64;
+                let id = params["id"].as_u64().filter(|i| (1..=i64::MAX as u64).contains(i)).ok_or(ts!("Tarefa inválida", "Invalid task"))? as i64;
                 PrAction::TaskMove { id, column: column(true)? }
             }
             "list" => PrAction::List,
@@ -159,21 +159,21 @@ impl PrAction {
             "diff" => {
                 let path = params["path"].as_str().unwrap_or("");
                 if !valid_path(path) {
-                    return Err("Arquivo inválido".into());
+                    return Err(ts!("Arquivo inválido", "Invalid file").into());
                 }
                 PrAction::Diff(number()?, path.to_string())
             }
             "tasks" => PrAction::Tasks(number()?, indexes()?),
             "comment" => {
-                let body = crate::review::check_comment(params["body"].as_str().ok_or("O comentário está vazio.")?)?;
+                let body = crate::review::check_comment(params["body"].as_str().ok_or(ts!("O comentário está vazio.", "The comment is empty."))?)?;
                 let repeat = match &params["repeat"] {
                     Value::Null => false,
                     Value::Bool(b) => *b,
-                    _ => return Err("Pedido inválido".into()),
+                    _ => return Err(ts!("Pedido inválido", "Invalid request").into()),
                 };
                 PrAction::Comment { number: number()?, indexes: indexes()?, body, repeat }
             }
-            _ => return Err("Pedido inválido".into()),
+            _ => return Err(ts!("Pedido inválido", "Invalid request").into()),
         })
     }
 }
@@ -216,7 +216,7 @@ pub(super) trait PrHost: Clone + Send + Sync + 'static {
     fn task_move(&self, local: i64, id: i64, column: i64) -> Result<Value, String>;
     /// Nome do projeto, para o registro de auditoria.
     fn name(&self, local: i64) -> String {
-        format!("projeto {local}")
+        tr!("projeto {local}", "project {local}")
     }
 }
 
@@ -249,7 +249,7 @@ impl PrHost for App {
         self.remote_task_move(local, id, column)
     }
     fn name(&self, local: i64) -> String {
-        self.project(local).map(|p| p.name).unwrap_or_else(|_| format!("projeto {local}"))
+        self.project(local).map(|p| p.name).unwrap_or_else(|_| tr!("projeto {local}", "project {local}"))
     }
 }
 
@@ -299,10 +299,10 @@ impl Remote {
             self.pr_put(&request.id, "running", json!({ "status": "failed", "error": tail(why, 1500), "progress": null }), true);
         };
         let Some(local) = config.projects.iter().find(|(_, id)| **id == request.project_id).map(|(k, _)| *k) else {
-            return fail("Este projeto não está liberado neste computador");
+            return fail(ts!("Este projeto não está liberado neste computador", "This project is not allowed on this computer"));
         };
         if !config.pr.contains(&local) {
-            return fail("PRs e code review pelo celular não estão liberados para este projeto neste computador");
+            return fail(ts!("PRs e code review pelo celular não estão liberados para este projeto neste computador", "PRs and code review from your phone are not allowed for this project on this computer"));
         }
         let action = match PrAction::parse(&request.kind, &request.params) {
             Ok(a) => a,
@@ -310,7 +310,7 @@ impl Remote {
         };
         let writes_tasks = matches!(action, PrAction::TaskCreate(_) | PrAction::TaskMove { .. });
         if writes_tasks && !config.tasks.contains(&local) {
-            return fail("Criar e mover tarefas pelo celular não está liberado para este projeto neste computador");
+            return fail(ts!("Criar e mover tarefas pelo celular não está liberado para este projeto neste computador", "Creating and moving tasks from the phone is not allowed for this project on this computer"));
         }
         if let PrAction::TaskCreate(_) = action {
             let now = full::now();
@@ -319,7 +319,7 @@ impl Remote {
             list.retain(|t| now.saturating_sub(*t) < 3600);
             if list.len() >= CREATE_PER_HOUR {
                 drop(created);
-                return fail("Limite de 30 tarefas criadas pelo celular por hora neste projeto.");
+                return fail(ts!("Limite de 30 tarefas criadas pelo celular por hora neste projeto.", "Limit of 30 tasks created from the phone per hour in this project."));
             }
             list.push(now);
         }
@@ -332,27 +332,27 @@ impl Remote {
             PrAction::Detail(n) => host.pr_detail(local, *n),
             PrAction::Diff(n, path) => host.pr_diff(local, *n, path),
             PrAction::Review(n) => {
-                self.audit(&name, "PR pelo celular", &format!("Code review do PR #{n}"), "iniciado", "celular");
+                self.audit(&name, ts!("PR pelo celular", "PR from the phone"), &tr!("Code review do PR #{n}", "Code review of PR #{n}"), ts!("iniciado", "started"), on_phone());
                 self.watch_review(host, &request.id, local, *n, cancel.clone())
             }
             PrAction::Tasks(n, indexes) => host.pr_tasks(local, *n, indexes),
             PrAction::Comment { number, indexes, body, repeat } => {
                 let result = host.pr_comment(local, *number, indexes, body, *repeat);
-                let what = format!("Comentário no PR #{number} ({} achado(s), {} caracteres)", indexes.len(), body.chars().count());
-                self.audit(&name, "PR pelo celular", &what, if result.is_ok() { "postado" } else { "falhou" }, "celular");
+                let what = tr!("Comentário no PR #{number} ({} achado(s), {} caracteres)", "Comment on PR #{number} ({} finding(s), {} characters)", indexes.len(), body.chars().count());
+                self.audit(&name, ts!("PR pelo celular", "PR from the phone"), &what, if result.is_ok() { ts!("postado", "posted") } else { ts!("falhou", "failed") }, on_phone());
                 result
             }
             PrAction::ProjectTasks => host.project_tasks(local),
             PrAction::TaskCreate(task) => {
                 let result = host.task_create(local, task);
                 let id = result.as_ref().ok().and_then(|v| v["created"].as_i64()).map(|i| format!(" #{i}")).unwrap_or_default();
-                let what = format!("Criar tarefa{id} (coluna {}, {} caracteres)", task.column, task.title.chars().count() + task.notes.chars().count());
-                self.audit(&name, "tarefas pelo celular", &what, if result.is_ok() { "criada" } else { "falhou" }, "celular");
+                let what = tr!("Criar tarefa{id} (coluna {}, {} caracteres)", "Create task{id} (column {}, {} characters)", task.column, task.title.chars().count() + task.notes.chars().count());
+                self.audit(&name, ts!("tarefas pelo celular", "tasks from the phone"), &what, if result.is_ok() { ts!("criada", "created") } else { ts!("falhou", "failed") }, on_phone());
                 result
             }
             PrAction::TaskMove { id, column } => {
                 let result = host.task_move(local, *id, *column);
-                self.audit(&name, "tarefas pelo celular", &format!("Mover tarefa #{id} para a coluna {column}"), if result.is_ok() { "movida" } else { "falhou" }, "celular");
+                self.audit(&name, ts!("tarefas pelo celular", "tasks from the phone"), &tr!("Mover tarefa #{id} para a coluna {column}", "Move task #{id} to column {column}"), if result.is_ok() { ts!("movida", "moved") } else { ts!("falhou", "failed") }, on_phone());
                 result
             }
         };
@@ -364,7 +364,7 @@ impl Remote {
                 redact_value(&mut value);
                 let size = serde_json::to_string(&value).map(|t| t.len()).unwrap_or(usize::MAX);
                 if size > RESULT_MAX {
-                    return fail("A resposta ficou grande demais para enviar ao celular. Abra este PR no computador.");
+                    return fail(ts!("A resposta ficou grande demais para enviar ao celular. Abra este PR no computador.", "The answer is too large to send to the phone. Open this PR on the computer."));
                 }
                 self.pr_put(&request.id, "running", json!({ "status": "done", "result": value, "progress": null, "error": null }), true);
             }
@@ -378,7 +378,7 @@ impl Remote {
     /// Roda o review numa thread e, enquanto isso, conta o andamento ao celular e
     /// atende o "Cancelar" de lá.
     fn watch_review<H: PrHost>(&self, host: &H, id: &str, local: i64, number: u64, cancel: Arc<AtomicBool>) -> Result<Value, String> {
-        let latest: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some("Começando o code review".into())));
+        let latest: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some(ts!("Começando o code review", "Starting the code review").into())));
         let worker = {
             let (host, latest, cancel) = (host.clone(), latest.clone(), cancel.clone());
             std::thread::spawn(move || {
@@ -400,7 +400,7 @@ impl Remote {
                 cancel.store(true, Ordering::Relaxed);
             }
         }
-        worker.join().unwrap_or_else(|_| Err("Falha inesperada no code review".into()))
+        worker.join().unwrap_or_else(|_| Err(ts!("Falha inesperada no code review", "Unexpected failure in the code review").into()))
     }
 
     fn remember_counts(&self, local: i64, list: &Value) {
@@ -460,7 +460,7 @@ impl Remote {
             if self.in_flight.lock().unwrap().contains(id) {
                 continue;
             }
-            let body = json!({ "status": "failed", "progress": null, "error": "O SheepDesk reiniciou ou perdeu a conexão no meio deste pedido. Tente de novo." });
+            let body = json!({ "status": "failed", "progress": null, "error": ts!("O SheepDesk reiniciou ou perdeu a conexão no meio deste pedido. Tente de novo.", "SheepDesk restarted or lost the connection in the middle of this request. Try again.") });
             self.pr_put(id, "running", body, false);
         }
         Ok(())

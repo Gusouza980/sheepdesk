@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, Profile, Project, ProjectScript } from "./api";
 import { IconCode, IconEdit, IconLayers, IconPlus, IconRefresh, IconTerminal, IconTrash, IconZap } from "./Icons";
 import { sessionsOf } from "./terminals";
+import { tr } from "./i18n";
 
 export type ProfileScript = {
   project_id: number;
@@ -52,17 +53,17 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
       <div className="section-head">
         <div className="section-title">
           <IconLayers size={17} />
-          <h2>Perfis de trabalho</h2>
+          <h2>{tr.workspace.workProfiles}</h2>
           {profiles.length > 0 && <span className="section-count">{profiles.length}</span>}
         </div>
         <button className="dashed" onClick={() => setEditing("new")}>
           <IconPlus size={14} />
-          Novo perfil
+          {tr.workspace.newProfile}
         </button>
       </div>
       {!profiles.length && (
         <div className="toolbar-card muted small">
-          Agrupe os projetos que você usa juntos para subir todos, e derrubar o resto, com um clique.
+          {tr.workspace.groupProjectsYouUseTogetherTo}
         </div>
       )}
       {profiles.length > 0 && (
@@ -74,9 +75,9 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
               <section key={profile.id} className="card profile">
                 <div className="row">
                   <strong className="card-title grow ellipsis">{profile.name}</strong>
-                  {profile.wait_health && <span className="pill ok-pill">Stack ordenada</span>}
-                  <span className="tag">{linked.length} projeto(s)</span>
-                  {scriptCount > 0 && <span className="tag">{scriptCount} script(s)</span>}
+                  {profile.wait_health && <span className="pill ok-pill">{tr.workspace.orderedStack}</span>}
+                  <span className="tag">{tr.workspace.projects(linked.length)}</span>
+                  {scriptCount > 0 && <span className="tag">{tr.workspace.scripts(scriptCount)}</span>}
                 </div>
                 <div className="row chips">
                   {linked.length > 0 ? (
@@ -86,18 +87,18 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
                       </span>
                     ))
                   ) : (
-                    <span className="muted small">Nenhum projeto vinculado</span>
+                    <span className="muted small">{tr.workspace.noLinkedProjects}</span>
                   )}
                 </div>
                 <div className="card-foot">
                   <button className="primary" disabled={busy || !profile.projects.length} onClick={() => setConfirming(profile)}>
                     <IconZap size={14} />
-                    {busy ? "Aguarde..." : "Ativar"}
+                    {busy ? tr.common.pleaseWait : tr.common.turnOn}
                   </button>
                   <span className="grow" />
                   <button onClick={() => setEditing(profile)}>
                     <IconEdit size={14} />
-                    Editar
+                    {tr.common.edit}
                   </button>
                 </div>
               </section>
@@ -112,23 +113,23 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
             className="modal"
             role="dialog"
             aria-modal="true"
-            aria-label="Ativar perfil"
+            aria-label={tr.workspace.activateProfile}
             onKeyDown={(e) => e.key === "Escape" && setConfirming(null)}
           >
-            <h2>Ativar {confirming.name}</h2>
+            <h2>{tr.workspace.activate(confirming.name)}</h2>
             <div>
-              <b>Sobe:</b> {next.start.map((p) => p.name).join(", ") || "nada"}
+              <b>{tr.workspace.starts}</b> {next.start.map((p) => p.name).join(", ") || tr.workspace.nothing}
             </div>
             <div>
-              <b>Derruba e fecha os terminais de:</b> {next.stop.map((p) => p.name).join(", ") || "nada"}
+              <b>{tr.workspace.stopsAndClosesTerminalsFor}</b> {next.stop.map((p) => p.name).join(", ") || tr.workspace.nothing}
             </div>
             {confirming.scripts && confirming.scripts.length > 0 && (
               <div className="small">
-                <b>Scripts extras:</b> {confirming.scripts.map((s) => s.label).join(", ")}
+                <b>{tr.workspace.extraScripts}</b> {confirming.scripts.map((s) => s.label).join(", ")}
               </div>
             )}
             <div className="row end">
-              <button onClick={() => setConfirming(null)}>Cancelar</button>
+              <button onClick={() => setConfirming(null)}>{tr.common.cancel}</button>
               <button
                 className="primary"
                 autoFocus
@@ -138,7 +139,7 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
                 }}
               >
                 <IconZap size={14} />
-                Ativar perfil
+                {tr.workspace.activateProfile}
               </button>
             </div>
           </div>
@@ -256,11 +257,11 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
     const label = customLabel.trim();
     const command = customCommand.trim();
     if (!label || !command) {
-      setError("Preencha o rótulo e o comando do script extra.");
+      setError(tr.workspace.fillInExtraScriptsLabelAnd);
       return;
     }
     if (customShell === "container" && !customService.trim()) {
-      setError("Informe o serviço do container para executar o script.");
+      setError(tr.workspace.enterContainerServiceThatWillRun);
       return;
     }
     setError("");
@@ -297,12 +298,12 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
         className="modal wide"
         role="dialog"
         aria-modal="true"
-        aria-label={profile ? "Editar perfil" : "Novo perfil"}
+        aria-label={profile ? tr.workspace.editProfile : tr.workspace.newProfile}
         onKeyDown={(e) => e.key === "Escape" && close()}
         onSubmit={(e) => {
           e.preventDefault();
           if (!name.trim()) {
-            setError("Informe um nome para o perfil.");
+            setError(tr.workspace.enterNameForProfile);
             return;
           }
           const validScripts = scripts.filter((s) => chosen.has(s.project_id));
@@ -318,13 +319,13 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
           );
         }}
       >
-        <h2>{profile ? "Editar perfil / stack" : "Novo perfil / stack"}</h2>
+        <h2>{profile ? tr.workspace.editProfileStack : tr.workspace.newProfileStack}</h2>
         <label>
-          Nome
-          <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="Cliente X" />
+          {tr.common.name}
+          <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder={tr.workspace.clientX} />
         </label>
         <fieldset>
-          <legend>Projetos &amp; Ordem de boot</legend>
+          <legend>{tr.workspace.projectsBootOrder}</legend>
           {selectedProjects.length > 0 && (
             <div className="stack-order-list" style={{ marginBottom: 8 }}>
               {selectedProjects.map((p, idx) => (
@@ -343,7 +344,7 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
                     ↓
                   </button>
                   <button type="button" className="ghost small" onClick={() => toggle(p.id)}>
-                    Remover
+                    {tr.common.remove}
                   </button>
                 </div>
               ))}
@@ -362,7 +363,7 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
           <div className="row wrap" style={{ gap: 12, marginTop: 10 }}>
             <label className="check">
               <input type="checkbox" checked={waitHealth} onChange={(e) => setWaitHealth(e.target.checked)} />
-              Aguardar containers e healthchecks entre projetos (boot ordenado)
+              {tr.workspace.waitForContainersAndHealthChecks}
             </label>
             {waitHealth && (
               <label className="row small" style={{ gap: 6 }}>
@@ -381,11 +382,11 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
         </fieldset>
 
         <fieldset className="profile-scripts-box">
-          <legend>Scripts extras ao ativar (Workspaces)</legend>
+          <legend>{tr.workspace.extraScriptsOnActivationWorkspaces}</legend>
 
           {scripts.length === 0 ? (
             <div className="muted small">
-              Nenhum script extra anexado. Selecione um projeto para escolher sugestões ou adicionar comandos customizados.
+              {tr.workspace.noExtraScriptsAttachedSelectProject}
             </div>
           ) : (
             <div className="profile-scripts-list">
@@ -398,14 +399,14 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
                   </span>
                   <span className="chip">
                     <IconTerminal size={11} />
-                    {s.shell === "container" ? `container${s.service ? `: ${s.service}` : ""}` : "padrão"}
+                    {s.shell === "container" ? `container${s.service ? `: ${s.service}` : ""}` : tr.common.default}
                   </span>
-                  {!chosen.has(s.project_id) && <span className="pill badge-warn">Projeto desmarcado</span>}
+                  {!chosen.has(s.project_id) && <span className="pill badge-warn">{tr.workspace.projectNotSelected}</span>}
                   <button
                     type="button"
                     className="ghost"
-                    aria-label={`Remover script ${s.label}`}
-                    title="Remover script"
+                    aria-label={tr.workspace.removeScript(s.label)}
+                    title={tr.workspace.removeScript2}
                     onClick={() => removeScript(idx)}
                   >
                     <IconTrash size={13} />
@@ -416,12 +417,12 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
           )}
 
           {selectedProjects.length === 0 ? (
-            <div className="muted small">Marque ao menos um projeto acima para anexar scripts de workspace.</div>
+            <div className="muted small">{tr.workspace.selectAtLeastOneProjectAbove}</div>
           ) : (
             <div className="profile-script-builder">
               <div className="row wrap">
                 <label className="grow">
-                  Projeto do script
+                  {tr.workspace.scriptProject}
                   <select value={activeScriptProjectId} onChange={(e) => setScriptProjectId(Number(e.target.value))}>
                     {selectedProjects.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -435,10 +436,10 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
                   className="ghost"
                   disabled={loadingSuggestions || !activeScriptProjectId}
                   onClick={() => void loadSuggestions(activeScriptProjectId)}
-                  title="Buscar sugestões de scripts do projeto"
+                  title={tr.workspace.lookForScriptSuggestionsInProject}
                 >
                   <IconRefresh size={13} />
-                  {loadingSuggestions ? "Buscando..." : "Buscar sugestões"}
+                  {loadingSuggestions ? tr.common.searching : tr.workspace.findSuggestions}
                 </button>
               </div>
 
@@ -446,7 +447,7 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
                 <div className="profile-suggestions">
                   <div className="small muted row">
                     <IconCode size={13} />
-                    <span>Sugestões detectadas (clique para anexar):</span>
+                    <span>{tr.workspace.suggestionsFoundClickToAttach}</span>
                   </div>
                   <div className="row wrap">
                     {suggestions.map((s) => (
@@ -454,7 +455,7 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
                         key={`${s.source}:${s.name}`}
                         type="button"
                         className="pick"
-                        title={`${s.command}${s.service ? ` (serviço: ${s.service})` : ""}`}
+                        title={`${s.command}${s.service ? tr.workspace.service(s.service) : ""}`}
                         onClick={() => addSuggestedScript(s)}
                       >
                         <IconPlus size={12} />
@@ -468,15 +469,15 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
 
               <div className="profile-script-form row wrap">
                 <label className="grow">
-                  Rótulo
+                  {tr.workspace.label}
                   <input
                     value={customLabel}
                     onChange={(e) => setCustomLabel(e.target.value)}
-                    placeholder="Ex.: Vite dev / Worker"
+                    placeholder={tr.workspace.eGViteDevWorker}
                   />
                 </label>
                 <label className="grow">
-                  Comando
+                  {tr.common.command}
                   <input
                     className="mono"
                     value={customCommand}
@@ -496,7 +497,7 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
                 </label>
                 {customShell === "container" && (
                   <label>
-                    Serviço
+                    {tr.common.service}
                     {activeScriptProject && activeScriptProject.services.length > 0 ? (
                       <select value={customService} onChange={(e) => setCustomService(e.target.value)}>
                         {activeScriptProject.services.map((svc) => (
@@ -516,7 +517,7 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
                 )}
                 <button type="button" onClick={addCustomScript}>
                   <IconPlus size={13} />
-                  Adicionar script
+                  {tr.workspace.addScript}
                 </button>
               </div>
             </div>
@@ -528,19 +529,19 @@ function EditProfile({ profile, projects, close }: { profile: WorkspaceProfile |
           {profile &&
             (confirming ? (
               <button type="button" className="stop" onClick={() => run(() => api.deleteProfile(profile.id))}>
-                Confirmar exclusão
+                {tr.common.confirmDeletion}
               </button>
             ) : (
               <button type="button" onClick={() => setConfirming(true)}>
                 <IconTrash size={14} />
-                Excluir
+                {tr.common.delete}
               </button>
             ))}
           <span className="grow" />
           <button type="button" onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
-          <button className="primary">Salvar</button>
+          <button className="primary">{tr.common.save}</button>
         </div>
       </form>
     </div>

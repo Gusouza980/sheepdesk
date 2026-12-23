@@ -266,22 +266,22 @@ impl Scanned {
 
 pub fn read_skill_md(dir: &Path) -> Result<String, String> {
     let path = dir.join("SKILL.md");
-    let meta = fs::symlink_metadata(&path).map_err(|_| "O arquivo SKILL.md não existe.")?;
+    let meta = fs::symlink_metadata(&path).map_err(|_| ts!("O arquivo SKILL.md não existe.", "The SKILL.md file does not exist."))?;
     if meta.is_symlink() {
-        return Err("O SKILL.md é um link: Claude Code e Codex não carregam a skill assim.".into());
+        return Err(ts!("O SKILL.md é um link: Claude Code e Codex não carregam a skill assim.", "SKILL.md is a link: Claude Code and Codex do not load the skill this way.").into());
     }
     if !meta.is_file() || meta.len() > MAX_SKILL_MD {
-        return Err("O SKILL.md não é um arquivo de texto comum ou é grande demais.".into());
+        return Err(ts!("O SKILL.md não é um arquivo de texto comum ou é grande demais.", "SKILL.md is not a regular text file or is too large.").into());
     }
-    let bytes = fs::read(&path).map_err(|e| format!("Não foi possível ler o SKILL.md: {e}"))?;
-    String::from_utf8(bytes).map_err(|_| "O SKILL.md não está em UTF-8.".into())
+    let bytes = fs::read(&path).map_err(|e| tr!("Não foi possível ler o SKILL.md: {e}", "Could not read SKILL.md: {e}"))?;
+    String::from_utf8(bytes).map_err(|_| ts!("O SKILL.md não está em UTF-8.", "SKILL.md is not UTF-8.").into())
 }
 
 pub fn scan_one(root: &Root, found: Found, known: &[PathBuf]) -> Scanned {
     let folder = found.rel.rsplit('/').next().unwrap_or(&found.rel).to_string();
     let outside = found.real.as_ref().is_some_and(|r| !places::is_known(known, r));
     let (parsed, regular) = match &found.real {
-        None => (frontmatter::Parsed { error: Some("Link quebrado: a pasta de destino não existe.".into()), ..Default::default() }, false),
+        None => (frontmatter::Parsed { error: Some(ts!("Link quebrado: a pasta de destino não existe.", "Broken link: the target folder does not exist.").into()), ..Default::default() }, false),
         Some(dir) => match read_skill_md(dir) {
             Ok(text) => (frontmatter::parse(&text), true),
             Err(e) => (frontmatter::Parsed { error: Some(e), ..Default::default() }, false),
@@ -326,11 +326,11 @@ pub fn ai_name(ai: &str) -> &'static str {
 fn plugin_how(ai: &str, plugin: &Plugin) -> String {
     match ai {
         "claude" if plugin.key.ends_with("@claude.ai") => {
-            format!("O plugin {} vem da sua conta do claude.ai; desligue por lá ou em /plugin no Claude Code.", plugin.name)
+            tr!("O plugin {} vem da sua conta do claude.ai; desligue por lá ou em /plugin no Claude Code.", "The plugin {} comes from your claude.ai account; turn it off there or in /plugin in Claude Code.", plugin.name)
         }
-        "claude" => format!("Vem de um plugin. Para desligar, use /plugin no Claude Code ou rode: claude plugin disable {}", plugin.key),
-        "codex" => format!("Vem do plugin {}. Para desligar, use /plugins no Codex.", plugin.name),
-        _ => format!("Vem do plugin {}. Para desligar, abra Customize no Cursor.", plugin.name),
+        "claude" => tr!("Vem de um plugin. Para desligar, use /plugin no Claude Code ou rode: claude plugin disable {}", "Comes from a plugin. To turn it off, use /plugin in Claude Code or run: claude plugin disable {}", plugin.key),
+        "codex" => tr!("Vem do plugin {}. Para desligar, use /plugins no Codex.", "Comes from the plugin {}. To turn it off, use /plugins in Codex.", plugin.name),
+        _ => tr!("Vem do plugin {}. Para desligar, abra Customize no Cursor.", "Comes from the plugin {}. To turn it off, open Customize in Cursor.", plugin.name),
     }
 }
 
@@ -361,7 +361,7 @@ fn state_of(ai: &'static str, s: &Scanned, env: &Env, configs: &Configs) -> AiSt
                     let on = entry(&home.claude, "enabledPlugins", key).and_then(Value::as_bool).unwrap_or(false);
                     if !on {
                         st.status = "off";
-                        st.note = "O plugin está desligado nas configurações do usuário.".into();
+                        st.note = ts!("O plugin está desligado nas configurações do usuário.", "The plugin is turned off in the user settings.").into();
                     }
                 }
                 st.how = plugin.map(|p| plugin_how(ai, p)).unwrap_or_default();
@@ -370,42 +370,42 @@ fn state_of(ai: &'static str, s: &Scanned, env: &Env, configs: &Configs) -> AiSt
                     Some("off") => st.status = "off",
                     Some("name-only") => {
                         st.status = "partial";
-                        st.note = "O Claude vê só o nome, sem a descrição.".into();
+                        st.note = ts!("O Claude vê só o nome, sem a descrição.", "Claude sees only the name, without the description.").into();
                     }
                     Some("user-invocable-only") => {
                         st.status = "manual";
-                        st.note = format!("Só entra quando você digita /{}.", s.folder);
+                        st.note = tr!("Só entra quando você digita /{}.", "Only used when you type /{}.", s.folder);
                     }
                     _ => {}
                 }
                 st.how = match s.root.origin {
-                    Origin::Synced => "Sincronizada da sua conta do claude.ai; ligue ou desligue nas configurações de skills do claude.ai.".into(),
-                    Origin::System => "Instalada pelo administrador da máquina.".into(),
+                    Origin::Synced => ts!("Sincronizada da sua conta do claude.ai; ligue ou desligue nas configurações de skills do claude.ai.", "Synced from your claude.ai account; turn it on or off in the claude.ai skills settings.").into(),
+                    Origin::System => ts!("Instalada pelo administrador da máquina.", "Installed by the machine administrator.").into(),
                     _ => {
                         let blocked = own.is_some_and(|p| !p.safe);
                         match &file.data {
-                            _ if blocked => "O .claude/settings.local.json do projeto passa por um link; o app não grava nele.".into(),
-                            Err(e) => format!("{} {e}; corrija o arquivo para ligar ou desligar por aqui.", places::shown(env, &file.path)),
+                            _ if blocked => ts!("O .claude/settings.local.json do projeto passa por um link; o app não grava nele.", "The project's .claude/settings.local.json goes through a link; the app does not write to it.").into(),
+                            Err(e) => tr!("{} {e}; corrija o arquivo para ligar ou desligar por aqui.", "{} {e}; fix the file to turn this on or off from here.", places::shown(env, &file.path)),
                             Ok(_) => {
                                 st.can_toggle = true;
                                 st.revision = file.revision.clone();
-                                format!("skillOverrides em {}", places::shown(env, &file.path))
+                                tr!("skillOverrides em {}", "skillOverrides in {}", places::shown(env, &file.path))
                             }
                         }
                     }
                 };
                 if file.data.is_err() || home.claude.data.is_err() {
                     st.status = "unknown";
-                    st.note = "Não dá para saber: a configuração não pôde ser lida.".into();
+                    st.note = ts!("Não dá para saber: a configuração não pôde ser lida.", "Unknown: the configuration could not be read.").into();
                 }
             }
             if st.status == "on" && s.parsed.manual_only {
                 st.status = "manual";
-                st.note = "O próprio arquivo pede uso só manual (disable-model-invocation).".into();
+                st.note = ts!("O próprio arquivo pede uso só manual (disable-model-invocation).", "The file itself asks for manual use only (disable-model-invocation).").into();
             }
             if !s.regular {
                 st.status = "ignored";
-                st.note = "O Claude Code não carrega a skill deste jeito.".into();
+                st.note = ts!("O Claude Code não carrega a skill deste jeito.", "Claude Code does not load the skill this way.").into();
                 st.can_toggle = false;
             }
             st.tokens = match st.status {
@@ -420,8 +420,8 @@ fn state_of(ai: &'static str, s: &Scanned, env: &Env, configs: &Configs) -> AiSt
             match &file.data {
                 Err(e) => {
                     st.status = "unknown";
-                    st.note = "Não dá para saber: a configuração não pôde ser lida.".into();
-                    st.how = format!("{} {e}; corrija o arquivo para ligar ou desligar por aqui.", places::shown(env, &file.path));
+                    st.note = ts!("Não dá para saber: a configuração não pôde ser lida.", "Unknown: the configuration could not be read.").into();
+                    st.how = tr!("{} {e}; corrija o arquivo para ligar ou desligar por aqui.", "{} {e}; fix the file to turn this on or off from here.", places::shown(env, &file.path));
                 }
                 Ok(cfg) => {
                     omit = cfg.omit_descriptions;
@@ -433,12 +433,12 @@ fn state_of(ai: &'static str, s: &Scanned, env: &Env, configs: &Configs) -> AiSt
                             match cfg.plugins.get(&plugin.key).copied().or(cfg.plugins_default) {
                                 Some(false) => {
                                     st.status = "off";
-                                    st.note = "O plugin está desligado no config.toml.".into();
+                                    st.note = ts!("O plugin está desligado no config.toml.", "The plugin is turned off in config.toml.").into();
                                 }
                                 Some(true) => {}
                                 None if st.status == "on" => {
                                     st.status = "unknown";
-                                    st.note = "O plugin está baixado, mas o Codex decide pela conta se ele fica ligado.".into();
+                                    st.note = ts!("O plugin está baixado, mas o Codex decide pela conta se ele fica ligado.", "The plugin is downloaded, but Codex decides from the account whether it is on.").into();
                                 }
                                 None => {}
                             }
@@ -447,26 +447,26 @@ fn state_of(ai: &'static str, s: &Scanned, env: &Env, configs: &Configs) -> AiSt
                         (Origin::System, _) => {
                             if !cfg.bundled {
                                 st.status = "off";
-                                st.note = "As skills embutidas estão desligadas em [skills.bundled].".into();
+                                st.note = ts!("As skills embutidas estão desligadas em [skills.bundled].", "The built-in skills are turned off in [skills.bundled].").into();
                             }
-                            st.how = "Embutida no Codex. Para desligar todas: [skills.bundled] enabled = false no config.toml.".into();
+                            st.how = ts!("Embutida no Codex. Para desligar todas: [skills.bundled] enabled = false no config.toml.", "Built into Codex. To turn them all off: [skills.bundled] enabled = false in config.toml.").into();
                         }
                         _ => {
                             st.can_toggle = true;
                             st.revision = file.revision.clone();
-                            st.how = format!("[[skills.config]] em {}", places::shown(env, &file.path));
+                            st.how = tr!("[[skills.config]] em {}", "[[skills.config]] in {}", places::shown(env, &file.path));
                         }
                     }
                 }
             }
             if !s.regular || s.parsed.error.is_none() && s.parsed.description.is_none() {
                 st.status = "ignored";
-                st.note = "O Codex não carrega a skill deste jeito.".into();
+                st.note = ts!("O Codex não carrega a skill deste jeito.", "Codex does not load the skill this way.").into();
                 st.can_toggle = false;
             }
             if st.status == "on" && s.codex_manual {
                 st.status = "manual";
-                st.note = format!("Só entra quando você chama ${} (agents/openai.yaml).", s.name());
+                st.note = tr!("Só entra quando você chama ${} (agents/openai.yaml).", "Only used when you call ${} (agents/openai.yaml).", s.name());
             }
             if st.status == "on" {
                 let place = s.found.rel.chars().count() + 24;
@@ -476,17 +476,17 @@ fn state_of(ai: &'static str, s: &Scanned, env: &Env, configs: &Configs) -> AiSt
         "cursor" => {
             if s.root.origin == Origin::Plugin {
                 st.status = "unknown";
-                st.note = "O Cursor não guarda num arquivo documentado se o plugin está ligado.".into();
+                st.note = ts!("O Cursor não guarda num arquivo documentado se o plugin está ligado.", "Cursor does not store in a documented file whether the plugin is on.").into();
                 st.how = s.root.plugin.as_ref().map(|p| plugin_how(ai, p)).unwrap_or_default();
             } else {
-                st.how = "O Cursor não tem como desligar uma skill só para ele.".into();
+                st.how = ts!("O Cursor não tem como desligar uma skill só para ele.", "Cursor has no way to turn off a skill just for itself.").into();
                 if s.root.tool == Tool::Claude || s.root.tool == Tool::Codex {
-                    st.note = "Lida por compatibilidade, se “Include Third-Party Plugins, Skills, and Other Configs” estiver ligado no Cursor (vem ligado).".into();
+                    st.note = ts!("Lida por compatibilidade, se “Include Third-Party Plugins, Skills, and Other Configs” estiver ligado no Cursor (vem ligado).", "Read for compatibility, if “Include Third-Party Plugins, Skills, and Other Configs” is on in Cursor (it is on by default).").into();
                 }
             }
             if s.parsed.manual_only && st.status == "on" {
                 st.status = "manual";
-                st.note = "O próprio arquivo pede uso só manual (disable-model-invocation).".into();
+                st.note = ts!("O próprio arquivo pede uso só manual (disable-model-invocation).", "The file itself asks for manual use only (disable-model-invocation).").into();
             }
             if s.found.real.is_none() {
                 st.status = "ignored";
@@ -500,7 +500,7 @@ fn state_of(ai: &'static str, s: &Scanned, env: &Env, configs: &Configs) -> AiSt
             if disabled.is_some_and(|d| d.iter().any(|n| n.as_str() == Some(s.name().as_str()))) {
                 st.status = "off";
             }
-            st.how = format!("Use no Gemini: gemini skills disable {} (o app não grava aqui porque isso não foi conferido com o Gemini instalado).", s.name());
+            st.how = tr!("Use no Gemini: gemini skills disable {} (o app não grava aqui porque isso não foi conferido com o Gemini instalado).", "In Gemini, use: gemini skills disable {} (the app does not write here because this was not checked with Gemini installed).", s.name());
             if s.found.real.is_none() {
                 st.status = "ignored";
             }
@@ -514,9 +514,9 @@ fn state_of(ai: &'static str, s: &Scanned, env: &Env, configs: &Configs) -> AiSt
 
 fn place_name(env: &Env, s: &Scanned) -> String {
     match s.root.project.and_then(|p| env.projects.get(p)) {
-        Some(p) => format!("projeto {}", p.name),
+        Some(p) => tr!("projeto {}", "project {}", p.name),
         None if env.homes[s.root.home].label.is_empty() => "global".into(),
-        None => format!("global em {}", env.homes[s.root.home].label),
+        None => tr!("global em {}", "global in {}", env.homes[s.root.home].label),
     }
 }
 
@@ -537,16 +537,16 @@ fn effects(ai: &str, s: &Scanned, all: &[Scanned], env: &Env, configs: &Configs)
                 };
                 if reached {
                     out.push(if s.root.project.is_some() {
-                        format!("Neste projeto, vale também para a skill global {} (o Claude Code usa o nome da pasta).", s.folder)
+                        tr!("Neste projeto, vale também para a skill global {} (o Claude Code usa o nome da pasta).", "In this project, it also applies to the global skill {} (Claude Code uses the folder name).", s.folder)
                     } else {
-                        format!("Vale também para a {} do {} (o Claude Code usa o nome da pasta).", s.folder, place_name(env, other))
+                        tr!("Vale também para a {} do {} (o Claude Code usa o nome da pasta).", "It also applies to {} in {} (Claude Code uses the folder name).", s.folder, place_name(env, other))
                     });
                 }
             }
             if s.root.project.is_none() {
                 for (p, c) in configs.projects.iter().enumerate().filter(|(p, _)| env.projects[*p].home == s.root.home) {
                     if entry(&c.local, "skillOverrides", &s.folder).or_else(|| entry(&c.shared, "skillOverrides", &s.folder)).is_some() {
-                        out.push(format!("O projeto {} tem configuração própria para {}, que continua valendo lá.", env.projects[p].name, s.folder));
+                        out.push(tr!("O projeto {} tem configuração própria para {}, que continua valendo lá.", "The project {} has its own setting for {}, which still applies there.", env.projects[p].name, s.folder));
                     }
                 }
             }
@@ -554,7 +554,7 @@ fn effects(ai: &str, s: &Scanned, all: &[Scanned], env: &Env, configs: &Configs)
         "codex" => {
             // Uma pasta só, vários caminhos: a regra vale para todos.
             for other in all.iter().filter(|o| o.id() != s.id() && s.found.real.is_some() && o.found.real == s.found.real && places::sees("codex", &o.root, &o.found.rel, o.found.depth)) {
-                out.push(format!("Vale também para {}, que leva à mesma pasta.", places::shown(env, &other.found.path)));
+                out.push(tr!("Vale também para {}, que leva à mesma pasta.", "It also applies to {}, which leads to the same folder.", places::shown(env, &other.found.path)));
             }
         }
         _ => {}
@@ -565,12 +565,12 @@ fn effects(ai: &str, s: &Scanned, all: &[Scanned], env: &Env, configs: &Configs)
         .map(ai_name)
         .collect();
     if !others.is_empty() {
-        let names = others.join(" e no ");
-        let read = if others.len() > 1 { "também leem" } else { "também lê" };
+        let names = others.join(ts!(" e no ", " and "));
+        let read = if others.len() > 1 { ts!("também leem", "also read") } else { ts!("também lê", "also reads") };
         out.push(if ai == "cursor" {
-            format!("Mudar ou remover o arquivo afeta também o {}.", others.join(" e o "))
+            tr!("Mudar ou remover o arquivo afeta também o {}.", "Changing or removing the file also affects {}.", others.join(ts!(" e o ", " and ")))
         } else {
-            format!("Não muda nada no {names}, que {read} esta pasta.")
+            tr!("Não muda nada no {names}, que {read} esta pasta.", "Changes nothing in {names}, which {read} this folder.")
         });
     }
     out
@@ -580,7 +580,7 @@ pub fn join(items: &[&str]) -> String {
     match items {
         [] => String::new(),
         [one] => (*one).to_string(),
-        [head @ .., last] => format!("{} e {last}", head.join(", ")),
+        [head @ .., last] => tr!("{} e {last}", "{} and {last}", head.join(", ")),
     }
 }
 
@@ -591,12 +591,12 @@ pub fn present(env: &Env, home: usize, ai: &str) -> bool {
 
 pub fn read_only(s: &Scanned) -> String {
     match s.root.origin {
-        Origin::Plugin => "Skill de plugin: só leitura. Uma edição seria perdida na próxima atualização.".into(),
-        Origin::Synced => "Sincronizada da sua conta do claude.ai: só leitura. Edite no claude.ai.".into(),
-        Origin::System => "Embutida ou instalada pelo sistema: só leitura.".into(),
-        _ if s.found.real.is_none() => "Link quebrado.".into(),
-        _ if s.outside => "É um link para fora das pastas de skills conhecidas; o app não abre nem edita o conteúdo.".into(),
-        _ if !s.regular => "O SKILL.md não é um arquivo de texto comum.".into(),
+        Origin::Plugin => ts!("Skill de plugin: só leitura. Uma edição seria perdida na próxima atualização.", "Plugin skill: read-only. An edit would be lost in the next update.").into(),
+        Origin::Synced => ts!("Sincronizada da sua conta do claude.ai: só leitura. Edite no claude.ai.", "Synced from your claude.ai account: read-only. Edit it on claude.ai.").into(),
+        Origin::System => ts!("Embutida ou instalada pelo sistema: só leitura.", "Built in or installed by the system: read-only.").into(),
+        _ if s.found.real.is_none() => ts!("Link quebrado.", "Broken link.").into(),
+        _ if s.outside => ts!("É um link para fora das pastas de skills conhecidas; o app não abre nem edita o conteúdo.", "It is a link to outside the known skill folders; the app does not open or edit the content.").into(),
+        _ if !s.regular => ts!("O SKILL.md não é um arquivo de texto comum.", "SKILL.md is not a regular text file.").into(),
         _ => String::new(),
     }
 }
@@ -618,7 +618,7 @@ pub fn editable(s: &Scanned, roots: &[Root]) -> Result<(), String> {
         return Err(reason);
     }
     if real_is_protected(s, roots) {
-        return Err("É um link para uma skill só leitura (plugin, sincronizada ou do sistema).".into());
+        return Err(ts!("É um link para uma skill só leitura (plugin, sincronizada ou do sistema).", "It is a link to a read-only skill (plugin, synced or system).").into());
     }
     Ok(())
 }
@@ -667,14 +667,14 @@ pub fn build(env: &Env) -> Inventory {
         };
         let broken = s.listing.files.iter().filter(|f| f.broken).count();
         if broken > 0 {
-            problems.push(warn(format!("{broken} {} dentro da pasta.", if broken == 1 { "link quebrado" } else { "links quebrados" })));
+            problems.push(warn(tr!("{broken} {} dentro da pasta.", "{broken} {} inside the folder.", if broken == 1 { ts!("link quebrado", "broken link") } else { ts!("links quebrados", "broken links") })));
         }
         let scripts = s.listing.files.iter().filter(|f| f.script).count();
         if scripts > 0 {
-            problems.push(warn(format!("Inclui {scripts} {} que a IA pode executar.", if scripts == 1 { "script" } else { "scripts" })));
+            problems.push(warn(tr!("Inclui {scripts} {} que a IA pode executar.", "Includes {scripts} {} that the AI can run.", if scripts == 1 { "script" } else { "scripts" })));
         }
         if s.found.depth > 1 && s.root.tool == Tool::Claude && s.root.writable() {
-            problems.push(warn("Está numa subpasta: o Claude Code só lê o primeiro nível."));
+            problems.push(warn(ts!("Está numa subpasta: o Claude Code só lê o primeiro nível.", "It is in a subfolder: Claude Code only reads the first level.")));
         }
         let ais = AIS
             .into_iter()
@@ -685,7 +685,7 @@ pub fn build(env: &Env) -> Inventory {
                 if ai == "claude" && st.status != "off" && s.root.project.is_some() {
                     let hidden = all.iter().any(|o| o.root.tool == Tool::Claude && o.root.origin == Origin::User && o.root.home == s.root.home && o.found.depth == 1 && o.folder == s.folder && o.found.real != s.found.real);
                     if hidden {
-                        st.note = "Existe uma global com o mesmo nome, e é ela que o Claude Code usa.".into();
+                        st.note = ts!("Existe uma global com o mesmo nome, e é ela que o Claude Code usa.", "There is a global one with the same name, and that is the one Claude Code uses.").into();
                         st.tokens = 0;
                     }
                 }
@@ -784,7 +784,7 @@ pub fn build(env: &Env) -> Inventory {
         .collect();
 
     let mut notices = Vec::new();
-    let mut note = |path: &Path, e: &str| notices.push(format!("{}: {e}. As opções de ligar e desligar que dependem dele ficam bloqueadas.", places::shown(env, path)));
+    let mut note = |path: &Path, e: &str| notices.push(tr!("{}: {e}. As opções de ligar e desligar que dependem dele ficam bloqueadas.", "{}: {e}. The on/off options that depend on it are blocked.", places::shown(env, path)));
     for h in &configs.homes {
         for c in [&h.claude, &h.gemini] {
             if let Err(e) = &c.data {

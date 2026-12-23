@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Project, ProjectScript, SavedCommand } from "./api";
 import { IconCode, IconColumns, IconPlay, IconPlus, IconRefresh, IconTerminal, IconTrash, IconX } from "./Icons";
 import { activeSession, closeSession, GENERAL, openTerminal, select, Session, sessionsOf, Shell } from "./terminals";
+import { tr } from "./i18n";
 
 export const shellName = (p: { env: string }) => (p.env === "Windows" ? "PowerShell" : "Terminal");
 
@@ -75,9 +76,9 @@ function TerminalPanel({ project }: { project: { id: number; env: string } }) {
               <button onClick={() => select(s)}>
                 <span className={"dot " + (s.exited ? "off" : "on")} />
                 {s.title}
-                {s.exited ? " (encerrado)" : ""}
+                {s.exited ? tr.terminals.ended : ""}
               </button>
-              <button aria-label={`Fechar ${s.title}`} onClick={() => closeSession(s)}>
+              <button aria-label={tr.terminals.close(s.title)} onClick={() => closeSession(s)}>
                 <IconX size={13} />
               </button>
             </span>
@@ -95,22 +96,22 @@ function TerminalPanel({ project }: { project: { id: number; env: string } }) {
           <span className="grow" />
           <button
             className={split ? "toggled" : "ghost"}
-            title="Exibir dois terminais lado a lado"
+            title={tr.terminals.showTwoTerminalsSideBySide}
             onClick={() => setSplit((v) => !v)}
           >
             <IconColumns size={14} />
-            {split ? "Tela única" : "Dividir tela"}
+            {split ? tr.terminals.singleView : tr.terminals.splitView}
           </button>
         </div>
         {!current ? (
           <div className="term-box empty" style={{ border: 0, borderRadius: 0 }}>
             <IconTerminal size={28} className="muted" />
             <div className="muted">
-              {project.id === GENERAL ? "Nenhum terminal aberto. Os novos começam na sua pasta de usuário." : "Nenhum terminal aberto neste projeto."}
+              {project.id === GENERAL ? tr.terminals.noOpenTerminalsNewOnesStart : tr.terminals.noOpenTerminalsInThisProject}
             </div>
             <button className="start" onClick={() => open("default", shellName(project))}>
               <IconPlus size={14} />
-              Abrir {shellName(project)}
+              {tr.terminals.open(shellName(project))}
             </button>
           </div>
         ) : !split ? (
@@ -121,7 +122,7 @@ function TerminalPanel({ project }: { project: { id: number; env: string } }) {
               <div className="term-pane-head">
                 <span className={"dot " + (current.exited ? "off" : "on")} />
                 <strong className="grow ellipsis">{current.title}</strong>
-                <span className="muted small">Esquerda</span>
+                <span className="muted small">{tr.common.left}</span>
               </div>
               <Screen session={current} />
             </div>
@@ -131,7 +132,7 @@ function TerminalPanel({ project }: { project: { id: number; env: string } }) {
                   <>
                     <span className={"dot " + (rightSession?.exited ? "off" : "on")} />
                     <select
-                      aria-label="Terminal da direita"
+                      aria-label={tr.terminals.rightTerminal}
                       className="grow"
                       value={rightSession?.key ?? ""}
                       onChange={(e) => setRightKey(Number(e.target.value))}
@@ -144,19 +145,19 @@ function TerminalPanel({ project }: { project: { id: number; env: string } }) {
                     </select>
                   </>
                 ) : (
-                  <strong className="grow muted">Painel direito</strong>
+                  <strong className="grow muted">{tr.terminals.rightPanel}</strong>
                 )}
-                <span className="muted small">Direita</span>
+                <span className="muted small">{tr.common.right}</span>
               </div>
               {rightSession ? (
                 <Screen session={rightSession} />
               ) : (
                 <div className="term-box empty" style={{ border: 0, borderRadius: 0 }}>
                   <IconColumns size={26} className="muted" />
-                  <div className="muted small">Abra outro terminal para usar lado a lado.</div>
+                  <div className="muted small">{tr.terminals.openAnotherTerminalToUseSide}</div>
                   <button className="start" onClick={() => open("default", shellName(project), "right")}>
                     <IconPlus size={14} />
-                    Abrir {shellName(project)} aqui
+                    {tr.terminals.openHere(shellName(project))}
                   </button>
                 </div>
               )}
@@ -209,13 +210,13 @@ function DetectedScripts({ project }: { project: Project }) {
       <div className="row">
         <div className="section-title">
           <IconCode size={16} />
-          <h2>Scripts detectados</h2>
+          <h2>{tr.terminals.detectedScripts}</h2>
           <span className="section-count">{scripts.length}</span>
         </div>
         {sources.length > 1 && (
           <div className="row">
             <button type="button" className={"pick" + (source === "all" ? " active" : "")} onClick={() => setSource("all")}>
-              Todos
+              {tr.common.all3}
             </button>
             {sources.map((src) => (
               <button key={src} type="button" className={"pick" + (source === src ? " active" : "")} onClick={() => setSource(src)}>
@@ -224,12 +225,12 @@ function DetectedScripts({ project }: { project: Project }) {
             ))}
           </div>
         )}
-        <button type="button" className="ghost" title="Reescanear scripts" onClick={load}>
+        <button type="button" className="ghost" title={tr.terminals.rescanScripts} onClick={load}>
           <IconRefresh size={14} />
         </button>
       </div>
       {loading && !scripts.length ? (
-        <div className="muted small">Procurando scripts em package.json, composer.json, Makefile e artisan...</div>
+        <div className="muted small">{tr.terminals.lookingForScriptsInPackageJson}</div>
       ) : (
         <div className="scripts-grid">
           {shown.map((s) => (
@@ -243,7 +244,7 @@ function DetectedScripts({ project }: { project: Project }) {
                   {s.command}
                 </div>
               </div>
-              <button type="button" className="start" title={`Executar ${s.command}`} onClick={() => run(s)}>
+              <button type="button" className="start" title={tr.terminals.run(s.command)} onClick={() => run(s)}>
                 <IconPlay size={13} />
               </button>
             </div>
@@ -287,8 +288,8 @@ function Commands({ project }: { project: Project }) {
     <section className="commands">
       <div className="row">
         <div className="grow">
-          <h2>Comandos do ambiente</h2>
-          <div className="muted small">“Iniciar ambiente” sobe os containers e abre um terminal para cada comando.</div>
+          <h2>{tr.terminals.environmentCommands}</h2>
+          <div className="muted small">{tr.terminals.startEnvironmentStartsContainersAndOpens}</div>
         </div>
         {commands.length > 0 && <span className="section-count">{commands.length}</span>}
       </div>
@@ -302,23 +303,23 @@ function Commands({ project }: { project: Project }) {
           </div>
           <button className="start" onClick={() => runCommand(project.id, c)}>
             <IconPlay size={13} />
-            Rodar
+            {tr.common.run}
           </button>
-          <button className="ghost" aria-label={`Remover ${c.label}`} onClick={() => api.removeCommand(c.id).then(reload)}>
+          <button className="ghost" aria-label={tr.terminals.remove(c.label)} onClick={() => api.removeCommand(c.id).then(reload)}>
             <IconTrash size={14} />
           </button>
         </div>
       ))}
       <form className="row" onSubmit={add}>
-        <input aria-label="Nome do comando" placeholder="Nome (opcional)" value={label} onChange={(e) => setLabel(e.target.value)} />
+        <input aria-label={tr.terminals.commandName} placeholder={tr.terminals.nameOptional} value={label} onChange={(e) => setLabel(e.target.value)} />
         <input
-          aria-label="Comando"
+          aria-label={tr.common.command}
           className="grow mono"
           placeholder="npm run dev"
           value={command}
           onChange={(e) => setCommand(e.target.value)}
         />
-        <select aria-label="Onde rodar" value={where} onChange={(e) => setWhere(e.target.value)}>
+        <select aria-label={tr.terminals.whereToRun} value={where} onChange={(e) => setWhere(e.target.value)}>
           <option value="default">{shellName(project)}</option>
           {project.env === "Windows" && <option value="wsl">WSL</option>}
           {project.services.map((s) => (
@@ -329,7 +330,7 @@ function Commands({ project }: { project: Project }) {
         </select>
         <button className="primary">
           <IconPlus size={14} />
-          Salvar
+          {tr.common.save}
         </button>
       </form>
       {error && <div className="error small">{error}</div>}

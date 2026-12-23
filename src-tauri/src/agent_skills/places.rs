@@ -363,24 +363,24 @@ pub fn safe_rel(rel: &str) -> Result<Vec<&str>, String> {
             && !p.contains(['\\', ':', '\0'])
             && matches!(Path::new(p).components().collect::<Vec<_>>()[..], [Component::Normal(_)])
     });
-    if ok { Ok(parts) } else { Err("Caminho inválido.".into()) }
+    if ok { Ok(parts) } else { Err(ts!("Caminho inválido.", "Invalid path.").into()) }
 }
 
 /// Transforma o id da tela na skill real, conferindo raiz, caminho e links.
 pub fn locate(roots: &[Root], id: &str) -> Result<(Root, Found), String> {
-    let gone = || "Essa skill não existe mais. Atualize a lista.".to_string();
-    let (root_id, rel) = id.split_once('|').ok_or("Skill inválida.")?;
+    let gone = || ts!("Essa skill não existe mais. Atualize a lista.", "This skill no longer exists. Refresh the list.").to_string();
+    let (root_id, rel) = id.split_once('|').ok_or(ts!("Skill inválida.", "Invalid skill."))?;
     let root = roots.iter().find(|r| r.id == root_id).ok_or_else(gone)?;
     let parts = safe_rel(rel)?;
     if parts.iter().any(|p| p.starts_with('.')) {
-        return Err("Caminho inválido.".into());
+        return Err(ts!("Caminho inválido.", "Invalid path.").into());
     }
     let mut path = root.dir.clone();
     for (i, part) in parts.iter().enumerate() {
         path.push(part);
         let meta = fs::symlink_metadata(&path).map_err(|_| gone())?;
         if meta.is_symlink() && i + 1 < parts.len() {
-            return Err("O caminho passa por um link; o app não segue.".into());
+            return Err(ts!("O caminho passa por um link; o app não segue.", "The path goes through a link; the app does not follow it.").into());
         }
     }
     let link = fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink());

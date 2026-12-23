@@ -13,6 +13,7 @@ import {
   IconSparkles,
 } from "./Icons";
 import { notify } from "./notifications";
+import { decimal, tr } from "./i18n";
 
 export type RuleFileInfo = {
   filename: string;
@@ -41,17 +42,17 @@ const STANDARD_RULE_FILES = [
 ] as const;
 
 const FILE_HINTS: Record<string, string> = {
-  "CLAUDE.md": "Instruções do projeto para Claude Code",
-  "AGENTS.md": "Instruções do projeto para Codex e agentes compatíveis",
-  ".cursorrules": "Regras de contexto para Cursor",
-  ".gemini/GEMINI.md": "Instruções do projeto para Gemini CLI",
-  ".mcp.json": "Servidores MCP locais do projeto",
+  get "CLAUDE.md"() { return tr.aiHub.projectInstructionsForClaudeCode; },
+  get "AGENTS.md"() { return tr.aiHub.projectInstructionsForCodexAndCompatible; },
+  get ".cursorrules"() { return tr.aiHub.contextRulesForCursor; },
+  get ".gemini/GEMINI.md"() { return tr.aiHub.projectInstructionsForGeminiCli; },
+  get ".mcp.json"() { return tr.aiHub.projectsLocalMcpServers; },
 };
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${decimal(bytes / 1024, 1)} KB`;
 }
 
 function buildStarterTemplate(filename: string, projectName: string): string {
@@ -72,28 +73,28 @@ function buildStarterTemplate(filename: string, projectName: string): string {
 
   if (filename === ".cursorrules") {
     return [
-      `# Regras do projeto ${projectName}`,
+      tr.aiHub.projectRules(projectName),
       "",
-      "- Siga os padrões de código e tipagem estrita já existentes no repositório.",
-      "- Rode os testes e o verificador de tipos antes de finalizar alterações.",
-      "- Não introduza dependências externas sem necessidade explícita.",
+      tr.aiHub.followCodePatternsAndStrictTyping,
+      tr.aiHub.runTestsAndTypeCheckerBefore,
+      tr.aiHub.doNotAddExternalDependenciesWithout,
       "",
     ].join("\n");
   }
 
   return [
-    `# ${projectName} — Instruções para Agentes de IA`,
+    tr.aiHub.instructionsForAiAgents(projectName),
     "",
-    "## Visão geral",
-    `Diretrizes de desenvolvimento e contexto técnico do projeto **${projectName}**.`,
+    tr.aiHub.overview,
+    tr.aiHub.developmentGuidelinesAndTechnicalContextFor(projectName),
     "",
-    "## Comandos úteis",
+    tr.aiHub.usefulCommands,
     "- Build / typecheck: `npm run build`",
-    "- Testes: `npm test`",
+    tr.aiHub.testsNpmTest,
     "",
-    "## Convenções e restrições",
-    "- Mantenha alterações focadas e preserve comentários/documentação existentes.",
-    "- Verifique lint/compilação antes de concluir a tarefa.",
+    tr.aiHub.conventionsAndConstraints,
+    tr.aiHub.keepChangesFocusedAndPreserveExisting,
+    tr.aiHub.checkLintCompilationBeforeCompletingTask,
     "",
   ].join("\n");
 }
@@ -220,7 +221,7 @@ export default function AiRulesTab({ projects }: Props) {
         delete copy[filename];
         return copy;
       });
-      notify("Arquivo salvo", filename, "success");
+      notify(tr.aiHub.fileSaved, filename, "success");
 
       if (filename === ".mcp.json") {
         const mcpRes = await invoke<McpServerInfo[]>("ai_project_mcp_servers", { projectId }).catch(
@@ -258,8 +259,8 @@ export default function AiRulesTab({ projects }: Props) {
 
     if (!content.trim()) {
       notify(
-        "Nada para sincronizar",
-        `${source} está vazio. Preencha ou insira um modelo inicial antes de sincronizar.`,
+        tr.aiHub.nothingToSync,
+        tr.aiHub.isEmptyFillItInOr(source),
         "warn",
       );
       return;
@@ -285,7 +286,7 @@ export default function AiRulesTab({ projects }: Props) {
         delete copy[target];
         return copy;
       });
-      notify("CLAUDE.md ↔ AGENTS.md sincronizados", `Conteúdo copiado de ${source} para ${target}`, "success");
+      notify(tr.aiHub.claudeMdAgentsMdSynced, tr.aiHub.contentCopiedFromTo(source, target), "success");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -294,7 +295,7 @@ export default function AiRulesTab({ projects }: Props) {
   }
 
   function handleInsertTemplate() {
-    const template = buildStarterTemplate(activeFilename, currentProject?.name || "Projeto");
+    const template = buildStarterTemplate(activeFilename, currentProject?.name || tr.common.project);
     setActiveDraft(template);
   }
 
@@ -302,9 +303,9 @@ export default function AiRulesTab({ projects }: Props) {
     return (
       <div className="empty">
         <IconCode size={28} className="muted" />
-        <strong>Nenhum projeto cadastrado</strong>
+        <strong>{tr.common.noProjectsAdded}</strong>
         <p className="muted small">
-          Adicione um projeto ao workspace para editar arquivos de instruções de IA e inspecionar servidores MCP.
+          {tr.aiHub.addProjectToWorkspaceToEdit}
         </p>
       </div>
     );
@@ -335,9 +336,9 @@ export default function AiRulesTab({ projects }: Props) {
       <div className="toolbar-card">
         <label className="row" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <IconFolder size={15} className="muted" />
-          <span>Projeto</span>
+          <span>{tr.common.project}</span>
           <select
-            aria-label="Selecionar projeto para instruções e MCP"
+            aria-label={tr.aiHub.selectProjectForInstructionsAndMcp}
             value={projectId}
             onChange={(e) => setProjectId(Number(e.target.value))}
           >
@@ -349,7 +350,7 @@ export default function AiRulesTab({ projects }: Props) {
           </select>
         </label>
 
-        <div className="row grow chips" aria-label="Status dos arquivos de instruções">
+        <div className="row grow chips" aria-label={tr.aiHub.instructionFileStatus}>
           {mergedRules.map((r) => {
             const dirty = (drafts[r.filename] ?? r.content) !== r.content;
             return (
@@ -362,7 +363,7 @@ export default function AiRulesTab({ projects }: Props) {
               >
                 <span className={"dot " + (r.exists ? "on" : "off")} />
                 <span className="mono">{r.filename}</span>
-                {dirty && <span className="dot partial" title="Alterações não salvas" />}
+                {dirty && <span className="dot partial" title={tr.aiHub.unsavedChanges} />}
               </button>
             );
           })}
@@ -375,7 +376,7 @@ export default function AiRulesTab({ projects }: Props) {
           onClick={() => void loadProjectData(projectId)}
         >
           <IconRefresh size={14} />
-          {loading ? "Atualizando..." : "Atualizar"}
+          {loading ? tr.common.refreshing : tr.common.refresh}
         </button>
       </div>
 
@@ -384,7 +385,7 @@ export default function AiRulesTab({ projects }: Props) {
           <IconAlert size={16} />
           <span className="grow">{error}</span>
           <button type="button" className="ghost" onClick={() => void loadProjectData(projectId)}>
-            Tentar novamente
+            {tr.common.tryAgain}
           </button>
         </div>
       )}
@@ -398,9 +399,9 @@ export default function AiRulesTab({ projects }: Props) {
               {activeRule?.exists ? (
                 <span className="pill ok-pill mono">{formatBytes(activeRule.size_bytes)}</span>
               ) : (
-                <span className="pill">Ainda não criado</span>
+                <span className="pill">{tr.aiHub.notCreatedYet}</span>
               )}
-              {isDirty && <span className="pill badge-warn">não salvo</span>}
+              {isDirty && <span className="pill badge-warn">{tr.aiHub.unsaved}</span>}
             </div>
 
             <div className="row">
@@ -412,7 +413,7 @@ export default function AiRulesTab({ projects }: Props) {
                   onClick={handleInsertTemplate}
                 >
                   <IconSparkles size={14} />
-                  Inserir modelo inicial
+                  {tr.aiHub.insertStarterTemplate}
                 </button>
               )}
 
@@ -423,24 +424,24 @@ export default function AiRulesTab({ projects }: Props) {
                 onClick={() => void handleSave()}
               >
                 <IconCheck size={14} />
-                {saving ? "Salvando..." : "Salvar arquivo"}
+                {saving ? tr.common.saving : tr.aiHub.saveFile}
               </button>
             </div>
           </div>
 
           <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
             <div className="small muted grow">
-              {FILE_HINTS[activeFilename] ?? "Arquivo de configuração de agente de IA"}
+              {FILE_HINTS[activeFilename] ?? tr.aiHub.aiAgentConfigurationFile}
               {currentProject?.path ? ` · ${currentProject.path}/${activeFilename}` : ""}
             </div>
 
             {claudeAgentsSyncStatus === "synced" && (
               <span
                 className="pill ok-pill"
-                title="CLAUDE.md e AGENTS.md existem e possuem o mesmo conteúdo"
+                title={tr.aiHub.claudeMdAndAgentsMdExist}
               >
                 <IconCheck size={12} />
-                CLAUDE.md ↔ AGENTS.md sincronizados
+                {tr.aiHub.claudeMdAgentsMdSynced}
               </span>
             )}
 
@@ -448,34 +449,34 @@ export default function AiRulesTab({ projects }: Props) {
               <div className="row" style={{ gap: 6 }}>
                 <span
                   className="pill badge-warn"
-                  title="CLAUDE.md e AGENTS.md têm conteúdos diferentes ou um deles ainda não existe"
+                  title={tr.aiHub.claudeMdAndAgentsMdHave}
                 >
                   <IconAlert size={12} />
-                  CLAUDE.md e AGENTS.md divergentes
+                  {tr.aiHub.claudeMdAndAgentsMdDiffer}
                 </span>
                 <button
                   type="button"
                   className="ghost small"
                   disabled={loading || saving || syncing}
-                  title={`Sincronizar conteúdo entre CLAUDE.md e AGENTS.md (${syncDirectionLabel})`}
+                  title={tr.aiHub.syncContentBetweenClaudeMdAnd(syncDirectionLabel)}
                   onClick={() => void handleSyncClaudeAgents()}
                 >
                   <IconCopy size={13} />
-                  {syncing ? "Sincronizando..." : `Sincronizar (${syncDirectionLabel})`}
+                  {syncing ? tr.aiHub.syncing : tr.aiHub.sync(syncDirectionLabel)}
                 </button>
               </div>
             )}
 
             {claudeAgentsSyncStatus === "none" && (
-              <span className="pill" title="Nenhum dos dois arquivos foi criado neste projeto ainda">
-                CLAUDE.md e AGENTS.md não criados
+              <span className="pill" title={tr.aiHub.neitherFileHasBeenCreatedIn}>
+                {tr.aiHub.claudeMdAndAgentsMdNot}
               </span>
             )}
           </div>
 
           <textarea
             className="mono rules-editor"
-            aria-label={`Editor do arquivo ${activeFilename}`}
+            aria-label={tr.aiHub.fileEditor(activeFilename)}
             value={draftContent}
             disabled={loading || saving}
             onChange={(e) => setActiveDraft(e.target.value)}
@@ -485,35 +486,34 @@ export default function AiRulesTab({ projects }: Props) {
                 void handleSave();
               }
             }}
-            placeholder={`Conteúdo de ${activeFilename}... Clique em "Inserir modelo inicial" para começar.`}
+            placeholder={tr.aiHub.contentClickInsertStarterTemplateTo(activeFilename)}
           />
         </div>
 
-        <aside className="panel ai-mcp-panel" aria-label="Servidores MCP detectados">
+        <aside className="panel ai-mcp-panel" aria-label={tr.aiHub.mcpServersDetected}>
           <div className="panel-head">
             <div className="row">
               <IconPlug size={16} className="ok" />
-              <strong>Servidores MCP detectados</strong>
+              <strong>{tr.aiHub.mcpServersDetected}</strong>
             </div>
             <span className="section-count">{mcpServers.length}</span>
           </div>
 
           <p className="muted small" style={{ margin: 0 }}>
-            Lidos de <code className="mono">.mcp.json</code> do projeto e configurações globais (
-            <code className="mono">~/.claude.json</code>, <code className="mono">~/.codex/config.toml</code>).
+            {tr.aiHub.readFromProjectsMcpJsonAnd}, <code className="mono">~/.codex/config.toml</code>).
           </p>
 
           {loading && mcpServers.length === 0 ? (
             <div className="row muted small">
               <span className="spinner" />
-              <span>Detectando servidores MCP...</span>
+              <span>{tr.aiHub.detectingMcpServers}</span>
             </div>
           ) : mcpServers.length === 0 ? (
             <div className="empty" style={{ padding: "24px 16px" }}>
               <IconPlug size={22} className="muted" />
-              <strong className="small">Nenhum servidor MCP detectado</strong>
+              <strong className="small">{tr.aiHub.noMcpServersDetected}</strong>
               <p className="muted small">
-                Configure servidores em <code className="mono">.mcp.json</code> ou nas configurações globais dos CLIs.
+                {tr.aiHub.setUpServersInMcpJson}
               </p>
             </div>
           ) : (
@@ -526,12 +526,12 @@ export default function AiRulesTab({ projects }: Props) {
                       <strong className="ellipsis grow">{srv.name}</strong>
                       <span className={"pill " + (local ? "ok-pill" : "")}>
                         {local ? <IconFolder size={11} /> : <IconGlobe size={11} />}
-                        {local ? "Projeto" : "Global"}
+                        {local ? tr.common.project : "Global"}
                       </span>
                       {srv.transport && <span className="chip mono small">{srv.transport}</span>}
                     </div>
                     <div className="mono small muted ellipsis" title={srv.source}>
-                      Origem: {srv.source}
+                      {tr.aiHub.source2(srv.source)}
                     </div>
                     {srv.command && (
                       <code className="command small" title={srv.command}>

@@ -53,7 +53,7 @@ fn run_capture(runner: &Runner, exec_dir: &str, program: &str, args: &[&str]) ->
     let out = runner
         .build(Some(exec_dir), resolved, args)
         .output()
-        .map_err(|e| format!("Não foi possível executar {resolved}: {e}"))?;
+        .map_err(|e| tr!("Não foi possível executar {resolved}: {e}", "Could not run {resolved}: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let trimmed = stdout.trim();
     if !trimmed.is_empty() && serde_json::from_str::<Value>(trimmed).is_ok() {
@@ -68,8 +68,8 @@ fn run_capture(runner: &Runner, exec_dir: &str, program: &str, args: &[&str]) ->
         return Err(plain_out);
     }
     Err(match out.status.code() {
-        Some(code) => format!("{program} falhou (código {code})"),
-        None => format!("{program} terminou inesperadamente"),
+        Some(code) => tr!("{program} falhou (código {code})", "{program} failed (code {code})"),
+        None => tr!("{program} terminou inesperadamente", "{program} ended unexpectedly"),
     })
 }
 
@@ -156,7 +156,7 @@ fn extract_json_error(root: &Value) -> Option<String> {
             return Some(text.to_string());
         }
     }
-    Some("Erro retornado pela ferramenta de auditoria".into())
+    Some(ts!("Erro retornado pela ferramenta de auditoria", "Error returned by the audit tool").into())
 }
 
 fn empty_report(ecosystem: &str, fix_command: Option<String>, error: Option<String>) -> AuditReport {
@@ -187,7 +187,7 @@ fn parse_advisories_map(advisories: &serde_json::Map<String, Value>) -> Vec<Audi
         let title = obj
             .get("title")
             .and_then(Value::as_str)
-            .unwrap_or("Vulnerabilidade detectada")
+            .unwrap_or(ts!("Vulnerabilidade detectada", "Vulnerability detected"))
             .to_string();
         let url = obj.get("url").and_then(Value::as_str).map(str::to_string);
         let fix_available = obj
@@ -212,7 +212,7 @@ fn parse_advisories_map(advisories: &serde_json::Map<String, Value>) -> Vec<Audi
 
 /// Interpreta a saída JSON de `npm audit --json` (formato v2 e fallback v1).
 pub fn parse_npm_audit(json: &str) -> Result<AuditReport, String> {
-    let root: Value = serde_json::from_str(json).map_err(|e| format!("JSON inválido do npm audit: {e}"))?;
+    let root: Value = serde_json::from_str(json).map_err(|e| tr!("JSON inválido do npm audit: {e}", "Invalid JSON from npm audit: {e}"))?;
     let fix_command = Some("npm audit fix".to_string());
 
     if let Some(err_msg) = extract_json_error(&root) {
@@ -240,7 +240,7 @@ pub fn parse_npm_audit(json: &str) -> Result<AuditReport, String> {
                         let title = v_obj
                             .get("title")
                             .and_then(Value::as_str)
-                            .unwrap_or("Vulnerabilidade detectada")
+                            .unwrap_or(ts!("Vulnerabilidade detectada", "Vulnerability detected"))
                             .to_string();
                         let url = v_obj.get("url").and_then(Value::as_str).map(str::to_string);
                         let severity = v_obj
@@ -263,9 +263,9 @@ pub fn parse_npm_audit(json: &str) -> Result<AuditReport, String> {
 
             if !added_advisory {
                 let title = if via_refs.is_empty() {
-                    "Vulnerabilidade detectada".to_string()
+                    ts!("Vulnerabilidade detectada", "Vulnerability detected").to_string()
                 } else {
-                    format!("Vulnerabilidade transitiva via {}", via_refs.join(", "))
+                    tr!("Vulnerabilidade transitiva via {}", "Transitive vulnerability via {}", via_refs.join(", "))
                 };
                 items.push(AuditVuln {
                     package,
@@ -297,7 +297,7 @@ pub fn parse_npm_audit(json: &str) -> Result<AuditReport, String> {
 
 /// Interpreta a saída JSON de `pnpm audit --json`.
 pub fn parse_pnpm_audit(json: &str) -> Result<AuditReport, String> {
-    let root: Value = serde_json::from_str(json).map_err(|e| format!("JSON inválido do pnpm audit: {e}"))?;
+    let root: Value = serde_json::from_str(json).map_err(|e| tr!("JSON inválido do pnpm audit: {e}", "Invalid JSON from pnpm audit: {e}"))?;
     let fix_command = Some("pnpm audit --fix".to_string());
 
     if let Some(err_msg) = extract_json_error(&root) {
@@ -326,7 +326,7 @@ pub fn parse_pnpm_audit(json: &str) -> Result<AuditReport, String> {
 
 /// Interpreta a saída JSON de `composer audit --format=json`.
 pub fn parse_composer_audit(json: &str) -> Result<AuditReport, String> {
-    let root: Value = serde_json::from_str(json).map_err(|e| format!("JSON inválido do composer audit: {e}"))?;
+    let root: Value = serde_json::from_str(json).map_err(|e| tr!("JSON inválido do composer audit: {e}", "Invalid JSON from composer audit: {e}"))?;
 
     if let Some(err_msg) = extract_json_error(&root) {
         return Ok(empty_report("composer", None, Some(err_msg)));
@@ -347,7 +347,7 @@ pub fn parse_composer_audit(json: &str) -> Result<AuditReport, String> {
                 let title = obj
                     .get("title")
                     .and_then(Value::as_str)
-                    .unwrap_or("Vulnerabilidade detectada")
+                    .unwrap_or(ts!("Vulnerabilidade detectada", "Vulnerability detected"))
                     .to_string();
                 let url = obj
                     .get("link")

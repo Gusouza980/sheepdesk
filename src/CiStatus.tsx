@@ -20,6 +20,7 @@ import {
 } from "./Icons";
 import Markdown from "./Markdown";
 import { notify } from "./notifications";
+import { locale, tr } from "./i18n";
 
 export type CiRun = {
   id: number;
@@ -78,11 +79,11 @@ function formatAgo(iso: string): string {
   const time = new Date(iso).getTime();
   if (!Number.isFinite(time)) return "";
   const minutes = Math.floor((Date.now() - time) / 60_000);
-  if (minutes < 1) return "agora";
-  if (minutes < 60) return `há ${minutes} min`;
-  if (minutes < 60 * 24) return `há ${Math.floor(minutes / 60)} h`;
+  if (minutes < 1) return tr.common.now;
+  if (minutes < 60) return tr.common.minAgo2(minutes);
+  if (minutes < 60 * 24) return tr.common.hAgo(Math.floor(minutes / 60));
   const days = Math.floor(minutes / 1440);
-  return days < 30 ? `há ${days} dia${days > 1 ? "s" : ""}` : new Date(iso).toLocaleDateString("pt-BR");
+  return days < 30 ? tr.pulls.daysAgo(days) : new Date(iso).toLocaleDateString(locale());
 }
 
 function isRunningStatus(status: string): boolean {
@@ -105,7 +106,7 @@ function statusInfo(status: string, conclusion: string | null) {
   const c = conclusion?.toLowerCase() ?? null;
 
   if (isRunningStatus(s)) {
-    const label = s === "queued" || s === "waiting" || s === "pending" ? "Na fila" : "Em execução";
+    const label = s === "queued" || s === "waiting" || s === "pending" ? tr.pulls.queued : tr.common.running2;
     return {
       running: true,
       label,
@@ -118,7 +119,7 @@ function statusInfo(status: string, conclusion: string | null) {
     return {
       running: false,
       kind: "success" as const,
-      label: "Sucesso",
+      label: tr.pulls.success,
       pillClass: "pill ok-pill",
       borderColor: "var(--accent-border)",
     };
@@ -128,7 +129,7 @@ function statusInfo(status: string, conclusion: string | null) {
     return {
       running: false,
       kind: "cancelled" as const,
-      label: "Cancelado",
+      label: tr.pulls.canceled,
       pillClass: "pill err-pill",
       borderColor: "var(--danger-border)",
     };
@@ -138,7 +139,7 @@ function statusInfo(status: string, conclusion: string | null) {
     return {
       running: false,
       kind: "failure" as const,
-      label: c === "timed_out" ? "Tempo esgotado" : "Falhou",
+      label: c === "timed_out" ? tr.pulls.timedOut : tr.common.failed,
       pillClass: "pill err-pill",
       borderColor: "var(--danger-border)",
     };
@@ -148,7 +149,7 @@ function statusInfo(status: string, conclusion: string | null) {
     return {
       running: false,
       kind: "neutral" as const,
-      label: c === "skipped" ? "Ignorado" : c === "stale" ? "Obsoleto" : "Neutro",
+      label: c === "skipped" ? tr.common.skipped : c === "stale" ? tr.pulls.stale : tr.pulls.neutral,
       pillClass: "pill",
       borderColor: "var(--line)",
     };
@@ -157,7 +158,7 @@ function statusInfo(status: string, conclusion: string | null) {
   return {
     running: false,
     kind: "neutral" as const,
-    label: conclusion || status || "Desconhecido",
+    label: conclusion || status || tr.common.unknown,
     pillClass: "pill",
     borderColor: "var(--line)",
   };
@@ -187,7 +188,7 @@ function StatusIcon({ status, conclusion }: { status: string; conclusion: string
 }
 
 function isForgeAuthOrNotFoundError(message: string): boolean {
-  return /401|403|404|token|permiss|autentic|autoriz|not found|não encontrado|nao encontrado|bad credentials|remote|github|gitlab|escopo|scope/i.test(
+  return /401|403|404|token|permiss|autentic|autoriz|not found|não encontrado|nao encontrado|bad credentials|remote|github|gitlab|escopo|scope|authentic|authoriz|forbidden/i.test(
     message,
   );
 }
@@ -204,16 +205,16 @@ function suggestCiFixBranch(runName: string, jobName: string, branch: string): s
 function buildCiFixPrompt(run: CiRun, job: CiJob, logText: string, aiDiagnosis: string): string {
   const lines = logText.split("\n");
   const tail = lines.slice(-120).join("\n").trim();
-  const steps = job.failed_steps.length ? job.failed_steps.map((s) => `- ${s}`).join("\n") : "- (não especificadas)";
+  const steps = job.failed_steps.length ? job.failed_steps.map((s) => `- ${s}`).join("\n") : tr.pulls.notSpecified;
   return [
-    `Corrija a falha de CI no job "${job.name}" (workflow "${run.name}", branch "${run.branch || "atual"}").`,
+    tr.pulls.fixCiFailureInJobWorkflow({ name: job.name, name2: run.name, branch: run.branch || tr.pulls.current }),
     "",
-    "Etapas com falha:",
+    tr.pulls.failedSteps,
     steps,
-    aiDiagnosis.trim() ? `\nDiagnóstico prévio da IA:\n${aiDiagnosis.trim()}` : "",
-    tail ? `\nÚltimas linhas do log do job:\n\`\`\`\n${tail}\n\`\`\`` : "",
+    aiDiagnosis.trim() ? tr.pulls.aisPreliminaryDiagnosis(aiDiagnosis.trim()) : "",
+    tail ? tr.pulls.lastLinesOfJobLog(tail) : "",
     "",
-    "Após corrigir o problema, execute os testes/build relevantes para validar que tudo passa.",
+    tr.pulls.afterFixingProblemRunRelevantTests,
   ]
     .filter((part) => part !== "")
     .join("\n");
@@ -314,10 +315,10 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
     setRerunningId(run.id);
     try {
       await invoke("ci_rerun_failed", { id: projectId, runId: run.id });
-      notify("CI re-enfileirado", `Jobs com falha de "${run.name}" re-enviados para execução.`, "success");
+      notify(tr.pulls.ciReQueued, tr.pulls.failedJobsInWereSentTo(run.name), "success");
       await loadRuns(true);
     } catch (e) {
-      notify("Não foi possível re-executar", String(e), "danger");
+      notify(tr.pulls.couldNotReRun, String(e), "danger");
     } finally {
       setRerunningId(null);
     }
@@ -384,7 +385,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
       setCopiedLog(true);
       window.setTimeout(() => setCopiedLog(false), 1800);
     } catch {
-      notify("Erro ao copiar", "Não foi possível copiar o log para a área de transferência.", "warn");
+      notify(tr.common.copyFailed, tr.pulls.couldNotCopyLogToClipboard, "warn");
     }
   }
 
@@ -416,14 +417,14 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
         </div>
 
         {hasBranch && (
-          <div className="segmented ci-filter" role="group" aria-label="Filtrar execuções de CI">
+          <div className="segmented ci-filter" role="group" aria-label={tr.pulls.filterCiRuns}>
             <button
               type="button"
               className={effectiveScope === "all" ? "active" : ""}
               disabled={loading}
               onClick={() => setScope("all")}
             >
-              Todas as branches
+              {tr.pulls.allBranches}
             </button>
             <button
               type="button"
@@ -432,14 +433,14 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
               title={branch ?? undefined}
               onClick={() => setScope("current")}
             >
-              Branch atual
+              {tr.common.currentBranch}
             </button>
           </div>
         )}
 
         <button type="button" disabled={loading} onClick={() => loadRuns(true)}>
           {loading ? <span className="spinner" aria-hidden="true" /> : <IconRefresh size={14} />}
-          {loading ? "Atualizando..." : "Atualizar"}
+          {loading ? tr.common.refreshing : tr.common.refresh}
         </button>
       </div>
 
@@ -452,12 +453,12 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                 <div>
                   {isGitLab ? (
                     <>
-                      Não foi possível carregar os pipelines no GitLab (repositório não encontrado ou token sem permissão de{" "}
+                      {tr.pulls.couldNotLoadPipelinesFromGitlab}{" "}
                       <span className="mono">read_api</span> / <span className="mono">api</span>).
                     </>
                   ) : (
                     <>
-                      Não foi possível carregar o CI no GitHub (repositório não encontrado ou token sem permissão de{" "}
+                      {tr.pulls.couldNotLoadCiFromGithub}{" "}
                       <span className="mono">Actions</span>).
                     </>
                   )}
@@ -472,7 +473,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
           </div>
           {openSettings && isAuthOr404 && (
             <button type="button" className="start" onClick={openSettings}>
-              {isGitLab ? "Configurar GitLab" : "Configurar GitHub"}
+              {isGitLab ? tr.pulls.setUpGitlab : tr.pulls.setUpGithub}
             </button>
           )}
         </div>
@@ -481,7 +482,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
       {!error && loading && !runs && (
         <div className="row small muted" style={{ padding: "8px 4px" }}>
           <span className="spinner" aria-hidden="true" />
-          <span>{isGitLab ? "Consultando pipelines do GitLab CI..." : "Consultando execuções do GitHub Actions..."}</span>
+          <span>{isGitLab ? tr.pulls.fetchingGitlabCiPipelines : tr.pulls.fetchingGithubActionsRuns}</span>
         </div>
       )}
 
@@ -489,8 +490,8 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
         <div className="empty ci-empty" style={{ padding: "22px 16px" }}>
           <p className="muted small">
             {queryBranch
-              ? `Nenhuma execução de CI encontrada para a branch "${queryBranch}".`
-              : "Nenhuma execução de CI encontrada neste repositório."}
+              ? tr.pulls.noCiRunsFoundForBranch(queryBranch)
+              : tr.pulls.noCiRunsFoundInThis}
           </p>
         </div>
       )}
@@ -546,7 +547,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                     )}
                     {run.event && <span className="tag">{run.event}</span>}
                     {duration && (
-                      <span className="chip mono small" title="Duração">
+                      <span className="chip mono small" title={tr.common.duration}>
                         <IconClock size={11} style={{ marginRight: 4 }} />
                         {duration}
                       </span>
@@ -557,19 +558,19 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                         type="button"
                         className="ghost"
                         disabled={rerunningId === run.id}
-                        title="Re-executar jobs que falharam nesta execução"
+                        title={tr.pulls.reRunJobsThatFailedIn}
                         onClick={() => handleRerunFailed(run)}
                       >
                         {rerunningId === run.id ? <span className="spinner" aria-hidden="true" /> : <IconRotateCcw size={13} />}
-                        Re-executar falhos
+                        {tr.pulls.reRunFailed}
                       </button>
                     )}
                     {run.url && (
                       <button
                         type="button"
                         className="icon-btn ghost"
-                        title={`Abrir execução no ${providerLabel}`}
-                        aria-label={`Abrir ${run.name} no ${providerLabel}`}
+                        title={tr.pulls.openRunOn(providerLabel)}
+                        aria-label={tr.pulls.openOn(run.name, providerLabel)}
                         onClick={() => openUrl(run.url)}
                       >
                         <IconExternalLink size={14} />
@@ -593,7 +594,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                     {jobLoading && (
                       <div className="row small muted">
                         <span className="spinner" aria-hidden="true" />
-                        <span>Carregando jobs...</span>
+                        <span>{tr.pulls.loadingJobs}</span>
                       </div>
                     )}
 
@@ -602,13 +603,13 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                         <IconAlert size={14} />
                         <span className="grow">{jobErr}</span>
                         <button type="button" className="pick" onClick={() => loadJobs(run.id)}>
-                          Tentar novamente
+                          {tr.common.tryAgain}
                         </button>
                       </div>
                     )}
 
                     {!jobLoading && !jobErr && jobs && jobs.length === 0 && (
-                      <div className="muted small">Nenhum job encontrado para esta execução.</div>
+                      <div className="muted small">{tr.pulls.noJobsFoundForThisRun}</div>
                     )}
 
                     {!jobLoading &&
@@ -639,29 +640,29 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                               <button
                                 type="button"
                                 className="ghost"
-                                title="Visualizar log completo e diagnosticar falha com IA"
+                                title={tr.pulls.viewFullLogAndDiagnoseFailure}
                                 onClick={() => openJobLog(run, job)}
                               >
                                 <IconLogs size={13} />
-                                Ver log
+                                {tr.common.viewLog}
                               </button>
                               {onFixCiWithAi && (jobInfo.kind === "failure" || job.failed_steps.length > 0) && (
                                 <button
                                   type="button"
                                   className="start"
-                                  title="Abrir worktree com agente de IA contextualizado com esta falha"
+                                  title={tr.pulls.openWorktreeWithAiAgentThat}
                                   onClick={() => handleLaunchAiFix(run, job, logData?.job_id === job.id ? logData.content : "", "")}
                                 >
                                   <IconSparkles size={13} />
-                                  Consertar com IA
+                                  {tr.pulls.fixWithAi}
                                 </button>
                               )}
                               {job.url && (
                                 <button
                                   type="button"
                                   className="icon-btn ghost"
-                                  title={`Abrir job no ${providerLabel}`}
-                                  aria-label={`Abrir job ${job.name} no ${providerLabel}`}
+                                  title={tr.pulls.openJobOn(providerLabel)}
+                                  aria-label={tr.pulls.openJobOn2(job.name, providerLabel)}
                                   onClick={() => openUrl(job.url)}
                                 >
                                   <IconExternalLink size={13} />
@@ -684,7 +685,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                               >
                                 <div className="row small error" style={{ gap: 6, fontWeight: 600 }}>
                                   <IconAlert size={13} />
-                                  <span>Etapas com falha</span>
+                                  <span>{tr.pulls.failedSteps2}</span>
                                 </div>
                                 <ul
                                   className="mono small"
@@ -718,7 +719,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
           <div
             className="modal wide ci-log-modal"
             role="dialog"
-            aria-label={`Log do job ${logModal.job.name}`}
+            aria-label={tr.pulls.jobLog(logModal.job.name)}
             onKeyDown={(e) => e.key === "Escape" && setLogModal(null)}
           >
             <div className="row" style={{ gap: 10 }}>
@@ -728,13 +729,13 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                 <div className="muted small">
                   {logModal.run.name}
                   {logModal.run.branch ? ` · ${logModal.run.branch}` : ""}
-                  {logData ? ` · ${logData.total_lines} linhas${logData.truncated ? " (exibindo últimas 2500)" : ""}` : ""}
+                  {logData ? tr.pulls.lines(logData.total_lines, logData.truncated ? tr.pulls.showingTheLast2500 : "") : ""}
                 </div>
               </div>
               {logData && (
                 <button type="button" className="ghost" onClick={handleCopyLog}>
                   {copiedLog ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
-                  {copiedLog ? "Copiado" : "Copiar log"}
+                  {copiedLog ? tr.common.copied : tr.pulls.copyLog}
                 </button>
               )}
               <button
@@ -744,7 +745,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                 onClick={handleExplainCiFailure}
               >
                 {explaining ? <span className="spinner" aria-hidden="true" /> : <IconSparkles size={14} />}
-                {explaining ? "Analisando..." : "Explicar falha com IA"}
+                {explaining ? tr.common.analyzing : tr.pulls.explainFailureWithAi}
               </button>
               {onFixCiWithAi && (
                 <button
@@ -753,10 +754,10 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                   onClick={() => handleLaunchAiFix(logModal.run, logModal.job, logData?.content ?? "", explainText)}
                 >
                   <IconSparkles size={14} />
-                  Consertar CI com IA
+                  {tr.pulls.fixCiWithAi}
                 </button>
               )}
-              <button type="button" className="ghost icon-btn" aria-label="Fechar" onClick={() => setLogModal(null)}>
+              <button type="button" className="ghost icon-btn" aria-label={tr.common.close} onClick={() => setLogModal(null)}>
                 <IconX size={16} />
               </button>
             </div>
@@ -765,7 +766,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
               <div className="banner danger small">
                 <IconAlert size={14} />
                 <div className="grow">
-                  <b>Etapas com falha:</b>{" "}
+                  <b>{tr.pulls.failedSteps}</b>{" "}
                   <span className="mono">{logModal.job.failed_steps.join(" · ")}</span>
                 </div>
               </div>
@@ -779,7 +780,7 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                   <>
                     <div className="row" style={{ marginBottom: 6 }}>
                       <IconSparkles size={14} className="ok" />
-                      <strong>Diagnóstico da IA</strong>
+                      <strong>{tr.pulls.aiDiagnosis}</strong>
                     </div>
                     <Markdown text={explainText} />
                   </>
@@ -793,8 +794,8 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                 <input
                   value={logFilter}
                   onChange={(e) => setLogFilter(e.target.value)}
-                  placeholder="Filtrar texto no log..."
-                  aria-label="Filtrar texto no log"
+                  placeholder={tr.pulls.filterTextInLog}
+                  aria-label={tr.pulls.filterTextInLog2}
                 />
               </div>
               <label className="check">
@@ -803,26 +804,26 @@ export default function CiStatus({ projectId, branch, provider = "github", openS
                   checked={errorsOnly}
                   onChange={(e) => setErrorsOnly(e.target.checked)}
                 />
-                Somente linhas de erro
+                {tr.pulls.errorLinesOnly}
               </label>
             </div>
 
             {logLoading ? (
               <div className="row muted small" style={{ padding: 20 }}>
                 <span className="spinner" aria-hidden="true" />
-                <span>Baixando log do job no {providerLabel}...</span>
+                <span>{tr.pulls.downloadingJobLogFrom(providerLabel)}</span>
               </div>
             ) : logError ? (
               <div className="banner danger small" role="alert">
                 <IconAlert size={14} />
                 <span className="grow">{logError}</span>
                 <button type="button" className="pick" onClick={() => openJobLog(logModal.run, logModal.job)}>
-                  Tentar novamente
+                  {tr.common.tryAgain}
                 </button>
               </div>
             ) : (
               <pre className="ci-log-pre mono small">
-                {displayedLogText || "(Nenhuma linha corresponde ao filtro atual.)"}
+                {displayedLogText || tr.pulls.noLinesMatchCurrentFilter}
               </pre>
             )}
           </div>

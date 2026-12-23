@@ -13,6 +13,7 @@ import {
   IconTrash,
   IconX,
 } from "./Icons";
+import { isBackendMessage, locale, tr } from "./i18n";
 
 export type EnvFile = { path: string; exists: boolean; example: string | null; missing: string[]; dismissed: boolean };
 export type EnvDiffEntry = {
@@ -43,7 +44,6 @@ const env = {
   applyPreset: (id: number, file: string, presetId: number) => invoke<void>("env_apply_preset", { id, file, presetId }),
 };
 
-const CHANGED = "O arquivo mudou fora do SheepDesk.";
 const name = (path: string) => path.split("/").pop()!;
 
 /** A lista é relida quando `signal` muda (o erro do compose, por exemplo). */
@@ -100,14 +100,14 @@ export function EnvNotice(props: { projectId: number; store: Store; changed: () 
         <div key={f.path} className="banner warning">
           <IconAlert size={17} />
           <span className="grow">
-            Este projeto não tem o arquivo <b className="mono">{f.path}</b>, mas tem um exemplo.
+            {tr.env.thisProjectDoesNotHaveFile(f.path)}
           </span>
           <button className="primary" disabled={!!busy} onClick={() => create(f)}>
-            {busy === f.path ? "Criando..." : `Criar a partir do ${name(f.example!)}`}
+            {busy === f.path ? tr.common.creating : tr.env.createFrom(name(f.example!))}
           </button>
           <button className="ghost" disabled={!!busy} onClick={() => dismiss(f)}>
             <IconX size={14} />
-            Dispensar
+            {tr.common.dismiss}
           </button>
         </div>
       ))}
@@ -115,12 +115,12 @@ export function EnvNotice(props: { projectId: number; store: Store; changed: () 
         <div className="banner success" role="status">
           <IconCheck size={17} />
           <span className="grow">
-            <b className="mono">{created}</b> criado. Confira senhas e endereços antes de subir o projeto.
+            {tr.env.createdCheckPasswordsAndAddressesBefore(created)}
           </span>
-          <button onClick={() => props.edit(created)}>Editar agora</button>
+          <button onClick={() => props.edit(created)}>{tr.env.editNow}</button>
           <button className="ghost" onClick={() => setCreated("")}>
             <IconX size={14} />
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       )}
@@ -130,7 +130,7 @@ export function EnvNotice(props: { projectId: number; store: Store; changed: () 
           <span className="grow wrap">{error}</span>
           <button className="ghost" onClick={() => setError("")}>
             <IconX size={14} />
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       )}
@@ -171,7 +171,7 @@ export default function EnvTab(props: Props) {
           {files.map((f) => (
             <button key={f.path} className={"pick mono" + (f.path === path ? " active" : "")} onClick={() => setSelected(f.path)}>
               {f.path}
-              {!f.exists && " (não existe)"}
+              {!f.exists && tr.env.doesNotExist}
               {drafts.has(`${props.projectId}:${f.path}`) && " •"}
             </button>
           ))}
@@ -203,21 +203,21 @@ function Missing(props: Props & { file: EnvFile | undefined; path: string }) {
     <div className="empty">
       <IconEnv size={26} className="muted" />
       <p>
-        O arquivo <b className="mono">{props.path}</b> ainda não existe.
+        {tr.env.fileDoesNotExistYet(props.path)}
       </p>
       <div className="row center">
         {props.file?.example && (
           <button className="primary" onClick={() => create(true)}>
-            Criar a partir do {name(props.file.example)}
+            {tr.env.createFrom(name(props.file.example))}
           </button>
         )}
-        <button onClick={() => create(false)}>Criar em branco</button>
+        <button onClick={() => create(false)}>{tr.env.createBlank}</button>
         {props.file?.dismissed && (
           <button
             className="ghost"
             onClick={() => env.dismiss(props.projectId, props.path, false).then(() => props.store.reload(), (e) => setError(String(e)))}
           >
-            Reativar aviso
+            {tr.env.turnNoticeBackOn}
           </button>
         )}
       </div>
@@ -282,11 +282,11 @@ function Editor(props: Props & { file: EnvFile }) {
       setBase(text);
       setConflict(false);
       setSaved(true);
-      setMessage({ text: "Salvo.", error: false });
+      setMessage({ text: tr.env.saved, error: false });
       await props.store.reload();
       props.changed();
     } catch (e) {
-      if (String(e) === CHANGED) setConflict(true);
+      if (isBackendMessage(e, "fileChanged")) setConflict(true);
       else setMessage({ text: String(e), error: true });
     }
     setBusy(false);
@@ -301,7 +301,7 @@ function Editor(props: Props & { file: EnvFile }) {
     const lines = items.map((item) => `${item.key}=${item.example ?? ""}`);
     const prefix = text && !text.endsWith("\n") ? "\n" : "";
     edit(`${text}${prefix}${lines.join("\n")}\n`);
-    setMessage({ text: `${items.length} variável(is) sincronizada(s) no editor.`, error: false });
+    setMessage({ text: tr.env.variablesSyncedToEditor(items.length), error: false });
   }
 
   const missing = props.file.missing.filter((k) => !new RegExp(`^\\s*(export\\s+)?${k.replace(/\./g, "\\.")}\\s*=`, "m").test(text));
@@ -312,62 +312,62 @@ function Editor(props: Props & { file: EnvFile }) {
         <IconEnv size={15} className="ok" />
         <span className="mono grow wrap">
           {path}
-          {dirty && <span className="warn small"> · não salvo</span>}
+          {dirty && <span className="warn small"> {tr.env.unsaved}</span>}
         </span>
         <span className={"small " + (message?.error ? "error" : "ok")}>{message?.text}</span>
         <button
           type="button"
           className={masked ? "toggled" : ""}
-          title="Ocultar valores sensíveis ao compartilhar tela"
+          title={tr.env.hideSensitiveValuesWhileSharingYour}
           onClick={() => {
             setMasked((m) => !m);
             setRevealed(new Set());
           }}
         >
           {masked ? <IconEye size={14} /> : <IconEyeOff size={14} />}
-          {masked ? "Editar texto" : "Privacidade"}
+          {masked ? tr.env.editText : tr.env.privacy}
         </button>
         <button
           type="button"
           disabled={!props.file.example}
-          title={props.file.example ? `Comparar ${path} com ${name(props.file.example)}` : "Nenhum arquivo de exemplo encontrado"}
+          title={props.file.example ? tr.env.compareWith(path, name(props.file.example)) : tr.env.noExampleFileFound}
           onClick={() => setShowDiff(true)}
         >
           <IconColumns size={14} />
-          Diff com exemplo
+          {tr.env.diffWithExample}
         </button>
         <button
           type="button"
-          title="Salvar e aplicar perfis de configuração para este .env"
+          title={tr.env.saveAndApplyConfigurationProfilesFor}
           onClick={() => setShowPresets(true)}
         >
           <IconLayers size={14} />
-          Perfis (.env)
+          {tr.env.profilesEnv}
         </button>
-        <button title="Ler o arquivo de novo, descartando o que não foi salvo" onClick={reread}>
+        <button title={tr.env.readFileAgainDiscardingUnsavedChanges} onClick={reread}>
           <IconRefresh size={14} />
-          {dirty ? "Descartar alterações" : "Recarregar"}
+          {dirty ? tr.env.discardChanges : tr.common.reload}
         </button>
         <button className="primary" disabled={!dirty || busy} title="Ctrl+S" onClick={() => save()}>
           <IconCheck size={14} />
-          Salvar
+          {tr.common.save}
         </button>
       </div>
 
       {conflict && (
         <div role="alertdialog" className="banner warning">
           <IconAlert size={17} />
-          <span className="grow">{CHANGED} O que fazer com o que você digitou?</span>
-          <button onClick={() => save(true)}>Gravar por cima</button>
-          <button onClick={reread}>Ler o arquivo novo</button>
+          <span className="grow">{tr.env.fileChangedOutsideSheepdeskWhatShould}</span>
+          <button onClick={() => save(true)}>{tr.env.overwrite}</button>
+          <button onClick={reread}>{tr.env.readTheNewFile}</button>
         </div>
       )}
       {saved && props.running && (
         <div className="banner success">
           <IconCheck size={17} />
-          <span className="grow">Os containers em execução ainda usam os valores antigos.</span>
+          <span className="grow">{tr.env.runningContainersStillUseOldValues}</span>
           <button className="primary" onClick={() => (setSaved(false), props.apply())}>
-            Aplicar nos containers
+            {tr.env.applyToTheContainers}
           </button>
         </div>
       )}
@@ -375,15 +375,15 @@ function Editor(props: Props & { file: EnvFile }) {
         <div className="banner warning">
           <IconAlert size={17} />
           <span className="grow wrap">
-            O {name(props.file.example!)} tem {missing.length} variável(is) que não estão aqui:{" "}
+            {tr.env.hasVariablesMissingHere(name(props.file.example!), missing.length)}{" "}
             <span className="mono small">{missing.join(", ")}</span>
           </span>
-          <button onClick={addMissing}>Adicionar ao final</button>
+          <button onClick={addMissing}>{tr.env.addAtTheEnd}</button>
         </div>
       )}
 
       {masked ? (
-        <div className="env-masked mono" aria-label={`Visualização protegida de ${path}`}>
+        <div className="env-masked mono" aria-label={tr.env.protectedViewOf(path)}>
           {text.split("\n").map((line, i) => {
             const trimmed = line.trim();
             const eq = line.indexOf("=");
@@ -401,7 +401,7 @@ function Editor(props: Props & { file: EnvFile }) {
                       <button
                         type="button"
                         className="ghost icon-btn"
-                        aria-label={shown ? "Ocultar valor" : "Revelar valor"}
+                        aria-label={shown ? tr.common.hideValue : tr.common.revealValue}
                         onClick={() =>
                           setRevealed((prev) => {
                             const next = new Set(prev);
@@ -424,7 +424,7 @@ function Editor(props: Props & { file: EnvFile }) {
       ) : (
         <textarea
           className="mono env-editor"
-          aria-label={`Conteúdo de ${path}`}
+          aria-label={tr.common.contentOf(path)}
           spellCheck={false}
           autoComplete="off"
           wrap="off"
@@ -464,7 +464,7 @@ function Editor(props: Props & { file: EnvFile }) {
             await load(true);
             await props.store.reload();
             props.changed();
-            setMessage({ text: "Perfil aplicado.", error: false });
+            setMessage({ text: tr.env.profileApplied, error: false });
           }}
           close={() => setShowPresets(false)}
         />
@@ -476,15 +476,15 @@ function Editor(props: Props & { file: EnvFile }) {
 type DiffFilter = "all" | EnvDiffEntry["status"];
 
 const DIFF_STATUS_META: Record<EnvDiffEntry["status"], { label: string; pillClass: string }> = {
-  missing: { label: "Faltando", pillClass: "pill err-pill" },
-  different: { label: "Diferente", pillClass: "pill stale" },
+  missing: { get label() { return tr.env.missing; }, pillClass: "pill err-pill" },
+  different: { get label() { return tr.env.different; }, pillClass: "pill stale" },
   extra: { label: "Extra", pillClass: "pill" },
-  same: { label: "Igual", pillClass: "pill ok-pill" },
+  same: { get label() { return tr.env.same; }, pillClass: "pill ok-pill" },
 };
 
 function renderEnvValue(value: string | null) {
   if (value === null) return <span className="muted">—</span>;
-  if (value === "") return <span className="muted">(vazio)</span>;
+  if (value === "") return <span className="muted">{tr.common.empty2}</span>;
   return <span className="mono small wrap">{value}</span>;
 }
 
@@ -565,22 +565,22 @@ function EnvDiffModal({
       <div
         className="modal wide"
         role="dialog"
-        aria-label={`Diff entre ${file} e ${name(example)}`}
+        aria-label={tr.env.diffBetweenAnd(file, name(example))}
         onKeyDown={(e) => e.key === "Escape" && close()}
       >
         <div className="row">
           <IconColumns size={18} className="ok" />
           <div className="grow">
-            <h2>Diff com exemplo</h2>
+            <h2>{tr.env.diffWithExample}</h2>
             <div className="muted small mono">
               {file} ↔ {example}
             </div>
           </div>
           <button type="button" disabled={loading} onClick={loadDiff}>
             <IconRefresh size={14} />
-            Atualizar
+            {tr.common.refresh}
           </button>
-          <button type="button" className="ghost" aria-label="Fechar" onClick={close}>
+          <button type="button" className="ghost" aria-label={tr.common.close} onClick={close}>
             <IconX size={15} />
           </button>
         </div>
@@ -589,7 +589,7 @@ function EnvDiffModal({
           <div className="banner info">
             <IconAlert size={16} />
             <span className="grow small">
-              Há alterações não salvas no editor. A comparação lê o arquivo salvo em disco; sincronizar abaixo preserva suas edições atuais.
+              {tr.env.thereAreUnsavedChangesInEditor}
             </span>
           </div>
         )}
@@ -604,11 +604,11 @@ function EnvDiffModal({
         <div className="row">
           {(
             [
-              ["all", "Todas"],
-              ["missing", "Faltando"],
-              ["different", "Diferentes"],
-              ["extra", "Extras"],
-              ["same", "Iguais"],
+              ["all", tr.common.all],
+              ["missing", tr.env.missing],
+              ["different", tr.env.different2],
+              ["extra", tr.env.extra],
+              ["same", tr.env.same2],
             ] as const
           ).map(([keyStatus, label]) => (
             <button
@@ -624,7 +624,7 @@ function EnvDiffModal({
             <>
               <span className="grow" />
               <button type="button" className="pick" onClick={toggleAllMissing}>
-                {allMissingSelected ? "Desmarcar faltantes" : `Marcar todas faltantes (${missingEntries.length})`}
+                {allMissingSelected ? tr.env.uncheckMissing : tr.env.checkAllMissing(missingEntries.length)}
               </button>
             </>
           )}
@@ -633,11 +633,11 @@ function EnvDiffModal({
         {loading ? (
           <div className="row muted small">
             <span className="spinner" />
-            Comparando variáveis...
+            {tr.env.comparingVariables}
           </div>
         ) : filtered.length === 0 ? (
           <div className="empty">
-            <p className="muted small">Nenhuma variável encontrada para o filtro selecionado.</p>
+            <p className="muted small">{tr.env.noVariablesFoundForSelectedFilter}</p>
           </div>
         ) : (
           <div className="env-diff-wrap" style={{ maxHeight: "48vh", overflow: "auto" }}>
@@ -645,12 +645,12 @@ function EnvDiffModal({
               <thead>
                 <tr>
                   <th scope="col" style={{ width: 38 }}>
-                    <span className="muted small">Sinc.</span>
+                    <span className="muted small">{tr.env.sync}</span>
                   </th>
-                  <th scope="col">Chave</th>
+                  <th scope="col">{tr.common.key}</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Valor atual</th>
-                  <th scope="col">Valor do exemplo</th>
+                  <th scope="col">{tr.env.currentValue}</th>
+                  <th scope="col">{tr.env.exampleValue}</th>
                 </tr>
               </thead>
               <tbody>
@@ -663,7 +663,7 @@ function EnvDiffModal({
                         {isMissing ? (
                           <input
                             type="checkbox"
-                            aria-label={`Selecionar ${entry.key}`}
+                            aria-label={tr.env.select(entry.key)}
                             checked={selected.has(entry.key)}
                             onChange={() => toggleKey(entry.key)}
                           />
@@ -686,13 +686,13 @@ function EnvDiffModal({
         <div className="row">
           <span className="muted small grow">
             {selectedEntries.length > 0
-              ? `${selectedEntries.length} chave(s) faltante(s) selecionada(s)`
+              ? tr.env.missingKeysSelected(selectedEntries.length)
               : missingEntries.length > 0
-                ? "Marque chaves faltantes para adicioná-las ao editor."
-                : "Nenhuma chave faltante para sincronizar."}
+                ? tr.env.checkMissingKeysToAddThem
+                : tr.env.noMissingKeysToSync}
           </span>
           <button type="button" onClick={close}>
-            Fechar
+            {tr.common.close}
           </button>
           <button
             type="button"
@@ -701,7 +701,7 @@ function EnvDiffModal({
             onClick={() => onSync(selectedEntries)}
           >
             <IconCheck size={14} />
-            Sincronizar selecionadas no editor
+            {tr.env.syncSelectedToEditor}
           </button>
         </div>
       </div>
@@ -711,7 +711,7 @@ function EnvDiffModal({
 
 function formatPresetDate(ts: number): string {
   const ms = ts > 0 && ts < 1e12 ? ts * 1000 : ts;
-  return new Date(ms).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  return new Date(ms).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" });
 }
 
 function EnvPresetsModal({
@@ -772,7 +772,7 @@ function EnvPresetsModal({
       const updated = await env.savePreset(projectId, file, trimmedName, currentContent);
       setPresets(updated);
       setPresetName("");
-      setFeedback(`Perfil "${trimmedName}" salvo.`);
+      setFeedback(tr.env.profileSaved(trimmedName));
     } catch (err) {
       setError(String(err));
     }
@@ -802,7 +802,7 @@ function EnvPresetsModal({
     try {
       await env.deletePreset(preset.id);
       setPresets((prev) => prev.filter((p) => p.id !== preset.id));
-      setFeedback(`Perfil "${preset.name}" excluído.`);
+      setFeedback(tr.env.profileDeleted(preset.name));
     } catch (err) {
       setError(String(err));
     }
@@ -814,39 +814,39 @@ function EnvPresetsModal({
       <div
         className="modal wide"
         role="dialog"
-        aria-label={`Perfis de ${file}`}
+        aria-label={tr.env.profiles(file)}
         onKeyDown={(e) => e.key === "Escape" && !busy && close()}
       >
         <div className="row">
           <IconLayers size={18} className="ok" />
           <div className="grow">
-            <h2>Perfis (.env)</h2>
+            <h2>{tr.env.profilesEnv}</h2>
             <div className="muted small mono">{file}</div>
           </div>
-          <button type="button" className="ghost" aria-label="Fechar" disabled={busy} onClick={close}>
+          <button type="button" className="ghost" aria-label={tr.common.close} disabled={busy} onClick={close}>
             <IconX size={15} />
           </button>
         </div>
 
         <form className="panel" onSubmit={savePreset}>
-          <strong className="small">Salvar conteúdo atual do editor como perfil</strong>
+          <strong className="small">{tr.env.saveEditorsCurrentContentAsProfile}</strong>
           <div className="row">
             <input
               className="grow"
-              aria-label="Nome do perfil"
-              placeholder="Ex.: local, staging, homolog"
+              aria-label={tr.common.profileName}
+              placeholder={tr.env.eGLocalStagingQa}
               value={presetName}
               disabled={busy}
               onChange={(e) => setPresetName(e.target.value)}
             />
             <button type="submit" className="primary" disabled={busy || !trimmedName}>
               <IconCheck size={14} />
-              {willOverwrite ? "Sobrescrever perfil" : "Salvar perfil"}
+              {willOverwrite ? tr.env.overwriteProfile : tr.env.saveProfile}
             </button>
           </div>
           <div className="row">
-            <span className="muted small">Sugestões rápidas:</span>
-            {["local", "staging", "homolog"].map((suggestion) => (
+            <span className="muted small">{tr.env.quickSuggestions}</span>
+            {["local", "staging", tr.env.testProfile].map((suggestion) => (
               <button
                 key={suggestion}
                 type="button"
@@ -864,7 +864,7 @@ function EnvPresetsModal({
           <div className="banner warning">
             <IconAlert size={16} />
             <span className="grow small">
-              O editor tem alterações não salvas. Ao aplicar um perfil salvo, o arquivo será sobrescrito e recarregado.
+              {tr.env.editorHasUnsavedChangesApplyingSaved}
             </span>
           </div>
         )}
@@ -886,11 +886,11 @@ function EnvPresetsModal({
         {loading ? (
           <div className="row muted small">
             <span className="spinner" />
-            Carregando perfis salvos...
+            {tr.env.loadingSavedProfiles}
           </div>
         ) : presets.length === 0 ? (
           <div className="empty">
-            <p className="muted small">Nenhum perfil salvo para este arquivo ainda.</p>
+            <p className="muted small">{tr.env.noProfilesSavedForThisFile}</p>
           </div>
         ) : (
           <div className="stack env-preset-list" style={{ maxHeight: "42vh", overflow: "auto" }}>
@@ -901,23 +901,23 @@ function EnvPresetsModal({
                   <div className="grow">
                     <div className="row">
                       <strong>{preset.name}</strong>
-                      <span className="tag mono">{lines} variável(is)</span>
+                      <span className="tag mono">{tr.env.variables(lines)}</span>
                     </div>
-                    <div className="muted small">Atualizado em {formatPresetDate(preset.updated_at)}</div>
+                    <div className="muted small">{tr.env.updated(formatPresetDate(preset.updated_at))}</div>
                   </div>
                   <button type="button" className="start" disabled={busy} onClick={() => applyPreset(preset)}>
                     <IconCheck size={14} />
-                    Aplicar
+                    {tr.common.apply}
                   </button>
                   <button
                     type="button"
                     className="stop"
                     disabled={busy}
-                    aria-label={`Excluir perfil ${preset.name}`}
+                    aria-label={tr.env.deleteProfile(preset.name)}
                     onClick={() => deletePreset(preset)}
                   >
                     <IconTrash size={14} />
-                    Excluir
+                    {tr.common.delete}
                   </button>
                 </div>
               );
@@ -927,7 +927,7 @@ function EnvPresetsModal({
 
         <div className="row end">
           <button type="button" disabled={busy} onClick={close}>
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       </div>

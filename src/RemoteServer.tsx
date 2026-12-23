@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { FormEvent, useEffect, useState } from "react";
+import { language, tr } from "./i18n";
 
 export type Schema =
   | { state: "unknown" | "missing" | "installed" | "current" }
@@ -25,7 +26,7 @@ type Props = {
   run: (command: string, args?: Record<string, unknown>) => Promise<boolean>;
 };
 
-const GUIDE = "https://github.com/Gusouza980/sheepdesk/blob/main/docs/acesso-remoto.md";
+const guide = () => `https://github.com/Gusouza980/sheepdesk/blob/main/docs/${language() === "en" ? "remote-access" : "acesso-remoto"}.md`;
 
 function origin(text: string) {
   try {
@@ -101,9 +102,9 @@ export default function RemoteServer({ status, busy, run }: Props) {
     setCopied("");
     try {
       await navigator.clipboard.writeText(await invoke<string>("remote_schema_sql", { from }));
-      setCopied("SQL copiado. No painel do Supabase, abra SQL Editor, cole, execute e volte aqui.");
+      setCopied(tr.remote.sqlCopiedInSupabaseDashboardOpen);
     } catch (e) {
-      setProblem(`Não consegui copiar o SQL: ${String(e)}`);
+      setProblem(tr.remote.couldNotCopySql(String(e)));
     }
   }
 
@@ -114,7 +115,7 @@ export default function RemoteServer({ status, busy, run }: Props) {
   const form = (
     <form className="stack remote-form" onSubmit={save}>
       <label>
-        URL do projeto Supabase
+        {tr.remote.supabaseProjectUrl}
         <input
           required
           value={url}
@@ -125,7 +126,7 @@ export default function RemoteServer({ status, busy, run }: Props) {
         />
       </label>
       <label>
-        Chave publishable
+        {tr.remote.publishableKey}
         <input
           required
           value={key}
@@ -134,38 +135,37 @@ export default function RemoteServer({ status, busy, run }: Props) {
           spellCheck={false}
           autoComplete="off"
         />
-        <span className="muted small">A chave pública do projeto. Nunca use a secreta (sb_secret_...).</span>
+        <span className="muted small">{tr.remote.projectsPublicKeyNeverUseSecret}</span>
       </label>
       <label>
-        Endereço da sua PWA (opcional)
+        {tr.remote.yourPwaAddressOptional}
         <input
           value={pwa}
           onChange={(e) => setPwa(e.target.value)}
-          placeholder="https://sheepdesk.seudominio.com"
+          placeholder={tr.remote.httpsSheepdeskYourdomainCom}
           spellCheck={false}
           autoComplete="off"
         />
-        <span className="muted small">Só para você achar o endereço aqui depois. Nada é enviado a ele.</span>
+        <span className="muted small">{tr.remote.justSoYouCanFindAddress}</span>
       </label>
       {switching && (
         <div className="banner warning small">
-          Este é outro projeto. Ao salvar, o app sai da conta atual, para o que o celular estiver rodando e esquece os
-          projetos liberados e os avisos do projeto anterior.
+          {tr.remote.thisIsDifferentProjectWhenYou}
         </div>
       )}
       <div className="row end">
         {configured && (
           <>
             <button type="button" className="ghost" disabled={busy} onClick={() => void remove()}>
-              {removing ? "Remover e sair da conta?" : "Remover configuração"}
+              {removing ? tr.remote.removeAndSignOut : tr.remote.removeSetup}
             </button>
             <button type="button" className="ghost" disabled={busy} onClick={() => setEditing(false)}>
-              Cancelar
+              {tr.common.cancel}
             </button>
           </>
         )}
         <button type="submit" className="primary" disabled={busy}>
-          {busy ? "Salvando..." : switching ? "Trocar de projeto" : "Salvar"}
+          {busy ? tr.common.saving : switching ? tr.remote.switchProject : tr.common.save}
         </button>
       </div>
     </form>
@@ -175,39 +175,36 @@ export default function RemoteServer({ status, busy, run }: Props) {
     return (
       <>
         <p className="muted small remote-note">
-          O acesso remoto usa um projeto Supabase seu, no plano gratuito ou não, e uma página (PWA) que você mesmo
-          publica. Enquanto isto não estiver preenchido, ele fica desligado e nada é enviado. O resto do SheepDesk
-          funciona igual.
+          {tr.remote.remoteAccessUsesYourOwnSupabase}
         </p>
         {status.relogin && (
           <div className="banner warning small">
-            Este computador já usava o acesso remoto. Preencha o projeto e entre de novo: se for o mesmo projeto e a mesma
-            conta, os projetos liberados voltam como estavam.
+            {tr.remote.thisComputerAlreadyUsedRemoteAccess}
           </div>
         )}
         <ol className="remote-steps small">
           <li>
-            Crie um projeto em{" "}
+            {tr.remote.createAProjectAt}{" "}
             <button type="button" className="link" onClick={() => void openUrl("https://supabase.com/dashboard")}>
               supabase.com
             </button>
-            , só para o SheepDesk.
+            {tr.remote.justForSheepdesk}
           </li>
           <li>
-            Copie o SQL de instalação e rode no SQL Editor do projeto.{" "}
+            {tr.remote.copySetupSqlAndRunIt}{" "}
             <button type="button" onClick={() => void copySql(null)}>
-              Copiar SQL de instalação
+              {tr.remote.copySetupSql}
             </button>
           </li>
-          <li>Em Authentication, crie o seu usuário e desligue o cadastro público.</li>
-          <li>Copie a URL e a chave publishable do projeto para os campos abaixo.</li>
-          <li>Publique a sua PWA para usar no celular.</li>
+          <li>{tr.remote.inAuthenticationCreateYourUserAnd}</li>
+          <li>{tr.remote.copyProjectUrlAndPublishableKey}</li>
+          <li>{tr.remote.publishYourPwaToUseIt}</li>
         </ol>
         {copied && <div className="banner success small">{copied}</div>}
         {problem && <div className="banner danger small">{problem}</div>}
         <div className="row">
-          <button type="button" className="ghost" onClick={() => void openUrl(GUIDE)}>
-            Abrir o guia completo
+          <button type="button" className="ghost" onClick={() => void openUrl(guide())}>
+            {tr.remote.openTheFullGuide}
           </button>
         </div>
         {form}
@@ -219,7 +216,7 @@ export default function RemoteServer({ status, busy, run }: Props) {
     <div className="card stack">
       <div className="row between">
         <div className="remote-server">
-          <strong>Seu projeto Supabase</strong>
+          <strong>{tr.remote.yourSupabaseProject}</strong>
           <div className="muted small">{status.server_url}</div>
           {status.pwa_url && (
             <div className="muted small">
@@ -232,7 +229,7 @@ export default function RemoteServer({ status, busy, run }: Props) {
         </div>
         {!editing && (
           <button type="button" className="ghost" disabled={busy} onClick={edit}>
-            Alterar
+            {tr.remote.change}
           </button>
         )}
       </div>
@@ -243,48 +240,43 @@ export default function RemoteServer({ status, busy, run }: Props) {
           {problem && <div className="banner danger small">{problem}</div>}
           {check && !problem && (
             <span className="small">
-              Conexão funcionando.
-              {schema?.state === "current" && " Banco em dia."}
+              {tr.remote.connectionWorking}
+              {schema?.state === "current" && tr.remote.databaseUpToDate}
             </span>
           )}
           {check?.signups && (
             <div className="banner warning small">
-              O cadastro público está ligado: qualquer pessoa com o endereço do projeto pode criar uma conta nele. Ela não vê
-              os seus dados, mas usa a sua cota. Desligue "Allow new users to sign up" em Authentication, Sign In /
-              Providers.
+              {tr.remote.publicSignUpIsOnAnyone}
             </div>
           )}
           {check && !check.email_login && (
             <div className="banner warning small">
-              O login por e-mail e senha está desligado neste projeto. Ligue o provedor Email em Authentication, Sign In /
-              Providers.
+              {tr.remote.emailAndPasswordSignInIs}
             </div>
           )}
           {schema?.state === "missing" && (
             <div className="banner warning small">
-              O banco ainda não tem as tabelas do SheepDesk. Copie o SQL de instalação e rode no SQL Editor do Supabase.
+              {tr.remote.databaseDoesNotHaveSheepdeskTables}
             </div>
           )}
           {schema?.state === "outdated" && (
             <div className="banner warning small">
-              O banco está na versão {schema.version} e este app usa a {status.schema_required}. Copie o SQL de atualização
-              (só com o que falta) e rode no SQL Editor do Supabase.
+              {tr.remote.databaseIsOnVersionAndThis(schema.version, status.schema_required)}
             </div>
           )}
           {schema?.state === "newer" && (
             <div className="banner warning small">
-              O banco está na versão {schema.version}, mais nova que a deste app ({status.schema_required}). Atualize o
-              SheepDesk.
+              {tr.remote.databaseIsOnVersionNewerThan(schema.version, status.schema_required)}
             </div>
           )}
           {copied && <div className="banner success small">{copied}</div>}
           <div className="row">
             <button type="button" disabled={testing} onClick={() => void test()}>
-              {testing ? "Testando..." : "Testar conexão"}
+              {testing ? tr.common.testing : tr.common.testConnection}
             </button>
             {schema?.state === "outdated" ? (
               <button type="button" className="primary" onClick={() => void copySql(schema.version)}>
-                Copiar SQL de atualização
+                {tr.remote.copyUpdateSql}
               </button>
             ) : (
               <button
@@ -292,11 +284,11 @@ export default function RemoteServer({ status, busy, run }: Props) {
                 className={schema?.state === "missing" ? "primary" : "ghost"}
                 onClick={() => void copySql(null)}
               >
-                Copiar SQL de instalação
+                {tr.remote.copySetupSql}
               </button>
             )}
-            <button type="button" className="ghost" onClick={() => void openUrl(GUIDE)}>
-              Guia
+            <button type="button" className="ghost" onClick={() => void openUrl(guide())}>
+              {tr.remote.guide}
             </button>
           </div>
         </>

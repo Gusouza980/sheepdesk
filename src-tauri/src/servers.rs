@@ -119,9 +119,9 @@ impl Server {
 
     pub fn env_label(&self) -> &'static str {
         match self.environment.as_str() {
-            "producao" => "produção",
-            "homologacao" => "homologação",
-            _ => "teste",
+            "producao" => ts!("produção", "production"),
+            "homologacao" => ts!("homologação", "staging"),
+            _ => ts!("teste", "test"),
         }
     }
 }
@@ -159,7 +159,7 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
     let mut out = input.clone();
     out.name = input.name.trim().to_string();
     if out.name.is_empty() || out.name.chars().count() > 80 || out.name.chars().any(char::is_control) {
-        return Err("Dê um nome ao servidor (até 80 caracteres).".into());
+        return Err(ts!("Dê um nome ao servidor (até 80 caracteres).", "Give the server a name (up to 80 characters).").into());
     }
     out.host = input.host.trim().to_string();
     out.user = input.user.trim().to_string();
@@ -171,11 +171,11 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
     ssh::valid_user(&out.user)?;
     ssh::valid_key_path(&out.key_path)?;
     if !ENVIRONMENTS.contains(&input.environment.as_str()) {
-        return Err("Escolha o ambiente: produção, homologação ou teste.".into());
+        return Err(ts!("Escolha o ambiente: produção, homologação ou teste.", "Choose the environment: production, staging or test.").into());
     }
     out.via = if input.via.is_empty() { "direto".into() } else { input.via.clone() };
     if !VIAS.contains(&out.via.as_str()) {
-        return Err("Escolha como chegar ao servidor: direto pela internet, Tailscale ou WireGuard.".into());
+        return Err(ts!("Escolha como chegar ao servidor: direto pela internet, Tailscale ou WireGuard.", "Choose how to reach the server: directly over the internet, Tailscale or WireGuard.").into());
     }
     out.project_dir = match input.project_dir.trim() {
         "" => String::new(),
@@ -190,11 +190,11 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
         }
     }
     if out.code_dirs.len() > 10 {
-        return Err("No máximo 10 pastas de código.".into());
+        return Err(ts!("No máximo 10 pastas de código.", "At most 10 code folders.").into());
     }
     out.databases = crate::serverdb::validate_all(&input.databases)?;
     if input.sources.len() > 30 {
-        return Err("No máximo 30 fontes de log.".into());
+        return Err(ts!("No máximo 30 fontes de log.", "At most 30 log sources.").into());
     }
     // Uma pasta de log cadastrada como fonte já fica liberada (sem repetir a pasta em dois lugares).
     let dir_sources = input.sources.iter().filter(|s| s.kind == "dir").map(|s| s.value.trim());
@@ -206,7 +206,7 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
         }
     }
     if out.log_dirs.len() > 20 {
-        return Err("No máximo 20 pastas de log.".into());
+        return Err(ts!("No máximo 20 pastas de log.", "At most 20 log folders.").into());
     }
     out.sources = Vec::new();
     for s in &input.sources {
@@ -219,21 +219,21 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
             "file" => {
                 let path = ssh::clean_remote_path(&value)?;
                 if ssh::secret_path(&path) {
-                    return Err(format!("\"{path}\" parece um arquivo de segredo e não pode ser lido."));
+                    return Err(tr!("\"{path}\" parece um arquivo de segredo e não pode ser lido.", "\"{path}\" looks like a secret file and cannot be read."));
                 }
                 if allowed_dir_for(&path, &out.log_dirs, &out.project_dir).is_none() {
-                    return Err(format!("O arquivo \"{path}\" precisa estar dentro de uma pasta liberada."));
+                    return Err(tr!("O arquivo \"{path}\" precisa estar dentro de uma pasta liberada.", "The file \"{path}\" must be inside an allowed folder."));
                 }
                 path
             }
             "dir" => {
                 if value.is_empty() {
-                    return Err("Informe o caminho da pasta de log (ex.: /srv/loja/storage/logs).".into());
+                    return Err(ts!("Informe o caminho da pasta de log (ex.: /srv/loja/storage/logs).", "Enter the path of the log folder (e.g. /srv/shop/storage/logs).").into());
                 }
                 pattern = logdirs::valid_pattern(&s.pattern)?;
                 ssh::valid_allowed_dir(&value)?
             }
-            _ => return Err("Tipo de fonte de log inválido.".into()),
+            _ => return Err(ts!("Tipo de fonte de log inválido.", "Invalid log source type.").into()),
         };
         let source = LogSource { kind: s.kind.clone(), value, pattern };
         if !out.sources.contains(&source) {
@@ -299,7 +299,7 @@ pub fn list(db: &Connection) -> Result<Vec<Server>, String> {
 }
 
 pub fn get(db: &Connection, id: i64) -> Result<Server, String> {
-    let s = db.query_row(&format!("{SELECT} WHERE id = ?1"), [id], row).map_err(|_| "Servidor não encontrado.".to_string())?;
+    let s = db.query_row(&format!("{SELECT} WHERE id = ?1"), [id], row).map_err(|_| ts!("Servidor não encontrado.", "Server not found.").to_string())?;
     with_projects(db, s)
 }
 
@@ -492,7 +492,7 @@ pub struct UnitRow {
 pub fn parse_is_active(units: &[String], text: &str) -> Result<Vec<UnitRow>, String> {
     let states: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if states.len() != units.len() {
-        return Err("Resposta inesperada do systemctl.".into());
+        return Err(ts!("Resposta inesperada do systemctl.", "Unexpected response from systemctl.").into());
     }
     Ok(units.iter().zip(states).map(|(u, s)| UnitRow { name: u.clone(), state: ssh::cut(&ssh::sanitize(s), 30) }).collect())
 }
@@ -523,13 +523,13 @@ pub fn parse_id(text: &str) -> Identity {
         }
     }
     if id.uid == Some(0) {
-        id.warnings.push("Você está conectando como root. Use um usuário dedicado só leitura (veja o roteiro).".into());
+        id.warnings.push(ts!("Você está conectando como root. Use um usuário dedicado só leitura (veja o roteiro).", "You are connecting as root. Use a dedicated read-only user (see the guide).").into());
     }
     if id.groups.iter().any(|g| g == "docker") {
-        id.warnings.push("O usuário está no grupo docker, que equivale a root no servidor. Tire-o do grupo e use a regra do sudoers do roteiro.".into());
+        id.warnings.push(ts!("O usuário está no grupo docker, que equivale a root no servidor. Tire-o do grupo e use a regra do sudoers do roteiro.", "The user is in the docker group, which is equivalent to root on the server. Remove it from the group and use the sudoers rule from the guide.").into());
     }
     if let Some(g) = id.groups.iter().find(|g| ["sudo", "wheel", "admin"].contains(&g.as_str())) {
-        id.warnings.push(format!("O usuário tem sudo geral (grupo {g}). Use um usuário sem sudo geral."));
+        id.warnings.push(tr!("O usuário tem sudo geral (grupo {g}). Use um usuário sem sudo geral.", "The user has general sudo (group {g}). Use a user without general sudo."));
     }
     id
 }
@@ -581,10 +581,10 @@ pub struct LogQuery {
 fn tail_file(ssh: &Ssh, s: &Server, path: &str, dir: &str, n: &str) -> Result<(Vec<String>, usize, bool), String> {
     let path = ssh::clean_remote_path(path)?;
     if ssh::secret_path(&path) {
-        return Err("Esse arquivo parece guardar segredos e não é lido.".into());
+        return Err(ts!("Esse arquivo parece guardar segredos e não é lido.", "This file seems to hold secrets and is not read.").into());
     }
     if !ssh::inside(&path, dir) || path == dir {
-        return Err("O arquivo não está dentro da pasta liberada.".into());
+        return Err(ts!("O arquivo não está dentro da pasta liberada.", "The file is not inside the allowed folder.").into());
     }
     let real = ssh.exec(&s.target(), &ssh::realpath_args(&[&path, dir])?, SMALL)?;
     if let Some(e) = remote_failed(&real, s.port) {
@@ -592,18 +592,18 @@ fn tail_file(ssh: &Ssh, s: &Server, path: &str, dir: &str, n: &str) -> Result<(V
     }
     let resolved: Vec<&str> = real.stdout.lines().map(str::trim).collect();
     let (Some(file), Some(base)) = (resolved.first(), resolved.get(1)) else {
-        return Err("Resposta inesperada ao conferir o caminho do arquivo.".into());
+        return Err(ts!("Resposta inesperada ao conferir o caminho do arquivo.", "Unexpected response while checking the file path.").into());
     };
     let file = ssh::clean_remote_path(file)?;
     let base = ssh::clean_remote_path(base)?;
     if !ssh::inside(&file, &base) || file == base || ssh::secret_path(&file) || ssh::valid_allowed_dir(&base).is_err() {
-        return Err("O arquivo aponta (por link) para fora da pasta liberada ou para um arquivo de segredo. Leitura recusada.".into());
+        return Err(ts!("O arquivo aponta (por link) para fora da pasta liberada ou para um arquivo de segredo. Leitura recusada.", "The file points (through a link) to outside the allowed folder or to a secret file. Read refused.").into());
     }
     let out = ssh.exec(&s.target(), &["tail", "-n", n, "--", &file], LOGS)?;
     if let Some(e) = remote_failed(&out, s.port) {
         return Err(e);
     }
-    let label = path.rsplit('/').next().unwrap_or("arquivo").to_string();
+    let label = path.rsplit('/').next().unwrap_or(ts!("arquivo", "file")).to_string();
     let lines = out.stdout.lines().map(|l| format!("{label} | {l}")).collect();
     Ok((lines, out.bytes(), out.truncated))
 }
@@ -624,7 +624,7 @@ fn docker_logs(ssh: &Ssh, s: &Server, container: &str, label: &str, n: &str, sin
 }
 
 pub fn fetch_logs(ssh: &Ssh, s: &Server, q: &LogQuery) -> Result<LogsView, String> {
-    let source = s.sources.get(q.source).ok_or("Fonte de log não encontrada no cadastro do servidor.")?.clone();
+    let source = s.sources.get(q.source).ok_or(ts!("Fonte de log não encontrada no cadastro do servidor.", "Log source not found in the server settings."))?.clone();
     let n_lines = q.lines.clamp(1, MAX_LINES);
     let n = n_lines.to_string();
     let since_epoch = q.since_minutes.map(|m| now() - i64::from(m.clamp(1, 7 * 24 * 60)) * 60);
@@ -646,7 +646,7 @@ pub fn fetch_logs(ssh: &Ssh, s: &Server, q: &LogQuery) -> Result<LogsView, Strin
             }
             let containers = parse_compose_containers(&out.stdout);
             if containers.is_empty() {
-                view.note = Some(format!("Nenhum container do projeto \"{}\" no servidor.", source.value));
+                view.note = Some(tr!("Nenhum container do projeto \"{}\" no servidor.", "No container of the project \"{}\" on the server.", source.value));
             }
             for (name, service) in containers {
                 let (lines, bytes, cut) = docker_logs(ssh, s, &name, &service, &n, &since)?;
@@ -681,14 +681,14 @@ pub fn fetch_logs(ssh: &Ssh, s: &Server, q: &LogQuery) -> Result<LogsView, Strin
         }
         "file" => {
             let path = ssh::clean_remote_path(&source.value)?;
-            let dir = allowed_dir_for(&path, &s.log_dirs, &s.project_dir).ok_or("O arquivo não está mais dentro de uma pasta liberada.")?;
+            let dir = allowed_dir_for(&path, &s.log_dirs, &s.project_dir).ok_or(ts!("O arquivo não está mais dentro de uma pasta liberada.", "The file is no longer inside an allowed folder."))?;
             if ssh::secret_path(&path) {
-                return Err("Esse arquivo parece guardar segredos e não é lido.".into());
+                return Err(ts!("Esse arquivo parece guardar segredos e não é lido.", "This file seems to hold secrets and is not read.").into());
             }
             let (lines, bytes, cut) = tail_file(ssh, s, &path, &dir, &n)?;
             (raw, view.bytes, view.truncated) = (lines, bytes, cut);
             if q.since_minutes.is_some() {
-                view.note = Some("Arquivos não têm filtro por horário: mostrando as últimas linhas.".into());
+                view.note = Some(ts!("Arquivos não têm filtro por horário: mostrando as últimas linhas.", "Files have no time filter: showing the last lines.").into());
             }
         }
         "dir" => {
@@ -701,16 +701,16 @@ pub fn fetch_logs(ssh: &Ssh, s: &Server, q: &LogQuery) -> Result<LogsView, Strin
                 let (lines, bytes, cut) = tail_file(ssh, s, &path, &base, &n)?;
                 (raw, view.bytes, view.truncated) = (lines, bytes, cut);
                 if q.since_minutes.is_some() {
-                    notes.push("Arquivos não têm filtro por horário: mostrando as últimas linhas.".into());
+                    notes.push(ts!("Arquivos não têm filtro por horário: mostrando as últimas linhas.", "Files have no time filter: showing the last lines.").into());
                 }
             } else if !listing.files.is_empty() {
-                notes.push("Só há arquivos compactados (.gz) nesta pasta: eles não são lidos.".into());
+                notes.push(ts!("Só há arquivos compactados (.gz) nesta pasta: eles não são lidos.", "There are only compressed files (.gz) in this folder: they are not read.").into());
             }
             view.file = chosen.map(|f| f.name);
             view.files = Some(listing.files);
             view.note = (!notes.is_empty()).then(|| notes.join(" "));
         }
-        _ => return Err("Tipo de fonte de log inválido.".into()),
+        _ => return Err(ts!("Tipo de fonte de log inválido.", "Invalid log source type.").into()),
     }
     if sort {
         // Junta stdout e stderr (e vários containers) pela data de cada linha.
@@ -776,12 +776,12 @@ pub fn relation(local: &Option<String>, remote: &str, behind: Option<u32>, ahead
 /// A relação em português, para resumos (linha do tempo, auditoria).
 pub fn relation_label(rel: &str) -> &'static str {
     match rel {
-        "mesmo" => "mesmo commit do local",
-        "atras" => "servidor atrás do local",
-        "frente" => "servidor à frente do local",
-        "divergiu" => "servidor e local divergiram",
-        "desconhecido" => "commit do servidor desconhecido no local",
-        _ => "sem comparação com o local",
+        "mesmo" => ts!("mesmo commit do local", "same commit as the local one"),
+        "atras" => ts!("servidor atrás do local", "server behind the local one"),
+        "frente" => ts!("servidor à frente do local", "server ahead of the local one"),
+        "divergiu" => ts!("servidor e local divergiram", "server and local diverged"),
+        "desconhecido" => ts!("commit do servidor desconhecido no local", "server commit unknown locally"),
+        _ => ts!("sem comparação com o local", "no comparison with the local one"),
     }
 }
 
@@ -789,7 +789,7 @@ pub fn relation_label(rel: &str) -> &'static str {
 /// Devolve também os bytes recebidos. Só leitura: nada de fetch, nada escrito.
 pub fn fetch_commit(ssh: &Ssh, s: &Server, local: &dyn Fn(&str) -> (Option<String>, Option<u32>, Option<u32>)) -> Result<(CommitView, usize), String> {
     if s.project_dir.is_empty() {
-        return Err("Informe a pasta do projeto no servidor para comparar com o commit local.".into());
+        return Err(ts!("Informe a pasta do projeto no servidor para comparar com o commit local.", "Enter the project folder on the server to compare with the local commit.").into());
     }
     let dir = ssh::clean_remote_path(&s.project_dir)?;
     let safe = format!("safe.directory={dir}");
@@ -800,14 +800,14 @@ pub fn fetch_commit(ssh: &Ssh, s: &Server, local: &dyn Fn(&str) -> (Option<Strin
     let remote = out.stdout.trim().to_lowercase();
     // Saída do servidor: só vale se for um hash de verdade (ela é usada no git local).
     if !valid_sha(&remote) {
-        return Err("Resposta inesperada do git no servidor.".into());
+        return Err(ts!("Resposta inesperada do git no servidor.", "Unexpected response from git on the server.").into());
     }
     let (local, behind, ahead) = local(&remote);
     let same = local.as_ref().map(|l| l.eq_ignore_ascii_case(&remote));
     let rel = relation(&local, &remote, behind, ahead);
     let note = match rel {
-        "sem_local" => Some("Associe este servidor a um projeto com Git para comparar com o commit local.".into()),
-        "desconhecido" => Some("O commit do servidor não existe no seu repositório local: ele pode ser de uma branch que você ainda não baixou (o SheepDesk não faz fetch sozinho).".into()),
+        "sem_local" => Some(ts!("Associe este servidor a um projeto com Git para comparar com o commit local.", "Link this server to a Git project to compare with the local commit.").into()),
+        "desconhecido" => Some(ts!("O commit do servidor não existe no seu repositório local: ele pode ser de uma branch que você ainda não baixou (o SheepDesk não faz fetch sozinho).", "The server commit does not exist in your local repository: it may be from a branch you have not downloaded yet (SheepDesk does not fetch on its own).").into()),
         _ => None,
     };
     Ok((CommitView { remote, local, same, server_behind: behind, server_ahead: ahead, relation: rel.to_string(), note }, out.bytes()))
@@ -836,7 +836,7 @@ pub fn fetch_status(ssh: &Ssh, s: &Server, local: &dyn Fn(&str) -> (Option<Strin
     });
     view.memory = Piece::from(ssh.exec(&t, &["cat", "/proc/meminfo"], SMALL).and_then(|out| {
         view.bytes += out.bytes();
-        parse_meminfo(&out.stdout).ok_or_else(|| remote_failed(&out, s.port).unwrap_or("Não foi possível ler a memória.".into()))
+        parse_meminfo(&out.stdout).ok_or_else(|| remote_failed(&out, s.port).unwrap_or(ts!("Não foi possível ler a memória.", "Could not read the memory.").into()))
     }));
     if s.sources.iter().any(|x| x.kind == "container" || x.kind == "compose") {
         view.containers = Some(Piece::from(ssh.exec(&t, &docker(s, &["ps", "--format", "{{json .}}"]), SMALL).and_then(|out| {
@@ -924,13 +924,13 @@ pub fn parse_log(text: &str) -> Vec<CommitLine> {
 
 fn commit_range(app: &App, project_id: i64, remote: &str) -> Result<CommitRange, String> {
     if !valid_sha(remote) {
-        return Err("Commit inválido.".into());
+        return Err(ts!("Commit inválido.", "Invalid commit.").into());
     }
     let project = app.project(project_id)?;
     let location = crate::runner::resolve(&project.path)?;
     let git = |args: &[&str]| location.runner.run(Some(&location.exec_dir), "git", args);
     if git(&["cat-file", "-e", &format!("{remote}^{{commit}}")]).is_err() {
-        return Err("O commit do servidor não existe no seu repositório local (o SheepDesk não faz fetch sozinho: rode um fetch se quiser comparar).".into());
+        return Err(ts!("O commit do servidor não existe no seu repositório local (o SheepDesk não faz fetch sozinho: rode um fetch se quiser comparar).", "The server commit does not exist in your local repository (SheepDesk does not fetch on its own: run a fetch if you want to compare).").into());
     }
     let max = format!("--max-count={}", COMMITS_MAX + 1);
     let log = |range: String| -> Result<Vec<CommitLine>, String> {
@@ -970,7 +970,7 @@ pub(crate) fn load(app: &App, id: i64) -> Result<Server, String> {
 pub(crate) fn audit(app: &App, s: &Server, what: &str, result: &Result<String, String>) {
     let text = match result {
         Ok(r) => r.clone(),
-        Err(e) => format!("falhou: {}", e.split(ssh::DETAIL).next().unwrap_or(e)),
+        Err(e) => tr!("falhou: {}", "failed: {}", ssh::headline(e)),
     };
     app.remote.audit_server(&s.name, s.env_label(), what, &ssh::cut(&text, 200));
 }
@@ -1006,7 +1006,7 @@ pub async fn server_save(app: State<'_, App>, input: ServerInput) -> Result<Serv
             // Outro destino, usuário ou chave: a conexão antiga não é reaproveitada.
             if old.target().host != saved.host || old.port != saved.port || old.user != saved.user || old.key_path != saved.key_path {
                 ssh.close(&old.target(), ssh::End::Internal);
-                crate::investigate::stop_server(&a, saved.id, "O endereço ou o usuário do servidor mudou: a conexão foi fechada.");
+                crate::investigate::stop_server(&a, saved.id, ts!("O endereço ou o usuário do servidor mudou: a conexão foi fechada.", "The server address or user changed: the connection was closed."));
             }
             if moved {
                 ssh.forget(saved.id)?;
@@ -1018,8 +1018,8 @@ pub async fn server_save(app: State<'_, App>, input: ServerInput) -> Result<Serv
                 let _ = a.secrets.delete(&crate::serverdb::vault_name(saved.id, &d.id));
             }
         }
-        let what = if old.is_some() { "Servidor alterado" } else { "Servidor cadastrado" };
-        audit(&a, &saved, what, &Ok(if moved { "endereço mudou: impressão digital esquecida".into() } else { "salvo".into() }));
+        let what = if old.is_some() { ts!("Servidor alterado", "Server changed") } else { ts!("Servidor cadastrado", "Server registered") };
+        audit(&a, &saved, what, &Ok(if moved { ts!("endereço mudou: impressão digital esquecida", "address changed: fingerprint forgotten").into() } else { ts!("salvo", "saved").into() }));
         Ok(with_vault(&a, with_state(&ssh, saved)))
     })
     .await
@@ -1031,13 +1031,13 @@ pub async fn server_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
         ssh.close(&s.target(), ssh::End::Internal);
-        crate::investigate::stop_server(&a, id, "O servidor foi removido.");
+        crate::investigate::stop_server(&a, id, ts!("O servidor foi removido.", "The server was removed."));
         ssh.forget(id)?;
         for d in &s.databases {
             let _ = a.secrets.delete(&crate::serverdb::vault_name(id, &d.id));
         }
         delete(&a.db.lock().unwrap(), id)?;
-        audit(&a, &s, "Servidor removido", &Ok("removido".into()));
+        audit(&a, &s, ts!("Servidor removido", "Server removed"), &Ok(ts!("removido", "removed").into()));
         Ok(())
     })
     .await
@@ -1052,7 +1052,7 @@ pub async fn server_scan(app: State<'_, App>, id: i64, kind: Option<String>) -> 
         let s = load(&a, id)?;
         ssh.take_rate(id)?;
         let result = ssh.scan(&s.target(), kind.as_deref());
-        audit(&a, &s, "Ler impressão digital", &result.as_ref().map(|r| format!("chave {} ({})", r.status, r.kind)).map_err(Clone::clone));
+        audit(&a, &s, ts!("Ler impressão digital", "Read fingerprint"), &result.as_ref().map(|r| tr!("chave {} ({})", "key {} ({})", r.status, r.kind)).map_err(Clone::clone));
         if result.as_ref().is_err_and(|e| !ssh::local_refusal(e)) {
             audit_pause(&a, &ssh, &s);
         }
@@ -1071,7 +1071,7 @@ pub async fn server_trust(app: State<'_, App>, id: i64, fingerprints: Vec<String
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
         let result = ssh.trust(id, &fingerprints);
-        audit(&a, &s, "Confirmar impressão digital", &result.as_ref().map(|k| format!("{} chave(s) confirmada(s)", k.len())).map_err(Clone::clone));
+        audit(&a, &s, ts!("Confirmar impressão digital", "Confirm fingerprint"), &result.as_ref().map(|k| tr!("{} chave(s) confirmada(s)", "{} key(s) confirmed", k.len())).map_err(Clone::clone));
         set_fingerprints(&a.db.lock().unwrap(), id, &result?)?;
         Ok(with_vault(&a, with_state(&ssh, load(&a, id)?)))
     })
@@ -1085,10 +1085,10 @@ pub async fn server_forget_key(app: State<'_, App>, id: i64) -> Result<Server, S
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
         ssh.close(&s.target(), ssh::End::Internal);
-        crate::investigate::stop_server(&a, id, "A impressão digital do servidor foi esquecida: a conexão foi fechada.");
+        crate::investigate::stop_server(&a, id, ts!("A impressão digital do servidor foi esquecida: a conexão foi fechada.", "The server fingerprint was forgotten: the connection was closed."));
         ssh.forget(id)?;
         set_fingerprints(&a.db.lock().unwrap(), id, &[])?;
-        audit(&a, &s, "Esquecer impressão digital", &Ok("esquecida pelo usuário".into()));
+        audit(&a, &s, ts!("Esquecer impressão digital", "Forget fingerprint"), &Ok(ts!("esquecida pelo usuário", "forgotten by the user").into()));
         Ok(with_vault(&a, with_state(&ssh, load(&a, id)?)))
     })
     .await
@@ -1098,7 +1098,7 @@ pub async fn server_forget_key(app: State<'_, App>, id: i64) -> Result<Server, S
 fn audit_pause(app: &App, ssh: &Ssh, s: &Server) {
     let link = ssh.link(&s.target());
     if link.state == "pausado" {
-        audit(app, s, "Pausa", &Ok(format!("{} Novo Conectar em {} s", link.message, link.retry_in)));
+        audit(app, s, ts!("Pausa", "Pause"), &Ok(tr!("{} Novo Conectar em {} s", "{} Connect available again in {} s", link.message, link.retry_in)));
     }
 }
 
@@ -1109,7 +1109,7 @@ pub async fn server_connect(app: State<'_, App>, id: i64) -> Result<Server, Stri
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
         let result = ssh.connect(&s.target());
-        audit(&a, &s, "Conectar", &result.as_ref().map(|new| if *new { "conexão aberta".into() } else { "já estava conectado".into() }).map_err(Clone::clone));
+        audit(&a, &s, ts!("Conectar", "Connect"), &result.as_ref().map(|new| if *new { ts!("conexão aberta", "connection opened").into() } else { ts!("já estava conectado", "was already connected").into() }).map_err(Clone::clone));
         if result.as_ref().is_err_and(|e| !ssh::local_refusal(e)) {
             audit_pause(&a, &ssh, &s);
         }
@@ -1125,9 +1125,9 @@ pub async fn server_disconnect(app: State<'_, App>, id: i64) -> Result<Server, S
     blocking(app, move |a| {
         let ssh = ssh_of(&a);
         let s = load(&a, id)?;
-        crate::investigate::stop_server(&a, id, "Você desconectou o servidor.");
+        crate::investigate::stop_server(&a, id, ts!("Você desconectou o servidor.", "You disconnected from the server."));
         ssh.close(&s.target(), ssh::End::User);
-        audit(&a, &s, "Desconectar", &Ok("conexão fechada pelo usuário".into()));
+        audit(&a, &s, ts!("Desconectar", "Disconnect"), &Ok(ts!("conexão fechada pelo usuário", "connection closed by the user").into()));
         Ok(with_vault(&a, with_state(&ssh, s)))
     })
     .await
@@ -1141,14 +1141,14 @@ pub fn start(app: &App) {
     let app = app.clone();
     ssh.on_end(move |id, end, message| {
         let what = match end {
-            ssh::End::Idle => "Conexão fechada por inatividade",
-            ssh::End::Unresponsive => "Pausa",
-            _ => "Queda da conexão",
+            ssh::End::Idle => ts!("Conexão fechada por inatividade", "Connection closed due to inactivity"),
+            ssh::End::Unresponsive => ts!("Pausa", "Pause"),
+            _ => ts!("Queda da conexão", "Connection dropped"),
         };
         if let Ok(s) = load(&app, id) {
-            audit(&app, &s, what, &Ok(message.split(ssh::DETAIL).next().unwrap_or(message).to_string()));
+            audit(&app, &s, what, &Ok(ssh::headline(message).to_string()));
         }
-        crate::investigate::stop_server(&app, id, "A conexão com o servidor foi encerrada: a investigação parou. Nada é reconectado sozinho.");
+        crate::investigate::stop_server(&app, id, ts!("A conexão com o servidor foi encerrada: a investigação parou. Nada é reconectado sozinho.", "The connection to the server ended: the investigation stopped. Nothing reconnects on its own."));
         let _ = tauri::Emitter::emit(&app.handle, "servers-changed", id);
     });
 }
@@ -1170,7 +1170,7 @@ pub async fn server_test(app: State<'_, App>, id: i64) -> Result<TestView, Strin
             Some(e) => Err(e),
             None => Ok(parse_id(&out.stdout)),
         });
-        audit(&a, &s, "Testar conexão", &result.as_ref().map(|i| format!("conectado como {}, {} aviso(s)", i.user, i.warnings.len())).map_err(Clone::clone));
+        audit(&a, &s, ts!("Testar conexão", "Test connection"), &result.as_ref().map(|i| tr!("conectado como {}, {} aviso(s)", "connected as {}, {} warning(s)", i.user, i.warnings.len())).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         let identity = result?;
         Ok(TestView { identity, server: with_vault(&a, with_state(&ssh, load(&a, id)?)) })
@@ -1195,13 +1195,13 @@ pub async fn server_logs(
         let q = LogQuery { source, lines, since_minutes, filter: filter.unwrap_or_default(), file };
         let result = fetch_logs(&ssh, &s, &q);
         let what = match s.sources.get(source) {
-            Some(src) => format!("Logs: {} {} ({} linhas{})", src.kind, src.value, q.lines.clamp(1, MAX_LINES), since_minutes.map(|m| format!(", últimos {m} min")).unwrap_or_default()),
+            Some(src) => tr!("Logs: {} {} ({} linhas{})", "Logs: {} {} ({} lines{})", src.kind, src.value, q.lines.clamp(1, MAX_LINES), since_minutes.map(|m| tr!(", últimos {m} min", ", last {m} min")).unwrap_or_default()),
             None => "Logs".into(),
         };
         // Só o nome do arquivo lido (nunca o conteúdo nem o filtro).
         let done = |v: &LogsView| match &v.file {
-            Some(f) => format!("ok, {}, {} linhas, {}", ssh::cut(&ssh::sanitize(f), 80), v.total, size(v.bytes)),
-            None => format!("ok, {} linhas, {}", v.total, size(v.bytes)),
+            Some(f) => tr!("ok, {}, {} linhas, {}", "ok, {}, {} lines, {}", ssh::cut(&ssh::sanitize(f), 80), v.total, size(v.bytes)),
+            None => tr!("ok, {} linhas, {}", "ok, {} lines, {}", v.total, size(v.bytes)),
         };
         audit(&a, &s, &what, &result.as_ref().map(done).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
@@ -1220,7 +1220,7 @@ pub async fn server_list_dir(app: State<'_, App>, id: i64, dir: String, pattern:
         ssh.take_rate(id)?;
         let dir = ssh::valid_allowed_dir(&dir)?;
         let result = logdirs::list_dir(&ssh, &s.target(), &dir, pattern.as_deref().unwrap_or("")).map(|(l, _)| l);
-        audit(&a, &s, &format!("Listar pasta de log {dir}"), &result.as_ref().map(|l| format!("ok, {} arquivo(s)", l.total)).map_err(Clone::clone));
+        audit(&a, &s, &tr!("Listar pasta de log {dir}", "List log folder {dir}"), &result.as_ref().map(|l| tr!("ok, {} arquivo(s)", "ok, {} file(s)", l.total)).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         result
     })
@@ -1236,7 +1236,7 @@ pub async fn server_status(app: State<'_, App>, id: i64, project_id: Option<i64>
         // Só compara com projeto associado a este servidor.
         let project_id = project_for(&s, project_id);
         let result = fetch_status(&ssh, &s, &|remote| local_commit(&a, project_id, remote));
-        audit(&a, &s, "Status (disco, memória, containers, serviços, commit)", &result.as_ref().map(|v| format!("ok, {}", size(v.bytes))).map_err(Clone::clone));
+        audit(&a, &s, ts!("Status (disco, memória, containers, serviços, commit)", "Status (disk, memory, containers, services, commit)"), &result.as_ref().map(|v| format!("ok, {}", size(v.bytes))).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         result
     })
@@ -1257,7 +1257,7 @@ pub async fn server_commit(app: State<'_, App>, id: i64, project_id: Option<i64>
         ssh.take_rate(id)?;
         let project_id = project_for(&s, project_id);
         let result = fetch_commit(&ssh, &s, &|remote| local_commit(&a, project_id, remote)).map(|(c, _)| c);
-        audit(&a, &s, "Commit implantado (git rev-parse HEAD)", &result.as_ref().map(|c| format!("ok, {}", c.relation)).map_err(Clone::clone));
+        audit(&a, &s, ts!("Commit implantado (git rev-parse HEAD)", "Deployed commit (git rev-parse HEAD)"), &result.as_ref().map(|c| format!("ok, {}", c.relation)).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         result
     })
@@ -1269,7 +1269,7 @@ pub async fn server_commit(app: State<'_, App>, id: i64, project_id: Option<i64>
 pub async fn server_commit_log(app: State<'_, App>, id: i64, project_id: Option<i64>, remote: String) -> Result<CommitRange, String> {
     blocking(app, move |a| {
         let s = load(&a, id)?;
-        let project_id = project_for(&s, project_id).ok_or("Associe este servidor a um projeto com Git.")?;
+        let project_id = project_for(&s, project_id).ok_or(ts!("Associe este servidor a um projeto com Git.", "Link this server to a Git project."))?;
         commit_range(&a, project_id, remote.trim())
     })
     .await
@@ -1289,7 +1289,7 @@ pub async fn server_files_list(app: State<'_, App>, id: i64, root: String, path:
         ssh.take_rate(id)?;
         let result = crate::files::list(&ssh, &s.target(), &s.roots(), &root, &path);
         let shown = format!("{}/{}", ssh::cut(&ssh::sanitize(root.trim_end_matches('/')), 120), ssh::cut(&ssh::sanitize(path.trim_matches('/')), 200));
-        audit(&a, &s, &format!("Arquivos: listar {shown}"), &result.as_ref().map(|l| format!("ok, {} itens", l.entries.len())).map_err(Clone::clone));
+        audit(&a, &s, &tr!("Arquivos: listar {shown}", "Files: list {shown}"), &result.as_ref().map(|l| tr!("ok, {} itens", "ok, {} items", l.entries.len())).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         result
     })
@@ -1307,9 +1307,9 @@ pub async fn server_file_read(app: State<'_, App>, id: i64, root: String, path: 
         let shown = format!("{}/{}", ssh::cut(&ssh::sanitize(root.trim_end_matches('/')), 120), ssh::cut(&ssh::sanitize(path.trim_matches('/')), 200));
         // Só o nome, a posição e o tamanho: nunca o conteúdo.
         let done = |f: &crate::files::FileView| {
-            if f.binary { "binário, não lido".to_string() } else { format!("ok, {}{}", size(f.content.len()), if f.redacted { ", segredos escondidos" } else { "" }) }
+            if f.binary { ts!("binário, não lido", "binary, not read").to_string() } else { format!("ok, {}{}", size(f.content.len()), if f.redacted { ts!(", segredos escondidos", ", secrets hidden") } else { "" }) }
         };
-        audit(&a, &s, &format!("Arquivos: ler {shown} (a partir do byte {offset})"), &result.as_ref().map(done).map_err(Clone::clone));
+        audit(&a, &s, &tr!("Arquivos: ler {shown} (a partir do byte {offset})", "Files: read {shown} (from byte {offset})"), &result.as_ref().map(done).map_err(Clone::clone));
         set_result(&a.db.lock().unwrap(), id, &result.as_ref().map(|_| ()).map_err(Clone::clone));
         result
     })
@@ -1324,7 +1324,7 @@ pub async fn servers_disconnect_all(app: State<'_, App>) -> Result<(), String> {
         crate::serverdb::forget_confirmations();
         crate::investigate::stop_all(&a);
         ssh_of(&a).disconnect_all()?;
-        a.remote.audit_server("-", "todos", "Desconectar tudo", "conexões fechadas e bloqueadas");
+        a.remote.audit_server("-", ts!("todos", "all"), ts!("Desconectar tudo", "Disconnect all"), ts!("conexões fechadas e bloqueadas", "connections closed and blocked"));
         Ok(())
     })
     .await
@@ -1334,7 +1334,7 @@ pub async fn servers_disconnect_all(app: State<'_, App>) -> Result<(), String> {
 pub async fn servers_reconnect(app: State<'_, App>) -> Result<(), String> {
     blocking(app, move |a| {
         ssh_of(&a).unblock()?;
-        a.remote.audit_server("-", "todos", "Religar conexões", "liberadas pelo usuário");
+        a.remote.audit_server("-", ts!("todos", "all"), ts!("Religar conexões", "Turn connections back on"), ts!("liberadas pelo usuário", "allowed by the user"));
         Ok(())
     })
     .await

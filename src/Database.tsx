@@ -26,6 +26,7 @@ import {
   IconX,
   IconZap,
 } from "./Icons";
+import { decimal, locale, tr } from "./i18n";
 
 export type DbService = { service: string; engine: string };
 type Databases = { names: string[]; default: string; console: string };
@@ -67,8 +68,8 @@ export function useDbServices(projectId: number, signal: unknown) {
 }
 
 const size = (bytes: number) =>
-  bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-const when = (seconds: number) => new Date(seconds * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${decimal(bytes / 1024 / 1024, 1)} MB`;
+const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" });
 
 // O que está rodando, o resultado, a sub-aba e o banco escolhido sobrevivem a trocar de aba.
 type State = {
@@ -213,7 +214,7 @@ export default function DatabaseTab(props: Props) {
   }
 
   const backup = () =>
-    work(`Salvando ${database}...`, async () => {
+    work(tr.database.saving(database), async () => {
       const label = snapshotLabel.trim() || null;
       const done = await invoke<Backup>("db_backup", {
         id: props.projectId,
@@ -222,20 +223,20 @@ export default function DatabaseTab(props: Props) {
         label,
       });
       setSnapshotLabel("");
-      return `Backup de ${database} salvo (${size(done.size)}).`;
+      return tr.database.backupOfSaved(database, size(done.size));
     });
 
   const quickSnapshot = () => {
-    const timeTag = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    const timeTag = new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
     const label = `${props.branch?.trim() || "snapshot"} · ${timeTag}`;
-    return work(`Salvando snapshot de ${database}...`, async () => {
+    return work(tr.database.savingASnapshotOf(database), async () => {
       const done = await invoke<Backup>("db_backup", {
         id: props.projectId,
         service: name,
         database,
         label,
       });
-      return `Snapshot "${label}" salvo (${size(done.size)}).`;
+      return tr.database.snapshotSaved(label, size(done.size));
     });
   };
 
@@ -247,22 +248,22 @@ export default function DatabaseTab(props: Props) {
   ) {
     const shell: "default" | "container" = fw.service ? "container" : "default";
     if (snapshotBeforeMigrate && ready && name && database) {
-      update(id, { busy: `Salvando snapshot antes de ${actionKind}...`, message: null });
+      update(id, { busy: tr.database.savingASnapshotBefore(actionKind), message: null });
       try {
         const done = await invoke<Backup>("db_backup", {
           id: props.projectId,
           service: name,
           database,
-          label: `antes-${actionKind}-${fw.framework.toLowerCase()}`,
+          label: `${tr.database.before}-${actionKind}-${fw.framework.toLowerCase()}`,
         });
         update(id, {
           busy: "",
-          message: { text: `Snapshot pré-${actionKind} salvo (${size(done.size)}).`, error: false },
+          message: { text: tr.database.preSnapshotSaved(actionKind, size(done.size)), error: false },
         });
       } catch (e) {
         update(id, {
           busy: "",
-          message: { text: `Não foi possível salvar snapshot pré-${actionKind}: ${e}`, error: true },
+          message: { text: tr.database.couldNotSavePreSnapshot(actionKind, e), error: true },
         });
         return;
       }
@@ -271,9 +272,9 @@ export default function DatabaseTab(props: Props) {
   }
 
   const restore = (source: string) =>
-    work(`Restaurando ${database}...`, async () => {
+    work(tr.database.restoring(database), async () => {
       await invoke("db_restore", { id: props.projectId, service: name, database, source });
-      return `${database} restaurado. O estado anterior ficou salvo na lista como backup automático.`;
+      return tr.database.restoredPreviousStateWasKeptIn(database);
     });
 
   async function handleCloneSnapshot(e: React.FormEvent) {
@@ -284,7 +285,7 @@ export default function DatabaseTab(props: Props) {
     const targetDatabase = cloneName.trim();
     setCloning(null);
     setCloneName("");
-    await work(`Clonando ${sourceFile} para ${targetDatabase}...`, async () => {
+    await work(tr.database.cloningTo(sourceFile, targetDatabase), async () => {
       const msg = await invoke<string>("db_clone_snapshot", {
         id: props.projectId,
         service: sourceService === "sqlite" ? name : sourceService,
@@ -305,8 +306,8 @@ export default function DatabaseTab(props: Props) {
       setMessage({
         text:
           removed > 0
-            ? `${removed} backup(s) automático(s) antigo(s) removido(s) (os 5 mais recentes e os com tag foram mantidos).`
-            : "Nenhum backup automático excedente para limpar.",
+            ? tr.database.oldAutomaticBackupsRemoved5Most(removed)
+            : tr.database.noExtraAutomaticBackupsToClean,
         error: false,
       });
     } catch (e) {
@@ -322,7 +323,7 @@ export default function DatabaseTab(props: Props) {
         ? [{ name: "SQLite", extensions: ["sqlite", "sqlite3", "db"] }]
         : [{ name: "SQL", extensions: ["sql"] }],
     });
-    if (file) setRestoring({ source: file, label: `do arquivo ${file}` });
+    if (file) setRestoring({ source: file, label: tr.database.ofTheFile(file) });
   }
 
   async function remove(file: string) {
@@ -373,7 +374,7 @@ export default function DatabaseTab(props: Props) {
     <>
       <div className="toolbar-card">
         {props.databases.length > 1 ? (
-          <select aria-label="Serviço de banco" value={name} onChange={(e) => update(id, { service: e.target.value, database: "", message: null })}>
+          <select aria-label={tr.database.databaseService} value={name} onChange={(e) => update(id, { service: e.target.value, database: "", message: null })}>
             {props.databases.map((d) => (
               <option key={d.service} value={d.service}>
                 {d.service} ({d.engine})
@@ -389,7 +390,7 @@ export default function DatabaseTab(props: Props) {
         )}
         {info && (
           <label className="check">
-            Banco
+            {tr.common.database}
             <select value={database} onChange={(e) => setDatabase(e.target.value)}>
               {info.names.map((n) => (
                 <option key={n}>{n}</option>
@@ -402,22 +403,22 @@ export default function DatabaseTab(props: Props) {
           type="button"
           className="start"
           disabled={!ready}
-          title="Salvar snapshot instantâneo deste banco com a branch atual"
+          title={tr.database.saveInstantSnapshotOfThisDatabase}
           onClick={quickSnapshot}
         >
           <IconZap size={14} />
-          Snapshot rápido
+          {tr.database.quickSnapshot}
         </button>
         {!isSqlite && info?.console && (
           <button disabled={!running || !info} onClick={() => props.console(name!, info!.console)}>
             <IconTerminal size={14} />
-            Abrir console
+            {tr.database.openConsole}
           </button>
         )}
       </div>
 
       {/* Sub-abas do Banco de Dados */}
-      <div className="row subtabs" role="tablist" aria-label="Seções do banco de dados">
+      <div className="row subtabs" role="tablist" aria-label={tr.database.databaseSections}>
         <button
           type="button"
           role="tab"
@@ -426,7 +427,7 @@ export default function DatabaseTab(props: Props) {
           onClick={() => setSubtab("backups")}
         >
           <IconDownload size={13} />
-          Backups &amp; Snapshots
+          {tr.database.backupsSnapshots}
         </button>
         <button
           type="button"
@@ -436,7 +437,7 @@ export default function DatabaseTab(props: Props) {
           onClick={() => setSubtab("explorer")}
         >
           <IconDatabase size={13} />
-          Explorador &amp; SQL
+          {tr.database.explorerSql}
         </button>
         <button
           type="button"
@@ -454,15 +455,15 @@ export default function DatabaseTab(props: Props) {
         <div className="banner warning">
           <IconAlert size={17} />
           <span className="grow">
-            O serviço <b>{name}</b> está parado. Suba-o para fazer backup, restaurar ou abrir o console.
+            {tr.database.serviceIsStoppedStartItTo(name)}
           </span>
           <button className="start" onClick={() => props.start(name!)}>
             <IconPlay size={14} />
-            Iniciar {name}
+            {tr.database.start(name)}
           </button>
         </div>
       )}
-      {running && !info && !message && subtab !== "migrations" && <div className="muted">Consultando o banco...</div>}
+      {running && !info && !message && subtab !== "migrations" && <div className="muted">{tr.database.queryingTheDatabase}</div>}
       {busy && (
         <div className="banner info" role="status">
           <div className="grow">
@@ -476,7 +477,7 @@ export default function DatabaseTab(props: Props) {
           <pre className="grow">{message.text}</pre>
           <button className="ghost" onClick={() => setMessage(null)}>
             <IconX size={14} />
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       )}
@@ -489,24 +490,24 @@ export default function DatabaseTab(props: Props) {
               className="grow"
               value={snapshotLabel}
               onChange={(e) => setSnapshotLabel(e.target.value)}
-              placeholder="Nome ou tag do snapshot (ex.: antes da migration X)"
-              aria-label="Nome ou tag do snapshot"
+              placeholder={tr.database.snapshotNameOrTagEG}
+              aria-label={tr.database.snapshotNameOrTag}
               disabled={!ready}
             />
             <button disabled={!ready} onClick={pickFile}>
               <IconRotateCcw size={14} />
-              Restaurar de arquivo...
+              {tr.database.restoreFromFile}
             </button>
             <button className="primary" disabled={!ready} onClick={backup}>
               <IconDownload size={14} />
-              Fazer backup agora
+              {tr.database.backUpNow}
             </button>
           </div>
 
           <div className="section-head">
             <div className="section-title">
               <IconDatabase size={16} />
-              <h2>Backups &amp; Snapshots</h2>
+              <h2>{tr.database.backupsSnapshots}</h2>
               <span className="section-count">{backups.length}</span>
             </div>
             {autoWithoutLabelCount > 5 && (
@@ -514,11 +515,11 @@ export default function DatabaseTab(props: Props) {
                 type="button"
                 className="ghost"
                 disabled={pruning}
-                title="Remove backups automáticos sem tag além dos 5 mais recentes"
+                title={tr.database.removesUntaggedAutomaticBackupsBeyond5}
                 onClick={pruneAutoBackups}
               >
                 <IconTrash size={13} />
-                {pruning ? "Limpando..." : `Limpar automáticos (${autoWithoutLabelCount - 5})`}
+                {pruning ? tr.common.cleaningUp : tr.database.cleanUpAutomatic(autoWithoutLabelCount - 5)}
               </button>
             )}
             {backups.length > 0 && (
@@ -527,19 +528,19 @@ export default function DatabaseTab(props: Props) {
                 <input
                   value={backupFilter}
                   onChange={(e) => setBackupFilter(e.target.value)}
-                  placeholder="Filtrar por nome, tag ou banco..."
-                  aria-label="Filtrar backups"
+                  placeholder={tr.database.filterByNameTagOrDatabase}
+                  aria-label={tr.database.filterBackups}
                 />
               </div>
             )}
           </div>
 
           {!backups.length && (
-            <div className="empty muted">Nenhum backup ainda. Faça um antes de rodar uma migration arriscada.</div>
+            <div className="empty muted">{tr.database.noBackupsYetMakeOneBefore}</div>
           )}
 
           {backups.length > 0 && filteredBackups.length === 0 && (
-            <div className="empty muted">Nenhum backup corresponde ao filtro &quot;{backupFilter}&quot;.</div>
+            <div className="empty muted">{tr.database.noBackupsMatchFilter(backupFilter)}</div>
           )}
 
           {filteredBackups.length > 0 && (
@@ -557,14 +558,14 @@ export default function DatabaseTab(props: Props) {
                         </span>
                       )}
                       {b.branch && (
-                        <span className="tag mono" title="Branch em que este snapshot foi tirado">
+                        <span className="tag mono" title={tr.database.branchThisSnapshotWasTakenOn}>
                           <IconGitBranch size={11} />
                           {b.branch}
                         </span>
                       )}
                       {b.automatic && (
-                        <span className="tag" title="Feito antes de uma restauração">
-                          Automático
+                        <span className="tag" title={tr.database.madeBeforeARestore}>
+                          {tr.database.automatic}
                         </span>
                       )}
                     </div>
@@ -588,8 +589,8 @@ export default function DatabaseTab(props: Props) {
                               setEditingLabel("");
                             }
                           }}
-                          placeholder="Digite uma tag para este backup..."
-                          aria-label="Editar tag do backup"
+                          placeholder={tr.database.typeTagForThisBackup}
+                          aria-label={tr.database.editBackupTag}
                         />
                         <button
                           type="button"
@@ -598,7 +599,7 @@ export default function DatabaseTab(props: Props) {
                           onClick={() => void saveBackupLabel(b.file)}
                         >
                           <IconCheck size={14} />
-                          Salvar
+                          {tr.common.save}
                         </button>
                         <button
                           type="button"
@@ -607,7 +608,7 @@ export default function DatabaseTab(props: Props) {
                             setEditingLabel("");
                           }}
                         >
-                          Cancelar
+                          {tr.common.cancel}
                         </button>
                       </div>
                     )}
@@ -616,8 +617,8 @@ export default function DatabaseTab(props: Props) {
                   <button
                     type="button"
                     className="ghost icon-btn"
-                    title={b.label ? "Editar tag" : "Adicionar tag"}
-                    aria-label={b.label ? "Editar tag do backup" : "Adicionar tag ao backup"}
+                    title={b.label ? tr.database.editTag : tr.database.addTag}
+                    aria-label={b.label ? tr.database.editBackupTag : tr.database.addTagToBackup}
                     onClick={() => {
                       if (editingBackup === b.file) {
                         setEditingBackup("");
@@ -632,31 +633,31 @@ export default function DatabaseTab(props: Props) {
                   </button>
                   <button onClick={() => invoke<string>("db_backup_path", { id: props.projectId, file: b.file }).then(revealItemInDir)}>
                     <IconFolder size={14} />
-                    Mostrar na pasta
+                    {tr.database.showInFolder}
                   </button>
                   {!isSqlite && b.engine !== "SQLite" && running && (
                     <button
                       type="button"
                       className="ghost"
-                      title="Clonar este snapshot para um novo schema/banco isolado"
+                      title={tr.database.cloneThisSnapshotToNewIsolated}
                       onClick={() => {
                         setCloning(b);
                         setCloneName(`${b.database}_snap`);
                       }}
                     >
                       <IconCopy size={14} />
-                      Clonar p/ novo banco
+                      {tr.database.cloneToNewDatabase}
                     </button>
                   )}
                   {deleting === b.file ? (
                     <>
                       <button className="stop" onClick={() => remove(b.file)}>
-                        Confirmar exclusão
+                        {tr.common.confirmDeletion}
                       </button>
-                      <button onClick={() => setDeleting("")}>Cancelar</button>
+                      <button onClick={() => setDeleting("")}>{tr.common.cancel}</button>
                     </>
                   ) : (
-                    <button className="ghost" aria-label="Excluir backup" onClick={() => setDeleting(b.file)}>
+                    <button className="ghost" aria-label={tr.database.deleteBackup} onClick={() => setDeleting(b.file)}>
                       <IconTrash size={14} />
                     </button>
                   )}
@@ -666,13 +667,13 @@ export default function DatabaseTab(props: Props) {
                     onClick={() =>
                       setRestoring({
                         source: b.file,
-                        label: `do backup de ${when(b.created)}`,
-                        from: b.database !== database || b.service !== name ? `${b.database} (serviço ${b.service})` : "",
+                        label: tr.database.ofTheBackupFrom(when(b.created)),
+                        from: b.database !== database || b.service !== name ? tr.database.service(b.database, b.service) : "",
                       })
                     }
                   >
                     <IconRotateCcw size={14} />
-                    Restaurar
+                    {tr.common.restore}
                   </button>
                 </div>
               ))}
@@ -682,7 +683,7 @@ export default function DatabaseTab(props: Props) {
       )}
 
       {subtab === "explorer" && (
-        <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando explorador SQL...</span></div>}>
+        <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>{tr.database.loadingSqlExplorer}</span></div>}>
           <DbExplorer
             projectId={props.projectId}
             service={name ?? ""}
@@ -698,21 +699,21 @@ export default function DatabaseTab(props: Props) {
           <div className="section-head">
             <div className="section-title">
               <IconLayers size={16} />
-              <h2>Migrations &amp; Seeders</h2>
+              <h2>{tr.database.migrationsSeeders}</h2>
               {migrations.length > 0 && <span className="section-count">{migrations.length}</span>}
             </div>
-            <label className="check" title="Cria um snapshot automático do banco antes de rodar migrate ou rollback">
+            <label className="check" title={tr.database.createsAutomaticDatabaseSnapshotBeforeRunning}>
               <input
                 type="checkbox"
                 checked={snapshotBeforeMigrate}
                 disabled={!ready}
                 onChange={(e) => setSnapshotBeforeMigrate(e.target.checked)}
               />
-              Snapshot antes de Migrate/Rollback
+              {tr.database.snapshotBeforeMigrateRollback}
             </label>
             <button type="button" onClick={loadMigrations} disabled={migrationsLoading}>
               <IconRefresh size={14} />
-              {migrationsLoading ? "Verificando..." : "Detectar / Atualizar status"}
+              {migrationsLoading ? tr.common.checking2 : tr.database.detectRefreshStatus}
             </button>
           </div>
 
@@ -723,14 +724,14 @@ export default function DatabaseTab(props: Props) {
             </div>
           )}
 
-          {migrationsLoading && <div className="muted">Detectando frameworks de migrations...</div>}
+          {migrationsLoading && <div className="muted">{tr.database.detectingMigrationFrameworks}</div>}
 
           {!migrationsLoading && migrationsLoaded && migrations.length === 0 && !migrationsError && (
             <div className="empty muted">
               <IconLayers size={26} />
-              <p>Nenhum framework de migrations detectado neste projeto.</p>
+              <p>{tr.database.noMigrationFrameworkDetectedInThis}</p>
               <p className="small">
-                São detectados automaticamente: Laravel / Artisan, Prisma, Django, Knex, Drizzle e TypeORM.
+                {tr.database.detectedAutomaticallyLaravelArtisanPrismaDjango}
               </p>
             </div>
           )}
@@ -752,12 +753,12 @@ export default function DatabaseTab(props: Props) {
                       {fw.status_supported ? (
                         <>
                           <span className={fw.pending_count > 0 ? "pill stale" : "pill"}>
-                            Pendentes: {fw.pending_count}
+                            {tr.database.pending(fw.pending_count)}
                           </span>
-                          <span className="pill ok-pill">Aplicadas: {fw.applied_count}</span>
+                          <span className="pill ok-pill">{tr.database.applied(fw.applied_count)}</span>
                         </>
                       ) : (
-                        <span className="tag">Status não suportado automaticamente</span>
+                        <span className="tag">{tr.database.statusNotSupportedAutomatically}</span>
                       )}
                     </div>
 
@@ -777,7 +778,7 @@ export default function DatabaseTab(props: Props) {
                             setExpandedMigrations((prev) => ({ ...prev, [key]: !expanded }))
                           }
                         >
-                          {expanded ? `Ocultar lista (${fw.items.length})` : `Ver migrations (${fw.items.length})`}
+                          {expanded ? tr.database.hideList(fw.items.length) : tr.database.viewMigrations(fw.items.length)}
                         </button>
                         {expanded && (
                           <div className="db-migration-items">
@@ -785,7 +786,7 @@ export default function DatabaseTab(props: Props) {
                               <div key={`${item.name}-${itemIdx}`} className="db-migration-item">
                                 <span className={item.applied ? "ok" : "warn"}>{item.applied ? "✓" : "○"}</span>
                                 <span className="mono small grow wrap">{item.name}</span>
-                                <span className="tag">{item.applied ? "Aplicada" : "Pendente"}</span>
+                                <span className="tag">{item.applied ? tr.database.applied2 : tr.common.pending}</span>
                               </div>
                             ))}
                           </div>
@@ -803,7 +804,7 @@ export default function DatabaseTab(props: Props) {
                         }
                       >
                         <IconPlay size={14} />
-                        Rodar Migrate
+                        {tr.database.runMigrate}
                       </button>
                       {fw.rollback_cmd && (
                         <button
@@ -839,21 +840,21 @@ export default function DatabaseTab(props: Props) {
 
       {restoring && (
         <div className="overlay">
-          <div className="modal" role="alertdialog" aria-label="Restaurar banco" onKeyDown={(e) => e.key === "Escape" && setRestoring(null)}>
-            <h2>Restaurar o banco {database}?</h2>
+          <div className="modal" role="alertdialog" aria-label={tr.database.restoreDatabase} onKeyDown={(e) => e.key === "Escape" && setRestoring(null)}>
+            <h2>{tr.database.restoreTheDatabase(database)}</h2>
             <div className="wrap">
-              Tudo o que há hoje em <b className="mono">{database}</b> (serviço {name}) será apagado e substituído pelo conteúdo{" "}
+              {tr.database.everythingCurrentlyInServiceWillBe(database, name)}{" "}
               <b>{restoring.label}</b>.
             </div>
             {restoring.from && (
               <div className="banner warning">
-                Atenção: este backup é de <b>{restoring.from}</b>, e não do banco que será apagado.
+                {tr.database.warningThisBackupIsFromNot(restoring.from)}
               </div>
             )}
-            <div className="muted small">Antes disso, o SheepDesk salva o estado atual como um backup automático.</div>
+            <div className="muted small">{tr.database.beforeThatSheepdeskSavesCurrentState}</div>
             <div className="row end">
               <button autoFocus onClick={() => setRestoring(null)}>
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button
                 className="stop"
@@ -862,7 +863,7 @@ export default function DatabaseTab(props: Props) {
                   restore(restoring.source);
                 }}
               >
-                Apagar e restaurar
+                {tr.database.eraseAndRestore}
               </button>
             </div>
           </div>
@@ -874,18 +875,18 @@ export default function DatabaseTab(props: Props) {
           <div
             className="modal"
             role="alertdialog"
-            aria-label="Confirmar rollback"
+            aria-label={tr.database.confirmRollback}
             onKeyDown={(e) => e.key === "Escape" && setConfirmRollback(null)}
           >
-            <h2>Confirmar rollback em {confirmRollback.framework}?</h2>
+            <h2>{tr.database.confirmRollbackIn(confirmRollback.framework)}</h2>
             <div className="wrap">
-              Isso irá executar o comando de rollback {confirmRollback.service ? <>no container <b className="mono">{confirmRollback.service}</b></> : "localmente"}:
+              {tr.database.thisWillRunRollbackCommand} {confirmRollback.service ? <>{tr.database.inTheContainer(confirmRollback.service)}</> : tr.database.locally}:
             </div>
             <code className="command">{confirmRollback.rollback_cmd}</code>
-            <div className="muted small">Considere fazer um backup antes se houver dados importantes envolvidos.</div>
+            <div className="muted small">{tr.database.considerMakingBackupFirstIfImportant}</div>
             <div className="row end">
               <button autoFocus onClick={() => setConfirmRollback(null)}>
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button
                 className="stop"
@@ -897,7 +898,7 @@ export default function DatabaseTab(props: Props) {
                   }
                 }}
               >
-                Executar Rollback
+                {tr.database.runRollback}
               </button>
             </div>
           </div>
@@ -909,32 +910,32 @@ export default function DatabaseTab(props: Props) {
           <form
             className="modal"
             role="dialog"
-            aria-label="Clonar snapshot para novo banco"
+            aria-label={tr.database.cloneSnapshotToNewDatabase}
             onSubmit={handleCloneSnapshot}
             onKeyDown={(e) => e.key === "Escape" && setCloning(null)}
           >
-            <h2>Clonar snapshot para novo banco</h2>
+            <h2>{tr.database.cloneSnapshotToNewDatabase}</h2>
             <div className="muted small">
-              Cria um novo banco vazio no serviço <b className="mono">{cloning.service}</b> e restaura <b className="mono">{cloning.file}</b> nele sem afetar o banco atual.
+              {tr.database.createsNewEmptyDatabaseInService(cloning.service, cloning.file)}
             </div>
             <label>
-              Nome do novo banco
+              {tr.database.newDatabaseName}
               <input
                 autoFocus
                 required
                 className="mono"
                 value={cloneName}
                 onChange={(e) => setCloneName(e.target.value)}
-                placeholder="ex.: app_experimento"
+                placeholder={tr.database.eGAppExperiment}
               />
             </label>
             <div className="row end">
               <button type="button" onClick={() => setCloning(null)}>
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button type="submit" className="primary" disabled={!cloneName.trim()}>
                 <IconCopy size={14} />
-                Clonar agora
+                {tr.database.cloneNow}
               </button>
             </div>
           </form>

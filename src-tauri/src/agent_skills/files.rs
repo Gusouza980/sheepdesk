@@ -121,26 +121,26 @@ pub struct FileText {
 
 /// Lê um arquivo da skill para exibir. `rel` já passou por `safe_rel`.
 pub fn read(dir: &Path, parts: &[&str]) -> Result<FileText, String> {
-    let (last, folders) = parts.split_last().ok_or("Caminho inválido.")?;
+    let (last, folders) = parts.split_last().ok_or(ts!("Caminho inválido.", "Invalid path."))?;
     if is_secret(last) || folders.iter().any(|p| is_secret_dir(p) || *p == ".git") {
-        return Err("Esse arquivo parece guardar segredo e não é exibido.".into());
+        return Err(ts!("Esse arquivo parece guardar segredo e não é exibido.", "This file seems to hold a secret and is not shown.").into());
     }
     let mut path = dir.to_path_buf();
     for part in parts {
         path.push(part);
-        let meta = fs::symlink_metadata(&path).map_err(|_| "Arquivo não encontrado.")?;
+        let meta = fs::symlink_metadata(&path).map_err(|_| ts!("Arquivo não encontrado.", "File not found."))?;
         if meta.is_symlink() {
-            return Err("O arquivo é um link; o app não segue links dentro de uma skill.".into());
+            return Err(ts!("O arquivo é um link; o app não segue links dentro de uma skill.", "The file is a link; the app does not follow links inside a skill.").into());
         }
     }
     let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
-        return Err("Não é um arquivo comum.".into());
+        return Err(ts!("Não é um arquivo comum.", "Not a regular file.").into());
     }
     let mut bytes = Vec::new();
     fs::File::open(&path)
         .and_then(|f| f.take(MAX_VIEW).read_to_end(&mut bytes))
-        .map_err(|e| format!("Não foi possível ler o arquivo: {e}"))?;
+        .map_err(|e| tr!("Não foi possível ler o arquivo: {e}", "Could not read the file: {e}"))?;
     let truncated = meta.len() > bytes.len() as u64;
     let text = match String::from_utf8(bytes) {
         Ok(t) => Some(t),
@@ -173,12 +173,12 @@ pub fn fingerprint(dir: &Path, listing: &Listing) -> Option<String> {
 
 /// Copia os arquivos da listagem para uma pasta nova.
 pub fn copy_listed(from: &Path, to: &Path, listing: &Listing) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("Falha ao copiar: {e}");
+    let fail = |e: std::io::Error| tr!("Falha ao copiar: {e}", "Copy failed: {e}");
     fs::create_dir_all(to).map_err(fail)?;
     for file in listing.files.iter().filter(|f| !f.link) {
         let source = from.join(&file.path);
         if !fs::symlink_metadata(&source).map_err(fail)?.is_file() {
-            return Err(format!("{} mudou durante a cópia.", file.path));
+            return Err(tr!("{} mudou durante a cópia.", "{} changed during the copy.", file.path));
         }
         let dest = to.join(&file.path);
         if let Some(parent) = dest.parent() {
@@ -214,10 +214,10 @@ pub fn move_dir(from: &Path, to: &Path) -> Result<(), String> {
     }
     if let Err(e) = copy_exact(from, to) {
         let _ = fs::remove_dir_all(to);
-        return Err(format!("Não foi possível mover a pasta; nada foi removido: {e}"));
+        return Err(tr!("Não foi possível mover a pasta; nada foi removido: {e}", "Could not move the folder; nothing was removed: {e}"));
     }
     fs::remove_dir_all(from)
-        .map_err(|e| format!("A cópia em {} está completa, mas a pasta original não saiu por inteiro: {e}", to.display()))
+        .map_err(|e| tr!("A cópia em {} está completa, mas a pasta original não saiu por inteiro: {e}", "The copy in {} is complete, but the original folder was not fully removed: {e}", to.display()))
 }
 
 #[cfg(unix)]
@@ -233,7 +233,7 @@ pub fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
 /// Remove só o link, nunca o que ele aponta.
 pub fn remove_link(link: &Path) -> std::io::Result<()> {
     if !fs::symlink_metadata(link)?.is_symlink() {
-        return Err(std::io::Error::other("não é um link"));
+        return Err(std::io::Error::other(ts!("não é um link", "not a link")));
     }
     // No Windows, link de pasta sai com remove_dir.
     if cfg!(windows) { fs::remove_dir(link).or_else(|_| fs::remove_file(link)) } else { fs::remove_file(link) }

@@ -13,6 +13,7 @@ import {
   IconTasks,
   IconX,
 } from "./Icons";
+import { language, locale, tr } from "./i18n";
 
 export type GitHubIssue = {
   number: number;
@@ -42,15 +43,15 @@ function formatAgo(iso: string): string {
   const ts = new Date(iso).getTime();
   if (Number.isNaN(ts)) return iso;
   const minutes = Math.floor((Date.now() - ts) / 60000);
-  if (minutes < 1) return "agora";
-  if (minutes < 60) return `há ${minutes} min`;
-  if (minutes < 60 * 24) return `há ${Math.floor(minutes / 60)} h`;
+  if (minutes < 1) return tr.common.now;
+  if (minutes < 60) return tr.common.minAgo2(minutes);
+  if (minutes < 60 * 24) return tr.common.hAgo(Math.floor(minutes / 60));
   const days = Math.floor(minutes / 1440);
-  return days < 30 ? `há ${days} dia${days > 1 ? "s" : ""}` : new Date(iso).toLocaleDateString("pt-BR");
+  return days < 30 ? tr.pulls.daysAgo(days) : new Date(iso).toLocaleDateString(locale());
 }
 
 function isForgeConfigError(message: string): boolean {
-  return /401|403|404|auth|token|login|permiss|credencial|not found|encontrad|acesso|scope|escopo|sem-login|remote|reposit|github|gitlab/i.test(
+  return /401|403|404|auth|token|login|permiss|credencial|credential|not found|encontrad|acesso|access|scope|escopo|sem-login|remote|reposit|github|gitlab/i.test(
     message,
   );
 }
@@ -73,7 +74,7 @@ export default function IssuesModal({
 }: Props) {
   const isGitLab = provider === "gitlab";
   const isGitHub = provider === "github";
-  const providerLabel = isGitLab ? "GitLab" : isGitHub ? "GitHub" : "repositório";
+  const providerLabel = isGitLab ? "GitLab" : isGitHub ? "GitHub" : tr.pulls.repositoryLabel;
   const ProviderIcon = isGitLab ? IconGitLab : isGitHub ? IconGitHub : IconTasks;
   const [issues, setIssues] = useState<GitHubIssue[] | null>(null);
   const [onlyMine, setOnlyMine] = useState(false);
@@ -137,7 +138,7 @@ export default function IssuesModal({
       const haystack = `#${issue.number} ${issue.number} ${issue.title} ${issue.labels.join(" ")}`.toLowerCase();
       return haystack.includes(q);
     });
-  }, [issues, query]);
+  }, [issues, query, language()]);
 
   async function handleImport(issue: GitHubIssue, createBranch: boolean) {
     setImporting({ number: issue.number, createBranch });
@@ -171,21 +172,21 @@ export default function IssuesModal({
         if (e.target === e.currentTarget && !importing) close();
       }}
     >
-      <div className="modal wide" role="dialog" aria-modal="true" aria-label={`Issues do ${providerLabel} — ${projectName}`}>
+      <div className="modal wide" role="dialog" aria-modal="true" aria-label={tr.pulls.issues(providerLabel, projectName)}>
         <div className="row">
           <ProviderIcon size={18} className="ok" />
           <h2 className="grow ellipsis">
-            Issues do {providerLabel} · <span className="muted">{projectName}</span>
+            {tr.pulls.issues2(providerLabel)} · <span className="muted">{projectName}</span>
           </h2>
           {issues && (
-            <span className="pill mono" title="Issues exibidas">
+            <span className="pill mono" title={tr.pulls.issuesShown}>
               {filtered.length}/{issues.length}
             </span>
           )}
           <button
             type="button"
             className="ghost icon-btn"
-            aria-label="Fechar modal de issues"
+            aria-label={tr.pulls.closeIssuesDialog}
             disabled={!!importing}
             onClick={close}
           >
@@ -200,8 +201,8 @@ export default function IssuesModal({
               ref={searchRef}
               className="grow"
               type="search"
-              aria-label="Buscar issues por número, título ou label"
-              placeholder="Buscar por #número, título ou label..."
+              aria-label={tr.pulls.searchIssuesByNumberTitleOr}
+              placeholder={tr.pulls.searchByNumberTitleOrLabel}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -214,23 +215,23 @@ export default function IssuesModal({
               disabled={loading || !!importing}
               onChange={(e) => setOnlyMine(e.target.checked)}
             />
-            <span>Só atribuídas a mim</span>
+            <span>{tr.pulls.assignedToMeOnly}</span>
           </label>
 
-          <div className="row" title="Branch base usada ao clicar em Importar + Branch">
+          <div className="row" title={tr.pulls.baseBranchUsedByImportBranch}>
             <IconGitBranch size={14} className="muted" />
             <select
-              aria-label="Branch base"
+              aria-label={tr.common.baseBranch}
               value={base}
               disabled={!!importing}
               onChange={(e) => setBase(e.target.value)}
             >
-              <option value="">HEAD (atual)</option>
+              <option value="">{tr.pulls.headCurrent}</option>
               {branchOptions.length > 0 ? (
                 branchOptions.map((b) => (
                   <option key={b.name} value={b.name}>
                     {b.name}
-                    {b.remote ? " (remota)" : ""}
+                    {b.remote ? tr.pulls.remote : ""}
                   </option>
                 ))
               ) : (
@@ -241,7 +242,7 @@ export default function IssuesModal({
 
           <button type="button" disabled={loading || !!importing} onClick={load}>
             <IconRefresh size={14} />
-            {loading ? "Atualizando..." : "Atualizar"}
+            {loading ? tr.common.refreshing : tr.common.refresh}
           </button>
         </div>
 
@@ -257,23 +258,23 @@ export default function IssuesModal({
                   openSettings();
                 }}
               >
-                {isGitLab ? "Configurar GitLab" : isGitHub ? "Configurar GitHub" : "Configurar integrações"}
+                {isGitLab ? tr.pulls.setUpGitlab : isGitHub ? tr.pulls.setUpGithub : tr.pulls.setUpIntegrations}
               </button>
             )}
           </div>
         )}
 
-        {loading && issues === null && <div className="empty muted">Buscando issues no {providerLabel}...</div>}
+        {loading && issues === null && <div className="empty muted">{tr.pulls.fetchingIssuesFrom(providerLabel)}</div>}
 
         {!loading && filtered.length === 0 && !error && (
           <div className="empty muted">
             <ProviderIcon size={28} />
             <p>
               {issues && issues.length > 0
-                ? "Nenhuma issue corresponde ao filtro."
+                ? tr.pulls.noIssuesMatchFilter
                 : onlyMine
-                  ? "Nenhuma issue atribuída a você encontrada."
-                  : "Nenhuma issue aberta encontrada neste repositório."}
+                  ? tr.pulls.noIssuesAssignedToYou
+                  : tr.pulls.noOpenIssuesFoundInThis}
             </p>
           </div>
         )}
@@ -296,25 +297,25 @@ export default function IssuesModal({
                     <span className="mono muted">#{issue.number}</span>
                     <strong className="grow wrap">{issue.title}</strong>
                     {info && (
-                      <span className="pill ok-pill" title={`Tarefa #${info.taskId} criada`}>
+                      <span className="pill ok-pill" title={tr.pulls.taskCreated(info.taskId)}>
                         <IconCheck size={12} />
-                        Importada
+                        {tr.pulls.imported}
                       </span>
                     )}
                     <button
                       type="button"
                       className="ghost small"
-                      title={isGitLab ? "Abrir issue no GitLab" : isGitHub ? "Abrir issue no GitHub" : "Abrir issue"}
+                      title={isGitLab ? tr.pulls.openIssueOnGitlab : isGitHub ? tr.pulls.openIssueOnGithub : tr.pulls.openIssue}
                       onClick={() => openUrl(issue.url)}
                     >
                       <IconExternalLink size={14} />
-                      {isGitLab ? "GitLab" : isGitHub ? "GitHub" : "Abrir"}
+                      {isGitLab ? "GitLab" : isGitHub ? "GitHub" : tr.common.open}
                     </button>
                   </div>
 
                   <div className="row small muted">
                     <span>
-                      por <strong style={{ color: "var(--text-2)" }}>{issue.author}</strong> · {formatAgo(issue.updated_at)}
+                      {tr.pulls.by(issue.author, (text) => <strong style={{ color: "var(--text-2)" }}>{text}</strong>)} · {formatAgo(issue.updated_at)}
                     </span>
                     {issue.state && issue.state !== "open" && <span className="tag">{issue.state}</span>}
                     {issue.assignees.length > 0 && (
@@ -332,11 +333,11 @@ export default function IssuesModal({
                   <div className="row end">
                     <button type="button" disabled={!!importing} onClick={() => handleImport(issue, false)}>
                       <IconTasks size={14} />
-                      {isImportingTask ? "Importando..." : "Importar tarefa"}
+                      {isImportingTask ? tr.common.importing : tr.pulls.importTask}
                     </button>
                     <button type="button" className="primary" disabled={!!importing} onClick={() => handleImport(issue, true)}>
                       <IconGitBranch size={14} />
-                      {isImportingBranch ? "Criando..." : `Importar + Branch feat/#${issue.number}`}
+                      {isImportingBranch ? tr.common.creating : tr.pulls.importBranchFeat(issue.number)}
                     </button>
                   </div>
                 </article>

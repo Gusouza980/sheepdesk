@@ -46,6 +46,7 @@ jobs:
       - name: Testes
         run: |
           npm run build
+          npm run test:web
           cargo test --manifest-path src-tauri/Cargo.toml
 
       - uses: tauri-apps/tauri-action@v1

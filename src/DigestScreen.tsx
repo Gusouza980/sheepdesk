@@ -13,6 +13,7 @@ import {
   IconTasks,
   IconUsers,
 } from "./Icons";
+import { locale, tr } from "./i18n";
 
 type Kind =
   | "approval"
@@ -66,18 +67,18 @@ type Prefs = { auto_open: boolean; push: boolean; push_at: number; ai: boolean }
 type Setup = { prefs: Prefs; phone: { connected: boolean; push: boolean; devices: number | null; ready: boolean | null } };
 
 const KINDS: Record<Kind, { label: string; tone: string; icon: typeof IconTasks }> = {
-  approval: { label: "Aprovação da IA", tone: "warn", icon: IconSparkles },
-  review: { label: "Revisão pedida", tone: "info", icon: IconPullRequest },
-  pull_blocked: { label: "Seu PR", tone: "danger", icon: IconPullRequest },
-  task_overdue: { label: "Tarefa atrasada", tone: "danger", icon: IconTasks },
-  task_today: { label: "Tarefa de hoje", tone: "warn", icon: IconTasks },
-  ai_done: { label: "IA concluiu", tone: "ok", icon: IconSparkles },
-  ai_failed: { label: "IA falhou", tone: "danger", icon: IconSparkles },
-  merged: { label: "PR mesclado", tone: "ok", icon: IconCheck },
-  commits: { label: "Commits de outras pessoas", tone: "", icon: IconUsers },
-  dirty: { label: "Sem commit", tone: "", icon: IconEdit },
-  unpushed: { label: "Sem push", tone: "", icon: IconGitBranch },
-  behind: { label: "Branch atrasada", tone: "", icon: IconGitBranch },
+  approval: { get label() { return tr.digest.aiApproval; }, tone: "warn", icon: IconSparkles },
+  review: { get label() { return tr.digest.reviewRequested; }, tone: "info", icon: IconPullRequest },
+  pull_blocked: { get label() { return tr.digest.yourPr; }, tone: "danger", icon: IconPullRequest },
+  task_overdue: { get label() { return tr.digest.overdueTask; }, tone: "danger", icon: IconTasks },
+  task_today: { get label() { return tr.digest.taskDueToday; }, tone: "warn", icon: IconTasks },
+  ai_done: { get label() { return tr.digest.aiFinished; }, tone: "ok", icon: IconSparkles },
+  ai_failed: { get label() { return tr.digest.aiFailed; }, tone: "danger", icon: IconSparkles },
+  merged: { get label() { return tr.digest.prMerged; }, tone: "ok", icon: IconCheck },
+  commits: { get label() { return tr.digest.commitsFromOthers; }, tone: "", icon: IconUsers },
+  dirty: { get label() { return tr.digest.uncommitted; }, tone: "", icon: IconEdit },
+  unpushed: { get label() { return tr.digest.notPushed; }, tone: "", icon: IconGitBranch },
+  behind: { get label() { return tr.digest.branchBehind; }, tone: "", icon: IconGitBranch },
 };
 
 /** Quantos itens cada bloco mostra antes do "Ver mais". */
@@ -87,7 +88,7 @@ const SHORT = 8;
 let last: Digest | null = null;
 let lastIntro: { day: string; text: string } | null = null;
 
-const plural = (n: number, one: string, many: string) => `${n.toLocaleString("pt-BR")} ${n === 1 ? one : many}`;
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString(locale())} ${n === 1 ? one : many}`;
 const toTime = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
 function spent(seconds: number) {
@@ -103,11 +104,11 @@ function moment(secs: number) {
   yesterday.setDate(yesterday.getDate() - 1);
   const day =
     d.toDateString() === new Date().toDateString()
-      ? "hoje"
+      ? tr.digest.today
       : d.toDateString() === yesterday.toDateString()
-        ? "ontem"
-        : d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
-  return `${day} às ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+        ? tr.digest.yesterday
+        : d.toLocaleDateString(locale(), { day: "2-digit", month: "2-digit" });
+  return tr.digest.at(day, d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }));
 }
 
 type Props = {
@@ -189,11 +190,11 @@ export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, o
     items: [...waiting, ...(digest?.need.items ?? [])],
     total: waiting.length + (digest?.need.total ?? 0),
   };
-  const date = digest ? new Date(`${digest.day}T12:00:00`).toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }) : "";
+  const date = digest ? new Date(`${digest.day}T12:00:00`).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" }) : "";
   const rest = digest
     ? [
-        digest.happened.total ? plural(digest.happened.total, "novidade desde ontem", "novidades desde ontem") : "",
-        digest.remember.total ? plural(digest.remember.total, "lembrete", "lembretes") : "",
+        digest.happened.total ? plural(digest.happened.total, tr.digest.updateSinceYesterday, tr.digest.updatesSinceYesterday) : "",
+        digest.remember.total ? plural(digest.remember.total, tr.digest.reminder, tr.digest.reminders) : "",
       ].filter(Boolean)
     : [];
   const fetches = new Map(digest?.fetched.map((f) => [f.project, f.at]) ?? []);
@@ -205,25 +206,25 @@ export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, o
           <p className="dg-big">
             {!digest
               ? loading
-                ? "Juntando os seus projetos..."
-                : "Resumo do dia"
+                ? tr.digest.gatheringYourProjects
+                : tr.common.dailyDigest
               : needed.total
-                ? `${plural(needed.total, "item precisa", "itens precisam")} de você`
-                : "Nada precisa de você agora"}
+                ? tr.digest.you(plural(needed.total, tr.digest.itemNeeds, tr.digest.itemsNeed))
+                : tr.digest.nothingNeedsYouRightNow}
           </p>
           <p className="muted">
             {digest
-              ? [date.charAt(0).toUpperCase() + date.slice(1), ...rest, loading ? "atualizando..." : `lido ${moment(digest.generated_at)}`].join(" · ")
-              : "PRs, tarefas, IA e Git de todos os projetos. Projetos lentos não seguram os outros."}
+              ? [date.charAt(0).toUpperCase() + date.slice(1), ...rest, loading ? tr.digest.refreshing : tr.digest.readAt(moment(digest.generated_at))].join(" · ")
+              : tr.digest.prsTasksAiAndGitFrom}
           </p>
         </div>
         <button type="button" aria-expanded={adjusting} onClick={() => setAdjusting(!adjusting)}>
           <IconSettings size={14} />
-          Ajustes
+          {tr.common.settings}
         </button>
         <button type="button" disabled={loading} onClick={() => void load(true)}>
           {loading ? <span className="spinner" /> : <IconRefresh size={14} />}
-          Atualizar
+          {tr.common.refresh}
         </button>
       </div>
 
@@ -237,20 +238,20 @@ export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, o
       {adjusting && setup && <Adjust setup={setup} save={save} openRemote={onOpenRemote} openSettings={onOpenSettings} />}
 
       {ai && (intro.busy || intro.text || intro.error) && (
-        <section className="dg-intro" aria-label="Por onde começar">
+        <section className="dg-intro" aria-label={tr.digest.whereToStart}>
           <div className="row between">
             <span className="row">
               <IconSparkles size={15} className="ok" />
-              <strong>Por onde começar</strong>
-              <span className="muted small">escrito pela IA</span>
+              <strong>{tr.digest.whereToStart}</strong>
+              <span className="muted small">{tr.digest.writtenByAi}</span>
             </span>
             {!intro.busy && (
               <button type="button" className="ghost" onClick={() => void write(true)}>
-                {intro.error ? "Tentar de novo" : "Escrever de novo"}
+                {intro.error ? tr.common.tryAgain2 : tr.digest.writeAgain}
               </button>
             )}
           </div>
-          {intro.busy ? <p className="muted">Escrevendo...</p> : intro.error ? <p className="muted">Não deu para escrever: {intro.error}</p> : <p>{intro.text}</p>}
+          {intro.busy ? <p className="muted">{tr.digest.writing}</p> : intro.error ? <p className="muted">{tr.digest.couldNotWriteIt(intro.error)}</p> : <p>{intro.text}</p>}
         </section>
       )}
 
@@ -258,7 +259,7 @@ export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, o
         <details className="dg-missing">
           <summary>
             <IconAlert size={15} />
-            {plural(new Set(digest.missing.map((m) => m.project)).size, "projeto com dados faltando", "projetos com dados faltando")}
+            {plural(new Set(digest.missing.map((m) => m.project)).size, tr.digest.projectWithMissingData, tr.digest.projectsWithMissingData)}
             <span className="muted small ellipsis grow">{[...new Set(digest.missing.map((m) => m.name))].join(", ")}</span>
             <IconChevronRight size={15} className="dg-turn" />
           </summary>
@@ -269,9 +270,9 @@ export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, o
                 <span className="muted">
                   {m.source === "pulls" ? "PRs" : "Git"}: {m.reason}
                 </span>
-                {m.reason.includes("login") && (
+                {/login|signed in/i.test(m.reason) && (
                   <button type="button" className="ghost" onClick={onOpenSettings}>
-                    Configurar
+                    {tr.digest.setUp}
                   </button>
                 )}
               </li>
@@ -283,17 +284,17 @@ export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, o
       {digest && (
         <div className="dg-grid">
           <div className="dg-col">
-            <Block title="Precisa de você" data={needed} none="Nenhuma revisão, PR travado, tarefa vencendo ou aprovação esperando." fetches={fetches} onOpen={onOpen} />
+            <Block title={tr.digest.needsYou} data={needed} none={tr.digest.noReviewsBlockedPrsTasksDue} fetches={fetches} onOpen={onOpen} />
             <Yesterday data={digest.yesterday} onOpenStandup={onOpenStandup} />
           </div>
           <div className="dg-col">
-            <Block title="Aconteceu desde ontem" data={digest.happened} none="Nada novo desde ontem." fetches={fetches} onOpen={onOpen} />
-            <Block title="Não esqueça" data={digest.remember} none="Tudo commitado, enviado e em dia." fetches={fetches} onOpen={onOpen} />
+            <Block title={tr.digest.happenedSinceYesterday} data={digest.happened} none={tr.digest.nothingNewSinceYesterday} fetches={fetches} onOpen={onOpen} />
+            <Block title={tr.digest.dontForget} data={digest.remember} none={tr.digest.everythingCommittedPushedAndUpTo} fetches={fetches} onOpen={onOpen} />
             {digest.fetched.length > 0 && (
               <details className="dg-fetch">
-                <summary>Até onde o Git enxerga</summary>
+                <summary>{tr.digest.asFarAsGitCanSee}</summary>
                 <p className="muted small">
-                  Branches atrasadas e commits de outras pessoas valem até o último fetch de cada projeto. O resumo não busca nada da rede.
+                  {tr.digest.branchesBehindAndCommitsFromOthers}
                 </p>
                 <ul>
                   {[...digest.fetched]
@@ -301,7 +302,7 @@ export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, o
                     .map((f) => (
                       <li key={f.project}>
                         <span className="ellipsis">{f.name}</span>
-                        <span className="muted small">{f.at ? moment(f.at) : "sem fetch desde o clone"}</span>
+                        <span className="muted small">{f.at ? moment(f.at) : tr.digest.noFetchSinceClone}</span>
                       </li>
                     ))}
                 </ul>
@@ -332,7 +333,7 @@ function Block(props: { title: string; data: Section; none: string; fetches: Map
             const Icon = kind.icon;
             // Estes dois só enxergam até o último fetch: o item diz de quando ele é.
             const fetch = item.kind === "commits" || item.kind === "behind" ? props.fetches.get(item.project) : undefined;
-            const detail = item.kind === "approval" && item.target.type === "project" ? "Pedido feito pelo celular: responda por lá" : item.detail;
+            const detail = item.kind === "approval" && item.target.type === "project" ? tr.digest.requestedFromYourPhoneReplyThere : item.detail;
             return (
               <button type="button" key={n} className="dg-item" onClick={() => props.onOpen(item)}>
                 <span className={`dg-ic ${kind.tone}`}>
@@ -350,7 +351,7 @@ function Block(props: { title: string; data: Section; none: string; fetches: Map
                       {line}
                     </span>
                   ))}
-                  {fetch !== undefined && <span className="dg-detail faint">{fetch ? `Último fetch: ${moment(fetch)}` : "Sem fetch desde o clone"}</span>}
+                  {fetch !== undefined && <span className="dg-detail faint">{fetch ? tr.digest.lastFetch(moment(fetch)) : tr.digest.noFetchSinceClone2}</span>}
                 </span>
                 <IconChevronRight size={15} className="dg-go" />
               </button>
@@ -358,14 +359,14 @@ function Block(props: { title: string; data: Section; none: string; fetches: Map
           })}
           {items.length > SHORT && (
             <button type="button" className="dg-more" aria-expanded={all} onClick={() => setAll(!all)}>
-              {all ? "Mostrar menos" : `Ver mais ${items.length - SHORT}`}
+              {all ? tr.digest.showLess : tr.digest.showMore(items.length - SHORT)}
             </button>
           )}
         </div>
       )}
       {all && total > items.length && (
         <p className="muted small">
-          Mostrando {items.length} de {total}.
+          {tr.digest.showingOf(items.length, total)}
         </p>
       )}
     </section>
@@ -377,19 +378,19 @@ function Yesterday({ data, onOpenStandup }: { data: Digest["yesterday"]; onOpenS
   return (
     <section className="dg-block">
       <div className="row between">
-        <h2>O que você fez ontem</h2>
+        <h2>{tr.digest.whatYouDidYesterday}</h2>
         <button type="button" className="ghost" onClick={onOpenStandup}>
-          Abrir o Daily
+          {tr.digest.openDaily}
         </button>
       </div>
       {!commits && !data.tasks.length ? (
-        <p className="muted">Nenhum commit ou tarefa registrados ontem.</p>
+        <p className="muted">{tr.digest.noCommitsOrTasksRecordedYesterday}</p>
       ) : (
         <div className="dg-list dg-done">
           {data.tasks.map((t, i) => (
             <div key={`t${i}`}>
               <span>{t.title}</span>
-              <span className="muted small">{[t.name, t.done ? "concluída" : "", t.seconds >= 60 ? spent(t.seconds) : ""].filter(Boolean).join(" · ")}</span>
+              <span className="muted small">{[t.name, t.done ? tr.digest.completed : "", t.seconds >= 60 ? spent(t.seconds) : ""].filter(Boolean).join(" · ")}</span>
             </div>
           ))}
           {data.commits.map((c) => (
@@ -415,13 +416,13 @@ function Adjust(props: { setup: Setup; save: (change: Partial<Prefs>) => void; o
   const [time, setTime] = useState(toTime(prefs.push_at));
   useEffect(() => setTime(toTime(prefs.push_at)), [prefs.push_at]);
   const blocked = !phone.connected
-    ? "Para receber, conecte o celular em Acesso remoto."
+    ? tr.digest.toReceiveItConnectYourPhone
     : phone.ready === false
-      ? "O banco do seu Supabase precisa da atualização: copie o SQL em Acesso remoto."
+      ? tr.digest.yourSupabaseDatabaseNeedsUpdateCopy
       : !phone.push
-        ? "Para receber, ligue também “Avisos no celular” em Acesso remoto."
+        ? tr.digest.toReceiveItAlsoTurnOn
         : phone.devices === 0
-          ? "Nenhum aparelho ativou os avisos ainda."
+          ? tr.digest.noDeviceHasTurnedOnNotifications
           : "";
 
   function commit() {
@@ -432,29 +433,29 @@ function Adjust(props: { setup: Setup; save: (change: Partial<Prefs>) => void; o
   }
 
   return (
-    <section className="dg-adjust" aria-label="Ajustes do resumo do dia">
+    <section className="dg-adjust" aria-label={tr.digest.dailyDigestSettings}>
       <div>
         <label className="check">
           <input type="checkbox" checked={prefs.auto_open} onChange={(e) => props.save({ auto_open: e.target.checked })} />
-          Abrir na primeira vez que eu usar o app no dia
+          {tr.digest.openFirstTimeIUseApp}
         </label>
       </div>
       <div>
         <div className="dg-when">
           <label className="check">
             <input type="checkbox" checked={prefs.push} onChange={(e) => props.save({ push: e.target.checked })} />
-            Avisar no celular às
+            {tr.digest.notifyMyPhoneAt}
           </label>
-          <input type="time" aria-label="Horário do aviso" value={time} disabled={!prefs.push} onChange={(e) => setTime(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} />
+          <input type="time" aria-label={tr.digest.notificationTime} value={time} disabled={!prefs.push} onChange={(e) => setTime(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} />
         </div>
         <p className="muted small">
-          O aviso leva só contagens. Com o computador desligado na hora, ele sai quando o app voltar a abrir, no mesmo dia.
+          {tr.digest.notificationOnlyCarriesCountsIfComputer}
         </p>
         {prefs.push && blocked && (
           <p className="small dg-blocked">
             {blocked}{" "}
             <button type="button" className="ghost" onClick={props.openRemote}>
-              Abrir o Acesso remoto
+              {tr.digest.openRemoteAccess}
             </button>
           </p>
         )}
@@ -462,12 +463,12 @@ function Adjust(props: { setup: Setup; save: (change: Partial<Prefs>) => void; o
       <div>
         <label className="check">
           <input type="checkbox" checked={prefs.ai} onChange={(e) => props.save({ ai: e.target.checked })} />
-          Escrever “por onde começar” com IA
+          {tr.digest.writeWhereToStartWithAi}
         </label>
         <p className="muted small">
-          Usa o provedor de resumos das suas configurações e envia só títulos, nomes de projeto e contagens: nada de código, notas ou branches.{" "}
+          {tr.digest.usesSummaryProviderFromYourSettings}{" "}
           <button type="button" className="ghost" onClick={props.openSettings}>
-            Ver o provedor
+            {tr.digest.viewProvider}
           </button>
         </p>
       </div>

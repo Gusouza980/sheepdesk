@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { list, locale, tr } from "./i18n";
 
 export type AiId = "claude" | "codex" | "cursor" | "gemini";
 export type AiStatus = "on" | "off" | "partial" | "manual" | "ignored" | "unknown";
@@ -115,52 +116,52 @@ export const AI_NAME: Record<AiId, string> = { claude: "Claude Code", codex: "Co
 export const AI_SHORT: Record<AiId, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", gemini: "Gemini" };
 
 export const STATUS_NAME: Record<AiStatus, string> = {
-  on: "Ligada",
-  off: "Desligada",
-  partial: "Só o nome",
-  manual: "Só quando chamada",
-  ignored: "Não carrega",
-  unknown: "Estado não confirmado",
+  get on() { return tr.agentSkills.on; },
+  get off() { return tr.agentSkills.off; },
+  get partial() { return tr.agentSkills.nameOnly; },
+  get manual() { return tr.agentSkills.onlyWhenCalled; },
+  get ignored() { return tr.agentSkills.notLoaded; },
+  get unknown() { return tr.agentSkills.statusNotConfirmed; },
 };
 
 export const ORIGIN_NAME: Record<Origin, string> = {
-  user: "Sua",
-  project: "Do projeto",
-  plugin: "De plugin",
-  synced: "Do claude.ai",
-  system: "Embutida",
+  get user() { return tr.agentSkills.yours; },
+  get project() { return tr.agentSkills.fromTheProject; },
+  get plugin() { return tr.agentSkills.fromAPlugin; },
+  get synced() { return tr.agentSkills.fromClaudeAi; },
+  get system() { return tr.agentSkills.builtIn; },
 };
 
 export function joinNames(items: string[]) {
-  return items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} e ${items[items.length - 1]}`;
+  return list(items);
 }
 
 export function tokens(n: number) {
   if (n < 1000) return `~${n} tokens`;
-  return `~${(n / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mil tokens`;
+  return tr.agentSkills.kTokens((n / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }));
 }
 
 export function bytes(n: number) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  return `${(n / 1024 / 1024).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB`;
+  return `${(n / 1024 / 1024).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
 }
 
 export function when(seconds: number) {
   const diff = Date.now() / 1000 - seconds;
-  if (diff < 3600) return "há menos de 1 hora";
-  if (diff < 86400) return `há ${Math.floor(diff / 3600)} h`;
+  if (diff < 3600) return tr.agentSkills.lessThan1HourAgo;
+  if (diff < 86400) return tr.common.hAgo(Math.floor(diff / 3600));
   if (diff < 30 * 86400) {
     const days = Math.floor(diff / 86400);
-    return days === 1 ? "há 1 dia" : `há ${days} dias`;
+    return days === 1 ? tr.agentSkills.n1DayAgo : tr.agentSkills.daysAgo(days);
   }
-  return `em ${new Date(seconds * 1000).toLocaleDateString("pt-BR")}`;
+  return tr.agentSkills.onDate(new Date(seconds * 1000).toLocaleDateString(locale()));
 }
 
 /** A mesma regra do backend, para avisar enquanto a pessoa digita. O backend confere de novo. */
 export function nameProblem(name: string): string {
   if (!name) return "";
-  if (name.length > 64) return "Use até 64 caracteres.";
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) return "Use só letras minúsculas sem acento, números e hífens simples.";
+  if (name.length > 64) return tr.agentSkills.useUpTo64Characters;
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) return tr.agentSkills.useOnlyLowercaseLettersWithoutAccents;
   return "";
 }

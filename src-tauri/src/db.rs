@@ -146,7 +146,7 @@ pub fn get(db: &Connection, id: i64) -> Result<Project, String> {
 
 pub fn add(db: &Connection, name: &str, path: &str) -> Result<i64, String> {
     db.execute("INSERT INTO projects (name, path) VALUES (?1, ?2)", params![name, path])
-        .map_err(|e| if e.to_string().contains("UNIQUE") { "Essa pasta já está cadastrada".into() } else { err(e) })?;
+        .map_err(|e| if e.to_string().contains("UNIQUE") { ts!("Essa pasta já está cadastrada", "This folder is already registered").into() } else { err(e) })?;
     Ok(db.last_insert_rowid())
 }
 
@@ -215,7 +215,7 @@ pub fn locked_branches(db: &Connection, project_id: i64) -> Result<Vec<String>, 
 pub fn set_branch_lock(db: &Connection, project_id: i64, name: &str, locked: bool) -> Result<Vec<String>, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Informe o nome da branch".into());
+        return Err(ts!("Informe o nome da branch", "Enter the branch name").into());
     }
     if locked {
         db.execute("INSERT OR IGNORE INTO locked_branches (project_id, name) VALUES (?1, ?2)", params![project_id, name])
@@ -294,7 +294,7 @@ pub fn list_workspaces(db: &Connection) -> Result<Vec<Workspace>, String> {
 pub fn save_workspace(db: &Connection, name: &str, color: &str) -> Result<Vec<Workspace>, String> {
     let clean = name.trim();
     if clean.is_empty() {
-        return Err("Informe o nome do workspace.".into());
+        return Err(ts!("Informe o nome do workspace.", "Enter the workspace name.").into());
     }
     let clean_color = {
         let c = color.trim();
@@ -315,7 +315,7 @@ pub fn save_workspace(db: &Connection, name: &str, color: &str) -> Result<Vec<Wo
 pub fn delete_workspace(db: &Connection, name: &str) -> Result<Vec<Workspace>, String> {
     let clean = name.trim();
     if clean.eq_ignore_ascii_case("Pessoal") {
-        return Err("O workspace padrão 'Pessoal' não pode ser removido.".into());
+        return Err(ts!("O workspace padrão 'Pessoal' não pode ser removido.", "The default workspace 'Pessoal' cannot be removed.").into());
     }
     db.execute("UPDATE projects SET workspace = 'Pessoal' WHERE workspace = ?1", [clean])
         .map_err(err)?;

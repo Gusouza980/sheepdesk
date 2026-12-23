@@ -5,6 +5,7 @@ import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconPlus, IconServer, Ic
 import { FirewallNotice, ReachField, ViaBadge } from "./OnlineConnection";
 import OnlinePanel, { DisconnectButton, EnvBadge, ErrorBox, ProdBand, dotClass } from "./OnlinePanel";
 import {
+  linkLabel,
   DEFAULT_MASK,
   ENGINE_LABEL,
   KIND_LABEL,
@@ -24,6 +25,7 @@ import {
   type ServerInput,
   type SourceKind,
 } from "./servers";
+import { tr } from "./i18n";
 
 const EMPTY: ServerInput = {
   id: null,
@@ -87,7 +89,7 @@ export default function ServersScreen({
   const opened = servers.find((s) => s.id === open);
 
   async function remove(s: Server) {
-    if (!window.confirm(`Remover o servidor "${s.name}"? A impressão digital confirmada também é esquecida. Nada é alterado no servidor.`)) return;
+    if (!window.confirm(tr.servers.removeServerConfirmedFingerprintIsAlso(s.name))) return;
     try {
       await serversApi.remove(s.id);
       if (open === s.id) setOpen(null);
@@ -116,7 +118,7 @@ export default function ServersScreen({
         <div className="row">
           <button type="button" className="ghost" onClick={() => setOpen(null)}>
             <IconArrowLeft size={14} />
-            Servidores
+            {tr.common.servers}
           </button>
         </div>
         <OnlinePanel
@@ -135,19 +137,19 @@ export default function ServersScreen({
     <div className="servers">
       <div className="toolbar-card">
         <span className="grow muted small">
-          Servidores onde seus projetos rodam (inclusive produção). Conexão SSH com a sua chave, só leitura: logs e status.
+          {tr.servers.serversWhereYourProjectsRunIncluding}
         </span>
         <DisconnectButton blocked={blocked} changed={changed} />
         <button type="button" className="primary" onClick={() => setEditing({ server: null, step: 1 })}>
           <IconPlus size={14} />
-          Adicionar servidor
+          {tr.servers.addServer}
         </button>
       </div>
 
       {blocked && (
         <div className="banner warning" role="status">
           <span className="grow">
-            Conexões <b>bloqueadas</b> por "Desconectar tudo": nenhuma consulta a servidor é feita até você religar.
+            {tr.servers.connectionsBlockedByDisconnectAllNo}
           </span>
         </div>
       )}
@@ -157,22 +159,21 @@ export default function ServersScreen({
         <div className="empty">
           <IconServer size={28} />
           <p>
-            <b>Nenhum servidor cadastrado.</b>
+            <b>{tr.servers.noServersAdded}</b>
           </p>
           <p className="muted small" style={{ maxWidth: 560 }}>
-            Cadastre o servidor onde um projeto roda para ler os logs e o status dele sem sair do SheepDesk. A conexão usa o seu ssh-agent
-            (ou o caminho de uma chave): nenhuma senha ou chave é guardada, e nada é alterado no servidor.
+            {tr.servers.addServerWhereProjectRunsTo}
           </p>
           <button type="button" className="primary" onClick={() => setEditing({ server: null, step: 1 })}>
             <IconPlus size={14} />
-            Adicionar servidor
+            {tr.servers.addServer}
           </button>
         </div>
       ) : (
         <div className="cards">
           {servers.map((s) => {
             const names = projects.filter((p) => s.project_ids.includes(p.id)).map((p) => p.name);
-            const state = blocked ? "bloqueado" : s.link.state !== "desconectado" ? s.link.state : s.link.ended === "queda" ? "a conexão caiu" : s.last_error ? "falhou" : "desconectado";
+            const state = blocked ? tr.common.blocked : s.link.state !== "desconectado" ? linkLabel(s.link.state) : s.link.ended === "queda" ? tr.servers.theConnectionDropped : s.last_error ? tr.servers.failed : tr.servers.disconnected;
             return (
               <div key={s.id} className={"card server-card " + s.environment}>
                 <div className="row">
@@ -186,22 +187,22 @@ export default function ServersScreen({
                   {s.port !== 22 ? `:${s.port}` : ""}
                 </code>
                 <div className="small muted">
-                  {state} · última conexão: {ago(s.last_connected)}
-                  {!s.fingerprints.length && <span className="warn-text"> · impressão digital não confirmada</span>}
+                  {tr.servers.lastConnection(state, ago(s.last_connected))}
+                  {!s.fingerprints.length && <span className="warn-text"> {tr.servers.fingerprintNotConfirmed}</span>}
                 </div>
                 {s.last_error && !s.connected && <div className="danger-text small ellipsis" title={splitError(s.last_error).message}>{splitError(s.last_error).message}</div>}
                 <div className="chips row small">
-                  {names.length ? names.map((n) => <span key={n} className="chip">{n}</span>) : <span className="muted">sem projeto associado</span>}
+                  {names.length ? names.map((n) => <span key={n} className="chip">{n}</span>) : <span className="muted">{tr.servers.noLinkedProject}</span>}
                 </div>
                 <div className="card-foot">
                   <button type="button" className="primary" onClick={() => setOpen(s.id)}>
-                    Logs e status
+                    {tr.servers.logsAndStatus}
                   </button>
                   <button type="button" onClick={() => setEditing({ server: s, step: 1 })}>
-                    Editar
+                    {tr.common.edit}
                   </button>
                   <span className="grow" />
-                  <button type="button" className="ghost" aria-label={`Remover ${s.name}`} title="Remover" onClick={() => void remove(s)}>
+                  <button type="button" className="ghost" aria-label={tr.servers.remove(s.name)} title={tr.common.remove} onClick={() => void remove(s)}>
                     <IconTrash size={14} />
                   </button>
                 </div>
@@ -215,7 +216,7 @@ export default function ServersScreen({
   );
 }
 
-const STEPS = ["Conexão", "Testar e confirmar", "O que liberar", "Segurança e IA"];
+const steps = () => [tr.servers.connection, tr.servers.testAndConfirm, tr.servers.whatToAllow, tr.servers.securityAndAi];
 
 function Wizard({
   projects,
@@ -279,17 +280,17 @@ function Wizard({
   }
 
   return (
-    <div className="overlay" role="dialog" aria-modal="true" aria-label="Servidor">
+    <div className="overlay" role="dialog" aria-modal="true" aria-label={tr.common.server}>
       <div className="modal wide wizard">
-        <ProdBand server={{ name: form.name || "servidor novo", environment: form.environment }} />
+        <ProdBand server={{ name: form.name || tr.servers.newServer, environment: form.environment }} />
         <div className="row">
-          <h2 className="grow">{initial ? `Editar ${initial.name}` : "Adicionar servidor"}</h2>
-          <button type="button" className="ghost" aria-label="Fechar" onClick={() => void cancel()}>
+          <h2 className="grow">{initial ? tr.servers.edit(initial.name) : tr.servers.addServer}</h2>
+          <button type="button" className="ghost" aria-label={tr.common.close} onClick={() => void cancel()}>
             <IconX size={15} />
           </button>
         </div>
         <ol className="wizard-steps">
-          {STEPS.map((label, i) => (
+          {steps().map((label, i) => (
             <li key={label} className={step === i + 1 ? "active" : step > i + 1 ? "done" : ""}>
               <button type="button" disabled={!saved || busy} onClick={() => setStep(i + 1)}>
                 <span className="step-n">{step > i + 1 ? <IconCheck size={12} /> : i + 1}</span>
@@ -308,17 +309,17 @@ function Wizard({
 
         <div className="row wizard-foot">
           <button type="button" className="ghost" onClick={() => void cancel()}>
-            {initial || step === 4 ? "Fechar" : "Cancelar"}
+            {initial || step === 4 ? tr.common.close : tr.common.cancel}
           </button>
           <span className="grow" />
           {step > 1 && (
             <button type="button" disabled={busy} onClick={() => setStep((s) => s - 1)}>
-              Voltar
+              {tr.common.back}
             </button>
           )}
           {step < 4 ? (
             <button type="button" className="primary" disabled={busy} onClick={() => void next()}>
-              {busy ? "Salvando..." : "Próximo"}
+              {busy ? tr.common.saving : tr.servers.next}
             </button>
           ) : (
             <button
@@ -329,7 +330,7 @@ function Wizard({
                 if (await persist()) close();
               }}
             >
-              {busy ? "Salvando..." : "Salvar servidor"}
+              {busy ? tr.common.saving : tr.servers.saveServer}
             </button>
           )}
         </div>
@@ -342,19 +343,19 @@ type SetField = <K extends keyof ServerInput>(key: K, value: ServerInput[K]) => 
 
 function StepConnection({ form, set }: { form: ServerInput; set: SetField }) {
   const envs: { id: Environment; label: string }[] = [
-    { id: "producao", label: "Produção" },
-    { id: "homologacao", label: "Homologação" },
-    { id: "teste", label: "Teste" },
+    { id: "producao", label: tr.servers.production },
+    { id: "homologacao", label: tr.servers.staging },
+    { id: "teste", label: tr.servers.test },
   ];
   return (
     <div className="form-grid">
       <label className="span-2">
-        Nome
-        <input value={form.name} placeholder="ex.: Loja (produção)" onChange={(e) => set("name", e.target.value)} />
+        {tr.common.name}
+        <input value={form.name} placeholder={tr.servers.eGStoreProduction} onChange={(e) => set("name", e.target.value)} />
       </label>
       <div className="span-2 field">
-        <span className="field-label">Ambiente</span>
-        <div className="segmented env-pick" role="radiogroup" aria-label="Ambiente">
+        <span className="field-label">{tr.common.environment2}</span>
+        <div className="segmented env-pick" role="radiogroup" aria-label={tr.common.environment2}>
           {envs.map((e) => (
             <button
               key={e.id}
@@ -370,30 +371,29 @@ function StepConnection({ form, set }: { form: ServerInput; set: SetField }) {
         </div>
       </div>
       <label>
-        Endereço (host ou IP)
-        <input value={form.host} placeholder="app.exemplo.com" autoCapitalize="off" spellCheck={false} onChange={(e) => set("host", e.target.value)} />
+        {tr.servers.addressHostOrIp}
+        <input value={form.host} placeholder={tr.servers.appExampleCom} autoCapitalize="off" spellCheck={false} onChange={(e) => set("host", e.target.value)} />
       </label>
       <label>
-        Porta
+        {tr.common.port2}
         <input type="number" min={1} max={65535} value={form.port} onChange={(e) => set("port", Number(e.target.value) || 0)} />
       </label>
       <ReachField form={form} set={set} />
       <label>
-        Usuário
+        {tr.common.user}
         <input value={form.user} placeholder="sheepdesk-ro" autoCapitalize="off" spellCheck={false} onChange={(e) => set("user", e.target.value)} />
       </label>
       <label>
-        Caminho da chave (opcional)
+        {tr.servers.keyPathOptional}
         <input
           value={form.key_path}
-          placeholder="vazio = usa o ssh-agent"
+          placeholder={tr.servers.emptyUsesSshAgent}
           spellCheck={false}
           onChange={(e) => set("key_path", e.target.value)}
         />
       </label>
       <p className="span-2 muted small">
-        O SheepDesk usa o <code>ssh</code> do sistema com o seu <b>ssh-agent</b>. Se informar um caminho, ele só é repassado ao ssh: a chave
-        nunca é lida nem guardada pelo app, e senha de SSH não é aceita. Use um usuário dedicado só leitura (o roteiro está no passo 3).
+        {tr.servers.sheepdeskUsesSystemsSshWithYour}
       </p>
     </div>
   );
@@ -423,13 +423,13 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
   /** Uma conexão sem login. Outro tipo de chave só quando o usuário pede. */
   async function readKey(kind: string | null = null) {
     setIdentity(null);
-    setScan(await step("Lendo a impressão digital...", () => serversApi.scan(server.id, kind)));
+    setScan(await step(tr.servers.readingTheFingerprint, () => serversApi.scan(server.id, kind)));
   }
 
   /** Abre a conexão única (se ainda não estiver aberta) e confere o usuário por ela. */
   async function login() {
     setIdentity(null);
-    const result = await step("Conectando...", async () => {
+    const result = await step(tr.common.connecting, async () => {
       onServer(await serversApi.connect(server.id));
       return serversApi.test(server.id);
     });
@@ -441,7 +441,7 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
 
   async function trust() {
     if (!scan) return;
-    const s = await step("Gravando...", () => serversApi.trust(server.id, scan.keys.map((k) => k.fingerprint)));
+    const s = await step(tr.servers.saving, () => serversApi.trust(server.id, scan.keys.map((k) => k.fingerprint)));
     if (s) {
       onServer(s);
       setScan({ ...scan, status: "igual" });
@@ -452,11 +452,11 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
   async function forget() {
     if (
       !window.confirm(
-        "Esquecer a chave confirmada deste servidor? Faça isso só se quem administra o servidor confirmou a troca (ex.: reinstalação). Depois, teste de novo e confira a impressão digital nova.",
+        tr.servers.forgetThisServersConfirmedKeyOnly,
       )
     )
       return;
-    const s = await step("Esquecendo...", () => serversApi.forgetKey(server.id));
+    const s = await step(tr.servers.forgetting, () => serversApi.forgetKey(server.id));
     if (s) {
       onServer(s);
       setScan(null);
@@ -466,16 +466,14 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
   return (
     <div className="stack">
       <p className="muted small">
-        O teste pede a chave pública do servidor (sem logar) e mostra a <b>impressão digital</b>. Confira com quem administra o servidor,
-        ou rode lá: <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>. Só depois de você confirmar o app passa a conectar, e
-        exige sempre a mesma chave.
+        {tr.servers.testAsksForServersPublicKey}
       </p>
       <FirewallNotice via={server.via} />
       {server.fingerprints.length > 0 && !scan && (
         <div className="banner success">
           <IconShield size={16} />
           <div className="grow small">
-            Impressão digital já confirmada:
+            {tr.servers.fingerprintAlreadyConfirmed}
             {server.fingerprints.map((f) => (
               <div key={f} className="mono">
                 {f}
@@ -486,16 +484,16 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
       )}
       <div className="row">
         <button type="button" className="primary" disabled={!!busy} onClick={() => void (confirmed ? login() : readKey())}>
-          {busy || (confirmed ? (server.connected ? "Testar pela conexão aberta" : "Conectar e testar") : "Testar conexão (ler impressão digital)")}
+          {busy || (confirmed ? (server.connected ? tr.servers.testOverOpenConnection : tr.servers.connectAndTest) : tr.servers.testConnectionReadFingerprint)}
         </button>
         {confirmed && (
-          <button type="button" className="ghost" disabled={!!busy} title="Uma conexão sem login, só para comparar a chave do servidor com a confirmada" onClick={() => void readKey()}>
-            Comparar impressão digital
+          <button type="button" className="ghost" disabled={!!busy} title={tr.servers.connectionWithoutLoginJustToCompare} onClick={() => void readKey()}>
+            {tr.servers.compareFingerprint}
           </button>
         )}
         {confirmed && (
           <button type="button" className="ghost" disabled={!!busy} onClick={() => void forget()}>
-            Esquecer a chave salva
+            {tr.servers.forgetTheSavedKey}
           </button>
         )}
       </div>
@@ -504,21 +502,21 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
 
       {scan?.status === "novo" && (
         <div className="fingerprint-box">
-          <b>Primeira conexão com {server.host}. Esta é a impressão digital do servidor:</b>
+          <b>{tr.servers.firstConnectionToThisIsServers(server.host)}</b>
           {scan.keys.map((k) => (
             <div key={k.fingerprint} className="row small">
               <span className="tag">{k.kind}</span>
               <code className="mono fingerprint">{k.fingerprint}</code>
             </div>
           ))}
-          <p className="small muted">Se não bater com a do servidor, não confirme: alguém pode estar se passando por ele.</p>
+          <p className="small muted">{tr.servers.ifItDoesNotMatchServers}</p>
           <div className="row">
             <button type="button" className="primary" disabled={!!busy} onClick={() => void trust()}>
               <IconCheck size={14} />
-              Confere: confiar e conectar
+              {tr.servers.itMatchesTrustAndConnect}
             </button>
             <button type="button" className="ghost" onClick={() => setScan(null)}>
-              Não confere
+              {tr.servers.itDoesNotMatch}
             </button>
           </div>
         </div>
@@ -526,7 +524,7 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
 
       {scan?.status === "igual" && !identity && !busy && error === null && (
         <div className="banner success" role="status">
-          <IconCheck size={16} /> A impressão digital do servidor é a mesma que você confirmou.
+          <IconCheck size={16} /> {tr.servers.serversFingerprintIsSameOneYou}
         </div>
       )}
 
@@ -534,11 +532,11 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
         <div className="banner warning" role="status">
           <IconAlert size={16} />
           <span className="grow">
-            O servidor respondeu, mas não tem chave do tipo <b>{scan.kind}</b>. Escolha outro tipo para ler (cada leitura é uma conexão nova).
+            {tr.servers.serverRespondedButItHasNo(scan.kind)}
           </span>
           {["ecdsa", "rsa"].filter((k) => k !== scan.kind).map((k) => (
             <button key={k} type="button" disabled={!!busy} onClick={() => void readKey(k)}>
-              Ler {k.toUpperCase()}
+              {tr.servers.read(k.toUpperCase())}
             </button>
           ))}
         </div>
@@ -548,11 +546,10 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
         <div className="banner danger" role="alert">
           <IconShield size={17} />
           <div className="grow">
-            <b>A CHAVE DO SERVIDOR MUDOU.</b> O servidor mostrou uma chave diferente da que você confirmou. Pode ser uma reinstalação ou
-            alguém se passando por ele. O SheepDesk não conecta e não aceita a chave nova sozinho.
+            {tr.servers.serverKeyHasChangedServerShowed}
             {scan.keys.map((k) => (
               <div key={k.fingerprint} className="mono small">
-                agora: {k.kind} {k.fingerprint}
+                {tr.servers.now(k.kind, k.fingerprint)}
               </div>
             ))}
           </div>
@@ -563,8 +560,8 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
         <div className={"banner " + (identity.warnings.length ? "warning" : "success")} role="status">
           {identity.warnings.length ? <IconAlert size={16} /> : <IconCheck size={16} />}
           <div className="grow">
-            Conectado como <b>{identity.user}</b>
-            {identity.groups.length > 0 && <span className="muted small"> (grupos: {identity.groups.join(", ")})</span>}
+            {tr.servers.connectedAs(identity.user)}
+            {identity.groups.length > 0 && <span className="muted small"> {tr.servers.groups(identity.groups.join(", "))}</span>}
             {identity.warnings.map((w) => (
               <div key={w} className="small row">
                 <IconAlert size={13} /> {w}
@@ -578,9 +575,9 @@ function StepTest({ server, onServer }: { server: Server; onServer: (s: Server) 
 }
 
 const SOURCE_HINT: Record<SourceKind, string> = {
-  container: "nome do container (ex.: loja-web-1)",
-  compose: "nome do projeto do compose (ex.: loja)",
-  unit: "unidade do systemd (ex.: nginx.service)",
+  get container() { return tr.servers.containerNameEGStoreWeb; },
+  get compose() { return tr.servers.composeProjectNameEGStore; },
+  get unit() { return tr.servers.systemdUnitEGNginxService; },
   file: "/caminho/completo/do/arquivo.log",
   dir: "/srv/loja/storage/logs",
 };
@@ -629,7 +626,7 @@ function DirRow({
       <div className="row">
         <input
           className="grow mono"
-          aria-label="Pasta de log"
+          aria-label={tr.servers.logFolder}
           value={source.value}
           placeholder={SOURCE_HINT.dir}
           spellCheck={false}
@@ -637,22 +634,22 @@ function DirRow({
         />
         <input
           className="mono dir-pattern"
-          aria-label="Padrão de nome (opcional)"
+          aria-label={tr.servers.namePatternOptional}
           value={source.pattern ?? ""}
-          placeholder="ex.: laravel-*.log (opcional)"
-          title="Opcional: só arquivos com este nome (curingas * e ?). Filtrado no seu computador."
+          placeholder={tr.servers.eGLaravelLogOptional}
+          title={tr.servers.optionalOnlyFilesWithThisName}
           spellCheck={false}
           onChange={(e) => edit({ pattern: e.target.value })}
         />
         <button
           type="button"
           disabled={busy || !trusted || !source.value.trim()}
-          title={trusted ? "Lista os arquivos de log da pasta no servidor (só leitura)" : "Confirme a impressão digital e conecte no passo 2 para testar"}
+          title={trusted ? tr.servers.listsFoldersLogFilesOnServer : tr.servers.confirmFingerprintAndConnectInStep}
           onClick={() => void test()}
         >
-          {busy ? "Testando..." : "Testar pasta"}
+          {busy ? tr.common.testing : tr.servers.testFolder}
         </button>
-        <button type="button" className="ghost" aria-label="Remover pasta" onClick={onRemove}>
+        <button type="button" className="ghost" aria-label={tr.servers.removeFolder} onClick={onRemove}>
           <IconTrash size={14} />
         </button>
       </div>
@@ -663,24 +660,21 @@ function DirRow({
           <div className="grow small">
             {result.files.length ? (
               <>
-                <b>
-                  {result.total} arquivo{result.total === 1 ? "" : "s"} de log encontrado{result.total === 1 ? "" : "s"}.
-                </b>{" "}
-                Mais recentes:
+                {tr.servers.logFilesFoundMostRecent(result.total)}
                 <ul className="dir-files">
                   {result.files.slice(0, 3).map((f) => (
                     <li key={f.name}>
                       <code className="mono">{f.name}</code> · {fileSize(f.size)} · {ago(f.modified)}
-                      {f.compressed && " · compactado, não lido"}
+                      {f.compressed && tr.common.compressedNotRead}
                     </li>
                   ))}
                 </ul>
               </>
             ) : (
-              <b>A pasta existe, mas não tem arquivos de log.</b>
+              <b>{tr.servers.folderExistsButItHasNo}</b>
             )}
             {result.note && <div className="muted">{result.note}</div>}
-            {result.ignored > 0 && <div className="muted">{result.ignored} arquivo(s) ignorado(s): ocultos, de segredo ou fora do padrão.</div>}
+            {result.ignored > 0 && <div className="muted">{tr.servers.filesIgnoredHiddenSecretOrNot(result.ignored)}</div>}
           </div>
         </div>
       )}
@@ -714,12 +708,9 @@ function StepAllow({
   return (
     <div className="stack">
       <section className="wizard-section">
-        <h3>Pastas de log</h3>
+        <h3>{tr.servers.logFolders}</h3>
         <p className="muted small">
-          Cadastre a <b>pasta</b> onde o projeto grava os logs: o SheepDesk lista os arquivos dela (os diários também, como{" "}
-          <code>laravel-2026-12-18.log</code>) e abre o mais recente. <b>Laravel:</b> <code>/caminho/do/projeto/storage/logs</code>.
-          Cadastrar a pasta já a libera para leitura; arquivos de segredo (.env, chaves, credenciais), ocultos e links para fora dela
-          são sempre recusados. O padrão de nome é opcional e filtrado no seu computador.
+          {tr.servers.addFolderWhereProjectWritesIts}
         </p>
         {dirs.map(({ s, i }) => (
           <DirRow
@@ -732,17 +723,17 @@ function StepAllow({
         ))}
         <button type="button" className="dashed" onClick={() => set("sources", [...form.sources, { kind: "dir", value: "", pattern: "" }])}>
           <IconPlus size={13} />
-          Adicionar pasta de log
+          {tr.servers.addLogFolder}
         </button>
       </section>
 
       <section className="wizard-section">
-        <h3>Outras fontes de log</h3>
-        <p className="muted small">Containers, projetos do compose, serviços do systemd ou um arquivo específico (dentro de uma pasta de log ou da pasta do projeto).</p>
+        <h3>{tr.servers.otherLogSources}</h3>
+        <p className="muted small">{tr.servers.containersComposeProjectsSystemdServicesOr}</p>
         {others.map(({ s, i }) => (
           <div key={i} className="row">
             <select
-              aria-label="Tipo da fonte"
+              aria-label={tr.servers.sourceType}
               value={s.kind}
               onChange={(e) => set("sources", form.sources.map((x, j) => (j === i ? { ...x, kind: e.target.value as SourceKind } : x)))}
             >
@@ -754,70 +745,69 @@ function StepAllow({
             </select>
             <input
               className="grow mono"
-              aria-label="Fonte"
+              aria-label={tr.servers.source}
               value={s.value}
               placeholder={SOURCE_HINT[s.kind]}
               spellCheck={false}
               onChange={(e) => set("sources", form.sources.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
             />
-            <button type="button" className="ghost" aria-label="Remover fonte" onClick={() => set("sources", form.sources.filter((_, j) => j !== i))}>
+            <button type="button" className="ghost" aria-label={tr.servers.removeSource} onClick={() => set("sources", form.sources.filter((_, j) => j !== i))}>
               <IconTrash size={14} />
             </button>
           </div>
         ))}
         <button type="button" className="dashed" onClick={() => set("sources", [...form.sources, { kind: "container", value: "" }])}>
           <IconPlus size={13} />
-          Adicionar outra fonte
+          {tr.servers.addAnotherSource}
         </button>
         {usesDocker && (
           <label className="check small">
             <input type="checkbox" checked={form.docker_sudo} onChange={(e) => set("docker_sudo", e.target.checked)} />
-            Docker via sudo (regra do sudoers só para <code>docker ps</code> e <code>docker logs</code>, como no roteiro)
+            {tr.servers.dockerViaSudoSudoersRuleOnly}
           </label>
         )}
       </section>
 
       <section className="wizard-section">
-        <h3>Pasta do projeto no servidor</h3>
+        <h3>{tr.servers.projectFolderOnServer}</h3>
         <label>
-          Usada para ler o commit implantado (git rev-parse HEAD) e comparar com o local.
-          <input className="mono" value={form.project_dir} placeholder="/srv/loja (opcional)" spellCheck={false} onChange={(e) => set("project_dir", e.target.value)} />
+          {tr.servers.usedToReadDeployedCommitGit}
+          <input className="mono" value={form.project_dir} placeholder={tr.servers.srvStoreOptional} spellCheck={false} onChange={(e) => set("project_dir", e.target.value)} />
         </label>
-        <p className="muted small">A pasta do projeto também fica liberada para leitura na aba Arquivos (sem .env, chaves, credenciais, ocultos e links para fora).</p>
+        <p className="muted small">{tr.servers.projectFolderAlsoBecomesReadableIn}</p>
       </section>
 
       <section className="wizard-section">
-        <h3>Pastas de código (opcional)</h3>
+        <h3>{tr.servers.codeFoldersOptional}</h3>
         <p className="muted small">
-          Outras pastas que a aba <b>Arquivos</b> pode ler (por exemplo, a pasta de um release em <code>/srv/loja/releases/atual</code>). As mesmas regras das pastas
-          de log: nada de <code>/</code>, <code>/etc</code>, <code>/home</code> inteira nem pastas de segredo.
+          {tr.servers.otherFoldersFilesTabCanRead}
         </p>
         {form.code_dirs.map((d, i) => (
           <div key={i} className="row">
             <input
               className="grow mono"
-              aria-label="Pasta de código"
+              aria-label={tr.servers.codeFolder}
               value={d}
-              placeholder="/srv/loja/app"
+              placeholder={tr.servers.srvStoreApp}
               spellCheck={false}
               onChange={(e) => set("code_dirs", form.code_dirs.map((x, j) => (j === i ? e.target.value : x)))}
             />
-            <button type="button" className="ghost" aria-label="Remover pasta de código" onClick={() => set("code_dirs", form.code_dirs.filter((_, j) => j !== i))}>
+            <button type="button" className="ghost" aria-label={tr.servers.removeCodeFolder} onClick={() => set("code_dirs", form.code_dirs.filter((_, j) => j !== i))}>
               <IconTrash size={14} />
             </button>
           </div>
         ))}
         <button type="button" className="dashed" onClick={() => set("code_dirs", [...form.code_dirs, ""])}>
           <IconPlus size={13} />
-          Adicionar pasta de código
+          {tr.servers.addCodeFolder}
         </button>
       </section>
 
       <DbSection form={form} set={set} server={server} passwords={passwords} setPasswords={setPasswords} onServer={onServer} />
 
       <section className="wizard-section">
-        <h3>Projetos associados</h3>
-        <p className="muted small">O projeto associado ganha a aba "Online" (funciona também em projetos sem Docker).</p>
+        <h3>{tr.servers.linkedProjects}</h3>
+        <p className="muted small">{tr.servers.linkedProjectGetsOnlineTabIt}</p>
         <div className="chips row">
           {projects.map((p) => (
             <label key={p.id} className="check small project-check">
@@ -829,13 +819,13 @@ function StepAllow({
               {p.name}
             </label>
           ))}
-          {!projects.length && <span className="muted small">Nenhum projeto cadastrado.</span>}
+          {!projects.length && <span className="muted small">{tr.common.noProjectsAdded2}</span>}
         </div>
       </section>
 
       <section className="wizard-section">
         <div className="row">
-          <h3 className="grow">Roteiro do usuário só leitura</h3>
+          <h3 className="grow">{tr.servers.readOnlyUserScript}</h3>
           <button
             type="button"
             onClick={() => {
@@ -845,11 +835,11 @@ function StepAllow({
             }}
           >
             {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-            {copied ? "Copiado" : "Copiar roteiro"}
+            {copied ? tr.common.copied : tr.servers.copyScript}
           </button>
         </div>
         <p className="muted small">
-          Para rodar <b>você mesmo</b> no servidor, como administrador. O SheepDesk nunca executa isto sozinho.
+          {tr.servers.forYouToRunOnServer}
         </p>
         <pre className="script mono">{script}</pre>
       </section>
@@ -875,7 +865,7 @@ function MaskField({ value, onChange }: { value: string[]; onChange: (v: string[
   return (
     <textarea
       className="mono"
-      aria-label="Colunas mascaradas"
+      aria-label={tr.servers.maskedColumns}
       rows={2}
       value={text}
       onChange={(e) => setText(e.target.value)}
@@ -914,16 +904,12 @@ function DbSection({
   }
   return (
     <section className="wizard-section">
-      <h3>Banco de dados (somente leitura)</h3>
+      <h3>{tr.servers.databaseReadOnly}</h3>
       <p className="muted small">
-        O SheepDesk roda o cliente do banco (<code>psql</code> ou <code>mysql</code>) <b>no servidor</b>, pela mesma conexão SSH: o banco não precisa ficar exposto
-        nem ganha porta no seu computador. Endereço e porta são os de <b>dentro do servidor</b> (normalmente 127.0.0.1). A sessão abre em modo somente leitura, só
-        aceita SELECT/EXPLAIN/SHOW/DESCRIBE e mascara colunas sensíveis. A senha vai para o <b>cofre do sistema</b> (nunca para o banco do app, arquivos, argumentos
-        ou logs).
+        {tr.servers.sheepdeskRunsDatabaseClientPsqlOr}
       </p>
       <p className="small warn-text">
-        Recomendado: um usuário do banco só de leitura. Postgres: <code>CREATE ROLE sheepdesk_ro LOGIN PASSWORD '...'; GRANT CONNECT ON DATABASE loja TO sheepdesk_ro; GRANT USAGE ON SCHEMA public TO sheepdesk_ro; GRANT SELECT ON ALL TABLES IN SCHEMA public TO sheepdesk_ro;</code>{" "}
-        MySQL: <code>CREATE USER 'sheepdesk_ro'@'127.0.0.1' IDENTIFIED BY '...'; GRANT SELECT ON loja.* TO 'sheepdesk_ro'@'127.0.0.1';</code>
+        {tr.servers.recommendedReadOnlyDatabaseUserPostgres}
       </p>
       {error !== null && <ErrorBox error={error} />}
       {form.databases.map((d, i) => {
@@ -932,9 +918,9 @@ function DbSection({
           <div key={i} className="db-card">
             <div className="db-row">
               <label className="field">
-                <span className="field-label">Tipo</span>
+                <span className="field-label">{tr.common.type}</span>
                 <select
-                  aria-label="Tipo do banco"
+                  aria-label={tr.servers.databaseType}
                   value={d.engine}
                   onChange={(e) => {
                     const engine = e.target.value as DbEngine;
@@ -949,55 +935,55 @@ function DbSection({
                 </select>
               </label>
               <label className="field">
-                <span className="field-label">Endereço no servidor</span>
-                <input className="mono" aria-label="Endereço do banco" value={d.host} spellCheck={false} onChange={(e) => change(i, { host: e.target.value })} />
+                <span className="field-label">{tr.servers.addressOnTheServer}</span>
+                <input className="mono" aria-label={tr.servers.databaseAddress} value={d.host} spellCheck={false} onChange={(e) => change(i, { host: e.target.value })} />
               </label>
               <label className="field">
-                <span className="field-label">Porta</span>
-                <input className="mono" aria-label="Porta do banco" type="number" value={d.port} onChange={(e) => change(i, { port: Number(e.target.value) || 0 })} />
+                <span className="field-label">{tr.common.port2}</span>
+                <input className="mono" aria-label={tr.servers.databasePort} type="number" value={d.port} onChange={(e) => change(i, { port: Number(e.target.value) || 0 })} />
               </label>
               <label className="field">
-                <span className="field-label">Nome do banco</span>
-                <input className="mono" aria-label="Nome do banco" value={d.database} placeholder="loja" spellCheck={false} onChange={(e) => change(i, { database: e.target.value })} />
+                <span className="field-label">{tr.servers.databaseName}</span>
+                <input className="mono" aria-label={tr.servers.databaseName} value={d.database} placeholder={tr.servers.store} spellCheck={false} onChange={(e) => change(i, { database: e.target.value })} />
               </label>
               <label className="field">
-                <span className="field-label">Usuário do banco</span>
-                <input className="mono" aria-label="Usuário do banco" value={d.user} spellCheck={false} onChange={(e) => change(i, { user: e.target.value })} />
+                <span className="field-label">{tr.servers.databaseUser}</span>
+                <input className="mono" aria-label={tr.servers.databaseUser} value={d.user} spellCheck={false} onChange={(e) => change(i, { user: e.target.value })} />
               </label>
-              <button type="button" className="ghost" aria-label="Remover banco" onClick={() => set("databases", form.databases.filter((_, j) => j !== i))}>
+              <button type="button" className="ghost" aria-label={tr.servers.removeDatabase} onClick={() => set("databases", form.databases.filter((_, j) => j !== i))}>
                 <IconTrash size={14} />
               </button>
             </div>
             <div className="row">
               <label className="field grow">
-                <span className="field-label">Senha (vai para o cofre do sistema ao salvar)</span>
+                <span className="field-label">{tr.servers.passwordGoesToSystemKeychainWhen}</span>
                 <input
                   type="password"
-                  aria-label="Senha do banco"
+                  aria-label={tr.servers.databasePassword}
                   autoComplete="new-password"
                   value={passwords[i] ?? ""}
-                  placeholder={stored ? "•••••• guardada no cofre (digite para trocar)" : "senha do usuário do banco"}
+                  placeholder={stored ? tr.servers.storedInKeychainTypeToReplace : tr.servers.databaseUsersPassword}
                   onChange={(e) => setPasswords({ ...passwords, [i]: e.target.value })}
                 />
               </label>
               {stored && (
                 <span className="status-badge on">
-                  <IconShield size={11} /> senha no cofre
+                  <IconShield size={11} /> {tr.servers.passwordInTheKeychain}
                 </span>
               )}
               {stored && (
                 <button type="button" className="ghost" onClick={() => void clear(d.id)}>
-                  Apagar senha
+                  {tr.servers.deletePassword}
                 </button>
               )}
             </div>
             <label className="field">
-              <span className="field-label">Colunas mascaradas (nomes ou pedaços de nome, separados por vírgula)</span>
+              <span className="field-label">{tr.servers.maskedColumnsNamesOrPartsOf}</span>
               <MaskField value={d.mask_columns} onChange={(mask_columns) => change(i, { mask_columns })} />
             </label>
             <label className="check small">
               <input type="checkbox" checked={d.mask_emails} onChange={(e) => change(i, { mask_emails: e.target.checked })} />
-              Mascarar e-mails (colunas de e-mail e endereços dentro do texto)
+              {tr.servers.maskEmailsEmailColumnsAndAddresses}
             </label>
           </div>
         );
@@ -1005,7 +991,7 @@ function DbSection({
       {form.databases.length < 5 && (
         <button type="button" className="dashed" onClick={() => set("databases", [...form.databases, { ...NEW_DB }])}>
           <IconPlus size={13} />
-          Adicionar banco
+          {tr.servers.addDatabase}
         </button>
       )}
     </section>
@@ -1016,30 +1002,27 @@ function StepSecurity({ form, set }: { form: ServerInput; set: SetField }) {
   return (
     <div className="stack">
       <section className="wizard-section">
-        <h3>O que o SheepDesk faz neste servidor</h3>
+        <h3>{tr.servers.whatSheepdeskDoesOnThisServer}</h3>
         <ul className="small security-list">
-          <li>Só operações fixas de leitura: logs (docker, journalctl, lista e tail nas pastas de log), status (disco, memória, containers, serviços, commit), arquivos de texto nas pastas liberadas e consultas SELECT ao banco em sessão somente leitura.</li>
-          <li>Nenhum comando livre, nada escrito no servidor, nenhuma senha ou chave de SSH guardada. A senha do banco fica no cofre do sistema.</li>
-          <li>SSH sem TTY, sem encaminhar o seu agente, com a impressão digital confirmada e uma conexão única, que só abre quando você clica em Conectar e fecha em Desconectar, ao sair do app ou depois de 30 min sem uso. Nada reconecta sozinho.</li>
-          <li>Senhas, tokens e chaves que aparecem na saída são escondidos; colunas sensíveis do banco são mascaradas.</li>
-          <li>Cada consulta fica no registro de auditoria (tipo, servidor, resultado e tamanho; nunca o conteúdo).</li>
-          <li>"Desconectar tudo" fecha as conexões e bloqueia novas até você religar.</li>
+          <li>{tr.servers.onlyFixedReadOperationsLogsDocker}</li>
+          <li>{tr.servers.noFreeFormCommandsNothingWritten}</li>
+          <li>{tr.servers.sshWithoutTtyWithoutForwardingYour}</li>
+          <li>{tr.servers.passwordsTokensAndKeysThatAppear}</li>
+          <li>{tr.servers.everyQueryIsRecordedInAudit}</li>
+          <li>{tr.servers.disconnectAllClosesConnectionsAndBlocks}</li>
         </ul>
       </section>
       <section className={"wizard-section ai-box" + (form.ai_allowed ? " on" : "")}>
         <label className="check">
           <input type="checkbox" checked={form.ai_allowed} onChange={(e) => set("ai_allowed", e.target.checked)} />
-          <b>Permitir que a IA veja dados deste servidor</b>
+          <b>{tr.servers.allowAiToSeeThisServers}</b>
         </label>
         <p className="small">
-          Desligada por padrão. Ligada, o botão <b>Investigar com IA</b> (aba Online) permite que a IA leia, pelas ferramentas fixas do SheepDesk, trechos de logs,
-          arquivos de texto das pastas liberadas, o status e linhas de consultas SELECT ao banco deste servidor. Esse conteúdo é <b>enviado ao provedor de IA</b>{" "}
-          (Anthropic, pelo Claude Code instalado neste computador), depois de esconder segredos e mascarar dados sensíveis.
-          {form.environment === "producao" && " Em produção, isso significa enviar dados de produção a um serviço externo (cada investigação pede uma confirmação a mais)."}
+          {tr.servers.offByDefaultWhenOnInvestigate}
+          {form.environment === "producao" && tr.servers.inProductionThisMeansSendingProduction}
         </p>
         <p className="small muted">
-          A IA não recebe a sua chave SSH nem a senha do banco, não tem terminal e não escreve nada; cada leitura aparece na linha do tempo e na auditoria, com
-          limite de leituras, de volume e de tempo por investigação.
+          {tr.servers.aiDoesNotReceiveYourSsh}
         </p>
       </section>
     </div>

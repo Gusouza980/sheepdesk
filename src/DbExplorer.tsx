@@ -14,6 +14,7 @@ import {
   IconTrash,
   IconX,
 } from "./Icons";
+import { locale, tr } from "./i18n";
 
 export type DbTable = { name: string; rows_estimate: number; size: string };
 export type DbColumn = {
@@ -79,7 +80,7 @@ function buildCsv(columns: string[], rows: string[][]): string {
 }
 
 function formatTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return new Date(ms).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
 export default function DbExplorer({ projectId, service, engine, database, ready }: Props) {
@@ -322,13 +323,13 @@ export default function DbExplorer({ projectId, service, engine, database, ready
           <IconAlert size={17} />
           <span className="grow">
             {service
-              ? <>Inicie o serviço <b className="mono">{service}</b> e selecione um banco para explorar tabelas e executar queries SQL.</>
-              : "Selecione e inicie um serviço de banco de dados para usar o Explorador & SQL."}
+              ? <>{tr.database.startServiceAndSelectDatabaseTo(service)}</>
+              : tr.database.selectAndStartDatabaseServiceTo}
           </span>
         </div>
         <div className="empty muted">
           <IconDatabase size={26} />
-          <p>O Explorador SQL está aguardando o banco ficar disponível.</p>
+          <p>{tr.database.sqlExplorerIsWaitingForDatabase}</p>
         </div>
       </div>
     );
@@ -341,15 +342,15 @@ export default function DbExplorer({ projectId, service, engine, database, ready
         <div className="row">
           <div className="section-title">
             <IconDatabase size={15} />
-            <h2>Tabelas</h2>
+            <h2>{tr.database.tables}</h2>
             <span className="section-count">{tables.length}</span>
           </div>
           <button
             className="ghost icon-btn"
             onClick={loadTables}
             disabled={tablesLoading}
-            title="Recarregar tabelas"
-            aria-label="Recarregar tabelas"
+            title={tr.database.reloadTables}
+            aria-label={tr.database.reloadTables}
           >
             <IconRefresh size={14} />
           </button>
@@ -360,8 +361,8 @@ export default function DbExplorer({ projectId, service, engine, database, ready
           <input
             value={tableFilter}
             onChange={(e) => setTableFilter(e.target.value)}
-            placeholder="Filtrar tabelas..."
-            aria-label="Filtrar tabelas"
+            placeholder={tr.database.filterTables}
+            aria-label={tr.database.filterTables2}
           />
         </div>
 
@@ -372,11 +373,11 @@ export default function DbExplorer({ projectId, service, engine, database, ready
           </div>
         )}
 
-        {tablesLoading && <div className="muted small">Carregando tabelas...</div>}
+        {tablesLoading && <div className="muted small">{tr.database.loadingTables}</div>}
 
         {!tablesLoading && !tablesError && filteredTables.length === 0 && (
           <div className="muted small">
-            {tables.length === 0 ? "Nenhuma tabela encontrada neste banco." : "Nenhuma tabela corresponde ao filtro."}
+            {tables.length === 0 ? tr.database.noTablesFoundInThisDatabase : tr.database.noTablesMatchFilter}
           </div>
         )}
 
@@ -401,12 +402,12 @@ export default function DbExplorer({ projectId, service, engine, database, ready
         className="db-resizer"
         role="separator"
         aria-orientation="vertical"
-        aria-label="Redimensionar lista de tabelas"
+        aria-label={tr.database.resizeTheTableList}
         aria-valuemin={SIDE.min}
         aria-valuemax={SIDE.max}
         aria-valuenow={sideWidth}
         tabIndex={0}
-        title="Arraste para redimensionar. Duplo clique volta ao padrão."
+        title={tr.database.dragToResizeDoubleClickTo}
         onPointerDown={(e) => {
           e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -436,15 +437,15 @@ export default function DbExplorer({ projectId, service, engine, database, ready
               <div className="section-title">
                 <IconDatabase size={15} />
                 <h2 className="mono">{selectedTable}</h2>
-                <span className="section-count">{columns.length} colunas</span>
+                <span className="section-count">{tr.database.columns(columns.length)}</span>
               </div>
               <button className="start" onClick={previewTable} disabled={querying}>
                 <IconPlay size={14} />
-                Ver 50 linhas
+                {tr.database.view50Rows}
               </button>
             </div>
 
-            {columnsLoading && <div className="muted small">Carregando colunas...</div>}
+            {columnsLoading && <div className="muted small">{tr.database.loadingColumns}</div>}
 
             {columnsError && (
               <div className="banner danger small">
@@ -458,10 +459,10 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                 <table>
                   <thead>
                     <tr>
-                      <th>Coluna</th>
-                      <th>Tipo</th>
-                      <th>Nulabilidade</th>
-                      <th>Padrão</th>
+                      <th>{tr.database.column}</th>
+                      <th>{tr.common.type}</th>
+                      <th>{tr.database.nullability}</th>
+                      <th>{tr.common.default2}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -491,7 +492,7 @@ export default function DbExplorer({ projectId, service, engine, database, ready
         <section className="card db-editor">
           <div className="row">
             <div className="section-title">
-              <h2>Editor SQL</h2>
+              <h2>{tr.database.sqlEditor}</h2>
               <span className="chip mono">
                 {service} · {database}
               </span>
@@ -501,13 +502,13 @@ export default function DbExplorer({ projectId, service, engine, database, ready
               onClick={() => {
                 setShowSaveForm((v) => !v);
                 if (!showSaveForm && !saveName && selectedTable) {
-                  setSaveName(`Consulta ${selectedTable}`);
+                  setSaveName(tr.database.query(selectedTable));
                 }
               }}
               disabled={!sql.trim()}
             >
               <IconPlus size={14} />
-              Salvar query
+              {tr.database.saveQuery}
             </button>
             <button
               type="button"
@@ -516,7 +517,7 @@ export default function DbExplorer({ projectId, service, engine, database, ready
               onClick={() => void runQuery(sql)}
             >
               <IconPlay size={14} />
-              {querying ? "Executando..." : "Executar (Ctrl+Enter)"}
+              {querying ? tr.common.running : tr.database.runCtrlEnter}
             </button>
           </div>
 
@@ -531,8 +532,8 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                 if (!querying && sql.trim()) void runQuery(sql);
               }
             }}
-            placeholder={`SELECT * FROM ${quoteTable(selectedTable || "tabela", engine)} LIMIT 50;`}
-            aria-label="Editor SQL"
+            placeholder={`SELECT * FROM ${quoteTable(selectedTable || tr.database.table, engine)} LIMIT 50;`}
+            aria-label={tr.database.sqlEditor}
           />
 
           {showSaveForm && (
@@ -550,8 +551,8 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                 autoFocus
                 value={saveName}
                 onChange={(e) => setSaveName(e.target.value)}
-                placeholder="Nome da query (ex.: Usuários ativos)"
-                aria-label="Nome da query"
+                placeholder={tr.database.queryNameEGActiveUsers}
+                aria-label={tr.database.queryName}
               />
               <label className="check">
                 <input
@@ -559,11 +560,11 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                   checked={saveFavorite}
                   onChange={(e) => setSaveFavorite(e.target.checked)}
                 />
-                Favorita
+                {tr.database.favorite}
               </label>
               <button type="submit" className="start" disabled={savingQuery || !saveName.trim()}>
                 <IconCheck size={14} />
-                {savingQuery ? "Salvando..." : editingQueryId ? "Atualizar" : "Salvar"}
+                {savingQuery ? tr.common.saving : editingQueryId ? tr.common.refresh : tr.common.save}
               </button>
               <button
                 type="button"
@@ -574,7 +575,7 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                 }}
               >
                 <IconX size={14} />
-                Cancelar
+                {tr.common.cancel}
               </button>
             </form>
           )}
@@ -598,20 +599,20 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                     {result.elapsed_ms} ms
                   </span>
                   <span className="tag mono">
-                    {result.rows.length} {result.rows.length === 1 ? "linha" : "linhas"}
+                    {result.rows.length} {result.rows.length === 1 ? tr.common.row : tr.common.rows}
                   </span>
-                  {result.truncated && <span className="pill stale">Truncado em 200 linhas</span>}
+                  {result.truncated && <span className="pill stale">{tr.database.truncatedAt200Rows}</span>}
                   <span className="grow" />
                   {result.columns.length > 0 && (
                     <button type="button" onClick={() => void handleCopyCsv()}>
                       {copiedCsv ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                      {copiedCsv ? "CSV copiado" : "Copiar CSV"}
+                      {copiedCsv ? tr.database.csvCopied : tr.database.copyCsv}
                     </button>
                   )}
                 </div>
 
                 {result.columns.length === 0 ? (
-                  <div className="muted small">Comando executado com sucesso (nenhuma coluna retornada).</div>
+                  <div className="muted small">{tr.database.commandCompletedNoColumnsReturned}</div>
                 ) : (
                   <div className="db-grid-wrap">
                     <table>
@@ -628,7 +629,7 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                         {result.rows.length === 0 ? (
                           <tr>
                             <td colSpan={result.columns.length} className="muted small">
-                              Nenhuma linha retornada.
+                              {tr.database.noRowsReturned}
                             </td>
                           </tr>
                         ) : (
@@ -654,7 +655,7 @@ export default function DbExplorer({ projectId, service, engine, database, ready
         {/* Queries salvas e Histórico da sessão */}
         <section className="card db-queries">
           <div className="row">
-            <div className="row" role="tablist" aria-label="Consultas">
+            <div className="row" role="tablist" aria-label={tr.database.queries}>
               <button
                 type="button"
                 role="tab"
@@ -662,7 +663,7 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                 className={"pick" + (queriesView === "saved" ? " active" : "")}
                 onClick={() => setQueriesView("saved")}
               >
-                Queries salvas ({savedQueries.length})
+                {tr.database.savedQueries(savedQueries.length)}
               </button>
               <button
                 type="button"
@@ -671,13 +672,13 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                 className={"pick" + (queriesView === "history" ? " active" : "")}
                 onClick={() => setQueriesView("history")}
               >
-                Histórico da sessão ({history.length})
+                {tr.database.sessionHistory(history.length)}
               </button>
             </div>
             <span className="grow" />
             {queriesView === "history" && history.length > 0 && (
               <button type="button" className="ghost small" onClick={() => setHistory([])}>
-                Limpar histórico
+                {tr.common.clearHistory}
               </button>
             )}
           </div>
@@ -691,7 +692,7 @@ export default function DbExplorer({ projectId, service, engine, database, ready
 
           {queriesView === "saved" ? (
             sortedSavedQueries.length === 0 ? (
-              <div className="muted small">Nenhuma query salva ainda. Escreva no editor e clique em &quot;Salvar query&quot;.</div>
+              <div className="muted small">{tr.database.noSavedQueriesYetWriteOne}</div>
             ) : (
               <div className="list">
                 {sortedSavedQueries.map((q) => (
@@ -700,8 +701,8 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                       type="button"
                       className="ghost icon-btn"
                       onClick={() => void toggleFavorite(q)}
-                      title={q.favorite ? "Remover dos favoritos" : "Marcar como favorita"}
-                      aria-label={q.favorite ? "Remover dos favoritos" : "Marcar como favorita"}
+                      title={q.favorite ? tr.database.removeFromFavorites : tr.database.markAsFavorite}
+                      aria-label={q.favorite ? tr.database.removeFromFavorites : tr.database.markAsFavorite}
                     >
                       <span className={q.favorite ? "ok" : "muted"}>{q.favorite ? "★" : "☆"}</span>
                     </button>
@@ -720,22 +721,22 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                         setSaveFavorite(q.favorite);
                       }}
                     >
-                      Carregar
+                      {tr.common.load}
                     </button>
                     {deletingQueryId === q.id ? (
                       <>
                         <button type="button" className="stop" onClick={() => void deleteSavedQuery(q.id)}>
-                          Confirmar
+                          {tr.common.confirm}
                         </button>
                         <button type="button" onClick={() => setDeletingQueryId(null)}>
-                          Cancelar
+                          {tr.common.cancel}
                         </button>
                       </>
                     ) : (
                       <button
                         type="button"
                         className="ghost icon-btn"
-                        aria-label={`Excluir query ${q.name}`}
+                        aria-label={tr.database.deleteQuery(q.name)}
                         onClick={() => setDeletingQueryId(q.id)}
                       >
                         <IconTrash size={14} />
@@ -746,7 +747,7 @@ export default function DbExplorer({ projectId, service, engine, database, ready
               </div>
             )
           ) : history.length === 0 ? (
-            <div className="muted small">Nenhuma query executada nesta sessão ainda.</div>
+            <div className="muted small">{tr.database.noQueriesRunInThisSession}</div>
           ) : (
             <div className="list">
               {history.map((h) => (
@@ -755,18 +756,18 @@ export default function DbExplorer({ projectId, service, engine, database, ready
                     <div className="row">
                       <span className="muted small mono">{formatTime(h.ranAt)}</span>
                       <span className={h.error ? "pill stale mono" : "pill ok-pill mono"}>
-                        {h.error ? "Erro" : `${h.rowCount} linhas · ${h.elapsed_ms} ms`}
+                        {h.error ? tr.common.error : tr.database.rowsMs(h.rowCount, h.elapsed_ms)}
                       </span>
                     </div>
                     <div className="mono small ellipsis">{h.sql}</div>
                     {h.error && <div className="error small ellipsis">{h.error}</div>}
                   </div>
                   <button type="button" onClick={() => setSql(h.sql)}>
-                    Carregar
+                    {tr.common.load}
                   </button>
                   <button type="button" className="start" onClick={() => void runQuery(h.sql)} disabled={querying}>
                     <IconPlay size={13} />
-                    Executar
+                    {tr.common.run2}
                   </button>
                 </div>
               ))}

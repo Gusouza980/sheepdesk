@@ -3,11 +3,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { IconAlert, IconCheck, IconCopy, IconShield, IconUnplug } from "./Icons";
 import { VIA_LABEL, ago, serversApi, splitError, vpnAddressHint, vpnGuide, type Server, type ServerInput, type Via } from "./servers";
+import { tr } from "./i18n";
 
 export function ViaBadge({ via }: { via: Via }) {
   if (via === "direto") return null;
   return (
-    <span className="via-badge" title="Você cadastrou este servidor como acessado por VPN">
+    <span className="via-badge" title={tr.online.youRegisteredThisServerAsAccessed}>
       <IconShield size={11} /> via VPN ({VIA_LABEL[via]})
     </span>
   );
@@ -22,7 +23,7 @@ function Commands({ text }: { text: string }) {
       <button
         type="button"
         className="ghost"
-        aria-label="Copiar comandos"
+        aria-label={tr.online.copyCommands}
         onClick={() => {
           void navigator.clipboard.writeText(text);
           setCopied(true);
@@ -30,23 +31,13 @@ function Commands({ text }: { text: string }) {
         }}
       >
         {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-        {copied ? "Copiado" : "Copiar"}
+        {copied ? tr.common.copied : tr.common.copy}
       </button>
     </div>
   );
 }
 
-const CHECK_COMMANDS = `# No SEU computador: qual é o seu IP público
-curl -4 https://ifconfig.me
-
-# No servidor, pelo console web do provedor (troque SEU_IP):
-sudo fail2ban-client status sshd                  # lista os IPs bloqueados
-sudo fail2ban-client set sshd unbanip SEU_IP      # libera
-sudo ufw status numbered                          # procure DENY ou LIMIT na porta do SSH
-# Só se o servidor usa CSF:
-sudo csf -g SEU_IP                                # procura o IP nas regras
-sudo csf -dr SEU_IP                               # tira do bloqueio permanente
-sudo csf -tr SEU_IP                               # tira do bloqueio temporário`;
+const checkCommands = () => tr.online.onYourComputerWhatYourPublic;
 
 /** Aviso sobre fail2ban/firewall: no cadastro (Direto) e junto do Conectar. */
 export function FirewallNotice({ via, open = false }: { via: Via; open?: boolean }) {
@@ -54,17 +45,15 @@ export function FirewallNotice({ via, open = false }: { via: Via; open?: boolean
     <div className="firewall-notice small">
       <div>
         <IconAlert size={14} />{" "}
-        <b>Muitas conexões SSH podem bloquear o seu IP.</b> O fail2ban ou o firewall (do servidor ou do provedor) pode entender várias conexões ou tentativas
-        seguidas como ataque. O SheepDesk usa uma conexão só e não insiste sozinho, o que reduz o risco, mas não o elimina.{" "}
-        {via === "direto" ? "Chegar ao servidor por VPN reduz mais." : "Na VPN o risco é menor se a faixa dela estiver liberada no servidor (veja o guia no cadastro)."}
+        {tr.online.tooManySshConnectionsCanGet}{" "}
+        {via === "direto" ? tr.online.reachingServerOverVpnReducesIt : tr.online.overVpnRiskIsLowerIf}
       </div>
       <details open={open}>
-        <summary>Como verificar e liberar o meu IP</summary>
+        <summary>{tr.online.howToCheckAndUnblockMy}</summary>
         <p className="muted">
-          Se você foi bloqueado, o SSH do seu computador também não entra: use o console web (terminal no navegador) do painel do provedor. Confira também se o painel
-          tem um firewall próprio.
+          {tr.online.ifYouWereBlockedSshFrom}
         </p>
-        <Commands text={CHECK_COMMANDS} />
+        <Commands text={checkCommands()} />
       </details>
     </div>
   );
@@ -76,18 +65,18 @@ export function ReachField({ form, set }: { form: ServerInput; set: (key: "via",
   const hint = vpnAddressHint(form.via, form.host.trim());
   return (
     <div className="span-2 field">
-      <span className="field-label">Como você chega ao servidor</span>
+      <span className="field-label">{tr.online.howYouReachServer}</span>
       <div className="row">
-        <div className="segmented" role="radiogroup" aria-label="Como você chega ao servidor">
+        <div className="segmented" role="radiogroup" aria-label={tr.online.howYouReachServer}>
           <button type="button" role="radio" aria-checked={!vpn} className={vpn ? "" : "active"} onClick={() => set("via", "direto")}>
-            Direto pela internet
+            {tr.online.directlyOverTheInternet}
           </button>
           <button type="button" role="radio" aria-checked={vpn} className={vpn ? "active" : ""} onClick={() => !vpn && set("via", "tailscale")}>
-            Por VPN
+            {tr.online.overVpn}
           </button>
         </div>
         {vpn && (
-          <div className="segmented" role="radiogroup" aria-label="Qual VPN">
+          <div className="segmented" role="radiogroup" aria-label={tr.online.whichVpn}>
             {(["tailscale", "wireguard"] as Via[]).map((v) => (
               <button key={v} type="button" role="radio" aria-checked={form.via === v} className={form.via === v ? "active" : ""} onClick={() => set("via", v)}>
                 {VIA_LABEL[v]}
@@ -110,7 +99,7 @@ function VpnGuide({ via, port }: { via: Via; port: number }) {
   return (
     <details className="vpn-guide small" open>
       <summary>
-        <b>Guia: {VIA_LABEL[via]}</b> <span className="muted">(você roda os comandos; o SheepDesk não instala nem configura nada)</span>
+        <b>{tr.online.guide(VIA_LABEL[via])}</b> <span className="muted">{tr.online.youRunCommandsSheepdeskDoesNot}</span>
       </summary>
       <ol>
         {vpnGuide(via, port).map((s) => (
@@ -122,8 +111,7 @@ function VpnGuide({ via, port }: { via: Via; port: number }) {
         ))}
       </ol>
       <p className="warn-text">
-        <IconAlert size={13} /> Liberar a faixa da VPN vale para <b>todos os aparelhos da sua rede VPN</b>, não só para este computador. Se a rede tem outras pessoas ou
-        aparelhos, libere só o IP deste computador na VPN.
+        <IconAlert size={13} /> {tr.online.allowingVpnRangeAppliesToEvery}
       </p>
     </details>
   );
@@ -177,16 +165,16 @@ export function ConnectBar({ server, changed }: { server: Server; changed: () =>
       <div className="connect-bar on">
         <span className="dot on" />
         <span className="grow small">
-          <b>Conectado.</b>{" "}
+          <b>{tr.online.connected}</b>{" "}
           <span className="muted">
             {link.single
-              ? "Tudo passa por esta conexão única. Ela fecha em Desconectar, ao sair do app ou depois de 30 min sem uso."
-              : "Neste sistema cada leitura abre a própria conexão SSH (veja o aviso abaixo)."}
+              ? tr.online.everythingGoesThroughThisSingleConnection
+              : tr.online.onThisSystemEachReadOpens}
           </span>
         </span>
         <button type="button" disabled={busy} onClick={() => void run(() => serversApi.disconnect(server.id))}>
           <IconUnplug size={13} />
-          Desconectar
+          {tr.online.disconnect}
         </button>
         {!link.single && <PerOperationNotice />}
       </div>
@@ -196,22 +184,22 @@ export function ConnectBar({ server, changed }: { server: Server; changed: () =>
   const connecting = busy || link.state === "conectando";
   const paused = !connecting && link.state === "pausado" && left > 0;
   const { message, detail } = splitError(error ?? link.message);
-  let title: ReactNode = <b>Desconectado.</b>;
-  let text = `O SheepDesk só conecta quando você clica em Conectar. Última conexão: ${ago(server.last_connected)}.`;
+  let title: ReactNode = <b>{tr.online.disconnected}</b>;
+  let text = tr.online.sheepdeskOnlyConnectsWhenYouClick(ago(server.last_connected));
   if (connecting) {
-    title = <b>Conectando...</b>;
-    text = "Abrindo uma única conexão SSH. Pode levar até 25 s.";
+    title = <b>{tr.common.connecting}</b>;
+    text = tr.online.openingSingleSshConnectionItCan;
   } else if (paused) {
-    title = <b>{link.message || "Servidor não responde, pausado."}</b>;
-    text = `Novo Conectar em ${clock(left)}. Insistir agora pode criar ou prolongar um bloqueio; a espera cresce a cada falha seguida.`;
+    title = <b>{link.message || tr.online.serverNotRespondingPaused}</b>;
+    text = tr.online.connectAvailableAgainInRetryingNow(clock(left));
   } else if (link.ended === "queda") {
-    title = <b>A conexão caiu.</b>;
-    text = "Seguir e a investigação por IA pararam. Nada é reconectado sozinho: clique em Conectar quando quiser.";
+    title = <b>{tr.online.theConnectionDropped}</b>;
+    text = tr.online.followAndAiInvestigationHaveStopped;
   } else if (link.ended === "inatividade") {
-    title = <b>Desconectado por falta de uso.</b>;
+    title = <b>{tr.online.disconnectedDueToInactivity}</b>;
   } else if (link.ended === "sem_resposta") {
-    title = <b>O servidor parou de responder.</b>;
-    text = "Antes de conectar de novo, vale conferir se o seu IP foi bloqueado.";
+    title = <b>{tr.online.theServerStoppedResponding}</b>;
+    text = tr.online.beforeConnectingAgainCheckWhetherYour;
   }
   const alert = paused || link.ended === "queda" || link.ended === "sem_resposta";
 
@@ -222,11 +210,11 @@ export function ConnectBar({ server, changed }: { server: Server; changed: () =>
         {title} <span className={alert ? "" : "muted"}>{text}</span>
       </span>
       <button type="button" className="primary" disabled={connecting || paused} onClick={() => void run(() => serversApi.connect(server.id))}>
-        {connecting ? "Conectando..." : paused ? `Conectar em ${clock(left)}` : "Conectar"}
+        {connecting ? tr.common.connecting : paused ? tr.online.connectIn(clock(left)) : tr.online.connect}
       </button>
       {connecting && (
         <button type="button" className="ghost" onClick={() => void serversApi.disconnect(server.id).then(changed, changed)}>
-          Cancelar
+          {tr.common.cancel}
         </button>
       )}
       {!connecting && (error !== null || (link.ended === "queda" && detail)) && (
@@ -234,7 +222,7 @@ export function ConnectBar({ server, changed }: { server: Server; changed: () =>
           {error !== null && <div className="danger-text">{message}</div>}
           {detail && (
             <details className="muted">
-              <summary>Detalhe técnico</summary>
+              <summary>{tr.online.technicalDetails}</summary>
               <code className="mono">{detail}</code>
             </details>
           )}
@@ -250,8 +238,7 @@ export function ConnectBar({ server, changed }: { server: Server; changed: () =>
 function PerOperationNotice() {
   return (
     <div className="firewall-notice small">
-      <IconAlert size={14} /> <b>Neste sistema não há conexão única.</b> O OpenSSH do Windows não reaproveita a conexão: cada leitura abre uma ou mais conexões novas, o que
-      aumenta o risco de bloqueio. O app espaça as leituras, desliga o Seguir e pausa depois de falhas, mas o recomendado aqui é usar VPN.
+      <IconAlert size={14} /> {tr.online.thereIsNoSingleConnectionOn}
     </div>
   );
 }

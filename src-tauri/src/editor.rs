@@ -57,8 +57,8 @@ fn args(location: &Location) -> Vec<String> {
 }
 
 pub fn open(location: &Location, id: &str) -> Result<(), String> {
-    let (_, name, command, install) = EDITORS.iter().find(|e| e.0 == id).ok_or("Editor desconhecido")?;
-    let program = locate(command, install).ok_or_else(|| format!("{name} não foi encontrado"))?;
+    let (_, name, command, install) = EDITORS.iter().find(|e| e.0 == id).ok_or(ts!("Editor desconhecido", "Unknown editor"))?;
+    let program = locate(command, install).ok_or_else(|| tr!("{name} não foi encontrado", "{name} was not found"))?;
     let mut cmd = Command::new(program);
     crate::appimage::clean(&mut cmd);
     cmd.args(args(location)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -67,7 +67,7 @@ pub fn open(location: &Location, id: &str) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // sem janela de console
     }
-    let mut child = cmd.spawn().map_err(|e| format!("Não foi possível abrir o {name}: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| tr!("Não foi possível abrir o {name}: {e}", "Could not open {name}: {e}"))?;
     // Recolhe o processo do lançador quando ele terminar.
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -76,22 +76,22 @@ pub fn open(location: &Location, id: &str) -> Result<(), String> {
 fn sanitize_rel_path(rel_path: &str) -> Result<String, String> {
     let normalized = rel_path.trim().replace('\\', "/");
     if normalized.is_empty() {
-        return Err("Caminho do arquivo inválido.".into());
+        return Err(ts!("Caminho do arquivo inválido.", "Invalid file path.").into());
     }
     let p = Path::new(&normalized);
     if p.is_absolute() {
-        return Err("Informe um caminho relativo ao projeto.".into());
+        return Err(ts!("Informe um caminho relativo ao projeto.", "Enter a path relative to the project.").into());
     }
     let mut parts = Vec::new();
     for comp in p.components() {
         match comp {
             Component::Normal(seg) => parts.push(seg.to_string_lossy().into_owned()),
             Component::CurDir => {}
-            _ => return Err("Caminho do arquivo inválido.".into()),
+            _ => return Err(ts!("Caminho do arquivo inválido.", "Invalid file path.").into()),
         }
     }
     if parts.is_empty() {
-        return Err("Caminho do arquivo inválido.".into());
+        return Err(ts!("Caminho do arquivo inválido.", "Invalid file path.").into());
     }
     Ok(parts.join("/"))
 }
@@ -123,16 +123,16 @@ pub fn open_file_at(location: &Location, id: Option<&str>, rel_path: &str, line:
         Some(wanted) => EDITORS
             .iter()
             .find(|e| e.0 == wanted)
-            .ok_or_else(|| "Editor desconhecido".to_string())
+            .ok_or_else(|| ts!("Editor desconhecido", "Unknown editor").to_string())
             .and_then(|&(eid, name, command, install)| {
                 locate(command, install)
                     .map(|p| (eid, name, p))
-                    .ok_or_else(|| format!("{name} não foi encontrado"))
+                    .ok_or_else(|| tr!("{name} não foi encontrado", "{name} was not found"))
             })?,
         None => EDITORS
             .iter()
             .find_map(|&(eid, name, command, install)| locate(command, install).map(|p| (eid, name, p)))
-            .ok_or_else(|| "Nenhum editor compatível (Cursor ou VS Code) foi encontrado no PATH.".to_string())?,
+            .ok_or_else(|| ts!("Nenhum editor compatível (Cursor ou VS Code) foi encontrado no PATH.", "No compatible editor (Cursor or VS Code) was found in the PATH.").to_string())?,
     };
     let mut cmd = Command::new(chosen.2);
     crate::appimage::clean(&mut cmd);
@@ -145,7 +145,7 @@ pub fn open_file_at(location: &Location, id: Option<&str>, rel_path: &str, line:
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("Não foi possível abrir o {}: {e}", chosen.1))?;
+    let mut child = cmd.spawn().map_err(|e| tr!("Não foi possível abrir o {}: {e}", "Could not open {}: {e}", chosen.1))?;
     std::thread::spawn(move || child.wait());
     let _ = chosen.0;
     Ok(())

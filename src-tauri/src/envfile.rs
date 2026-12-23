@@ -66,13 +66,13 @@ fn resolve(root: &Path, file: &str) -> Result<PathBuf, String> {
     let parts: Vec<&str> = file.split('/').collect();
     let inside = parts.iter().all(|p| !p.is_empty() && *p != "." && *p != ".." && !p.contains(['\\', ':']));
     if !inside || !parts.last().is_some_and(|n| is_env_name(n)) {
-        return Err("Arquivo .env inválido".into());
+        return Err(ts!("Arquivo .env inválido", "Invalid .env file").into());
     }
     let mut path = root.to_path_buf();
     for part in parts {
         path.push(part);
         if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!("`{file}` passa por um link simbólico; edite pelo terminal."));
+            return Err(tr!("`{file}` passa por um link simbólico; edite pelo terminal.", "`{file}` goes through a symbolic link; edit it in the terminal."));
         }
     }
     Ok(path)
@@ -80,11 +80,11 @@ fn resolve(root: &Path, file: &str) -> Result<PathBuf, String> {
 
 /// Texto com quebras de linha `\n` e se o arquivo usava `\r\n`.
 fn read_text(path: &Path) -> Result<(String, bool), String> {
-    let size = path.metadata().map_err(|e| format!("Não foi possível ler o arquivo: {e}"))?.len();
+    let size = path.metadata().map_err(|e| tr!("Não foi possível ler o arquivo: {e}", "Could not read the file: {e}"))?.len();
     if size > LIMIT {
-        return Err("O arquivo é grande demais para editar aqui".into());
+        return Err(ts!("O arquivo é grande demais para editar aqui", "The file is too large to edit here").into());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("Não foi possível ler o arquivo: {e}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| tr!("Não foi possível ler o arquivo: {e}", "Could not read the file: {e}"))?;
     let windows = text.contains("\r\n");
     Ok((text.replace("\r\n", "\n"), windows))
 }
@@ -182,7 +182,7 @@ fn diff_example(root: &Path, file: &str) -> Result<Vec<EnvDiffEntry>, String> {
         .into_iter()
         .find(|f| f.path == file)
         .and_then(|f| f.example)
-        .ok_or_else(|| "Não há um arquivo de exemplo para este .env".to_string())?;
+        .ok_or_else(|| ts!("Não há um arquivo de exemplo para este .env", "There is no example file for this .env").to_string())?;
     let (example_text, _) = read_text(&root.join(&example))?;
     let current_text = if target.exists() { read_text(&target)?.0 } else { String::new() };
     Ok(diff_pairs(&current_text, &example_text))
@@ -244,16 +244,16 @@ fn create(root: &Path, file: &str, from_example: bool) -> Result<(), String> {
             .into_iter()
             .find(|f| f.path == file)
             .and_then(|f| f.example)
-            .ok_or("Não há um arquivo de exemplo para este .env")?;
-        std::fs::read(root.join(example)).map_err(|e| format!("Não foi possível ler o exemplo: {e}"))?
+            .ok_or(ts!("Não há um arquivo de exemplo para este .env", "There is no example file for this .env"))?;
+        std::fs::read(root.join(example)).map_err(|e| tr!("Não foi possível ler o exemplo: {e}", "Could not read the example: {e}"))?
     } else {
         Vec::new()
     };
     let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => format!("`{file}` já existe"),
-        _ => format!("Não foi possível criar `{file}`: {e}"),
+        std::io::ErrorKind::AlreadyExists => tr!("`{file}` já existe", "`{file}` already exists"),
+        _ => tr!("Não foi possível criar `{file}`: {e}", "Could not create `{file}`: {e}"),
     })?;
-    target.write_all(&content).map_err(|e| format!("Não foi possível gravar `{file}`: {e}"))
+    target.write_all(&content).map_err(|e| tr!("Não foi possível gravar `{file}`: {e}", "Could not save `{file}`: {e}"))
 }
 
 /// Grava o texto. `base` é o que foi lido: se o arquivo mudou depois, nada é gravado.
@@ -265,10 +265,10 @@ fn save(root: &Path, file: &str, content: &str, base: Option<&str>) -> Result<()
     }
     let content = content.replace("\r\n", "\n");
     let content = if windows { content.replace('\n', "\r\n") } else { content };
-    std::fs::write(&path, content).map_err(|e| format!("Não foi possível gravar `{file}`: {e}"))
+    std::fs::write(&path, content).map_err(|e| tr!("Não foi possível gravar `{file}`: {e}", "Could not save `{file}`: {e}"))
 }
 
-pub const CHANGED: &str = "O arquivo mudou fora do SheepDesk.";
+pub const CHANGED: crate::i18n::Msg = msg!("O arquivo mudou fora do SheepDesk.", "The file changed outside SheepDesk.");
 
 impl App {
     fn env_root(&self, id: i64) -> Result<PathBuf, String> {
@@ -368,10 +368,10 @@ fn save_preset(
 ) -> Result<Vec<EnvPreset>, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Informe o nome do preset".into());
+        return Err(ts!("Informe o nome do preset", "Enter the preset name").into());
     }
     if content.len() as u64 > LIMIT {
-        return Err("O conteúdo do preset é grande demais".into());
+        return Err(ts!("O conteúdo do preset é grande demais", "The preset content is too large").into());
     }
     db.execute(
         "INSERT INTO env_presets (project_id, file, name, content, updated_at)
@@ -398,7 +398,7 @@ fn get_preset_content(db: &Connection, project_id: i64, preset_id: i64) -> Resul
         |r| r.get(0),
     )
     .map_err(|e| match e {
-        rusqlite::Error::QueryReturnedNoRows => "Preset não encontrado".into(),
+        rusqlite::Error::QueryReturnedNoRows => ts!("Preset não encontrado", "Preset not found").into(),
         other => other.to_string(),
     })
 }
@@ -408,7 +408,7 @@ fn apply_preset_file(root: &Path, file: &str, content: &str) -> Result<(), Strin
     let windows = if path.exists() { read_text(&path)?.1 } else { false };
     let normalized = content.replace("\r\n", "\n");
     let output = if windows { normalized.replace('\n', "\r\n") } else { normalized };
-    std::fs::write(&path, output).map_err(|e| format!("Não foi possível gravar `{file}`: {e}"))
+    std::fs::write(&path, output).map_err(|e| tr!("Não foi possível gravar `{file}`: {e}", "Could not save `{file}`: {e}"))
 }
 
 #[tauri::command]

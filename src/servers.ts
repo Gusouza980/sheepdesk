@@ -1,5 +1,6 @@
 // Servidores (projetos online): tipos e chamadas ao backend. Tudo só leitura.
 import { invoke } from "@tauri-apps/api/core";
+import { BACKEND_TEXT, decimal, tr } from "./i18n";
 
 export type Environment = "producao" | "homologacao" | "teste";
 export type SourceKind = "container" | "compose" | "unit" | "file" | "dir";
@@ -36,9 +37,18 @@ export type Server = {
   via: Via;
   link: LinkState;
 };
+/** O estado da conexão, para a tela. */
+export const linkLabel = (state: LinkState["state"]) =>
+  ({
+    desconectado: tr.servers.linkDisconnected,
+    conectando: tr.servers.linkConnecting,
+    conectado: tr.servers.linkConnected,
+    pausado: tr.servers.linkPaused,
+  })[state];
+
 /** Como o usuário chega ao servidor. O app não configura a VPN: só orienta. */
 export type Via = "direto" | "tailscale" | "wireguard";
-export const VIA_LABEL: Record<Via, string> = { direto: "Direto", tailscale: "Tailscale", wireguard: "WireGuard" };
+export const VIA_LABEL: Record<Via, string> = { get direto() { return tr.servers.direct; }, tailscale: "Tailscale", wireguard: "WireGuard" };
 /** A conexão única do servidor (só abre com Conectar; nada reconecta sozinho). */
 export type LinkState = {
   state: "desconectado" | "conectando" | "conectado" | "pausado";
@@ -138,17 +148,17 @@ export function commitPhrase(c: Pick<CommitView, "relation" | "server_behind" | 
   const n = (x: number | null) => `${x ?? 0} commit${(x ?? 0) === 1 ? "" : "s"}`;
   switch (c.relation) {
     case "mesmo":
-      return "Mesmo commit do seu local.";
+      return tr.servers.sameCommitAsYourLocalOne;
     case "atras":
-      return `O servidor está ${n(c.server_behind)} atrás do seu local.`;
+      return tr.servers.serverIsBehindYourLocalOne(n(c.server_behind));
     case "frente":
-      return `O servidor está ${n(c.server_ahead)} à frente do seu local.`;
+      return tr.servers.serverIsAheadOfYourLocal(n(c.server_ahead));
     case "divergiu":
-      return `Os dois divergiram: o servidor não tem ${n(c.server_behind)} do local e tem ${n(c.server_ahead)} que o local não tem.`;
+      return tr.servers.theyHaveDivergedServerIsMissing(n(c.server_behind), n(c.server_ahead));
     case "desconhecido":
-      return "Commit desconhecido localmente: o do servidor não existe no seu repositório.";
+      return tr.servers.commitUnknownLocallyServersCommitDoes;
     default:
-      return "Sem comparação: associe o servidor a um projeto com Git.";
+      return tr.servers.noComparisonLinkServerToProject;
   }
 }
 export type StatusView = {
@@ -192,13 +202,13 @@ export const serversApi = {
   reconnect: () => invoke<void>("servers_reconnect"),
 };
 
-export const ENV_LABEL: Record<Environment, string> = { producao: "PRODUÇÃO", homologacao: "Homologação", teste: "Teste" };
+export const ENV_LABEL: Record<Environment, string> = { get producao() { return tr.common.production; }, get homologacao() { return tr.servers.staging; }, get teste() { return tr.servers.test; } };
 export const KIND_LABEL: Record<SourceKind, string> = {
   container: "Container (docker logs)",
-  compose: "Projeto do compose",
-  unit: "Serviço do systemd (journalctl)",
-  file: "Arquivo específico (tail)",
-  dir: "Pasta de log",
+  get compose() { return tr.servers.composeProject; },
+  get unit() { return tr.servers.systemdServiceJournalctl; },
+  get file() { return tr.servers.specificFileTail; },
+  get dir() { return tr.servers.logFolder; },
 };
 
 /** Tamanho de arquivo em bytes, curto. */
@@ -216,19 +226,21 @@ export function logDirs(s: Pick<ServerInput, "log_dirs" | "sources">): string[] 
 /** Separa a frase amigável do detalhe técnico que o backend anexa. */
 export function splitError(e: unknown): { message: string; detail: string | null } {
   const text = String(e);
-  const at = text.indexOf("\n\nDetalhe técnico: ");
-  if (at < 0) return { message: text, detail: null };
-  return { message: text.slice(0, at), detail: text.slice(at + "\n\nDetalhe técnico: ".length) };
+  for (const mark of BACKEND_TEXT.technicalDetail) {
+    const at = text.indexOf(mark);
+    if (at >= 0) return { message: text.slice(0, at), detail: text.slice(at + mark.length) };
+  }
+  return { message: text, detail: null };
 }
 
 export function ago(seconds: number | null, now = Date.now()): string {
-  if (!seconds) return "nunca conectou";
+  if (!seconds) return tr.servers.neverConnected;
   const minutes = Math.max(0, Math.round((now - seconds * 1000) / 60000));
-  if (minutes < 1) return "agora há pouco";
-  if (minutes < 60) return `há ${minutes} min`;
+  if (minutes < 1) return tr.servers.justNow;
+  if (minutes < 60) return tr.common.minAgo2(minutes);
   const hours = Math.round(minutes / 60);
-  if (hours < 48) return `há ${hours} h`;
-  return `há ${Math.round(hours / 24)} dias`;
+  if (hours < 48) return tr.servers.hAgo(hours);
+  return tr.servers.daysAgo(Math.round(hours / 24));
 }
 
 export function bytes(kb: number): string {
@@ -239,7 +251,7 @@ export function bytes(kb: number): string {
     value /= 1024;
     unit++;
   }
-  return `${value.toFixed(value < 10 && unit > 0 ? 1 : 0)} ${units[unit]}`;
+  return `${decimal(value, value < 10 && unit > 0 ? 1 : 0)} ${units[unit]}`;
 }
 
 /** Aviso gentil quando o endereço não parece ser o da VPN escolhida. */
@@ -249,10 +261,10 @@ export function vpnAddressHint(via: Via, host: string): string | null {
   const [a, b] = ip ? [Number(ip[1]), Number(ip[2])] : [0, 0];
   if (via === "tailscale") {
     const ok = ip ? a === 100 && b >= 64 && b <= 127 : host.endsWith(".ts.net") || !host.includes(".") || host.toLowerCase().startsWith("fd7a:");
-    return ok ? null : "Este endereço não parece ser da Tailscale: use o IP 100.x do servidor ou o nome dele na rede (ex.: meu-servidor).";
+    return ok ? null : tr.servers.thisAddressDoesNotLookLike;
   }
   const isPrivate = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  return ip && !isPrivate ? "Este endereço parece público: use o IP do servidor dentro da VPN (ex.: 10.8.0.1)." : null;
+  return ip && !isPrivate ? tr.servers.thisAddressLooksPublicUseServers : null;
 }
 
 export type GuideStep = { title: string; text?: string; commands?: string };
@@ -264,83 +276,48 @@ export function vpnGuide(via: Via, port: number): GuideStep[] {
   const iface = tailscale ? "tailscale0" : "wg0";
   const release: GuideStep[] = [
     {
-      title: "Libere a faixa da VPN no fail2ban (no servidor)",
-      text: `O primeiro comando libera na hora e não apaga o que já existe, mas some quando o fail2ban reinicia. Para ficar, edite o arquivo onde a linha ignoreip aparece e acrescente ${range} no FIM dela, mantendo tudo o que já está lá. Se só aparecer a linha comentada do jail.conf, crie no /etc/fail2ban/jail.local, dentro de [DEFAULT], a linha: ignoreip = 127.0.0.1/8 ::1 ${range}`,
-      commands: `sudo fail2ban-client set sshd addignoreip ${range}
-sudo fail2ban-client get sshd ignoreip          # confira a lista
-
-# Para ficar depois de reiniciar: veja onde está hoje e edite
-sudo grep -rn 'ignoreip' /etc/fail2ban/jail.local /etc/fail2ban/jail.d/ /etc/fail2ban/jail.conf 2>/dev/null
-sudo nano /etc/fail2ban/jail.local               # ou o arquivo que o grep mostrou
-sudo fail2ban-client -t && sudo fail2ban-client reload   # só recarrega se a configuração estiver certa`,
+      title: tr.servers.allowVpnRangeInFail2banOn,
+      text: tr.servers.firstCommandAllowsItRightAway(range),
+      commands: tr.servers.sudoFail2banClientSetSshdAddignoreip(range),
     },
     {
-      title: "Se precisar, libere no firewall do servidor",
-      text: "Só se a conexão pela VPN não passar. Use o bloco do firewall que o servidor tem.",
-      commands: `# UFW (a regra vai para o topo, sem mexer nas outras):
-sudo ufw prepend allow in on ${iface} to any port ${port} proto tcp
-sudo ufw status numbered
-
-# CSF (csf.allow libera a porta; csf.ignore evita o bloqueio automático do lfd):
-sudo csf -a ${range} "VPN"
-echo '${range} # VPN' | sudo tee -a /etc/csf/csf.ignore
-sudo csf -ra`,
+      title: tr.servers.ifNeededAllowItInServers,
+      text: tr.servers.onlyIfVpnConnectionDoesNot,
+      commands: tr.servers.ufwRuleGoesToTopWithout({ iface, port, range }),
     },
   ];
   if (tailscale) {
     return [
       {
-        title: "Instale nos dois lados: neste computador e no servidor",
-        text: "O segundo comando mostra um link para entrar na sua conta. Use a mesma conta nos dois. Não use a opção --ssh da Tailscale no servidor: ela troca o SSH dele pelo da Tailscale nesse endereço.",
+        title: tr.servers.installItOnBothSidesThis,
+        text: tr.servers.secondCommandShowsLinkToSign,
         commands: `curl -fsSL https://tailscale.com/install.sh | sh
 sudo tailscale up`,
       },
       {
-        title: "Pegue o endereço do servidor na VPN e use no campo Endereço",
-        text: "É um IP 100.x (o nome do servidor na Tailscale também serve). Mudar o endereço pede para confirmar a impressão digital de novo: ela tem de ser a mesma de antes.",
-        commands: `tailscale ip -4        # no servidor
-tailscale status       # neste computador: o servidor tem de aparecer`,
+        title: tr.servers.getServersVpnAddressAndUse,
+        text: tr.servers.itIs100XIpServers,
+        commands: tr.servers.tailscaleIp4OnServerTailscale,
       },
       ...release,
-      { title: "Evite que o servidor saia da VPN", text: "A chave de cada aparelho expira de tempos em tempos. No painel da Tailscale (Machines), você pode usar Disable key expiry no servidor, se ele for só seu." },
+      { title: tr.servers.keepServerFromDroppingOffVpn, text: tr.servers.eachDevicesKeyExpiresFromTime },
     ];
   }
   return [
     {
-      title: "Instale e gere as chaves nos dois lados",
-      text: "Já tem uma VPN WireGuard funcionando? Pule para o endereço. A chave privada não sai de cada máquina; só a pública é trocada.",
-      commands: `sudo apt install wireguard
-sudo sh -c 'umask 077; wg genkey | tee /etc/wireguard/privada.key | wg pubkey'   # mostra a chave pública`,
+      title: tr.servers.installItAndGenerateKeysOn,
+      text: tr.servers.alreadyHaveWorkingWireguardVpnSkip,
+      commands: tr.servers.sudoAptInstallWireguardSudoSh,
     },
     {
-      title: "Configure /etc/wireguard/wg0.conf em cada lado",
-      text: "Troque os textos em maiúsculas. Confira antes se 10.8.0.0/24 não é usada na sua rede.",
-      commands: `# No SERVIDOR
-[Interface]
-Address = 10.8.0.1/24
-ListenPort = 51820
-PrivateKey = PRIVADA_DO_SERVIDOR
-[Peer]
-PublicKey = PUBLICA_DO_COMPUTADOR
-AllowedIPs = 10.8.0.2/32
-
-# NESTE COMPUTADOR
-[Interface]
-Address = 10.8.0.2/24
-PrivateKey = PRIVADA_DO_COMPUTADOR
-[Peer]
-PublicKey = PUBLICA_DO_SERVIDOR
-Endpoint = IP_PUBLICO_DO_SERVIDOR:51820
-AllowedIPs = 10.8.0.1/32
-PersistentKeepalive = 25`,
+      title: tr.servers.setUpEtcWireguardWg0Conf,
+      text: tr.servers.replaceUppercaseTextFirstCheckThat,
+      commands: tr.servers.onServerInterfaceAddress108,
     },
     {
-      title: "Ligue nos dois lados e use 10.8.0.1 no campo Endereço",
-      text: "A porta 51820/UDP tem de estar aberta no servidor e no firewall do painel do provedor. Mudar o endereço pede para confirmar a impressão digital de novo: ela tem de ser a mesma de antes.",
-      commands: `sudo chmod 600 /etc/wireguard/wg0.conf
-sudo systemctl enable --now wg-quick@wg0
-sudo ufw allow 51820/udp        # só no servidor, se ele usa UFW
-sudo wg show                    # tem de aparecer "latest handshake"`,
+      title: tr.servers.turnItOnOnBothSides,
+      text: tr.servers.port51820UdpMustBeOpen,
+      commands: tr.servers.sudoChmod600EtcWireguardWg0,
     },
     ...release,
   ];
@@ -352,52 +329,9 @@ export function hardeningScript(s: Pick<ServerInput, "user" | "log_dirs" | "proj
   const dirs = logDirs(s);
   const project = s.project_dir.trim();
   const code = (s.code_dirs ?? []).map((d) => d.trim()).filter(Boolean);
-  return `# Roteiro para o servidor (rode você mesmo, como administrador). O SheepDesk NUNCA executa isto.
-
-# 1) Usuário dedicado, só leitura, sem senha e SEM sudo geral
-sudo adduser --disabled-password --gecos "" ${user}
-id ${user}        # confira: NÃO pode aparecer docker, sudo, wheel nem admin
-# se aparecer "docker": sudo gpasswd -d ${user} docker
-#   (o grupo docker equivale a root: quem está nele controla o servidor inteiro)
-
-# 2) Autorizar a SUA chave pública (no seu computador: cat ~/.ssh/id_ed25519.pub)
-#    "restrict" desliga TTY, encaminhamento de porta, de agente e X11 para esta chave.
-sudo install -d -m 700 -o ${user} -g ${user} /home/${user}/.ssh
-echo 'restrict COLE_AQUI_A_SUA_CHAVE_PUBLICA' | sudo tee /home/${user}/.ssh/authorized_keys
-sudo chown ${user}: /home/${user}/.ssh/authorized_keys
-sudo chmod 600 /home/${user}/.ssh/authorized_keys
-
-# 3) Logs do systemd (journalctl) sem sudo: grupo só de leitura do journal
-sudo usermod -aG systemd-journal ${user}
-
-# 4) Docker sem o grupo docker: sudo limitado a "docker ps" e "docker logs"
-#    (ligue "Docker via sudo" no cadastro). Confira o caminho com: command -v docker
-echo '${user} ALL=(root) NOPASSWD: /usr/bin/docker ps *, /usr/bin/docker logs *' | sudo tee /etc/sudoers.d/${user}
-sudo chmod 440 /etc/sudoers.d/${user}
-sudo visudo -c
-#    RISCO: com isso o usuário lê os logs de QUALQUER container do servidor (segredos que a
-#    aplicação imprimir no log aparecem) e lista os containers. Nunca libere "docker *",
-#    "docker exec", "docker inspect" (mostra variáveis de ambiente) nem "docker compose *".
-
-# 5) Leitura só das pastas de log (ACL). A linha com -d vale para os arquivos NOVOS
-#    (o log diário criado à meia-noite já nasce legível para ${user}).
-${(dirs.length ? dirs : ["/caminho/do/projeto/storage/logs"]).map((d) => `sudo setfacl -R -m u:${user}:rX ${d}\nsudo setfacl -R -d -m u:${user}:rX ${d}`).join("\n")}
-#    Para chegar na pasta, cada pasta acima dela precisa de "x" (atravessar) para ${user}:
-#    confira com: sudo -u ${user} ls ${dirs[0] ?? "/caminho/do/projeto/storage/logs"}
-${
-  project
-    ? `# Pasta do projeto (commit implantado): leitura do .git
-sudo setfacl -m u:${user}:rX ${project}
-sudo setfacl -R -m u:${user}:rX ${project}/.git
-#    Confira antes que ${project}/.git/config não tem token na URL do remoto.`
-    : "# (sem pasta do projeto: o commit implantado não é comparado)"
-}
-${
-  code.length
-    ? `# Pastas de código (aba Arquivos): só leitura. Confira antes que não há .env nem chaves
-#    fora de pastas ocultas; o SheepDesk recusa .env*, chaves e credenciais mesmo assim.
-${code.map((d) => `sudo setfacl -R -m u:${user}:rX ${d}`).join("\n")}`
-    : ""
-}
-`;
+  return tr.servers.scriptForServerRunItYourself({ user, value: (dirs.length ? dirs : ["/caminho/do/projeto/storage/logs"]).map((d) => `sudo setfacl -R -m u:${user}:rX ${d}\nsudo setfacl -R -d -m u:${user}:rX ${d}`).join("\n"), dirs: dirs[0] ?? tr.servers.pathToProjectStorageLogs, value2: project
+    ? tr.servers.projectFolderDeployedCommitReadAccess(user, project)
+    : tr.servers.noProjectFolderDeployedCommitIs, value3: code.length
+    ? tr.servers.codeFoldersFilesTabReadOnly(code.map((d) => `sudo setfacl -R -m u:${user}:rX ${d}`).join("\n"))
+    : "" });
 }

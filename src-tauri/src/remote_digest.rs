@@ -103,7 +103,7 @@ pub(super) fn trim(d: &Digest, scopes: &BTreeMap<i64, Scope>) -> Digest {
                 // Sem os PRs, a correção da IA leva ao projeto, não ao PR.
                 if matches!(i.target, Target::Pull { .. }) && !scope.pr {
                     i.target = Target::Project;
-                    i.detail = if i.kind == Kind::AiDone { "A IA terminou".into() } else { "A IA falhou".into() };
+                    i.detail = if i.kind == Kind::AiDone { ts!("A IA terminou", "The AI finished").into() } else { ts!("A IA falhou", "The AI failed").into() };
                 }
                 i
             })
@@ -168,14 +168,14 @@ fn content(d: &Digest, scopes: &BTreeMap<i64, Scope>, prefs: &Prefs, push: bool)
 pub(super) fn notice_body(d: &Digest) -> String {
     let part = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
     let parts: Vec<String> = [
-        part(d.need.total, "espera você", "esperam você"),
-        part(d.happened.total, "novidade", "novidades"),
-        part(d.remember.total, "lembrete", "lembretes"),
+        part(d.need.total, ts!("espera você", "waiting for you"), ts!("esperam você", "waiting for you")),
+        part(d.happened.total, ts!("novidade", "update"), ts!("novidades", "updates")),
+        part(d.remember.total, ts!("lembrete", "reminder"), ts!("lembretes", "reminders")),
     ]
     .into_iter()
     .flatten()
     .collect();
-    if parts.is_empty() { "Nada esperando você.".into() } else { parts.join(" · ") }
+    if parts.is_empty() { ts!("Nada esperando você.", "Nothing waiting for you.").into() } else { parts.join(" · ") }
 }
 
 /// O que o resumo precisa do app. Nos testes, um de mentira.
@@ -266,7 +266,7 @@ impl Remote {
     /// A IA terminou ou falhou: fica anotado aqui, com ou sem aviso no celular.
     pub(super) fn digest_ai_end(&self, id: &str, round: u64, project: i64, ok: bool, pull: Option<u64>) {
         let key = format!("{id}:{round}:{ok}");
-        let title = self.digest.titles.lock().unwrap().get(id).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| "Pedido feito pelo celular".into());
+        let title = self.digest.titles.lock().unwrap().get(id).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| ts!("Pedido feito pelo celular", "Request made from the phone").into());
         self.ended_change(|list| {
             if !list.iter().any(|e| e.key == key) {
                 list.push(AiEnd { key, project, ok, title, pull, desktop: false, at: full::now() as i64 });
@@ -331,7 +331,7 @@ impl Remote {
 
     /// Envia `view`, que foi cortada para `before`. Se as permissões mudaram no caminho, apaga.
     fn digest_send<H: DigestHost>(&self, host: &H, view: &Digest, before: &BTreeMap<i64, Scope>, intro: Option<&str>) -> Result<(), String> {
-        const CHANGED_NOW: &str = "As permissões mudaram agora mesmo. Tente de novo.";
+        const CHANGED_NOW: crate::i18n::Msg = msg!("As permissões mudaram agora mesmo. Tente de novo.", "The permissions have just changed. Try again.");
         let config = self.config();
         if scopes(&config) != *before || !config.enabled {
             return Err(CHANGED_NOW.into());
@@ -370,15 +370,15 @@ impl Remote {
 
     /// O aviso do dia: só contagens. Vale até a meia-noite. Devolve (enviados, removidos).
     fn push_digest(&self, view: &Digest, clock: &Clock) -> Result<(usize, usize), String> {
-        let notice = push::Notice { kind: push::Kind::Resumo, title: "Resumo do dia".into(), project: Some(notice_body(view)), tag: "resumo-do-dia".into(), link: "#/resumo".into(), only: None };
+        let notice = push::Notice { kind: push::Kind::Resumo, title: ts!("Resumo do dia", "Daily summary").into(), project: Some(notice_body(view)), tag: "resumo-do-dia".into(), link: "#/resumo".into(), only: None };
         let ttl = (clock.tomorrow - full::now() as i64).clamp(60, 12 * 3600) as u32;
         let outcome = self.deliver(&notice, ttl);
         let what = match &outcome {
-            Ok((0, _)) => "nenhum aparelho".to_string(),
-            Ok((sent, _)) => format!("enviado a {sent} aparelho(s)"),
-            Err(e) => format!("falhou: {}", tail(e, 200)),
+            Ok((0, _)) => ts!("nenhum aparelho", "no device").to_string(),
+            Ok((sent, _)) => tr!("enviado a {sent} aparelho(s)", "sent to {sent} device(s)"),
+            Err(e) => tr!("falhou: {}", "failed: {}", tail(e, 200)),
         };
-        self.audit("-", "aviso", "resumo do dia", &what, "computador");
+        self.audit("-", ts!("aviso", "notification"), ts!("resumo do dia", "daily summary"), &what, here());
         outcome
     }
 

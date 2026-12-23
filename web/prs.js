@@ -8,8 +8,7 @@ const PR = (() => {
   // #/resumo (digest.js) · #/p/<projeto>/prs · #/p/<projeto>/pr/<número>/<aba> · #/p/<projeto>/tarefas/<coluna>
   const TABS = ["resumo", "arquivos", "review"];
   const COLS = ["a-fazer", "andamento", "revisao", "concluido"];
-  const COL_NAMES = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
-  const COL_EMPTY = ["Nada a fazer neste projeto.", "Nada em andamento.", "Nada em revisão.", "Nada concluído ainda."];
+  const colName = (i) => msg(`col.${i}`);
 
   function parse(hash) {
     const h = String(hash || "").replace(/^#\/?/, "");
@@ -85,7 +84,7 @@ const PR = (() => {
     if (col < 0) {
       if (live) return; // era o quadro antigo; o novo está vindo
       wantTask = null;
-      toast("Esta tarefa não está mais no quadro.");
+      toast(msg("task.gone"));
       return;
     }
     const task = data.columns[col].find((t) => t.id === wantTask.id);
@@ -208,14 +207,14 @@ const PR = (() => {
           cache.set(w.key, { ...now, ...row, result: now.result ?? null });
         } else {
           waiting.delete(row.id);
-          const why = row.status === "cancelled" ? "Cancelado." : expired(row) || row.status === "expired" ? "O computador não respondeu em 5 minutos. Ele está ligado, com o acesso remoto ativo?" : row.error || "Não deu certo.";
+          const why = row.status === "cancelled" ? msg("pr.canceled") : expired(row) || row.status === "expired" ? msg("pr.noReply") : row.error || msg("common.failed");
           cache.set(w.key, { ...now, ...row, status: expired(row) ? "expired" : row.status, error: why, result: now.result ?? null });
           w.fail?.(why, row.status);
         }
       }
       for (const id of ids) if (!rows.some((r) => r.id === id)) waiting.delete(id);
     } catch (e) {
-      showError(navigator.onLine ? e.message : "Sem internet. Tentando de novo…");
+      showError(navigator.onLine ? e.message : msg("common.offlineRetry"));
     }
     polling = false;
     refresh();
@@ -224,9 +223,9 @@ const PR = (() => {
 
   // ---------------- Peças ----------------
 
-  const SEV = { urgente: ["Urgente", "urgentes"], alto: ["Alto", "altos"], medio: ["Médio", "médios"], baixo: ["Baixo", "baixos"] };
-  const LEVELS = Object.keys(SEV);
-  const sevName = (s) => SEV[s]?.[0] || "Outro";
+  // Os códigos gravados pelo computador; o nome de cada nível sai do catálogo.
+  const LEVELS = ["urgente", "alto", "medio", "baixo"];
+  const sevName = (s) => msg(`sev.${LEVELS.includes(s) ? s : "outro"}`);
 
   function https(url) {
     return typeof url === "string" && /^https:\/\/[^\s<>"']+$/.test(url) ? url : null;
@@ -253,7 +252,7 @@ const PR = (() => {
         const [, label, url] = t.match(/^!?\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)$/) || [];
         const img = t.startsWith("!");
         const safe = https(url);
-        const shown = img ? `[imagem${label ? `: ${label}` : ""}]` : label || url;
+        const shown = img ? (label ? msg("md.imageOf", { label }) : msg("md.image")) : label || url;
         out.push(safe ? el("a", { href: safe, target: "_blank", rel: "noopener noreferrer nofollow", textContent: shown }) : document.createTextNode(shown));
       } else {
         const url = t.replace(/[.,;:!?]+$/, "");
@@ -313,28 +312,28 @@ const PR = (() => {
       i++;
     }
     flush();
-    if (src.length >= max) root.append(el("p", { className: "muted", textContent: "… (texto cortado)" }));
+    if (src.length >= max) root.append(el("p", { className: "muted", textContent: msg("md.cut") }));
     return root;
   }
 
   function ciChip(ci) {
     if (!ci) return null;
-    const [label, cls] = { success: ["CI ok", "done"], failure: ["CI falhou", "failed"], running: ["CI rodando", "running"] }[ci.state] || [];
+    const [label, cls] = { success: [msg("ci.ok"), "done"], failure: [msg("ci.failed"), "failed"], running: [msg("ci.running"), "running"] }[ci.state] || [];
     return label ? chip(label, cls) : null;
   }
 
   function reviewChip(review) {
-    if (!review) return chip("Sem review", "muted-chip");
-    if (review.stale) return chip("Desatualizado", "stopped");
+    if (!review) return chip(msg("review.none"), "muted-chip");
+    if (review.stale) return chip(msg("review.stale"), "stopped");
     const counts = review.counts || {};
-    const parts = LEVELS.filter((l) => counts[l]).map((l) => `${counts[l]} ${counts[l] === 1 ? SEV[l][0].toLowerCase() : SEV[l][1]}`);
-    return chip(parts.length ? `Revisado: ${parts.slice(0, 2).join(" · ")}` : "Revisado: sem problemas", "review");
+    const parts = LEVELS.filter((l) => counts[l]).map((l) => msgN(`sev.count.${l}`, counts[l]));
+    return chip(parts.length ? msg("review.found", { counts: parts.slice(0, 2).join(" · ") }) : msg("review.clean"), "review");
   }
 
   function topbar(title, sub, onRefresh, busy) {
-    const refreshBtn = onRefresh ? el("button", { type: "button", className: "icon-btn" + (busy ? " busy" : ""), disabled: busy, onclick: onRefresh, attrs: { "aria-label": "Atualizar" } }, [icon("refresh")]) : null;
+    const refreshBtn = onRefresh ? el("button", { type: "button", className: "icon-btn" + (busy ? " busy" : ""), disabled: busy, onclick: onRefresh, attrs: { "aria-label": msg("pr.refresh") } }, [icon("refresh")]) : null;
     if (refreshBtn) refreshBtn.dataset.key = "scr:refresh";
-    const b = el("button", { type: "button", className: "icon-btn", onclick: back, attrs: { "aria-label": "Voltar" } }, [icon("back")]);
+    const b = el("button", { type: "button", className: "icon-btn", onclick: back, attrs: { "aria-label": msg("common.back") } }, [icon("back")]);
     b.dataset.key = "scr:back";
     return el("div", { className: "topbar" }, [
       b,
@@ -347,29 +346,29 @@ const PR = (() => {
     if (entry && LIVE.includes(entry.status) && !expired(entry)) {
       return el("div", { className: "updated muted loading", textContent: entry.status === "pending" ? doing.pending : doing.running });
     }
-    if (entry?.at) return el("div", { className: "updated muted", textContent: `Atualizado ${ago(new Date(entry.at).toISOString())}` });
+    if (entry?.at) return el("div", { className: "updated muted", textContent: msg("common.updated", { ago: ago(new Date(entry.at).toISOString()) }) });
     return null;
   }
 
   function failure(entry, retry) {
     if (!entry || !["failed", "expired", "cancelled"].includes(entry.status)) return null;
     return el("div", { className: "err-box stack-sm" }, [
-      el("span", { textContent: entry.error || "Não deu certo." }),
-      retry ? el("button", { type: "button", className: "secondary", textContent: "Tentar de novo", onclick: retry }) : null,
+      el("span", { textContent: entry.error || msg("common.failed") }),
+      retry ? el("button", { type: "button", className: "secondary", textContent: msg("common.retry"), onclick: retry }) : null,
     ]);
   }
 
   function offline(w) {
-    return w && !w.on ? el("div", { className: "warn-box", textContent: "O computador está offline. Os pedidos esperam até 5 minutos na fila; o que já foi baixado continua aqui." }) : null;
+    return w && !w.on ? el("div", { className: "warn-box", textContent: msg("pr.offline") }) : null;
   }
 
   // ---------------- Cartão do projeto (tela inicial) ----------------
 
   function links(project) {
     const info = project.pr_info || {};
-    const prMeta = info.prs == null ? "ver os abertos" : [`${fmt(info.prs)}`, info.review_requested ? `${fmt(info.review_requested)} ${info.review_requested === 1 ? "pede" : "pedem"} sua revisão` : null].filter(Boolean).join(" · ");
+    const prMeta = info.prs == null ? msg("pr.seeOpen") : [`${fmt(info.prs)}`, info.review_requested ? msgN("pr.asks", info.review_requested) : null].filter(Boolean).join(" · ");
     const t = Array.isArray(info.tasks) ? info.tasks : null;
-    const taskMeta = !t ? "ver o quadro" : t[1] ? `${fmt(t[1])} em andamento` : t[0] ? `${fmt(t[0])} a fazer` : t[2] ? `${fmt(t[2])} em revisão` : "nenhuma aberta";
+    const taskMeta = !t ? msg("task.board") : t[1] ? msg("task.doing", { n: fmt(t[1]) }) : t[0] ? msg("task.todo", { n: fmt(t[0]) }) : t[2] ? msg("task.reviewing", { n: fmt(t[2]) }) : msg("task.noneOpen");
     const row = (key, ic, title, meta, onclick) => {
       const b = el("button", { type: "button", className: "link-row sum-row", onclick }, [
         icon(ic), el("span", { className: "sum-title", textContent: title }), el("span", { className: "sum-meta grow", textContent: meta }), icon("chevron"),
@@ -378,14 +377,14 @@ const PR = (() => {
       return b;
     };
     return el("div", { className: "sum-links" }, [
-      row(`sum:prs:${project.id}`, "pr", "PRs abertos", prMeta, () => go({ name: "prs", pid: project.id })),
-      row(`sum:tasks:${project.id}`, "tasks", "Tarefas", taskMeta, () => go({ name: "tasks", pid: project.id, col: t && !t[1] && t[0] ? 0 : 1 })),
+      row(`sum:prs:${project.id}`, "pr", msg("pr.listTitle"), prMeta, () => go({ name: "prs", pid: project.id })),
+      row(`sum:tasks:${project.id}`, "tasks", msg("task.title"), taskMeta, () => go({ name: "tasks", pid: project.id, col: t && !t[1] && t[0] ? 0 : 1 })),
     ]);
   }
 
   // ---------------- Lista de PRs ----------------
 
-  const FILTERS = [["todos", "Todos"], ["revisao", "Pedem minha revisão"], ["meus", "Meus"], ["ci", "CI falhando"]];
+  const FILTERS = ["todos", "revisao", "meus", "ci"];
   const pass = (f, p) => f === "revisao" ? p.review_requested : f === "meus" ? p.mine : f === "ci" ? p.ci?.state === "failure" : true;
 
   function listScreen(w) {
@@ -395,48 +394,48 @@ const PR = (() => {
     const data = entry?.result;
     const pulls = data?.pulls || [];
     const busy = entry && (entry.status === "loading" || (LIVE.includes(entry.status) && !expired(entry)));
-    const nodes = [topbar("PRs abertos", [w.project.name, data?.repository].filter(Boolean).join(" · "), () => load(pid, "list", key, {}, "", true), busy)];
+    const nodes = [topbar(msg("pr.listTitle"), [w.project.name, data?.repository].filter(Boolean).join(" · "), () => load(pid, "list", key, {}, "", true), busy)];
     const body = el("div", { className: "screen-body stack" });
     nodes.push(body);
     body.append(...[offline(w)].filter(Boolean));
     const f = filters.get(pid) || "todos";
-    const chips = el("div", { className: "chips", attrs: { role: "group", "aria-label": "Filtrar PRs" } }, FILTERS.map(([id, label]) => {
+    const chips = el("div", { className: "chips", attrs: { role: "group", "aria-label": msg("pr.filterLabel") } }, FILTERS.map((id) => {
       const n = pulls.filter((p) => pass(id, p)).length;
       const b = el("button", { type: "button", className: "chip-btn" + (f === id ? " on" : ""), attrs: { "aria-pressed": String(f === id) }, onclick: () => { filters.set(pid, id); refresh(true); } },
-        [el("span", { textContent: label }), data ? el("span", { className: "count", textContent: fmt(n) }) : null]);
+        [el("span", { textContent: msg(`pr.filter.${id}`) }), data ? el("span", { className: "count", textContent: fmt(n) }) : null]);
       b.dataset.key = `filter:${id}`;
       return b;
     }));
     body.append(chips);
-    const up = updated(entry, { pending: "Esperando o computador…", running: "Buscando os PRs no computador…" });
+    const up = updated(entry, { pending: msg("common.waitingPc"), running: msg("pr.searching") });
     if (up) body.append(up);
     const fail = failure(entry, () => load(pid, "list", key, {}, "", true));
     if (fail) body.append(fail);
     if (!data) {
-      if (!fail) body.append(el("p", { className: "muted loading pad-y", textContent: "Buscando os PRs abertos no computador…" }));
+      if (!fail) body.append(el("p", { className: "muted loading pad-y", textContent: msg("pr.searchingOpen") }));
       return nodes;
     }
     if ((f === "revisao" || f === "meus") && !data.login_known)
-      body.append(el("p", { className: "hint", textContent: "O computador não sabe qual é a sua conta no GitHub/GitLab (conecte em IA e integrações). Por isso este filtro fica vazio." }));
+      body.append(el("p", { className: "hint", textContent: msg("pr.noLogin") }));
     const shown = pulls.filter((p) => pass(f, p));
-    if (!pulls.length) body.append(empty("Nenhum PR aberto neste projeto", "Quando alguém abrir um PR, ele aparece aqui. Toque em Atualizar para buscar de novo."));
-    else if (!shown.length) body.append(empty("Nenhum PR neste filtro", "Escolha outro filtro acima."));
+    if (!pulls.length) body.append(empty(msg("pr.none"), msg("pr.noneText")));
+    else if (!shown.length) body.append(empty(msg("pr.noneFilter"), msg("pr.noneFilterText")));
     body.append(el("ul", { className: "pr-list", attrs: { role: "list" } }, shown.map((p) => {
       const b = el("button", { type: "button", className: "pr-card", onclick: () => go({ name: "pr", pid, number: p.number, tab: "resumo" }) }, [
         el("div", { className: "pr-title" }, [el("span", { className: "num", textContent: `#${p.number}` }), el("span", { className: "clamp2", textContent: p.title })]),
         el("div", { className: "pr-sub" }, [el("span", { className: "ellipsis", textContent: p.author }), el("span", { className: "branch ellipsis", textContent: `${p.head} → ${p.base}` })]),
         el("div", { className: "pr-chips" }, [
-          p.draft ? chip("Rascunho", "muted-chip") : null,
+          p.draft ? chip(msg("pr.draft"), "muted-chip") : null,
           ciChip(p.ci),
           reviewChip(p.review),
-          p.review_requested ? chip("Pede sua revisão", "review") : null,
+          p.review_requested ? chip(msg("pr.asksYou"), "review") : null,
           p.additions != null ? statNode(p.additions, p.deletions ?? 0) : null,
         ]),
       ]);
       b.dataset.key = `pr:${p.number}`;
       return el("li", {}, [b]);
     })));
-    if (data.total > pulls.length) body.append(el("p", { className: "hint", textContent: `Mostrando ${fmt(pulls.length)} de ${fmt(data.total)} PRs abertos.` }));
+    if (data.total > pulls.length) body.append(el("p", { className: "hint", textContent: msg("pr.showing", { n: fmt(pulls.length), total: fmt(data.total) }) }));
     return nodes;
   }
 
@@ -463,26 +462,26 @@ const PR = (() => {
         el("h3", { className: "pr-h", textContent: pull.title }),
         el("div", { className: "muted pr-meta" }, [el("span", { textContent: pull.author }), el("span", { className: "branch", textContent: ` · ${pull.head} → ${pull.base}` })]),
         el("div", { className: "pr-chips" }, [
-          chip(pull.draft ? "Rascunho" : "Aberto", pull.draft ? "muted-chip" : "done"),
+          chip(pull.draft ? msg("pr.draft") : msg("pr.open"), pull.draft ? "muted-chip" : "done"),
           ciChip(d ? d.ci : pull.ci),
-          d ? el("span", { className: "muted small-t", textContent: plural(d.files_total, "arquivo", "arquivos") }) : null,
+          d ? el("span", { className: "muted small-t", textContent: msgN("common.file", d.files_total) }) : null,
           pull.additions != null ? statNode(pull.additions, pull.deletions ?? 0) : null,
         ]),
-        extLink(pull.url, d?.forge === "GitLab" ? "Abrir no GitLab" : "Abrir no GitHub"),
+        extLink(pull.url, d?.forge === "GitLab" ? msg("pr.onGitLab") : msg("pr.onGitHub")),
       ]));
     }
-    const up = updated(entry, { pending: "Esperando o computador…", running: "Abrindo o PR no computador…" });
+    const up = updated(entry, { pending: msg("common.waitingPc"), running: msg("pr.opening") });
     if (up) body.append(up);
     const fail = failure(entry, () => loadDetail(true));
     if (fail) body.append(fail);
     if (!d) {
-      if (!fail) body.append(el("p", { className: "muted loading pad-y", textContent: "Abrindo o PR no computador…" }));
+      if (!fail) body.append(el("p", { className: "muted loading pad-y", textContent: msg("pr.opening") }));
       return nodes;
     }
     body.append(...fixBlock(w, d));
     const counts = d.review?.findings?.length;
-    const tabs = el("div", { className: "tabs", attrs: { role: "tablist", "aria-label": "Partes do PR" } }, TABS.map((t) => {
-      const label = { resumo: "Resumo", arquivos: `Arquivos (${fmt(d.files_total)})`, review: counts != null ? `Review (${fmt(counts)})` : "Review" }[t];
+    const tabs = el("div", { className: "tabs", attrs: { role: "tablist", "aria-label": msg("pr.parts") } }, TABS.map((t) => {
+      const label = { resumo: msg("summary.label"), arquivos: msg("pr.tab.files", { n: fmt(d.files_total) }), review: counts != null ? msg("pr.tab.reviewN", { n: fmt(counts) }) : msg("pr.tab.review") }[t];
       const b = el("button", { type: "button", className: "tab" + (t === tab ? " on" : ""), textContent: label, attrs: { role: "tab", "aria-selected": String(t === tab) }, onclick: () => swap({ ...route, tab: t }) });
       b.dataset.key = `tab:${t}`;
       return b;
@@ -502,18 +501,18 @@ const PR = (() => {
   function summaryTab(d) {
     const out = [];
     if (d.ci) {
-      const word = { success: "passou", failure: "falhou", running: "está rodando" }[d.ci.state] || "sem resultado";
-      out.push(el("div", { className: `ci-line ${d.ci.state}` }, [el("span", { className: "grow", textContent: `CI ${d.ci.name ? `(${d.ci.name}) ` : ""}${word}` }), extLink(d.ci.url, "Ver")]));
-    } else out.push(el("div", { className: "muted", textContent: "Nenhuma execução de CI encontrada para esta branch." }));
+      const word = msg(`ci.word.${["success", "failure", "running"].includes(d.ci.state) ? d.ci.state : "none"}`);
+      out.push(el("div", { className: `ci-line ${d.ci.state}` }, [el("span", { className: "grow", textContent: `CI ${d.ci.name ? `(${d.ci.name}) ` : ""}${word}` }), extLink(d.ci.url, msg("ci.see"))]));
+    } else out.push(el("div", { className: "muted", textContent: msg("ci.none") }));
     const text = d.pull.body?.trim();
-    out.push(el("div", { className: "label", textContent: "Descrição" }));
-    out.push(text ? md(text) : el("p", { className: "muted", textContent: "O autor não escreveu descrição." }));
+    out.push(el("div", { className: "label", textContent: msg("pr.description") }));
+    out.push(text ? md(text) : el("p", { className: "muted", textContent: msg("pr.noDescription") }));
     return out;
   }
 
   function filesTab(w, d) {
     const files = d.files || [];
-    if (!files.length) return el("p", { className: "muted", textContent: "Nenhum arquivo alterado." });
+    if (!files.length) return el("p", { className: "muted", textContent: msg("pr.noFiles") });
     const list = el("ul", { className: "file-list in-card", attrs: { role: "list" } }, files.map((f) => {
       const [letter, name, cls] = codeOf(f.code);
       const cut = f.path.lastIndexOf("/");
@@ -521,7 +520,7 @@ const PR = (() => {
         el("span", { className: `code ${cls}`, textContent: letter, title: name, attrs: { "aria-label": name } }),
         el("span", { className: "file-name" }, [
           el("span", { className: "base", textContent: f.path.slice(cut + 1) }),
-          el("span", { className: "dir", textContent: cut > 0 ? f.path.slice(0, cut) : "pasta raiz" }),
+          el("span", { className: "dir", textContent: cut > 0 ? f.path.slice(0, cut) : msg("files.root") }),
         ]),
         statNode(f.add ?? 0, f.del ?? 0),
         icon("chevron"),
@@ -529,7 +528,7 @@ const PR = (() => {
       b.dataset.key = `file:${f.path}`;
       return el("li", {}, [b]);
     }));
-    return el("div", { className: "stack" }, [list, d.files_total > files.length ? el("p", { className: "hint", textContent: `Mostrando ${fmt(files.length)} de ${fmt(d.files_total)} arquivos.` }) : null]);
+    return el("div", { className: "stack" }, [list, d.files_total > files.length ? el("p", { className: "hint", textContent: msg("pr.showingFiles", { n: fmt(files.length), total: fmt(d.files_total) }) }) : null]);
   }
 
   // O diff de um arquivo, buscado só quando aberto, na mesma folha dos diffs da IA.
@@ -549,16 +548,16 @@ const PR = (() => {
       if (e?.status === "done" && e.result) {
         const patch = e.result.patch || "";
         body = el("div", {}, [
-          el("div", { className: "diff-tools" }, [line ? el("span", { className: "muted grow", textContent: `Achado na linha ${line}` }) : null, wrapToggle(refreshSheet)]),
-          patch ? diffView(patch.split("\n")) : el("p", { className: "muted pad", textContent: "Sem diff para este arquivo (binário, grande demais ou só renomeado)." }),
-          e.result.truncated ? el("p", { className: "hint pad", textContent: "Diff cortado por tamanho: veja o resto no computador." }) : null,
+          el("div", { className: "diff-tools" }, [line ? el("span", { className: "muted grow", textContent: msg("diff.findingAt", { line }) }) : null, wrapToggle(refreshSheet)]),
+          patch ? diffView(patch.split("\n")) : el("p", { className: "muted pad", textContent: msg("diff.nonePr") }),
+          e.result.truncated ? el("p", { className: "hint pad", textContent: msg("diff.truncated") }) : null,
         ]);
       } else if (e && ["failed", "expired", "cancelled"].includes(e.status)) {
         body = el("div", { className: "pad stack" }, [
-          el("p", { className: "error-text", textContent: `Não consegui baixar o diff: ${e.error || "erro"}` }),
-          el("button", { type: "button", className: "secondary", textContent: "Tentar de novo", onclick: () => { fetchIt(true); refreshSheet(); } }),
+          el("p", { className: "error-text", textContent: msg("diff.failed", { error: e.error || msg("common.error") }) }),
+          el("button", { type: "button", className: "secondary", textContent: msg("common.retry"), onclick: () => { fetchIt(true); refreshSheet(); } }),
         ]);
-      } else body = el("p", { className: "muted pad loading", textContent: e?.status === "running" ? "Baixando o diff no computador…" : "Pedindo o diff ao computador…" });
+      } else body = el("p", { className: "muted pad loading", textContent: e?.status === "running" ? msg("diff.downloading") : msg("diff.asking") });
       return { title: f.path.slice(cut + 1), subtitle: [codeOf(f.code)[1], cut > 0 ? f.path.slice(0, cut) : null, `+${fmt(f.add ?? 0)} −${fmt(f.del ?? 0)}`].filter(Boolean).join(" · "), tall: true, body };
     }, { opener: `file:${f.path}`, tall: true });
   }
@@ -581,10 +580,10 @@ const PR = (() => {
         selection.delete(selKey());
         const list = cache.get(`list:${route.pid}`);
         if (list) list.at = 0; // os selos da lista mudaram
-        toast("Code review pronto");
+        toast(msg("review.ready"));
         try { navigator.vibrate?.(150); } catch {}
-      }, (why, status) => { if (status !== "cancelled") toast("O code review não terminou"); });
-    }, { button, ok: "Code review pedido ao computador" });
+      }, (why, status) => { if (status !== "cancelled") toast(msg("review.unfinished")); });
+    }, { button, ok: msg("review.asked") });
   }
 
   function cancelReview(e, button) {
@@ -593,21 +592,23 @@ const PR = (() => {
       if (!done.length) await rest(`pr_requests?id=eq.${e.id}&status=eq.running`, "PATCH", { cancel_requested: true });
       cache.set(`review:${route.pid}`, { ...e, cancel_requested: true });
       schedule(300);
-    }, { button, ok: "Cancelamento pedido" });
+    }, { button, ok: msg("common.cancelAsked") });
   }
 
   function progressBlock(e) {
-    const stage = e.status === "pending" ? "Esperando o computador pegar o pedido…" : e.progress || "Começando…";
-    const part = (e.progress || "").match(/parte (\d+) de (\d+)/);
-    const bar = el("progress", { className: "bar", max: part ? +part[2] + 1 : 1, attrs: { "aria-label": "Andamento do code review" } });
+    const stage = e.status === "pending" ? msg("job.waiting") : e.progress || msg("review.starting");
+    // O andamento é um texto do computador, no idioma dele: aceita os dois. Sem casar, a barra fica
+    // indeterminada e o texto aparece igual.
+    const part = (e.progress || "").match(/\b(?:parte|part) (\d+) (?:de|of) (\d+)/i);
+    const bar = el("progress", { className: "bar", max: part ? +part[2] + 1 : 1, attrs: { "aria-label": msg("review.progress") } });
     if (part) bar.value = +part[1] - 0.5;
-    else if (/Organizando/.test(stage)) { bar.max = 1; bar.value = 0.95; }
+    else if (/^(?:Organizando|Organi[sz]ing)\b/i.test(e.progress || "")) { bar.max = 1; bar.value = 0.95; }
     const since = e.started_at || e.created_at;
     const box = el("div", { className: "review-live stack", attrs: { "aria-live": "polite" } }, [
-      el("div", { className: "row" }, [chip(e.status === "pending" ? "Na fila" : "Revisando", "running"), el("span", { className: "grow" }), since ? clock(since) : null]),
+      el("div", { className: "row" }, [chip(e.status === "pending" ? msg("state.queued") : msg("review.reviewing"), "running"), el("span", { className: "grow" }), since ? clock(since) : null]),
       bar,
       el("div", { className: "now", textContent: stage }),
-      el("button", { type: "button", className: "danger", textContent: e.cancel_requested ? "Cancelando…" : "Cancelar", disabled: !!e.cancel_requested, onclick: (ev) => cancelReview(e, ev.currentTarget) }),
+      el("button", { type: "button", className: "danger", textContent: e.cancel_requested ? msg("common.canceling") : msg("common.cancel"), disabled: !!e.cancel_requested, onclick: (ev) => cancelReview(e, ev.currentTarget) }),
     ]);
     return box;
   }
@@ -619,12 +620,12 @@ const PR = (() => {
     const last = cache.get(`review:${route.pid}`);
     if (mine) {
       out.push(progressBlock(live));
-      out.push(el("p", { className: "hint", textContent: "Roda no computador, com a IA configurada lá. Pode fechar o app: o resultado fica guardado." }));
+      out.push(el("p", { className: "hint", textContent: msg("review.runsOnPc") }));
       return out;
     }
-    const other = live && !mine ? el("div", { className: "warn-box", textContent: `Outro code review está em andamento neste projeto (PR #${live.params?.number}). Espere ele terminar.` }) : null;
-    const desk = d.running ? el("div", { className: "warn-box", textContent: "O code review deste PR está rodando no computador. Atualize daqui a pouco." }) : null;
-    const lastFail = last && Number(last.params?.number) === route.number && ["failed", "expired"].includes(last.status) ? el("div", { className: "err-box", textContent: last.error || "O code review não terminou." }) : null;
+    const other = live && !mine ? el("div", { className: "warn-box", textContent: msg("review.otherRunning", { number: live.params?.number }) }) : null;
+    const desk = d.running ? el("div", { className: "warn-box", textContent: msg("review.onDesk") }) : null;
+    const lastFail = last && Number(last.params?.number) === route.number && ["failed", "expired"].includes(last.status) ? el("div", { className: "err-box", textContent: last.error || msg("review.unfinishedDot") }) : null;
     const runBtn = (label, cls) => {
       const b = el("button", { type: "button", className: `${cls} big`, disabled: !w.on || !!live || d.running, onclick: (e) => startReview(w, d, e.currentTarget) }, [icon("spark"), el("span", { textContent: label })]);
       b.dataset.key = "review:run";
@@ -634,72 +635,72 @@ const PR = (() => {
     if (!r) {
       out.push(other, desk, lastFail);
       out.push(el("div", { className: "empty-review stack" }, [
-        el("b", { textContent: "Este PR ainda não foi revisado." }),
-        el("p", { className: "muted", textContent: "O computador lê o diff com a IA e separa os problemas em Urgente, Alto, Médio e Baixo. Você escolhe o que vira tarefa ou comentário." }),
-        d.using ? el("p", { className: "muted", textContent: `Usando ${d.using}.` }) : null,
-        runBtn("Fazer code review", "primary"),
-        !w.on ? el("p", { className: "hint", textContent: "O computador precisa estar online." }) : null,
+        el("b", { textContent: msg("review.notYet") }),
+        el("p", { className: "muted", textContent: msg("review.intro") }),
+        d.using ? el("p", { className: "muted", textContent: msg("review.using", { using: d.using }) }) : null,
+        runBtn(msg("review.run"), "primary"),
+        !w.on ? el("p", { className: "hint", textContent: msg("common.needOnline") }) : null,
       ]));
       return out.filter(Boolean);
     }
     if (r.head_sha && d.pull.head_sha && r.head_sha !== d.pull.head_sha) {
       out.push(el("div", { className: "warn-box stack-sm" }, [
-        el("span", { textContent: "O PR recebeu commits depois deste review: os achados podem estar velhos." }),
-        runBtn("Revisar de novo", "secondary"),
+        el("span", { textContent: msg("review.newCommits") }),
+        runBtn(msg("review.again"), "secondary"),
       ]));
     }
     out.push(other, desk, lastFail);
     const findings = r.findings || [];
     const hidden = hiddenLevels.get(selKey()) || new Set();
-    out.push(el("div", { className: "sev-grid", attrs: { role: "group", "aria-label": "Filtrar por nível" } }, LEVELS.map((l) => {
+    out.push(el("div", { className: "sev-grid", attrs: { role: "group", "aria-label": msg("review.filterLevel") } }, LEVELS.map((l) => {
       const n = findings.filter((f) => f.severity === l).length;
-      const b = el("button", { type: "button", className: `sev-card ${l}` + (hidden.has(l) ? " off" : "") + (n ? "" : " zero"), attrs: { "aria-pressed": String(!hidden.has(l)), "aria-label": `${SEV[l][0]}: ${n}. ${hidden.has(l) ? "Oculto" : "Visível"}` }, onclick: () => {
+      const b = el("button", { type: "button", className: `sev-card ${l}` + (hidden.has(l) ? " off" : "") + (n ? "" : " zero"), attrs: { "aria-pressed": String(!hidden.has(l)), "aria-label": msg(`review.levelLabel.${hidden.has(l) ? "off" : "on"}`, { level: sevName(l), n }) }, onclick: () => {
         const next = new Set(hidden);
         if (!next.delete(l)) next.add(l);
         hiddenLevels.set(selKey(), next);
         refresh(true);
-      } }, [el("b", { textContent: fmt(n) }), el("span", { textContent: SEV[l][0] })]);
+      } }, [el("b", { textContent: fmt(n) }), el("span", { textContent: sevName(l) })]);
       b.dataset.key = `sev:${l}`;
       return b;
     })));
     if (r.summary) {
       const long = r.summary.length > 280 || r.summary.split("\n").length > 4;
       out.push(el("div", { className: "summary-box" }, [
-        el("div", { className: "label", textContent: "Parecer" }),
+        el("div", { className: "label", textContent: msg("review.opinion") }),
         el("div", { className: "summary" + (long ? " clamp4" : ""), textContent: r.summary }),
-        long ? el("button", { type: "button", className: "link-btn", textContent: "Ler tudo", onclick: () => textSheet(() => ({ title: "Parecer do code review", text: r.summary }), null) }) : null,
+        long ? el("button", { type: "button", className: "link-btn", textContent: msg("review.readAll"), onclick: () => textSheet(() => ({ title: msg("review.opinionTitle"), text: r.summary }), null) }) : null,
       ]));
     }
     out.push(el("div", { className: "muted small-t", textContent: [r.provider, r.model, r.created_at ? ago(new Date(r.created_at * 1000).toISOString()) : null].filter(Boolean).join(" · ") }));
-    if (r.unparsed?.length) out.push(el("div", { className: "warn-box", textContent: "Parte da resposta da IA veio fora do formato e não virou achado. Veja no computador." }));
+    if (r.unparsed?.length) out.push(el("div", { className: "warn-box", textContent: msg("review.unparsed") }));
     if (!findings.length) {
-      out.push(empty("Nenhum problema encontrado", "A IA não apontou nada neste PR."));
+      out.push(empty(msg("review.nothing"), msg("review.nothingText")));
       return out.filter(Boolean);
     }
     const shown = findings.filter((f) => !hidden.has(f.severity));
     const sel = selected();
     const allOn = shown.length > 0 && shown.every((f) => sel.has(f.index));
-    const selAll = el("button", { type: "button", className: "link-btn", textContent: allOn ? "Limpar seleção" : `Selecionar visíveis (${fmt(shown.length)})`, disabled: !shown.length, onclick: () => {
+    const selAll = el("button", { type: "button", className: "link-btn", textContent: allOn ? msg("review.clearSel") : msg("review.selVisible", { n: fmt(shown.length) }), disabled: !shown.length, onclick: () => {
       const next = new Set(sel);
       for (const f of shown) allOn ? next.delete(f.index) : next.add(f.index);
       selection.set(selKey(), next);
       refresh(true);
     } });
     selAll.dataset.key = "sel:all";
-    out.push(el("div", { className: "row between" }, [el("span", { className: "muted", textContent: plural(shown.length, "achado", "achados") + (hidden.size ? " visíveis" : "") }), selAll]));
-    if (!shown.length) out.push(el("p", { className: "muted", textContent: "Todos os níveis estão ocultos. Toque nos contadores acima para mostrar." }));
+    out.push(el("div", { className: "row between" }, [el("span", { className: "muted", textContent: msgN(hidden.size ? "review.findingVisible" : "review.finding", shown.length) }), selAll]));
+    if (!shown.length) out.push(el("p", { className: "muted", textContent: msg("review.allHidden") }));
     out.push(el("ul", { className: "finding-list" + (sel.size ? " with-bar" : ""), attrs: { role: "list" } }, shown.map((f) => findingRow(w, d, f, sel))));
-    out.push(el("button", { type: "button", className: "link-btn", textContent: "Fazer o review de novo", disabled: !w.on || !!live || d.running, onclick: (e) => startReview(w, d, e.currentTarget) }));
+    out.push(el("button", { type: "button", className: "link-btn", textContent: msg("review.rerun"), disabled: !w.on || !!live || d.running, onclick: (e) => startReview(w, d, e.currentTarget) }));
     if (sel.size && !fixBar(w, d)) out.push(actionBar(w, d, findings.filter((f) => sel.has(f.index))));
     return out.filter(Boolean);
   }
 
   function marks(f) {
-    return [f.task_id ? chip("Tarefa criada", "done") : null, f.commented_at ? chip("Comentado", "review") : null];
+    return [f.task_id ? chip(msg("review.taskMade"), "done") : null, f.commented_at ? chip(msg("review.commented"), "review") : null];
   }
 
   function findingRow(w, d, f, sel) {
-    const box = el("input", { type: "checkbox", checked: sel.has(f.index), attrs: { "aria-label": `Selecionar: ${f.title || "achado"}` } });
+    const box = el("input", { type: "checkbox", checked: sel.has(f.index), attrs: { "aria-label": msg("review.select", { title: f.title || msg("review.findingWord") }) } });
     box.dataset.key = `chk:${f.index}`;
     box.onchange = () => {
       const next = new Set(selected());
@@ -709,7 +710,7 @@ const PR = (() => {
     };
     const place = f.file ? `${f.file}${f.line != null ? `:${f.line}` : ""}` : "";
     const open = el("button", { type: "button", className: "finding-body", attrs: { "aria-haspopup": "dialog" }, onclick: () => findingSheet(w, d, f) }, [
-      el("span", { className: "f-title clamp2", textContent: f.title || f.description || "Achado" }),
+      el("span", { className: "f-title clamp2", textContent: f.title || f.description || msg("review.findingWord") }),
       place ? el("span", { className: "f-place", textContent: place }) : null,
       el("span", { className: "f-marks" }, [el("span", { className: `sev-tag ${f.severity}`, textContent: sevName(f.severity) }), ...marks(f)]),
     ]);
@@ -723,18 +724,18 @@ const PR = (() => {
       const now = cache.get(detailKey())?.result?.review?.findings?.find((x) => x.index === f.index) || f;
       const isSel = selected().has(f.index);
       return {
-        title: now.title || "Achado",
+        title: now.title || msg("review.findingWord"),
         subtitle: [sevName(now.severity), now.file ? `${now.file}${now.line != null ? `:${now.line}` : ""}` : null].filter(Boolean).join(" · "),
         tall: true,
         body: el("div", { className: "pad stack" }, [
           el("div", { className: "f-marks" }, [el("span", { className: `sev-tag ${now.severity}`, textContent: sevName(now.severity) }), ...marks(now)]),
           now.description ? md(now.description, 8000) : null,
-          now.suggestion ? el("div", { className: "label", textContent: "Sugestão" }) : null,
+          now.suggestion ? el("div", { className: "label", textContent: msg("review.suggestion") }) : null,
           now.suggestion ? md(now.suggestion, 8000) : null,
         ]),
         footer: el("div", { className: "row actions" }, [
-          file ? el("button", { type: "button", className: "secondary", textContent: "Ver no diff", onclick: () => openDiff(w, d, file, now.line) }) : null,
-          el("button", { type: "button", className: isSel ? "secondary" : "primary", textContent: isSel ? "Tirar da seleção" : "Selecionar", onclick: () => {
+          file ? el("button", { type: "button", className: "secondary", textContent: msg("review.seeDiff"), onclick: () => openDiff(w, d, file, now.line) }) : null,
+          el("button", { type: "button", className: isSel ? "secondary" : "primary", textContent: isSel ? msg("review.unselect") : msg("review.selectBtn"), onclick: () => {
             const next = new Set(selected());
             isSel ? next.delete(f.index) : next.add(f.index);
             selection.set(selKey(), next);
@@ -748,12 +749,12 @@ const PR = (() => {
 
   function actionBar(w, d, chosen) {
     const fresh = chosen.filter((f) => !f.task_id);
-    const tasksBtn = el("button", { type: "button", className: "secondary", disabled: !w.on || !fresh.length, onclick: (e) => createTasks(w, d, fresh, e.currentTarget) }, [el("span", { textContent: fresh.length ? `Criar ${fresh.length === 1 ? "tarefa" : "tarefas"}` : "Já são tarefas" })]);
+    const tasksBtn = el("button", { type: "button", className: "secondary", disabled: !w.on || !fresh.length, onclick: (e) => createTasks(w, d, fresh, e.currentTarget) }, [el("span", { textContent: fresh.length ? msgN("review.makeTasks", fresh.length) : msg("review.areTasks") })]);
     tasksBtn.dataset.key = "bar:tasks";
-    const commentBtn = el("button", { type: "button", className: "primary", disabled: !w.on, onclick: () => commentSheet(w, d, chosen) }, [el("span", { textContent: "Comentar no PR" })]);
+    const commentBtn = el("button", { type: "button", className: "primary", disabled: !w.on, onclick: () => commentSheet(w, d, chosen) }, [el("span", { textContent: msg("review.comment") })]);
     commentBtn.dataset.key = "bar:comment";
-    return el("div", { className: "action-bar", attrs: { role: "region", "aria-label": "Ações com os achados escolhidos" } }, [
-      el("div", { className: "bar-count", textContent: plural(chosen.length, "selecionado", "selecionados") }),
+    return el("div", { className: "action-bar", attrs: { role: "region", "aria-label": msg("review.actions") } }, [
+      el("div", { className: "bar-count", textContent: msgN("review.selected", chosen.length) }),
       el("div", { className: "row actions" }, [tasksBtn, commentBtn]),
     ]);
   }
@@ -769,24 +770,24 @@ const PR = (() => {
         }
         selection.delete(`${pid}:${number}`);
         const n = result?.created ?? 0;
-        toast(n ? `${n === 1 ? "1 tarefa criada" : `${n} tarefas criadas`} em “A fazer”` : "Esses achados já tinham tarefa");
+        toast(n ? msgN("review.tasksCreated", n, { column: colName(0) }) : msg("review.hadTasks"));
         cache.delete(`tasks:${pid}`);
-      }, (why) => showError(`Não criei as tarefas: ${why}`));
-    }, { button, ok: "Pedindo ao computador para criar as tarefas…" });
+      }, (why) => showError(msg("review.tasksFailed", { why })));
+    }, { button, ok: msg("review.tasksAsking") });
   }
 
-  // ---------------- Folha "Comentar no PR" ----------------
+  // ---------------- Folha msg("review.comment") ----------------
 
   function commentText(findings) {
     const n = findings.length;
-    let out = `### Code review: ${n} ${n === 1 ? "apontamento" : "apontamentos"}\n`;
-    const groups = [...LEVELS.map((l) => [SEV[l][0], findings.filter((f) => f.severity === l)]), ["Outros", findings.filter((f) => !SEV[f.severity])]];
+    let out = `### ${msgN("comment.heading", n)}\n`;
+    const groups = [...LEVELS.map((l) => [sevName(l), findings.filter((f) => f.severity === l)]), [msg("sev.outros"), findings.filter((f) => !LEVELS.includes(f.severity))]];
     for (const [label, g] of groups) {
       if (!g.length) continue;
       out += `\n#### ${label} (${g.length})\n`;
       for (const f of g) out += "\n" + (f.md || `**${f.title}**\n\n${f.description || ""}\n`);
     }
-    return out + "\n---\n_Comentário gerado a partir do code review feito com IA no SheepDesk. Confira antes de aplicar._\n";
+    return out + `\n---\n_${msg("comment.signature")}_\n`;
   }
 
   function commentSheet(w, d, chosen) {
@@ -794,11 +795,11 @@ const PR = (() => {
     const pid = route.pid, number = route.number;
     const already = chosen.filter((f) => f.commented_at);
     const s = { step: "edit", repeat: false, error: "", url: null, posted: 0 };
-    const area = el("textarea", { rows: 12, maxLength: max, className: "comment-area", value: commentText(chosen), attrs: { "aria-label": "Texto do comentário (pode editar)", spellcheck: "false" } });
+    const area = el("textarea", { rows: 12, maxLength: max, className: "comment-area", value: commentText(chosen), attrs: { "aria-label": msg("comment.area"), spellcheck: "false" } });
     const counter = el("div", { className: "counter muted", attrs: { "aria-live": "polite" } });
     const count = () => {
       const n = [...area.value.trim()].length;
-      counter.textContent = `${fmt(n)} de ${fmt(max)} caracteres`;
+      counter.textContent = msg("comment.chars", { n: fmt(n), max: fmt(max) });
       counter.classList.toggle("over", n > max || n === 0);
     };
     area.oninput = count;
@@ -825,7 +826,7 @@ const PR = (() => {
         s.step = "done";
         s.url = https(result?.url);
         s.posted = (result?.commented || []).length;
-        toast("Comentário postado no PR");
+        toast(msg("comment.posted"));
         redraw();
       }, (why) => {
         s.step = "edit";
@@ -843,13 +844,13 @@ const PR = (() => {
       const target = d.target || `PR #${number}`;
       if (s.step === "done") {
         return {
-          title: "Comentário postado",
+          title: msg("comment.doneTitle"),
           subtitle: target,
           body: el("div", { className: "pad stack" }, [
-            el("p", { className: "sheet-text-plain", textContent: `Postado com o seu nome. ${s.posted === 1 ? "O achado ficou marcado como comentado." : `Os ${s.posted} achados ficaram marcados como comentados.`}` }),
-            s.url ? el("a", { className: "button-link primary", href: s.url, target: "_blank", rel: "noopener noreferrer" }, [el("span", { textContent: "Abrir o comentário" }), icon("external")]) : el("p", { className: "muted", textContent: "O GitHub/GitLab não informou o endereço do comentário; ele está no fim da conversa do PR." }),
+            el("p", { className: "sheet-text-plain", textContent: msgN("comment.done", s.posted) }),
+            s.url ? el("a", { className: "button-link primary", href: s.url, target: "_blank", rel: "noopener noreferrer" }, [el("span", { textContent: msg("comment.open") }), icon("external")]) : el("p", { className: "muted", textContent: msg("comment.noUrl") }),
           ]),
-          footer: el("div", { className: "row actions" }, [el("button", { type: "button", className: "secondary", textContent: "Fechar", onclick: closeSheet })]),
+          footer: el("div", { className: "row actions" }, [el("button", { type: "button", className: "secondary", textContent: msg("common.close"), onclick: closeSheet })]),
         };
       }
       const sending = s.step === "sending";
@@ -858,13 +859,13 @@ const PR = (() => {
       area.disabled = sending;
       const body = el("div", { className: "pad stack" }, [
         el("div", { className: "dest" }, [
-          el("span", { className: "label", textContent: "Vai para" }),
+          el("span", { className: "label", textContent: msg("comment.goesTo") }),
           el("b", { textContent: target }),
-          el("span", { className: "muted", textContent: "Visível para quem vê o PR. Sai com o seu nome, como se você postasse do computador." }),
+          el("span", { className: "muted", textContent: msg("comment.visible") }),
         ]),
-        already.length ? el("label", { className: "check warn-box" }, [repeatBox, el("span", { textContent: `${already.length === 1 ? "1 achado escolhido já foi comentado" : `${already.length} achados escolhidos já foram comentados`} neste PR. Comentar de novo mesmo assim.` })]) : null,
-        el("p", { className: "hint", textContent: "O texto veio da IA lendo o código do PR: revise e edite antes de postar. Menções (@) da IA não notificam ninguém." }),
-        el("div", { className: "label", textContent: "Prévia do comentário (pode editar)" }),
+        already.length ? el("label", { className: "check warn-box" }, [repeatBox, el("span", { textContent: msgN("comment.again", already.length) })]) : null,
+        el("p", { className: "hint", textContent: msg("comment.check") }),
+        el("div", { className: "label", textContent: msg("comment.preview") }),
         area,
         el("div", { className: "row between" }, [counter, mic]),
         s.error ? el("div", { className: "err-box", attrs: { role: "alert" }, textContent: s.error }) : null,
@@ -872,19 +873,19 @@ const PR = (() => {
       let footer;
       if (s.step === "confirm" || sending) {
         footer = el("div", { className: "stack-sm" }, [
-          el("p", { className: "confirm-q", textContent: `Postar agora, com o seu nome, no ${target}?` }),
+          el("p", { className: "confirm-q", textContent: msg("comment.confirm", { target }) }),
           el("div", { className: "row actions" }, [
-            el("button", { type: "button", className: "secondary", textContent: "Voltar", disabled: sending, onclick: () => { s.step = "edit"; redraw(); } }),
-            el("button", { type: "button", className: "primary" + (sending ? " busy" : ""), disabled: sending, attrs: sending ? { "aria-busy": "true" } : {}, onclick: (e) => post(e.currentTarget) }, [el("span", { textContent: sending ? "Postando…" : "Postar comentário" })]),
+            el("button", { type: "button", className: "secondary", textContent: msg("common.back"), disabled: sending, onclick: () => { s.step = "edit"; redraw(); } }),
+            el("button", { type: "button", className: "primary" + (sending ? " busy" : ""), disabled: sending, attrs: sending ? { "aria-busy": "true" } : {}, onclick: (e) => post(e.currentTarget) }, [el("span", { textContent: sending ? msg("comment.posting") : msg("comment.post") })]),
           ]),
         ]);
       } else {
         footer = el("div", { className: "row actions" }, [
-          el("button", { type: "button", className: "secondary", textContent: "Cancelar", onclick: closeSheet }),
-          el("button", { type: "button", className: "primary", disabled: blocked || !where(pid)?.on, onclick: () => { s.step = "confirm"; s.error = ""; redraw(); } }, [el("span", { textContent: "Comentar no PR" })]),
+          el("button", { type: "button", className: "secondary", textContent: msg("common.cancel"), onclick: closeSheet }),
+          el("button", { type: "button", className: "primary", disabled: blocked || !where(pid)?.on, onclick: () => { s.step = "confirm"; s.error = ""; redraw(); } }, [el("span", { textContent: msg("review.comment") })]),
         ]);
       }
-      return { title: "Comentar no PR", subtitle: plural(chosen.length, "achado", "achados"), tall: true, body, footer };
+      return { title: msg("review.comment"), subtitle: msgN("review.finding", chosen.length), tall: true, body, footer };
     }, { opener: "bar:comment" });
   }
 
@@ -895,15 +896,14 @@ const PR = (() => {
     const day = Date.parse(`${due}T23:59:59`);
     if (Number.isNaN(day)) return null;
     const late = day < Date.now();
-    const label = new Date(`${due}T12:00:00`).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
-    return { late, text: late ? `Venceu ${label}` : `Vence ${label}` };
+    return { late, text: msg(late ? "task.was" : "task.due", { date: dayMonth(`${due}T12:00:00`) }) };
   }
 
   function spent(t, data) {
     let secs = t.seconds || 0;
     if (t.running_since) secs += Math.max(0, (data.now || 0) - t.running_since) + Math.floor((Date.now() - (cache.get(`tasks:${route.pid}`)?.at || Date.now())) / 1000);
     const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60);
-    return h ? `${h} h ${String(m).padStart(2, "0")} min` : `${m} min`;
+    return h ? msg("time.hm", { h, m: String(m).padStart(2, "0") }) : msg("time.m", { m });
   }
 
   function taskChips(t) {
@@ -911,9 +911,9 @@ const PR = (() => {
     return [
       t.priority ? el("span", { className: `sev-tag ${t.priority}`, textContent: sevName(t.priority) }) : null,
       due ? chip(due.text, due.late ? "failed" : "muted-chip") : null,
-      t.running_since ? el("span", { className: "running-tag" }, [el("i", { className: "pulse", attrs: { "aria-hidden": "true" } }), el("span", { textContent: "Cronômetro rodando" })]) : null,
+      t.running_since ? el("span", { className: "running-tag" }, [el("i", { className: "pulse", attrs: { "aria-hidden": "true" } }), el("span", { textContent: msg("task.timer") })]) : null,
       t.pr ? chip(`PR #${t.pr.number}`, "review") : null,
-      t.origin === "celular" ? chip("Criada pelo celular", "muted-chip") : null,
+      t.origin === "celular" ? chip(msg("task.fromPhone"), "muted-chip") : null,
     ];
   }
 
@@ -923,30 +923,30 @@ const PR = (() => {
     const entry = cache.get(key);
     const data = entry?.result;
     const busy = entry && (entry.status === "loading" || (LIVE.includes(entry.status) && !expired(entry)));
-    const nodes = [topbar("Tarefas", w.project.name, () => load(pid, "project_tasks", key, {}, "", true), busy)];
+    const nodes = [topbar(msg("task.title"), w.project.name, () => load(pid, "project_tasks", key, {}, "", true), busy)];
     const body = el("div", { className: "screen-body stack" });
     nodes.push(body);
     body.append(...[offline(w)].filter(Boolean));
     const counts = data?.counts || [];
-    body.append(el("div", { className: "segmented", attrs: { role: "tablist", "aria-label": "Colunas do quadro" } }, COL_NAMES.map((name, i) => {
+    body.append(el("div", { className: "segmented", attrs: { role: "tablist", "aria-label": msg("task.columns") } }, COLS.map((_, i) => {
       const b = el("button", { type: "button", className: "seg" + (i === route.col ? " on" : ""), attrs: { role: "tab", "aria-selected": String(i === route.col) }, onclick: () => swap({ ...route, col: i }) },
-        [el("span", { className: "seg-name", textContent: name }), el("span", { className: "seg-count", textContent: data ? fmt(counts[i] || 0) : "–" })]);
+        [el("span", { className: "seg-name", textContent: colName(i) }), el("span", { className: "seg-count", textContent: data ? fmt(counts[i] || 0) : "–" })]);
       b.dataset.key = `col:${i}`;
       return b;
     })));
-    const up = updated(entry, { pending: "Esperando o computador…", running: "Lendo as tarefas no computador…" });
+    const up = updated(entry, { pending: msg("common.waitingPc"), running: msg("task.reading") });
     if (up) body.append(up);
     const fail = failure(entry, () => load(pid, "project_tasks", key, {}, "", true));
     if (fail) body.append(fail);
     if (!data) {
-      if (!fail) body.append(el("p", { className: "muted loading pad-y", textContent: "Lendo as tarefas no computador…" }));
+      if (!fail) body.append(el("p", { className: "muted loading pad-y", textContent: msg("task.reading") }));
       return nodes;
     }
     const writable = !!w.project.tasks_enabled;
     const op = opBanner(pid);
     if (op) body.append(op);
     const list = data.columns?.[route.col] || [];
-    if (!list.length) body.append(empty(COL_EMPTY[route.col], writable ? "Toque em Nova tarefa para criar uma aqui." : "As tarefas são criadas e movidas no SheepDesk do computador (ou a partir dos achados de um code review)."));
+    if (!list.length) body.append(empty(msg(`col.empty.${route.col}`), writable ? msg("task.emptyNew") : msg("task.emptyRead")));
     body.append(el("ul", { className: "task-list" + (writable ? " with-fab" : ""), attrs: { role: "list" } }, list.map((t) => {
       const b = el("button", { type: "button", className: "task-card" + (t.priority ? ` ${t.priority}` : ""), attrs: { "aria-haspopup": "dialog" }, onclick: () => taskSheet(w, t, data) }, [
         el("span", { className: "t-title clamp2", textContent: t.title }),
@@ -954,17 +954,17 @@ const PR = (() => {
       ]);
       b.dataset.key = `task:${t.id}`;
       if (!writable) return el("li", {}, [b]);
-      const move = el("button", { type: "button", className: "icon-btn move-btn", disabled: !w.on || taskOps.get(pid)?.status === "sending", attrs: { "aria-label": `Mover: ${t.title}`, "aria-haspopup": "dialog" }, onclick: () => moveSheet(w, t, route.col) }, [icon("move")]);
+      const move = el("button", { type: "button", className: "icon-btn move-btn", disabled: !w.on || taskOps.get(pid)?.status === "sending", attrs: { "aria-label": msg("task.moveLabel", { title: t.title }), "aria-haspopup": "dialog" }, onclick: () => moveSheet(w, t, route.col) }, [icon("move")]);
       move.dataset.key = `move:${t.id}`;
       return el("li", { className: "task-row" }, [b, move]);
     })));
-    if ((counts[route.col] || 0) > list.length) body.append(el("p", { className: "hint", textContent: `Mostrando ${fmt(list.length)} de ${fmt(counts[route.col])}.` }));
+    if ((counts[route.col] || 0) > list.length) body.append(el("p", { className: "hint", textContent: msg("task.showing", { n: fmt(list.length), total: fmt(counts[route.col]) }) }));
     if (writable) {
-      body.append(el("p", { className: "hint", textContent: "Criar e mover daqui; editar e apagar continuam no computador." }));
-      const fab = el("button", { type: "button", className: "fab primary", disabled: !w.on, attrs: { "aria-haspopup": "dialog" }, onclick: () => newTaskSheet(w) }, [icon("plus"), el("span", { textContent: "Nova tarefa" })]);
+      body.append(el("p", { className: "hint", textContent: msg("task.canHere") }));
+      const fab = el("button", { type: "button", className: "fab primary", disabled: !w.on, attrs: { "aria-haspopup": "dialog" }, onclick: () => newTaskSheet(w) }, [icon("plus"), el("span", { textContent: msg("task.new") })]);
       fab.dataset.key = "task:new";
       nodes.push(fab);
-    } else body.append(el("p", { className: "hint", textContent: "Só leitura. Para criar e mover daqui, marque “Criar e mover tarefas pelo celular” neste projeto no computador." }));
+    } else body.append(el("p", { className: "hint", textContent: msg("task.readOnly") }));
     return nodes;
   }
 
@@ -973,23 +973,23 @@ const PR = (() => {
     const writable = !!w.project.tasks_enabled;
     openSheet(() => ({
       title: t.title,
-      subtitle: COL_NAMES[route.col],
+      subtitle: colName(route.col),
       tall: true,
       body: el("div", { className: "pad stack" }, [
         el("div", { className: "f-marks" }, taskChips(t)),
-        el("div", { className: "kv" }, [el("span", { className: "label", textContent: "Tempo registrado" }), el("span", { textContent: spent(t, data) + (t.running_since ? " (rodando agora)" : "") })]),
-        t.due_date ? el("div", { className: "kv" }, [el("span", { className: "label", textContent: "Prazo" }), el("span", { textContent: new Date(`${t.due_date}T12:00:00`).toLocaleDateString("pt-BR") })]) : null,
-        t.branch ? el("div", { className: "kv" }, [el("span", { className: "label", textContent: "Branch" }), el("span", { className: "mono-t", textContent: t.branch })]) : null,
-        el("div", { className: "label", textContent: "Notas" }),
-        t.notes?.trim() ? el("div", { className: "notes", textContent: t.notes }) : el("p", { className: "muted", textContent: "Sem notas." }),
-        t.pr ? extLink(t.pr.url, `Abrir o PR #${t.pr.number}`) : null,
+        el("div", { className: "kv" }, [el("span", { className: "label", textContent: msg("task.time") }), el("span", { textContent: t.running_since ? msg("task.runningNow", { time: spent(t, data) }) : spent(t, data) })]),
+        t.due_date ? el("div", { className: "kv" }, [el("span", { className: "label", textContent: msg("task.deadline") }), el("span", { textContent: fullDate(`${t.due_date}T12:00:00`) })]) : null,
+        t.branch ? el("div", { className: "kv" }, [el("span", { className: "label", textContent: msg("task.branch") }), el("span", { className: "mono-t", textContent: t.branch })]) : null,
+        el("div", { className: "label", textContent: msg("task.notes") }),
+        t.notes?.trim() ? el("div", { className: "notes", textContent: t.notes }) : el("p", { className: "muted", textContent: msg("task.noNotes") }),
+        t.pr ? extLink(t.pr.url, msg("ai.openPrN", { number: t.pr.number })) : null,
       ]),
       footer: writable ? el("div", { className: "row actions" }, [
-        el("button", { type: "button", className: "secondary", disabled: !w.on, onclick: () => { closeSheet(); setTimeout(() => moveSheet(w, t, col), 60); } }, [icon("move"), el("span", { textContent: "Mover para…" })]),
+        el("button", { type: "button", className: "secondary", disabled: !w.on, onclick: () => { closeSheet(); setTimeout(() => moveSheet(w, t, col), 60); } }, [icon("move"), el("span", { textContent: msg("task.moveTo") })]),
         col !== 3 ? el("button", { type: "button", className: "primary", disabled: !w.on, onclick: () => {
           closeSheet();
-          taskRequest(w, "task_move", { id: t.id, column: 3 }, { sending: `Concluindo “${short(t.title)}”…`, failed: `Não concluí “${short(t.title)}”`, ok: "Tarefa concluída" }).catch(() => {});
-        } }, [icon("check"), el("span", { textContent: "Concluir" })]) : null,
+          taskRequest(w, "task_move", { id: t.id, column: 3 }, { sending: msg("task.finishing", { title: short(t.title) }), failed: (why) => msg("task.finishFailed", { title: short(t.title), why }), ok: msg("task.finished") }).catch(() => {});
+        } }, [icon("check"), el("span", { textContent: msg("task.finish") })]) : null,
       ]) : null,
     }), { opener: `task:${t.id}`, tall: true });
   }
@@ -1024,20 +1024,20 @@ const PR = (() => {
     const ciFailed = d.ci?.state === "failure";
     if (!ciFailed && !findings.length) return [];
     if (!w.project.ai_enabled) {
-      return [el("p", { className: "hint", textContent: "Para pedir à IA que corrija este PR daqui, marque “Permitir IA” neste projeto no SheepDesk do computador." })];
+      return [el("p", { className: "hint", textContent: msg("fix.enable") })];
     }
     const busy = aiBusy(w);
-    const what = [ciFailed ? "o CI falhou" : null, findings.length ? plural(findings.length, "achado no review", "achados no review") : null].filter(Boolean).join(" · ");
-    const b = el("button", { type: "button", className: "primary", disabled: !w.on || busy, onclick: () => fixSheet(w, d) }, [icon("spark"), el("span", { textContent: "Corrigir com IA" })]);
+    const what = [ciFailed ? msg("fix.ciFailed") : null, findings.length ? msgN("fix.findings", findings.length) : null].filter(Boolean).join(" · ");
+    const b = el("button", { type: "button", className: "primary", disabled: !w.on || busy, onclick: () => fixSheet(w, d) }, [icon("spark"), el("span", { textContent: msg("fix.title") })]);
     b.dataset.key = "fix:open";
     return [el("div", { className: "fix-offer" }, [
-      el("div", { className: "grow" }, [el("b", { textContent: "Pedir uma correção" }), el("div", { className: "muted small-t", textContent: what.charAt(0).toUpperCase() + what.slice(1) })]),
+      el("div", { className: "grow" }, [el("b", { textContent: msg("fix.offer") }), el("div", { className: "muted small-t", textContent: what.charAt(0).toUpperCase() + what.slice(1) })]),
       b,
-      busy ? el("p", { className: "hint wide", textContent: "Já há uma IA trabalhando neste projeto. Espere ela terminar." }) : !w.on ? el("p", { className: "hint wide", textContent: "O computador precisa estar online." }) : null,
+      busy ? el("p", { className: "hint wide", textContent: msg("fix.busy") }) : !w.on ? el("p", { className: "hint wide", textContent: msg("common.needOnline") }) : null,
     ])];
   }
 
-  const FIX_CHIP = { pending: ["Na fila", "pending"], running: ["Corrigindo", "running"], finishing: ["Enviando", "running"], review: ["Para revisar", "review"], done: ["Enviada ao PR", "done"], failed: ["Falhou", "failed"], cancelled: ["Parada", "stopped"], expired: ["Sem resposta", "expired"], discarded: ["Descartada", "stopped"] };
+  const FIX_CHIP = () => ({ pending: [msg("state.queued"), "pending"], running: [msg("state.fixing"), "running"], finishing: [msg("state.sending"), "running"], review: [msg("state.toReview"), "review"], done: [msg("state.sentToPr"), "done"], failed: [msg("state.failed"), "failed"], cancelled: [msg("state.stopped"), "stopped"], expired: [msg("state.noReply"), "expired"], discarded: [msg("state.discarded"), "stopped"] });
 
   function fixCard(w, d, task) {
     const state = taskState(task);
@@ -1053,43 +1053,43 @@ const PR = (() => {
       if (list) list.at = 0;
       setTimeout(() => kick(), 0);
     }
-    const [label, cls] = FIX_CHIP[state] || [state, "pending"];
-    const box = el("section", { className: `fix-card ${state}`, attrs: { "aria-label": "Correção com IA", "aria-live": "polite" } }, [
-      el("div", { className: "row" }, [icon("spark"), el("b", { className: "grow", textContent: "Correção com IA" }), chip(label, cls)]),
+    const [label, cls] = FIX_CHIP()[state] || [state, "pending"];
+    const box = el("section", { className: `fix-card ${state}`, attrs: { "aria-label": msg("fix.card"), "aria-live": "polite" } }, [
+      el("div", { className: "row" }, [icon("spark"), el("b", { className: "grow", textContent: msg("fix.card") }), chip(label, cls)]),
     ]);
     const add = (...nodes) => box.append(...nodes.filter(Boolean));
-    if (state === "pending") add(el("div", { className: "muted", textContent: "Esperando o computador pegar o pedido…" }));
+    if (state === "pending") add(el("div", { className: "muted", textContent: msg("job.waiting") }));
     if (state === "running") {
-      add(el("div", { className: "now", textContent: task.progress ? `Agora: ${task.progress}` : "Preparando a cópia na branch do PR…" }));
-      add(el("p", { className: "hint", textContent: "Numa cópia isolada, na branch do PR, sem terminal e sem os seus segredos." }));
+      add(el("div", { className: "now", textContent: task.progress ? msg("ai.now", { what: task.progress }) : msg("fix.preparing") }));
+      add(el("p", { className: "hint", textContent: msg("fix.isolated") }));
     }
-    if ((state === "running" || state === "finishing") && !w.on) add(el("div", { className: "warn", textContent: "O computador ficou offline. Quando ele voltar, o resultado aparece aqui." }));
+    if ((state === "running" || state === "finishing") && !w.on) add(el("div", { className: "warn", textContent: msg("fix.offline") }));
     if (state === "pending" || state === "running") {
-      const stop = el("button", { type: "button", className: "danger", disabled: !!task.cancel_requested, onclick: (e) => cancelTask(task, e.currentTarget) }, [icon("stop"), el("span", { textContent: task.cancel_requested ? "Parando…" : "Parar" })]);
+      const stop = el("button", { type: "button", className: "danger", disabled: !!task.cancel_requested, onclick: (e) => cancelTask(task, e.currentTarget) }, [icon("stop"), el("span", { textContent: task.cancel_requested ? msg("job.stopping") : msg("direct.stop") })]);
       stop.dataset.key = "fix:stop";
       add(stop);
     }
-    if (state === "finishing" || (state === "review" && task.request)) add(el("div", { className: "now loading", textContent: task.request === "push_fix" ? `Enviando a correção para ${info.head || "a branch do PR"}…` : "O computador está cuidando do seu pedido…" }));
+    if (state === "finishing" || (state === "review" && task.request)) add(el("div", { className: "now loading", textContent: task.request === "push_fix" ? msg("fix.pushing", { branch: info.head || msg("fix.prBranch") }) : msg("ai.finishing") }));
     if (state === "review" && !task.request) {
       if (task.error) add(el("div", { className: "err-box", attrs: { role: "alert" }, textContent: task.error }));
-      add(summaryBlock(task.summary, "Resumo da correção") || el("p", { className: "muted", textContent: "A IA terminou sem resumo." }));
+      add(summaryBlock(task.summary, msg("fix.summary")) || el("p", { className: "muted", textContent: msg("summary.none") }));
       add(filesButton(() => {
         const t = fixTaskOf(where(route.pid) || w) || task;
         return { files: t.files || [], running: false, diffKey: `${t.id}/${t.updated_at}`, diffPath: `ai_tasks?id=eq.${t.id}&select=diff` };
       }, `files:${task.id}`));
-      add(el("p", { className: "hint", textContent: "Confira os arquivos. A decisão (enviar ou descartar) está no pé da tela." }));
+      add(el("p", { className: "hint", textContent: msg("fix.checkFiles") }));
     }
 
     if (state === "done") {
       const commits = info.commits || 1;
-      add(el("div", { className: "ok-box" }, [icon("check"), el("span", { textContent: `Enviada: ${plural(commits, "commit", "commits")} em ${info.head || "a branch do PR"}. O CI deve rodar de novo; toque em Atualizar daqui a pouco.` })]));
+      add(el("div", { className: "ok-box" }, [icon("check"), el("span", { textContent: msgN("fix.sent", commits, { branch: info.head || msg("fix.prBranch") }) })]));
     }
     if (["failed", "cancelled", "expired", "discarded"].includes(state)) {
-      const why = state === "failed" ? task.error || "A correção não terminou." : state === "expired" ? "O computador não respondeu em 5 minutos." : state === "discarded" ? "Descartada. Nada foi enviado ao PR." : "Parada. Nada foi enviado ao PR.";
+      const why = state === "failed" ? task.error || msg("fix.unfinished") : state === "expired" ? msg("common.noReply5") : state === "discarded" ? msg("fix.discarded") : msg("fix.stopped");
       add(el("div", { className: state === "failed" ? "err-box" : "muted", textContent: why }));
     }
     if (!LIVE_TASK.includes(state)) {
-      const close = el("button", { type: "button", className: "link-btn", textContent: "Fechar", onclick: () => {
+      const close = el("button", { type: "button", className: "link-btn", textContent: msg("common.close"), onclick: () => {
         closed.add(task.id);
         localStorage.setItem(CLOSED, JSON.stringify([...closed].slice(-50)));
         refresh(true);
@@ -1108,15 +1108,15 @@ const PR = (() => {
     const files = (task.files || []).length;
     const discard = el("button", { type: "button", className: "danger", disabled: !w.on, onclick: async (e) => {
       const b = e.currentTarget;
-      if (await confirmSheet({ title: "Descartar a correção?", text: "A cópia e a branch da IA são apagadas. Nada é enviado ao PR.", ok: "Descartar", opener: "fix:discard" }))
-        patchTask(task, "review", { request: "discard" }, { button: b, ok: "Correção descartada" });
-    } }, [el("span", { textContent: "Descartar" })]);
+      if (await confirmSheet({ title: msg("fix.discardTitle"), text: msg("fix.discardText"), ok: msg("ai.discard"), opener: "fix:discard" }))
+        patchTask(task, "review", { request: "discard" }, { button: b, ok: msg("fix.discardSent") });
+    } }, [el("span", { textContent: msg("ai.discard") })]);
     discard.dataset.key = "fix:discard";
-    const send = el("button", { type: "button", className: "primary", disabled: !w.on || !files, onclick: () => pushSheet(w, task) }, [el("span", { textContent: "Enviar correção ao PR" })]);
+    const send = el("button", { type: "button", className: "primary", disabled: !w.on || !files, onclick: () => pushSheet(w, task) }, [el("span", { textContent: msg("fix.push") })]);
     send.dataset.key = "fix:send";
-    const what = [plural(info.commits || 1, "commit", "commits"), plural(files, "arquivo", "arquivos")].join(" · ");
-    return el("div", { className: "action-bar fix-bar", attrs: { role: "region", "aria-label": "Decidir sobre a correção" } }, [
-      el("div", { className: "bar-count", textContent: `Correção pronta · ${what}` }),
+    const what = [msgN("common.commit", info.commits || 1), msgN("common.file", files)].join(" · ");
+    return el("div", { className: "action-bar fix-bar", attrs: { role: "region", "aria-label": msg("fix.decide") } }, [
+      el("div", { className: "bar-count", textContent: msg("fix.ready", { what }) }),
       el("div", { className: "row actions" }, [discard, send]),
     ]);
   }
@@ -1127,11 +1127,11 @@ const PR = (() => {
     const picked = sel.size ? findings.filter((f) => sel.has(f.index)) : findings.filter((f) => f.severity === "urgente" || f.severity === "alto");
     const ciFailed = d.ci?.state === "failure";
     const st = { ci: ciFailed, findings: picked.length > 0, sending: false, error: "" };
-    const note = el("textarea", { rows: 3, maxLength: 2000, placeholder: "Ex.: não mude a API pública; prefira corrigir o teste", value: drafts.get(`fix:${route.pid}:${route.number}`) || "", attrs: { "aria-label": "Instrução extra (opcional)" } });
+    const note = el("textarea", { rows: 3, maxLength: 2000, placeholder: msg("fix.noteHint"), value: drafts.get(`fix:${route.pid}:${route.number}`) || "", attrs: { "aria-label": msg("fix.noteLabel") } });
     note.oninput = () => drafts.set(`fix:${route.pid}:${route.number}`, note.value);
     const mic = micButton(note);
     const redraw = () => { if (sheet) renderSheet(true); };
-    const counts = LEVELS.map((l) => [l, picked.filter((f) => f.severity === l).length]).filter(([, n]) => n).map(([l, n]) => `${n} ${n === 1 ? SEV[l][0].toLowerCase() : SEV[l][1]}`).join(" · ");
+    const counts = LEVELS.map((l) => [l, picked.filter((f) => f.severity === l).length]).filter(([, n]) => n).map(([l, n]) => msgN(`sev.count.${l}`, n)).join(" · ");
     const option = (key, on, disabled, title, sub, extra) => {
       const box = el("input", { type: "checkbox", checked: on && !disabled, disabled });
       box.dataset.key = `fix:${key}`;
@@ -1140,7 +1140,7 @@ const PR = (() => {
     };
     const pr = route.number, pid = route.pid;
     function start(button) {
-      const body = { machine_id: w.project.machine_id, project_id: w.project.id, prompt: `Corrigir o PR #${pr}`,
+      const body = { machine_id: w.project.machine_id, project_id: w.project.id, prompt: msg("fix.prompt", { number: pr }),
         pr_fix: { number: pr, ci: st.ci && ciFailed, findings: st.findings ? picked.map((f) => f.index) : [], ...(note.value.trim() ? { note: note.value.trim() } : {}) } };
       st.sending = true; st.error = "";
       stopDictating();
@@ -1149,31 +1149,31 @@ const PR = (() => {
       rest("ai_tasks", "POST", body).then(() => {
         drafts.delete(`fix:${pid}:${pr}`);
         closeSheet();
-        toast("Correção pedida ao computador");
+        toast(msg("fix.asked"));
         window.tick();
       }).catch((e) => { st.sending = false; st.error = e.message; redraw(); });
       void button;
     }
     openSheet(() => {
       const chosen = (st.ci && ciFailed) || (st.findings && picked.length);
-      const pick = el("button", { type: "button", className: "link-btn", textContent: sel.size ? "Escolher outros achados" : "Escolher os achados", onclick: () => { closeSheet(); setTimeout(() => swap({ ...route, tab: "review" }), 50); } });
+      const pick = el("button", { type: "button", className: "link-btn", textContent: sel.size ? msg("fix.pickOthers") : msg("fix.pick"), onclick: () => { closeSheet(); setTimeout(() => swap({ ...route, tab: "review" }), 50); } });
       return {
-        title: "Corrigir com IA",
+        title: msg("fix.title"),
         subtitle: `PR #${pr} · ${d.pull.head}`,
         tall: true,
         body: el("div", { className: "pad stack" }, [
-          el("p", { className: "hint", textContent: "Roda numa cópia isolada, na branch do PR, sem terminal e sem os seus segredos. Nada vai para o PR sem a sua confirmação." }),
-          el("div", { className: "label", textContent: "O que corrigir" }),
-          option("ci", st.ci, !ciFailed, "CI que falhou", ciFailed ? `O computador lê o fim do log do job que falhou${d.ci?.name ? ` (${d.ci.name})` : ""}.` : "O CI desta branch não está falhando."),
-          option("findings", st.findings, !picked.length, picked.length ? `Achados do review (${picked.length})` : "Achados do review", picked.length ? `${sel.size ? "Os selecionados" : "Urgentes e altos"}: ${counts}` : findings.length ? "Nenhum achado escolhido." : "Este PR ainda não tem review.", findings.length ? pick : null),
-          el("div", { className: "label", textContent: "Instrução extra (opcional)" }),
+          el("p", { className: "hint", textContent: msg("fix.intro") }),
+          el("div", { className: "label", textContent: msg("fix.what") }),
+          option("ci", st.ci, !ciFailed, msg("fix.ciTitle"), ciFailed ? (d.ci?.name ? msg("fix.ciTextName", { name: d.ci.name }) : msg("fix.ciText")) : msg("fix.ciFine")),
+          option("findings", st.findings, !picked.length, picked.length ? msg("fix.fromReviewN", { n: picked.length }) : msg("fix.fromReview"), picked.length ? msg(sel.size ? "fix.selected" : "fix.urgentHigh", { counts }) : findings.length ? msg("fix.nonePicked") : msg("fix.noReview"), findings.length ? pick : null),
+          el("div", { className: "label", textContent: msg("fix.noteLabel") }),
           note,
-          el("div", { className: "row between" }, [el("span", { className: "hint", textContent: "Até 2 mil caracteres." }), mic]),
+          el("div", { className: "row between" }, [el("span", { className: "hint", textContent: msg("fix.limit") }), mic]),
           st.error ? el("div", { className: "err-box", attrs: { role: "alert" }, textContent: st.error }) : null,
         ]),
         footer: el("div", { className: "row actions" }, [
-          el("button", { type: "button", className: "secondary", textContent: "Cancelar", disabled: st.sending, onclick: closeSheet }),
-          el("button", { type: "button", className: "primary" + (st.sending ? " busy" : ""), disabled: st.sending || !chosen || !where(pid)?.on, attrs: st.sending ? { "aria-busy": "true" } : {}, onclick: (e) => start(e.currentTarget) }, [icon("spark"), el("span", { textContent: "Começar" })]),
+          el("button", { type: "button", className: "secondary", textContent: msg("common.cancel"), disabled: st.sending, onclick: closeSheet }),
+          el("button", { type: "button", className: "primary" + (st.sending ? " busy" : ""), disabled: st.sending || !chosen || !where(pid)?.on, attrs: st.sending ? { "aria-busy": "true" } : {}, onclick: (e) => start(e.currentTarget) }, [icon("spark"), el("span", { textContent: msg("fix.start") })]),
         ]),
       };
     }, { opener: "fix:open", tall: true });
@@ -1185,29 +1185,30 @@ const PR = (() => {
     const st = { step: "ask" };
     const files = (task.files || []).length;
     const commits = info.commits || 1;
-    const target = `${info.head || "a branch do PR"}`;
-    const repo = info.repository ? ` em ${info.repository}` : "";
+    const target = `${info.head || msg("fix.prBranch")}`;
+    // O nome da branch entra em destaque no meio da frase, onde cada idioma a colocar.
+    const [before, after] = msg(info.repository ? "fix.pushTextRepo" : "fix.pushText", { commits: msgN("common.commit", commits), files: msgN("common.file", files), number: route.number, repo: info.repository }).split("{branch}");
     openSheet(() => ({
-      title: "Enviar correção ao PR",
+      title: msg("fix.push"),
       subtitle: `PR #${route.number}`,
       body: el("div", { className: "pad stack" }, [
         el("p", { className: "sheet-text-plain" }, [
-          `Enviar ${plural(commits, "commit", "commits")} com ${plural(files, "arquivo", "arquivos")} para `,
+          before,
           el("code", { className: "branch", textContent: target }),
-          ` do PR #${route.number}${repo}.`,
+          after,
         ]),
-        el("p", { className: "hint", textContent: "Push normal, sem forçar. Se o PR recebeu commits desde que a correção começou, nada é enviado. O commit sai com o seu nome do Git neste computador." }),
+        el("p", { className: "hint", textContent: msg("fix.pushHint") }),
       ]),
       footer: st.step === "ask"
         ? el("div", { className: "row actions" }, [
-          el("button", { type: "button", className: "secondary", textContent: "Cancelar", onclick: closeSheet }),
-          el("button", { type: "button", className: "primary", onclick: () => { st.step = "confirm"; renderSheet(true); } }, [el("span", { textContent: "Enviar correção" })]),
+          el("button", { type: "button", className: "secondary", textContent: msg("common.cancel"), onclick: closeSheet }),
+          el("button", { type: "button", className: "primary", onclick: () => { st.step = "confirm"; renderSheet(true); } }, [el("span", { textContent: msg("fix.pushBtn") })]),
         ])
         : el("div", { className: "stack-sm" }, [
-          el("p", { className: "confirm-q", textContent: `Confirmar o envio para ${target}?` }),
+          el("p", { className: "confirm-q", textContent: msg("fix.pushConfirm", { branch: target }) }),
           el("div", { className: "row actions" }, [
-            el("button", { type: "button", className: "secondary", textContent: "Voltar", onclick: () => { st.step = "ask"; renderSheet(true); } }),
-            el("button", { type: "button", className: "primary", onclick: (e) => { closeSheet(); patchTask(task, "review", { request: "push_fix" }, { button: e.currentTarget, ok: "Enviando a correção ao PR" }); } }, [el("span", { textContent: "Confirmar envio" })]),
+            el("button", { type: "button", className: "secondary", textContent: msg("common.back"), onclick: () => { st.step = "ask"; renderSheet(true); } }),
+            el("button", { type: "button", className: "primary", onclick: (e) => { closeSheet(); patchTask(task, "review", { request: "push_fix" }, { button: e.currentTarget, ok: msg("fix.pushSent") }); } }, [el("span", { textContent: msg("fix.pushOk") })]),
           ]),
         ]),
     }), { opener: "fix:send" });
@@ -1217,7 +1218,7 @@ const PR = (() => {
   // Pedidos task_create e task_move (pr_requests). O computador confere tudo e devolve o quadro.
 
   const taskOps = new Map(); // pid -> { status: "sending"|"failed", text, retry }
-  const PRIOS = [[null, "Sem"], ["baixo", "Baixo"], ["medio", "Médio"], ["alto", "Alto"], ["urgente", "Urgente"]];
+  const PRIOS = [null, "baixo", "medio", "alto", "urgente"];
 
   function applyBoard(pid, result) {
     const key = `tasks:${pid}`;
@@ -1239,7 +1240,7 @@ const PR = (() => {
         onDone?.(result);
         refresh(true);
       }, (why) => {
-        taskOps.set(pid, { status: "failed", text: `${failed}: ${why}`, retry: op });
+        taskOps.set(pid, { status: "failed", text: failed(why), retry: op });
         refresh(true);
       }).catch((e) => {
         taskOps.set(pid, { status: "failed", text: e.message, retry: op });
@@ -1259,7 +1260,7 @@ const PR = (() => {
     const pid = route.pid;
     const dk = (k) => `nt:${pid}:${k}`;
     const st = { priority: drafts.get(dk("p")) ?? null, column: Number(drafts.get(dk("c")) ?? route.col), sending: false, error: "" };
-    const title = el("textarea", { rows: 2, maxLength: 200, className: "title-area", placeholder: "Ex.: Arrumar o botão de exportar no celular", value: drafts.get(dk("t")) || "", attrs: { "aria-label": "Título da tarefa" } });
+    const title = el("textarea", { rows: 2, maxLength: 200, className: "title-area", placeholder: msg("task.titleHint"), value: drafts.get(dk("t")) || "", attrs: { "aria-label": msg("task.titleLabel") } });
     // Ao escrever (ou ditar) o título, o aviso de "escreva o título" sai sem redesenhar a folha.
     const clearError = () => { if (st.error && !st.retry) { st.error = ""; document.querySelector("#sheet .err-box")?.remove(); } };
     title.oninput = () => {
@@ -1268,15 +1269,15 @@ const PR = (() => {
       clearError();
     };
     title.onkeydown = (e) => { if (e.key === "Enter") e.preventDefault(); };
-    const notes = el("textarea", { rows: 4, maxLength: 4000, placeholder: "Detalhes, passos, links (opcional)", value: drafts.get(dk("n")) || "", attrs: { "aria-label": "Notas da tarefa" } });
+    const notes = el("textarea", { rows: 4, maxLength: 4000, placeholder: msg("task.notesHint"), value: drafts.get(dk("n")) || "", attrs: { "aria-label": msg("task.notesLabel") } });
     notes.oninput = () => drafts.set(dk("n"), notes.value);
-    const due = el("input", { type: "date", value: drafts.get(dk("d")) || "", attrs: { "aria-label": "Prazo (opcional)" } });
+    const due = el("input", { type: "date", value: drafts.get(dk("d")) || "", attrs: { "aria-label": msg("task.deadlineOpt") } });
     due.onchange = () => drafts.set(dk("d"), due.value);
     const micTitle = micButton(title), micNotes = micButton(notes);
     const redraw = () => { if (sheet) renderSheet(true); };
     function create(button) {
       const text = title.value.trim();
-      if (!text) { st.error = "Escreva o título da tarefa."; st.retry = false; redraw(); title.focus(); return; }
+      if (!text) { st.error = msg("task.titleNeed"); st.retry = false; redraw(); title.focus(); return; }
       st.sending = true; st.error = ""; st.retry = false;
       stopDictating();
       title.blur(); notes.blur();
@@ -1289,47 +1290,47 @@ const PR = (() => {
         ["t", "n", "d", "p", "c"].forEach((k) => drafts.delete(dk(k)));
         applyBoard(pid, result);
         closeSheet();
-        toast(`Tarefa criada em “${COL_NAMES[st.column]}”`);
+        toast(msg("task.created", { column: colName(st.column) }));
         // Troca de coluna só depois que a folha saiu do histórico (senão o Voltar desfaz a troca).
         whenClosed(() => {
           if (route.name === "tasks" && route.pid === pid && route.col !== st.column) swap({ ...route, col: st.column });
           else refresh(true);
         });
-      }, (why) => { st.sending = false; st.retry = true; st.error = `Não criei a tarefa: ${why}`; redraw(); }).catch((e) => { st.sending = false; st.retry = true; st.error = e.message; redraw(); });
+      }, (why) => { st.sending = false; st.retry = true; st.error = msg("task.createFailed", { why }); redraw(); }).catch((e) => { st.sending = false; st.retry = true; st.error = e.message; redraw(); });
       void button;
     }
     openSheet(() => {
       title.disabled = notes.disabled = due.disabled = st.sending;
-      const prio = el("div", { className: "chips wrap", attrs: { role: "radiogroup", "aria-label": "Prioridade" } }, PRIOS.map(([value, label]) => {
+      const prio = el("div", { className: "chips wrap", attrs: { role: "radiogroup", "aria-label": msg("task.priority") } }, PRIOS.map((value) => {
         const on = st.priority === value;
-        const b = el("button", { type: "button", className: "chip-btn prio" + (value ? ` ${value}` : "") + (on ? " on" : ""), disabled: st.sending, attrs: { role: "radio", "aria-checked": String(on) }, onclick: () => { st.priority = value; drafts.set(dk("p"), value); redraw(); } }, [el("span", { textContent: label })]);
+        const b = el("button", { type: "button", className: "chip-btn prio" + (value ? ` ${value}` : "") + (on ? " on" : ""), disabled: st.sending, attrs: { role: "radio", "aria-checked": String(on) }, onclick: () => { st.priority = value; drafts.set(dk("p"), value); redraw(); } }, [el("span", { textContent: value ? sevName(value) : msg("task.noPriority") })]);
         b.dataset.key = `prio:${value || "sem"}`;
         return b;
       }));
-      const cols = el("div", { className: "segmented pick", attrs: { role: "radiogroup", "aria-label": "Coluna" } }, COL_NAMES.map((name, i) => {
-        const b = el("button", { type: "button", className: "seg" + (i === st.column ? " on" : ""), disabled: st.sending, attrs: { role: "radio", "aria-checked": String(i === st.column) }, onclick: () => { st.column = i; drafts.set(dk("c"), String(i)); redraw(); } }, [el("span", { className: "seg-name", textContent: name })]);
+      const cols = el("div", { className: "segmented pick", attrs: { role: "radiogroup", "aria-label": msg("task.column") } }, COLS.map((_, i) => {
+        const b = el("button", { type: "button", className: "seg" + (i === st.column ? " on" : ""), disabled: st.sending, attrs: { role: "radio", "aria-checked": String(i === st.column) }, onclick: () => { st.column = i; drafts.set(dk("c"), String(i)); redraw(); } }, [el("span", { className: "seg-name", textContent: colName(i) })]);
         b.dataset.key = `ncol:${i}`;
         return b;
       }));
       return {
-        title: "Nova tarefa",
+        title: msg("task.new"),
         subtitle: w.project.name,
         tall: true,
         body: el("div", { className: "pad stack" }, [
-          el("div", { className: "label", textContent: "Título" }),
+          el("div", { className: "label", textContent: msg("task.titleField") }),
           el("div", { className: "with-mic" }, [title, micTitle]),
-          el("div", { className: "label", textContent: "Notas" }),
+          el("div", { className: "label", textContent: msg("task.notes") }),
           el("div", { className: "with-mic" }, [notes, micNotes]),
-          el("div", { className: "label", textContent: "Prioridade" }),
+          el("div", { className: "label", textContent: msg("task.priority") }),
           prio,
-          el("div", { className: "label", textContent: "Coluna" }),
+          el("div", { className: "label", textContent: msg("task.column") }),
           cols,
-          el("label", { className: "field" }, [el("span", { textContent: "Prazo (opcional)" }), due]),
+          el("label", { className: "field" }, [el("span", { textContent: msg("task.deadlineOpt") }), due]),
           st.error ? el("div", { className: "err-box", attrs: { role: "alert" }, textContent: st.error }) : null,
         ]),
         footer: el("div", { className: "row actions" }, [
-          el("button", { type: "button", className: "secondary", textContent: "Cancelar", disabled: st.sending, onclick: closeSheet }),
-          el("button", { type: "button", className: "primary" + (st.sending ? " busy" : ""), disabled: st.sending || !where(pid)?.on, attrs: st.sending ? { "aria-busy": "true" } : {}, onclick: (e) => create(e.currentTarget) }, [el("span", { textContent: st.retry && !st.sending ? "Tentar de novo" : "Criar" })]),
+          el("button", { type: "button", className: "secondary", textContent: msg("common.cancel"), disabled: st.sending, onclick: closeSheet }),
+          el("button", { type: "button", className: "primary" + (st.sending ? " busy" : ""), disabled: st.sending || !where(pid)?.on, attrs: st.sending ? { "aria-busy": "true" } : {}, onclick: (e) => create(e.currentTarget) }, [el("span", { textContent: st.retry && !st.sending ? msg("common.retry") : msg("task.create") })]),
         ]),
       };
     }, { opener: "task:new", tall: true });
@@ -1337,16 +1338,16 @@ const PR = (() => {
 
   function moveSheet(w, t, from) {
     openSheet(() => ({
-      title: "Mover para…",
+      title: msg("task.moveTo"),
       subtitle: t.title,
-      body: el("ul", { className: "col-pick", attrs: { role: "list" } }, COL_NAMES.map((name, i) => {
-        const current = i === from;
+      body: el("ul", { className: "col-pick", attrs: { role: "list" } }, COLS.map((_, i) => {
+        const name = colName(i), current = i === from;
         const b = el("button", { type: "button", className: "col-row" + (current ? " current" : ""), disabled: current || !w.on, onclick: () => {
           closeSheet();
-          taskRequest(w, "task_move", { id: t.id, column: i }, { sending: `Movendo “${short(t.title)}” para ${name}…`, failed: `Não movi “${short(t.title)}”`, ok: `Movida para ${name}` }).catch(() => {});
+          taskRequest(w, "task_move", { id: t.id, column: i }, { sending: msg("task.moving", { title: short(t.title), column: name }), failed: (why) => msg("task.moveFailed", { title: short(t.title), why }), ok: msg("task.moved", { column: name }) }).catch(() => {});
         } }, [
           el("span", { className: "grow", textContent: name }),
-          current ? el("span", { className: "muted small-t", textContent: "Atual" }) : icon("chevron"),
+          current ? el("span", { className: "muted small-t", textContent: msg("task.current") }) : icon("chevron"),
         ]);
         b.dataset.key = `col-to:${i}`;
         return el("li", {}, [b]);
@@ -1361,8 +1362,8 @@ const PR = (() => {
     return el("div", { className: "err-box stack-sm", attrs: { role: "alert" } }, [
       el("span", { textContent: op.text }),
       el("div", { className: "row actions" }, [
-        el("button", { type: "button", className: "secondary", textContent: "Dispensar", onclick: () => { taskOps.delete(pid); refresh(true); } }),
-        op.retry ? el("button", { type: "button", className: "secondary", textContent: "Tentar de novo", onclick: () => op.retry().catch(() => {}) }) : null,
+        el("button", { type: "button", className: "secondary", textContent: msg("task.dismiss"), onclick: () => { taskOps.delete(pid); refresh(true); } }),
+        op.retry ? el("button", { type: "button", className: "secondary", textContent: msg("common.retry"), onclick: () => op.retry().catch(() => {}) }) : null,
       ]),
     ]);
   }
@@ -1397,10 +1398,10 @@ const PR = (() => {
     if (route.name === "digest") nodes = DIGEST.screen();
     else if (!w) {
       nodes = latest.length || !$("machines").querySelector(".loading")
-        ? [topbar("Projeto", null, null), el("div", { className: "screen-body" }, [empty("Projeto não encontrado", "Ele não está mais liberado neste computador.")])]
-        : [topbar("Carregando…", null, null), el("p", { className: "muted loading pad-y", textContent: "Carregando…" })];
+        ? [topbar(msg("project.word"), null, null), el("div", { className: "screen-body" }, [empty(msg("project.gone"), msg("project.goneText"))])]
+        : [topbar(msg("common.loading"), null, null), el("p", { className: "muted loading pad-y", textContent: msg("common.loading") })];
     } else if (!w.project.pr_enabled) {
-      nodes = [topbar(w.project.name, null, null), el("div", { className: "screen-body" }, [empty("PRs pelo celular desligados", "No SheepDesk do computador, em Acesso remoto, marque “PRs e code review pelo celular” neste projeto.")])];
+      nodes = [topbar(w.project.name, null, null), el("div", { className: "screen-body" }, [empty(msg("pr.offTitle"), msg("pr.offText"))])];
     } else nodes = route.name === "prs" ? listScreen(w) : route.name === "pr" ? prScreen(w) : tasksScreen(w);
     root.replaceChildren(...nodes);
     scrollTo(0, y);

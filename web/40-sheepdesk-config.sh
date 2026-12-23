@@ -4,7 +4,7 @@
 #
 # Os valores nunca são interpretados pelo shell e só chegam aos arquivos depois de passar por uma
 # lista fechada de caracteres. Com problema, a página mostra o que fazer e o log diz o motivo,
-# sem repetir o valor. As mesmas regras valem no app (src-tauri/src/remote_server.rs).
+# sem repetir o valor (em inglês e em português: aqui não há como saber o idioma). As mesmas regras valem no app (src-tauri/src/remote_server.rs).
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -87,13 +87,17 @@ if [ -n "$problem" ]; then
   connect="'none'"
   config="window.SHEEPDESK_CONFIG = {\"problem\":\"$problem\"};"
   case $problem in
-    secret-key) echo "SheepDesk: SUPABASE_PUBLISHABLE_KEY traz uma chave SECRETA. Ela foi ignorada; use a publishable (sb_publishable_...) e troque a secreta no painel do Supabase." >&2 ;;
-    *) echo "SheepDesk: configuração incompleta ou inválida ($problem). Defina SUPABASE_URL e SUPABASE_PUBLISHABLE_KEY e reinicie." >&2 ;;
+    secret-key)
+      echo "SheepDesk: SUPABASE_PUBLISHABLE_KEY contains a SECRET key. It was ignored; use the publishable one (sb_publishable_...) and rotate the secret in the Supabase dashboard." >&2
+      echo "SheepDesk: SUPABASE_PUBLISHABLE_KEY traz uma chave SECRETA. Ela foi ignorada; use a publishable (sb_publishable_...) e troque a secreta no painel do Supabase." >&2 ;;
+    *)
+      echo "SheepDesk: missing or invalid configuration ($problem). Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY and restart." >&2
+      echo "SheepDesk: configuração incompleta ou inválida ($problem). Defina SUPABASE_URL e SUPABASE_PUBLISHABLE_KEY e reinicie." >&2 ;;
   esac
 else
   connect=$origin
   config="window.SHEEPDESK_CONFIG = {\"url\":\"$origin\",\"key\":\"$key\"};"
-  echo "SheepDesk: usando $origin"
+  echo "SheepDesk: using / usando $origin"
 fi
 
 # Escreve ao lado e troca de uma vez: ninguém recebe um arquivo pela metade.

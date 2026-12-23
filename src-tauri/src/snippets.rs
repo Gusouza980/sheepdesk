@@ -100,7 +100,7 @@ fn validate_target(target: &str) -> Result<&'static str, String> {
         "" | "terminal" => Ok("terminal"),
         "container" => Ok("container"),
         "clipboard" => Ok("clipboard"),
-        other => Err(format!("Destino de execução desconhecido: {other}")),
+        other => Err(tr!("Destino de execução desconhecido: {other}", "Unknown run target: {other}")),
     }
 }
 
@@ -164,11 +164,11 @@ pub fn save_snippet_db(
 ) -> Result<SnippetItem, String> {
     let clean_title = title.trim();
     if clean_title.is_empty() {
-        return Err("Informe o título do snippet/runbook.".into());
+        return Err(ts!("Informe o título do snippet/runbook.", "Enter the snippet/runbook title.").into());
     }
     let clean_cmd = command.trim();
     if clean_cmd.is_empty() {
-        return Err("Informe o comando do snippet/runbook.".into());
+        return Err(ts!("Informe o comando do snippet/runbook.", "Enter the snippet/runbook command.").into());
     }
     let clean_target = validate_target(target)?;
     let clean_cat = {

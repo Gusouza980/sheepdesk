@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ChangeEvent, useEffect, useRef, useState } from "react";
 import { IconAlert, IconCheck, IconDownload, IconExternalLink, IconGitHub, IconPlus, IconRefresh, IconShield, IconX } from "./Icons";
+import { locale, tr } from "./i18n";
 
 type SyncStatus = {
   gist_id: string | null;
@@ -76,7 +77,7 @@ export default function ConfigBackup({ onImported }: Props) {
   async function handleSyncPull() {
     const id = gistIdInput.trim();
     if (!id) {
-      setError("Informe o ID ou URL do Gist para restaurar.");
+      setError(tr.system.enterGistIdOrUrlTo);
       return;
     }
     setBusy("sync-pull");
@@ -132,7 +133,7 @@ export default function ConfigBackup({ onImported }: Props) {
       setPending({ fileName: file.name, json: text });
     } catch (err) {
       setPending(null);
-      setError(`Arquivo JSON inválido: ${String(err)}`);
+      setError(tr.system.invalidJsonFile(String(err)));
     }
   }
 
@@ -157,22 +158,21 @@ export default function ConfigBackup({ onImported }: Props) {
       <div className="panel-head">
         <div className="section-title">
           <IconShield size={16} />
-          <h2>Exportar e Importar Configurações</h2>
+          <h2>{tr.system.exportAndImportSettings}</h2>
         </div>
       </div>
 
       <div className="banner info small">
         <IconShield size={15} />
         <span className="grow">
-          Por segurança, tokens de autenticação (GitHub e provedores de IA) e senhas ou segredos do cofre{" "}
-          <strong>não</strong> são incluídos no arquivo JSON exportado.
+          {tr.system.forYourSecurityAuthenticationTokensGithub}
         </span>
       </div>
 
       <div className="row">
         <button type="button" className="primary" disabled={busy !== null} onClick={handleExport}>
           <IconDownload size={14} />
-          {busy === "export" ? "Exportando..." : "Exportar configuração (.json)"}
+          {busy === "export" ? tr.system.exporting : tr.system.exportSettingsJson}
         </button>
 
         <button
@@ -181,7 +181,7 @@ export default function ConfigBackup({ onImported }: Props) {
           onClick={() => fileInputRef.current?.click()}
         >
           <IconPlus size={14} />
-          {busy === "import" ? "Importando..." : "Importar configuração (.json)"}
+          {busy === "import" ? tr.common.importing : tr.system.importSettingsJson}
         </button>
 
         <input
@@ -196,16 +196,15 @@ export default function ConfigBackup({ onImported }: Props) {
       {pending && (
         <div role="status" className="banner warning">
           <span className="grow small">
-            Arquivo selecionado: <strong className="mono">{pending.fileName}</strong>. Confirmar a importação das
-            configurações?
+            {tr.system.selectedFileImportTheseSettings(pending.fileName)}
           </span>
           <button type="button" className="start" disabled={busy !== null} onClick={confirmImport}>
             <IconCheck size={14} />
-            {busy === "import" ? "Aplicando..." : "Confirmar importação"}
+            {busy === "import" ? tr.common.applying : tr.system.confirmImport}
           </button>
           <button type="button" className="ghost" disabled={busy !== null} onClick={() => setPending(null)}>
             <IconX size={14} />
-            Cancelar
+            {tr.common.cancel}
           </button>
         </div>
       )}
@@ -214,21 +213,21 @@ export default function ConfigBackup({ onImported }: Props) {
         <div className="row between wrap">
           <div className="row">
             <IconGitHub size={15} />
-            <strong>Sync na Nuvem (GitHub Secret Gist)</strong>
+            <strong>{tr.system.cloudSyncGithubSecretGist}</strong>
           </div>
           {syncStatus && (
             <span className={syncStatus.has_github_token ? "pill ok-pill" : "tag"}>
-              {syncStatus.has_github_token ? "GitHub conectado" : "Conecte o GitHub acima"}
+              {syncStatus.has_github_token ? tr.system.githubConnected : tr.system.connectGithubAbove}
             </span>
           )}
         </div>
         <p className="muted small">
-          Salve workspaces, projetos, perfis, skills, snippets e playbooks em um Gist secreto (sem tokens/senhas) para sincronizar entre máquinas.
+          {tr.system.saveWorkspacesProjectsProfilesSkillsSnippets}
         </p>
         <div className="row wrap">
           <input
             className="grow mono small"
-            placeholder="ID ou URL do Gist (deixe vazio ao enviar para criar um novo)"
+            placeholder={tr.system.gistIdOrUrlLeaveEmpty}
             value={gistIdInput}
             onChange={(e) => setGistIdInput(e.target.value)}
           />
@@ -239,7 +238,7 @@ export default function ConfigBackup({ onImported }: Props) {
             onClick={handleSyncPush}
           >
             <IconRefresh size={14} className={busy === "sync-push" ? "spin" : ""} />
-            {busy === "sync-push" ? "Enviando..." : "Enviar para Gist Secreto"}
+            {busy === "sync-push" ? tr.common.uploading : tr.system.uploadToSecretGist}
           </button>
           <button
             type="button"
@@ -247,17 +246,17 @@ export default function ConfigBackup({ onImported }: Props) {
             onClick={handleSyncPull}
           >
             <IconDownload size={14} />
-            {busy === "sync-pull" ? "Restaurando..." : "Puxar do Gist"}
+            {busy === "sync-pull" ? tr.system.restoring : tr.system.pullFromGist}
           </button>
           {syncStatus?.gist_url && (
             <button type="button" className="ghost" onClick={() => openUrl(syncStatus.gist_url!)}>
-              <IconExternalLink size={14} /> Abrir Gist
+              <IconExternalLink size={14} /> {tr.system.openGist}
             </button>
           )}
         </div>
         {syncStatus?.last_sync_at && (
           <span className="small muted">
-            Último sync: {new Date(syncStatus.last_sync_at * 1000).toLocaleString()}
+            {tr.system.lastSync(new Date(syncStatus.last_sync_at * 1000).toLocaleString(locale()))}
           </span>
         )}
       </div>
@@ -266,7 +265,7 @@ export default function ConfigBackup({ onImported }: Props) {
         <div role="alert" className="banner danger">
           <IconAlert size={16} />
           <span className="grow small wrap">{error}</span>
-          <button type="button" className="ghost icon-btn" aria-label="Fechar erro" onClick={() => setError("")}>
+          <button type="button" className="ghost icon-btn" aria-label={tr.common.dismissError} onClick={() => setError("")}>
             <IconX size={14} />
           </button>
         </div>
@@ -276,7 +275,7 @@ export default function ConfigBackup({ onImported }: Props) {
         <div role="status" className="banner success">
           <IconCheck size={15} />
           <span className="grow small">
-            Configuração exportada em <strong className="mono">{exportedFile}</strong>.
+            {tr.system.settingsExportedTo(exportedFile)}.
           </span>
         </div>
       )}
@@ -285,32 +284,32 @@ export default function ConfigBackup({ onImported }: Props) {
         <div role="status" className="card">
           <div className="row">
             <IconCheck size={15} className="ok" />
-            <strong className="grow">Configurações importadas com sucesso</strong>
+            <strong className="grow">{tr.system.settingsImported}</strong>
           </div>
           <div className="row chips">
             <span className="chip">
-              Projetos adicionados: <strong className="mono ok">{summary.projects_added}</strong>
+              {tr.system.projectsAdded(summary.projects_added)}
             </span>
             <span className="chip">
-              Projetos correspondidos: <strong className="mono">{summary.projects_matched}</strong>
+              {tr.system.projectsMatched(summary.projects_matched)}
             </span>
             <span className="chip">
-              Perfis salvos: <strong className="mono">{summary.profiles_saved}</strong>
+              {tr.system.profilesSaved(summary.profiles_saved)}
             </span>
             <span className="chip">
-              Comandos adicionados: <strong className="mono">{summary.commands_added}</strong>
+              {tr.system.commandsAdded(summary.commands_added)}
             </span>
             <span className="chip">
-              Health checks adicionados: <strong className="mono">{summary.healthchecks_added}</strong>
+              {tr.system.healthChecksAdded(summary.healthchecks_added)}
             </span>
             <span className="chip">
-              Requisições HTTP adicionadas: <strong className="mono">{summary.http_requests_added}</strong>
+              {tr.system.httpRequestsAdded(summary.http_requests_added)}
             </span>
             <span className="chip">
-              Consultas adicionadas: <strong className="mono">{summary.queries_added}</strong>
+              {tr.system.queriesAdded(summary.queries_added)}
             </span>
             <span className={summary.ai_settings_restored ? "pill ok-pill" : "tag"}>
-              Configurações de IA restauradas: {summary.ai_settings_restored ? "Sim" : "Não"}
+              {tr.system.aiSettingsRestored} {summary.ai_settings_restored ? tr.system.yes : tr.system.no}
             </span>
           </div>
         </div>

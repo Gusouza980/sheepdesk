@@ -12,6 +12,7 @@ import {
   IconTasks,
   IconX,
 } from "./Icons";
+import { tr } from "./i18n";
 
 export type DailyCommit = {
   project: string;
@@ -40,12 +41,12 @@ export type DailyContext = {
 type WindowOption = { hours: 24 | 48 | 168; label: string };
 
 const WINDOWS: WindowOption[] = [
-  { hours: 24, label: "Últimas 24h" },
-  { hours: 48, label: "Últimas 48h" },
-  { hours: 168, label: "Últimos 7 dias" },
+  { hours: 24, get label() { return tr.tasks.last24h; } },
+  { hours: 48, get label() { return tr.tasks.last48h; } },
+  { hours: 168, get label() { return tr.tasks.last7Days; } },
 ];
 
-const TASK_STATUS_LABELS = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
+const taskStatusLabels = () => [tr.tasks.toDo, tr.common.inProgress, tr.common.inReview, tr.tasks.done];
 
 function formatDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -58,15 +59,15 @@ function formatDuration(totalSeconds: number): string {
 }
 
 function buildLocalStandup(ctx: DailyContext, extraNotes: string): string {
-  const windowLabel = WINDOWS.find((w) => w.hours === ctx.hours)?.label ?? `Últimas ${ctx.hours}h`;
+  const windowLabel = WINDOWS.find((w) => w.hours === ctx.hours)?.label ?? tr.tasks.lastH(ctx.hours);
   const lines: string[] = [`**Daily / Standup (${windowLabel})**`, ""];
 
   const completedTasks = ctx.tasks.filter((t) => t.completed_today || t.status === 3);
   const activeTasks = ctx.tasks.filter((t) => !t.completed_today && t.status < 3);
 
-  lines.push("**Concluído / Avanços:**");
+  lines.push(tr.tasks.doneProgress);
   if (completedTasks.length === 0 && ctx.commits.length === 0) {
-    lines.push("- Nenhuma entrega ou commit registrado neste período.");
+    lines.push(tr.tasks.noDeliveriesOrCommitsRecordedIn);
   } else {
     for (const task of completedTasks) {
       const timeTag = task.seconds_today > 0 ? ` (${formatDuration(task.seconds_today)})` : "";
@@ -84,17 +85,17 @@ function buildLocalStandup(ctx: DailyContext, extraNotes: string): string {
         lines.push(`- [${project}] Commit \`${c.hash.slice(0, 7)}\`: ${c.subject}`);
       }
       if (list.length > 8) {
-        lines.push(`- [${project}] ...e mais ${list.length - 8} commit(s)`);
+        lines.push(tr.tasks.andMoreCommits(project, list.length - 8));
       }
     }
   }
 
-  lines.push("", "**Em andamento / Próximos passos:**");
+  lines.push("", tr.tasks.inProgressNextSteps);
   if (activeTasks.length === 0) {
-    lines.push("- Sem tarefas abertas listadas no momento.");
+    lines.push(tr.tasks.noOpenTasksListedRightNow);
   } else {
     for (const task of activeTasks) {
-      const statusLabel = TASK_STATUS_LABELS[task.status] ?? "Aberta";
+      const statusLabel = taskStatusLabels()[task.status] ?? tr.tasks.open;
       const timeTag = task.seconds_today > 0 ? ` · ${formatDuration(task.seconds_today)}` : "";
       const branchTag = task.branch ? ` (\`${task.branch}\`)` : "";
       lines.push(`- [${task.project}] ${task.title} — ${statusLabel}${branchTag}${timeTag}`);
@@ -102,12 +103,12 @@ function buildLocalStandup(ctx: DailyContext, extraNotes: string): string {
   }
 
   if (ctx.total_seconds_today > 0) {
-    lines.push("", `**Tempo registrado:** ${formatDuration(ctx.total_seconds_today)}`);
+    lines.push("", tr.tasks.timeLogged(formatDuration(ctx.total_seconds_today)));
   }
 
   const trimmedNotes = extraNotes.trim();
   if (trimmedNotes) {
-    lines.push("", "**Observações / Bloqueios:**", trimmedNotes);
+    lines.push("", tr.tasks.notesBlockers, trimmedNotes);
   }
 
   return lines.join("\n");
@@ -180,7 +181,7 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2400);
     } catch (e) {
-      setAiError(`Não foi possível copiar: ${String(e)}`);
+      setAiError(tr.tasks.couldNotCopy(String(e)));
     }
   }
 
@@ -194,13 +195,13 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
         className="modal wide"
         role="dialog"
         aria-modal="true"
-        aria-label="Daily e Standup"
+        aria-label={tr.tasks.dailyAndStandup}
         onKeyDown={(e) => e.key === "Escape" && !generating && close()}
       >
         <div className="row">
           <IconSparkles size={18} className="ok" />
           <h2 className="grow">Daily / Standup</h2>
-          <div className="segmented" role="group" aria-label="Janela de tempo">
+          <div className="segmented" role="group" aria-label={tr.tasks.timeWindow}>
             {WINDOWS.map((opt) => (
               <button
                 key={opt.hours}
@@ -216,14 +217,14 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
           <button
             type="button"
             className="ghost"
-            aria-label="Atualizar contexto"
-            title="Recarregar commits e tarefas"
+            aria-label={tr.tasks.refreshContext}
+            title={tr.tasks.reloadCommitsAndTasks}
             disabled={loadingCtx || generating}
             onClick={() => void loadContext(hours)}
           >
             <IconRefresh size={14} />
           </button>
-          <button type="button" className="ghost" aria-label="Fechar" disabled={generating} onClick={close}>
+          <button type="button" className="ghost" aria-label={tr.common.close} disabled={generating} onClick={close}>
             <IconX size={15} />
           </button>
         </div>
@@ -231,9 +232,9 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
         {ctxError && (
           <div className="banner danger" role="alert">
             <IconAlert size={16} />
-            <span className="grow small">Falha ao coletar contexto: {ctxError}</span>
+            <span className="grow small">{tr.tasks.couldNotCollectContext(ctxError)}</span>
             <button type="button" onClick={() => void loadContext(hours)}>
-              Tentar de novo
+              {tr.common.tryAgain2}
             </button>
           </div>
         )}
@@ -241,7 +242,7 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
         <div className="toolbar-card standup-summary">
           {loadingCtx ? (
             <div className="row muted small">
-              <span>Coletando commits e tarefas do período...</span>
+              <span>{tr.tasks.collectingCommitsAndTasksFromPeriod}</span>
             </div>
           ) : context ? (
             <>
@@ -254,12 +255,12 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
                 <span className="pill">
                   <IconTasks size={13} className="ok" />
                   <span className="mono">{tasksCount}</span>
-                  <span>{tasksCount === 1 ? "tarefa" : "tarefas"}</span>
+                  <span>{tasksCount === 1 ? tr.tasks.task2 : tr.tasks.tasks}</span>
                 </span>
                 <span className="pill">
                   <IconClock size={13} className="ok" />
                   <span className="mono">{formatDuration(context.total_seconds_today)}</span>
-                  <span>registrados</span>
+                  <span>{tr.tasks.logged}</span>
                 </span>
                 <span className="grow" />
                 {totalItems > 0 && (
@@ -268,7 +269,7 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
                       size={13}
                       style={{ transform: showDetails ? "rotate(90deg)" : undefined, transition: "transform 140ms ease" }}
                     />
-                    {showDetails ? "Ocultar itens" : `Ver itens coletados (${totalItems})`}
+                    {showDetails ? tr.tasks.hideItems : tr.tasks.viewCollectedItems(totalItems)}
                   </button>
                 )}
               </div>
@@ -277,14 +278,14 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
                 <div className="standup-details">
                   {context.tasks.length > 0 && (
                     <div className="standup-list">
-                      <div className="small muted">Tarefas ({context.tasks.length})</div>
+                      <div className="small muted">{tr.tasks.tasks2(context.tasks.length)}</div>
                       {context.tasks.map((task, idx) => (
                         <div key={`${task.project}-${task.title}-${idx}`} className="row small">
                           <span className="tag">{task.project}</span>
                           <span className="grow ellipsis">{task.title}</span>
                           {task.branch && <span className="chip mono">{task.branch}</span>}
                           <span className={"pill " + (task.completed_today || task.status === 3 ? "ok-pill" : "")}>
-                            {task.completed_today ? "Concluída hoje" : TASK_STATUS_LABELS[task.status] ?? "Aberta"}
+                            {task.completed_today ? tr.tasks.completedToday : taskStatusLabels()[task.status] ?? tr.tasks.open}
                           </span>
                           {task.seconds_today > 0 && <span className="mono muted">{formatDuration(task.seconds_today)}</span>}
                         </div>
@@ -314,28 +315,28 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
         </div>
 
         <label>
-          Notas extras (bloqueios, reuniões...)
+          {tr.tasks.extraNotesBlockersMeetings}
           <textarea
             rows={2}
             value={extraNotes}
             disabled={generating}
             onChange={(e) => setExtraNotes(e.target.value)}
-            placeholder="Ex.: Aguardando review do PR #42; alinhamento de deploy às 15h..."
+            placeholder={tr.tasks.eGWaitingForReviewOn}
           />
         </label>
 
         <div className="row wrap">
           <button type="button" className="primary" disabled={generating || loadingCtx} onClick={() => void generateWithAi()}>
             <IconSparkles size={14} />
-            {generating ? "Gerando com IA..." : "✦ Gerar com IA"}
+            {generating ? tr.common.generatingWithAi : tr.tasks.generateWithAi}
           </button>
           <button type="button" disabled={generating || loadingCtx || !context} onClick={buildOffline}>
-            Montar sem IA
+            {tr.tasks.buildWithoutAi}
           </button>
           <span className="grow" />
           <button type="button" disabled={!text.trim()} onClick={() => void copyText()}>
             {copied ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
-            {copied ? "Copiado!" : "Copiar para Slack/Teams"}
+            {copied ? tr.common.copied2 : tr.tasks.copyForSlackTeams}
           </button>
         </div>
 
@@ -350,23 +351,23 @@ export default function StandupModal({ close, openSettings }: { close: () => voi
                 openSettings();
               }}
             >
-              Configurar IA
+              {tr.common.setUpAi}
             </button>
           </div>
         )}
 
         <textarea
           className="mono summary-editor"
-          aria-label="Texto do standup"
+          aria-label={tr.tasks.standupText}
           spellCheck={false}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder='Clique em "✦ Gerar com IA" ou "Montar sem IA" para gerar o resumo, ou edite livremente aqui...'
+          placeholder={tr.tasks.clickGenerateWithAiOrBuild}
         />
 
         <div className="row end">
           <button type="button" disabled={generating} onClick={close}>
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       </div>

@@ -319,7 +319,7 @@ pub fn search_roots(
 ) -> Result<GlobalSearchResult, String> {
     let clean_query = query.trim();
     if clean_query.len() < 2 {
-        return Err("Digite pelo menos 2 caracteres para pesquisar.".into());
+        return Err(ts!("Digite pelo menos 2 caracteres para pesquisar.", "Type at least 2 characters to search.").into());
     }
     let started = Instant::now();
     let limit = max_results.unwrap_or(DEFAULT_MAX_RESULTS).clamp(1, HARD_MAX_RESULTS);

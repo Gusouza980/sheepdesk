@@ -42,24 +42,24 @@ fn err(e: rusqlite::Error) -> String {
 pub fn valid_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
-        return Err("Informe a URL do healthcheck".into());
+        return Err(ts!("Informe a URL do healthcheck", "Enter the healthcheck URL").into());
     }
     if trimmed.chars().any(char::is_whitespace) {
-        return Err("A URL não pode conter espaços ou quebras de linha".into());
+        return Err(ts!("A URL não pode conter espaços ou quebras de linha", "The URL cannot contain spaces or line breaks").into());
     }
     let rest = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or_else(|| "A URL deve começar com http:// ou https://".to_string())?;
+        .ok_or_else(|| ts!("A URL deve começar com http:// ou https://", "The URL must start with http:// or https://").to_string())?;
     if rest.is_empty() || rest.starts_with('/') {
-        return Err("Informe o host na URL".into());
+        return Err(ts!("Informe o host na URL", "Enter the host in the URL").into());
     }
     Ok(trimmed.to_string())
 }
 
 fn valid_status(status: u16) -> Result<u16, String> {
     if !(100..=599).contains(&status) {
-        return Err("O status esperado deve estar entre 100 e 599".into());
+        return Err(ts!("O status esperado deve estar entre 100 e 599", "The expected status must be between 100 and 599").into());
     }
     Ok(status)
 }
@@ -177,7 +177,7 @@ pub fn save(
                 )
                 .map_err(err)?;
             if changed == 0 {
-                return Err("Healthcheck não encontrado".into());
+                return Err(ts!("Healthcheck não encontrado", "Healthcheck not found").into());
             }
         }
         None => {
@@ -249,7 +249,7 @@ pub async fn health_check_all(app: State<'_, App>, project_id: Option<i64>) -> R
                         ok: false,
                         status: None,
                         latency_ms: 0,
-                        error: Some("Falha interna ao verificar URL".into()),
+                        error: Some(ts!("Falha interna ao verificar URL", "Internal failure while checking the URL").into()),
                     })
                 })
                 .collect()

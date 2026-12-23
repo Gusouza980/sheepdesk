@@ -2,11 +2,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
+import { isBackendMessage, tr } from "./i18n";
 
 export type AiKind = "review" | "summary";
 export type Severity = "urgente" | "alto" | "medio" | "baixo";
 export const SEVERITIES: Severity[] = ["urgente", "alto", "medio", "baixo"];
-export const SEVERITY_NAMES: Record<Severity, string> = { urgente: "Urgente", alto: "Alto", medio: "Médio", baixo: "Baixo" };
+export const SEVERITY_NAMES: Record<Severity, string> = { get urgente() { return tr.aiSettings.urgent; }, get alto() { return tr.aiSettings.high; }, get medio() { return tr.aiSettings.medium; }, get baixo() { return tr.aiSettings.low; } };
 
 export type Action = { provider: string; model: string; effort?: string };
 export type Settings = {
@@ -214,7 +215,7 @@ listen<{ key: string; stage: string; chars: number }>("ai-progress", ({ payload 
 export function startJob(id: number, number: number, kind: AiKind) {
   const key = keyOf(id, number, kind);
   if (jobs.get(key)?.running) return;
-  jobs.set(key, { kind, stage: "Preparando", chars: 0, started: Date.now(), running: true, error: null });
+  jobs.set(key, { kind, stage: tr.aiSettings.preparing, chars: 0, started: Date.now(), running: true, error: null });
   changed();
   invoke("ai_run", { id, number, kind }).then(
     () => {
@@ -223,7 +224,7 @@ export function startJob(id: number, number: number, kind: AiKind) {
     },
     (e) => {
       const error = String(e);
-      if (error === "Cancelado.") jobs.delete(key);
+      if (isBackendMessage(error, "aiCanceled")) jobs.delete(key);
       else jobs.set(key, { ...jobs.get(key)!, running: false, error });
       changed();
     },

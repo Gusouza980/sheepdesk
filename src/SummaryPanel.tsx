@@ -3,6 +3,7 @@ import { ai, Stored } from "./ai";
 import { IconCopy, IconSparkles } from "./Icons";
 import Markdown from "./Markdown";
 import { meta } from "./ReviewPanel";
+import { locale, tr } from "./i18n";
 
 type Props = {
   projectId: number;
@@ -55,16 +56,16 @@ export default function SummaryPanel(props: Props) {
       <div className="pr-body" hidden={props.hidden}>
         <div className="empty">
           <p>
-            <strong>{props.running ? "O resumo está sendo escrito." : "Este PR ainda não tem resumo."}</strong>
+            <strong>{props.running ? tr.pulls.summaryIsBeingWritten : tr.pulls.thisPrHasNoSummaryYet}</strong>
           </p>
-          <p className="muted small">Descrição detalhada do que foi feito e um guia de testes, prontos para publicar no PR.</p>
+          <p className="muted small">{tr.pulls.detailedDescriptionOfWhatWasDone}</p>
           {!props.running && (
             <button className="primary" onClick={props.run}>
               <IconSparkles size={14} />
-              Gerar resumo
+              {tr.pulls.generateSummary}
             </button>
           )}
-          {props.using && <p className="muted small">Usando {props.using}</p>}
+          {props.using && <p className="muted small">{tr.pulls.using(props.using)}</p>}
         </div>
       </div>
     );
@@ -91,7 +92,7 @@ export default function SummaryPanel(props: Props) {
       if (text !== saved) await save();
       await ai.publishSummary(props.projectId, props.number, mode);
       props.published();
-    }, mode === "comment" ? "Resumo comentado no PR." : "Resumo colocado na descrição do PR.");
+    }, mode === "comment" ? tr.pulls.summaryPostedAsCommentOnPr : tr.pulls.summaryAddedToPrDescription);
   }
 
   const external = /!\[|<img|<iframe/i.test(text);
@@ -100,40 +101,40 @@ export default function SummaryPanel(props: Props) {
     <div className="pr-body" hidden={props.hidden}>
       {props.stored.head_sha !== props.head && (
         <div className="banner warning">
-          <span className="grow">O PR recebeu commits depois deste resumo.</span>
-          <button onClick={props.run}>Gerar de novo</button>
+          <span className="grow">{tr.pulls.prReceivedCommitsAfterThisSummary}</span>
+          <button onClick={props.run}>{tr.pulls.generateAgain}</button>
         </div>
       )}
 
       <div className="row task-bar">
         <div className="segmented">
           <button className={editing ? "" : "active"} onClick={() => setEditing(false)}>
-            Visualizar
+            {tr.pulls.preview}
           </button>
           <button className={editing ? "active" : ""} onClick={() => setEditing(true)}>
-            Editar
+            {tr.common.edit}
           </button>
         </div>
         {text !== saved && (
-          <button disabled={busy} onClick={() => attempt(save, "Alterações salvas.")}>
-            Salvar
+          <button disabled={busy} onClick={() => attempt(save, tr.pulls.changesSaved)}>
+            {tr.common.save}
           </button>
         )}
-        <button onClick={() => navigator.clipboard.writeText(text).then(() => setMessage({ text: "Copiado.", error: false }))}>
+        <button onClick={() => navigator.clipboard.writeText(text).then(() => setMessage({ text: tr.pulls.copied, error: false }))}>
           <IconCopy size={14} />
-          Copiar
+          {tr.common.copy}
         </button>
         <span className={"grow small " + (message ? (message.error ? "error" : "ok") : "muted")}>
           {message?.text ??
             (props.stored.published_at
-              ? `Publicado em ${new Date(props.stored.published_at * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}`
+              ? tr.pulls.published(new Date(props.stored.published_at * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }))
               : meta(props.stored))}
         </span>
         <button disabled={busy || props.running || !text.trim()} onClick={() => setConfirming("comment")}>
-          Comentar no PR
+          {tr.pulls.commentOnThePr}
         </button>
         <button className="primary" disabled={busy || props.running || !text.trim()} onClick={() => setConfirming("description")}>
-          Colocar na descrição
+          {tr.pulls.addToDescription}
         </button>
       </div>
 
@@ -141,24 +142,23 @@ export default function SummaryPanel(props: Props) {
         <div className="banner warning" role="alertdialog">
           <span className="grow">
             {confirming === "comment"
-              ? `Publicar este texto como comentário no PR #${props.number}?`
-              : `Colocar este texto na descrição do PR #${props.number}? O que o autor escreveu é mantido.`}{" "}
-            Ficará visível para quem tem acesso ao repositório.
-            {external && <b> Atenção: o texto carrega imagens ou conteúdo de endereços externos.</b>}
+              ? tr.pulls.publishThisTextAsCommentOn(props.number)
+              : tr.pulls.addThisTextToDescriptionOf(props.number)}{" "}{tr.pulls.itWillBeVisibleToEveryone}
+            {external && <b> {tr.pulls.warningTextLoadsImagesOrContent}</b>}
           </span>
           <button className="primary" onClick={() => publish(confirming)}>
-            Publicar
+            {tr.pulls.publish}
           </button>
-          <button onClick={() => setConfirming(null)}>Cancelar</button>
+          <button onClick={() => setConfirming(null)}>{tr.common.cancel}</button>
         </div>
       )}
 
       {props.stored.skipped.length > 0 && (
-        <div className="muted small wrap">Fora da análise: {props.stored.skipped.join(", ")}</div>
+        <div className="muted small wrap">{tr.pulls.leftOutOfAnalysis(props.stored.skipped.join(", "))}</div>
       )}
 
       {editing ? (
-        <textarea className="mono summary-editor" aria-label="Texto do resumo" value={text} onChange={(e) => edit(e.target.value)} />
+        <textarea className="mono summary-editor" aria-label={tr.pulls.summaryText} value={text} onChange={(e) => edit(e.target.value)} />
       ) : (
         <section className="card">
           <Markdown text={text} />

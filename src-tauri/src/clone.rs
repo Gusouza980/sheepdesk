@@ -14,7 +14,7 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 const JOB: &str = "clone";
-const CANCELLED: &str = "Clonagem cancelada.";
+const CANCELLED: crate::i18n::Msg = msg!("Clonagem cancelada.", "Cloning canceled.");
 /// Entrega o token ao git sem pôr na linha de comando nem gravar no repositório.
 fn helper_script(git_user: &str) -> String {
     format!("!f() {{ test \"$1\" = get && echo username={git_user} && echo \"password=$SHEEPDESK_TOKEN\"; }}; f")
@@ -181,8 +181,8 @@ fn clone_command(
 /// Roda o clone repassando a linha de progresso mais recente.
 fn run(mut command: Command, cancel: &AtomicBool, progress: &dyn Fn(&str)) -> Result<(), String> {
     command.stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| format!("Não foi possível executar o git: {e}"))?;
-    let mut stderr = child.stderr.take().ok_or("sem saída de erro")?;
+    let mut child = command.spawn().map_err(|e| tr!("Não foi possível executar o git: {e}", "Could not run git: {e}"))?;
+    let mut stderr = child.stderr.take().ok_or(ts!("sem saída de erro", "no error output"))?;
     let (send, chunks) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut buffer = [0u8; 4096];
@@ -227,7 +227,7 @@ fn run(mut command: Command, cancel: &AtomicBool, progress: &dyn Fn(&str)) -> Re
         return Ok(());
     }
     let tail = messages.split_off(messages.len().saturating_sub(5));
-    Err(if tail.is_empty() { "O git não conseguiu clonar o repositório.".into() } else { tail.join("\n") })
+    Err(if tail.is_empty() { ts!("O git não conseguiu clonar o repositório.", "Git could not clone the repository.").into() } else { tail.join("\n") })
 }
 
 /// Comandos de arquivo no mesmo lugar onde o git roda.
@@ -263,7 +263,7 @@ impl Folder {
 
 fn prepare(parent: &str) -> Result<Folder, String> {
     if parent.trim().is_empty() {
-        return Err("Informe a pasta onde o projeto será criado".into());
+        return Err(ts!("Informe a pasta onde o projeto será criado", "Enter the folder where the project will be created").into());
     }
     let location: Location = runner::resolve(parent)?;
     if !Path::new(&location.host_dir).is_dir() {
@@ -271,7 +271,7 @@ fn prepare(parent: &str) -> Result<Folder, String> {
             (Runner::Native, true) => std::fs::create_dir_all(&location.host_dir).map_err(|e| e.to_string()),
             _ => location.runner.run(None, "mkdir", &["-p", "--", &location.exec_dir]).map(|_| ()),
         };
-        made.map_err(|e| format!("Não foi possível criar a pasta: {e}"))?;
+        made.map_err(|e| tr!("Não foi possível criar a pasta: {e}", "Could not create the folder: {e}"))?;
     }
     let repo = git::locate(&location)?;
     Ok(Folder { runner: repo.runner().clone(), dir: repo.dir().to_string(), host: location.host_dir })
@@ -286,30 +286,30 @@ fn clone(a: &App, request: &CloneRequest, cancel: &AtomicBool, progress: &dyn Fn
         let url = format!("{base_url}/{owner}/{name}.git");
         let parsed = gitlab::parse_remote(&url, client.base_url());
         if parsed.as_ref().map(|(_, o, n)| (o, n)) != Some((owner, name)) {
-            return Err("Repositório do GitLab inválido".into());
+            return Err(ts!("Repositório do GitLab inválido", "Invalid GitLab repository").into());
         }
         let token = client.token().map(str::to_string);
-        (url, base_url, token, "oauth2", "Conectando ao GitLab...")
+        (url, base_url, token, "oauth2", ts!("Conectando ao GitLab...", "Connecting to GitLab..."))
     } else {
         // Os mesmos limites de um remoto do GitHub: nada que vire opção ou outro endereço.
         let url = format!("https://github.com/{owner}/{name}.git");
         if github::parse_remote(&url).as_ref() != Some(&(owner.clone(), name.clone())) {
-            return Err("Repositório inválido".into());
+            return Err(ts!("Repositório inválido", "Invalid repository").into());
         }
         let token = a.github_for(None, Some(owner))?.0.token().map(str::to_string);
-        (url, "https://github.com".to_string(), token, "x-access-token", "Conectando ao GitHub...")
+        (url, "https://github.com".to_string(), token, "x-access-token", ts!("Conectando ao GitHub...", "Connecting to GitHub..."))
     };
     if !valid_folder(folder) {
-        return Err("Nome de pasta inválido".into());
+        return Err(ts!("Nome de pasta inválido", "Invalid folder name").into());
     }
     if request.add && request.new_profile.as_ref().is_some_and(|n| n.trim().is_empty()) {
-        return Err("Informe o nome do novo perfil".into());
+        return Err(ts!("Informe o nome do novo perfil", "Enter the name of the new profile").into());
     }
     let place = prepare(parent)?;
     let path = join(parent, folder);
     let target = Path::new(&place.host).join(folder);
     if target.exists() {
-        return Err(format!("Já existe `{path}`. Escolha outro nome de pasta."));
+        return Err(tr!("Já existe `{path}`. Escolha outro nome de pasta.", "`{path}` already exists. Choose another folder name."));
     }
 
     let temporary = format!(".{folder}.sheepdesk-{}", std::process::id());
@@ -320,7 +320,7 @@ fn clone(a: &App, request: &CloneRequest, cancel: &AtomicBool, progress: &dyn Fn
     let command = clone_command(&place.runner, &place.dir, &host_base, &url, &temporary, token.as_deref(), git_user);
     let done = run(command, cancel, progress).and_then(|()| {
         if target.exists() {
-            return Err(format!("`{path}` apareceu durante a clonagem; nada foi alterado."));
+            return Err(tr!("`{path}` apareceu durante a clonagem; nada foi alterado.", "`{path}` appeared during cloning; nothing was changed."));
         }
         place.rename(&temporary, folder)
     });
@@ -335,9 +335,9 @@ fn clone(a: &App, request: &CloneRequest, cancel: &AtomicBool, progress: &dyn Fn
         match db::add(&database, folder, &path) {
             Ok(id) => {
                 cloned.project = Some(id);
-                cloned.warning = add_to_profile(&database, request, id).err().map(|e| format!("O perfil não foi salvo: {e}"));
+                cloned.warning = add_to_profile(&database, request, id).err().map(|e| tr!("O perfil não foi salvo: {e}", "The profile was not saved: {e}"));
             }
-            Err(e) => cloned.warning = Some(format!("Clonado, mas não adicionado ao SheepDesk: {e}")),
+            Err(e) => cloned.warning = Some(tr!("Clonado, mas não adicionado ao SheepDesk: {e}", "Cloned, but not added to SheepDesk: {e}")),
         }
     }
     Ok(cloned)
@@ -348,7 +348,7 @@ fn add_to_profile(database: &rusqlite::Connection, request: &CloneRequest, proje
         return profiles::save(database, None, name, &[project], &[]);
     }
     let Some(id) = request.profile else { return Ok(()) };
-    let mut profile = profiles::list(database)?.into_iter().find(|p| p.id == id).ok_or("o perfil não existe mais")?;
+    let mut profile = profiles::list(database)?.into_iter().find(|p| p.id == id).ok_or(ts!("o perfil não existe mais", "the profile no longer exists"))?;
     profile.projects.push(project);
     profiles::save(database, Some(id), &profile.name, &profile.projects, &profile.scripts)
 }
@@ -359,7 +359,7 @@ pub async fn github_clone(app: State<'_, App>, request: CloneRequest, on_progres
     {
         let mut jobs = app.jobs.lock().unwrap();
         if jobs.contains_key(JOB) {
-            return Err("Já há uma clonagem em andamento".into());
+            return Err(ts!("Já há uma clonagem em andamento", "A clone is already in progress").into());
         }
         jobs.insert(JOB.into(), cancel.clone());
     }

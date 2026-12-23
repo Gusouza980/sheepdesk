@@ -6,6 +6,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { notify } from "./notifications";
+import { tr } from "./i18n";
 
 export type Shell = "default" | "wsl" | "container";
 
@@ -162,11 +163,11 @@ export function openTerminal(options: {
       session.exited = true;
       session.backend = null;
       session.waitingInput = false;
-      term.write("\r\n\x1b[90m[processo encerrado]\x1b[0m\r\n");
+      term.write(tr.terminals.n90mProcessEnded0m);
       changed();
       if (session.aiSessionId) {
         invoke("ai_session_update_status", { id: session.aiSessionId, status: "done" }).catch(() => {});
-        notify("Sessão de IA finalizada", session.title, "info");
+        notify(tr.terminals.aiSessionFinished, session.title, "info");
       }
     } else {
       session.lastOutputAt = Date.now();
@@ -222,7 +223,7 @@ setInterval(() => {
       if (now - s.lastOutputAt >= 12000) {
         s.waitingInput = true;
         anyChanged = true;
-        notify("IA aguardando resposta", s.title, "warn");
+        notify(tr.terminals.aiWaitingForReply, s.title, "warn");
       }
     }
   }

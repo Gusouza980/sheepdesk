@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ai } from "./ai";
 import { IconCopy, IconSparkles } from "./Icons";
 import Markdown from "./Markdown";
+import { isBackendMessage, tr } from "./i18n";
 
 export type ExplainRequest = {
   projectId: number;
@@ -67,7 +68,7 @@ export default function Explain({ request, openSettings, close }: Props) {
       const result = await invoke<string>("ai_explain", { id: request.projectId, text, onProgress });
       if (alive.current) setAnswer(result);
     } catch (e) {
-      if (alive.current && String(e) !== "Cancelado.") setError(String(e));
+      if (alive.current && !isBackendMessage(e, "aiCanceled")) setError(String(e));
     }
     if (alive.current) setChars(null);
   }
@@ -80,7 +81,7 @@ export default function Explain({ request, openSettings, close }: Props) {
 
   return (
     <div className="overlay">
-      <div className="modal wide" role="dialog" aria-label="Explicar com IA" onKeyDown={(e) => e.key === "Escape" && !running && leave()}>
+      <div className="modal wide" role="dialog" aria-label={tr.common.explainWithAi} onKeyDown={(e) => e.key === "Escape" && !running && leave()}>
         <div className="row">
           <IconSparkles size={18} className="ok" />
           <h2 className="grow">{request.title}</h2>
@@ -92,12 +93,11 @@ export default function Explain({ request, openSettings, close }: Props) {
         ) : (
           <>
             <div className="muted small">
-              Isto será enviado para <b>{using || "a IA configurada"}</b>. Senhas e chaves reconhecidas já viraram ***, mas confira e apague o
-              que não deve sair da sua máquina.
+              {tr.logs.thisWillBeSentToRecognized(using || tr.logs.theConfiguredAi)}
             </div>
             <textarea
               className="mono explain-text"
-              aria-label="Texto a enviar"
+              aria-label={tr.logs.textToSend}
               spellCheck={false}
               value={text ?? "Juntando o erro e os logs..."}
               disabled={text === null || running}
@@ -108,10 +108,10 @@ export default function Explain({ request, openSettings, close }: Props) {
         {running && (
           <div className="banner info" role="status">
             <div className="grow">
-              Analisando{chars ? ` (${chars} caracteres recebidos)` : ""}...
+              {tr.logs.analyzing}{chars ? tr.logs.charactersReceived(chars) : ""}...
               <progress />
             </div>
-            <button onClick={cancel}>Cancelar</button>
+            <button onClick={cancel}>{tr.common.cancel}</button>
           </div>
         )}
         {error && (
@@ -123,7 +123,7 @@ export default function Explain({ request, openSettings, close }: Props) {
                 openSettings();
               }}
             >
-              Ajustar a IA
+              {tr.logs.adjustTheAi}
             </button>
           </div>
         )}
@@ -131,15 +131,15 @@ export default function Explain({ request, openSettings, close }: Props) {
           {answer && (
             <button onClick={() => navigator.clipboard.writeText(answer)}>
               <IconCopy size={14} />
-              Copiar resposta
+              {tr.common.copyResponse}
             </button>
           )}
-          {answer && <button onClick={() => setAnswer("")}>Voltar ao texto</button>}
-          <button onClick={leave}>Fechar</button>
+          {answer && <button onClick={() => setAnswer("")}>{tr.logs.backToTheText}</button>}
+          <button onClick={leave}>{tr.common.close}</button>
           {!answer && (
             <button className="primary" disabled={running || !text?.trim()} onClick={send}>
               <IconSparkles size={14} />
-              Enviar
+              {tr.common.send}
             </button>
           )}
         </div>

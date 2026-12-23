@@ -92,8 +92,8 @@ pub fn valid_method(method: &str) -> Result<String, String> {
     let normalized = method.trim().to_ascii_uppercase();
     match normalized.as_str() {
         "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" => Ok(normalized),
-        "" => Err("Informe o método HTTP".into()),
-        _ => Err(format!("Método HTTP não suportado: {normalized}")),
+        "" => Err(ts!("Informe o método HTTP", "Enter the HTTP method").into()),
+        _ => Err(tr!("Método HTTP não suportado: {normalized}", "Unsupported HTTP method: {normalized}")),
     }
 }
 
@@ -101,17 +101,17 @@ pub fn valid_method(method: &str) -> Result<String, String> {
 pub fn valid_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
-        return Err("Informe a URL da requisição".into());
+        return Err(ts!("Informe a URL da requisição", "Enter the request URL").into());
     }
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("A URL não pode conter espaços ou quebras de linha".into());
+        return Err(ts!("A URL não pode conter espaços ou quebras de linha", "The URL cannot contain spaces or line breaks").into());
     }
     let rest = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or_else(|| "A URL deve começar com http:// ou https://".to_string())?;
+        .ok_or_else(|| ts!("A URL deve começar com http:// ou https://", "The URL must start with http:// or https://").to_string())?;
     if rest.is_empty() || rest.starts_with('/') {
-        return Err("Informe o host na URL".into());
+        return Err(ts!("Informe o host na URL", "Enter the host in the URL").into());
     }
     Ok(trimmed.to_string())
 }
@@ -120,17 +120,17 @@ pub fn valid_url(url: &str) -> Result<String, String> {
 pub fn valid_url_template(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
-        return Err("Informe a URL da requisição".into());
+        return Err(ts!("Informe a URL da requisição", "Enter the request URL").into());
     }
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("A URL não pode conter espaços ou quebras de linha".into());
+        return Err(ts!("A URL não pode conter espaços ou quebras de linha", "The URL cannot contain spaces or line breaks").into());
     }
     if trimmed.starts_with("{{") {
         let Some(end) = trimmed.find("}}") else {
-            return Err("Placeholder de URL malformado (esperado {{variavel}})".into());
+            return Err(ts!("Placeholder de URL malformado (esperado {{variavel}})", "Malformed URL placeholder (expected {{variable}})").into());
         };
         if end == 2 {
-            return Err("Placeholder de URL vazio ({{}})".into());
+            return Err(ts!("Placeholder de URL vazio ({{}})", "Empty URL placeholder ({{}})").into());
         }
         return Ok(trimmed.to_string());
     }
@@ -140,10 +140,10 @@ pub fn valid_url_template(url: &str) -> Result<String, String> {
 fn valid_var_env(env: &str) -> Result<String, String> {
     let trimmed = env.trim();
     if trimmed.is_empty() {
-        return Err("Informe o ambiente da variável".into());
+        return Err(ts!("Informe o ambiente da variável", "Enter the variable's environment").into());
     }
     if trimmed.chars().any(char::is_control) {
-        return Err("Ambiente contém caracteres inválidos".into());
+        return Err(ts!("Ambiente contém caracteres inválidos", "The environment contains invalid characters").into());
     }
     Ok(trimmed.to_string())
 }
@@ -151,14 +151,14 @@ fn valid_var_env(env: &str) -> Result<String, String> {
 fn valid_var_key(key: &str) -> Result<String, String> {
     let trimmed = key.trim();
     if trimmed.is_empty() {
-        return Err("Informe o nome da variável".into());
+        return Err(ts!("Informe o nome da variável", "Enter the variable name").into());
     }
     if !trimmed
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
     {
         return Err(
-            "A chave da variável deve conter apenas letras, números, '_', '-' ou '.'".into(),
+            ts!("A chave da variável deve conter apenas letras, números, '_', '-' ou '.'", "The variable key must contain only letters, numbers, '_', '-' or '.'").into(),
         );
     }
     Ok(trimmed.to_string())
@@ -214,15 +214,15 @@ fn send_with(
         }
         let req = request
             .body(body.to_string())
-            .map_err(|e| format!("Requisição inválida: {e}"))?;
+            .map_err(|e| tr!("Requisição inválida: {e}", "Invalid request: {e}"))?;
         agent.run(req)
     } else {
         let req = request
             .body(())
-            .map_err(|e| format!("Requisição inválida: {e}"))?;
+            .map_err(|e| tr!("Requisição inválida: {e}", "Invalid request: {e}"))?;
         agent.run(req)
     }
-    .map_err(|e| format!("Falha na requisição HTTP: {e}"))?;
+    .map_err(|e| tr!("Falha na requisição HTTP: {e}", "HTTP request failed: {e}"))?;
 
     let status = response.status().as_u16();
     let status_text = response.status().canonical_reason().unwrap_or("").to_string();
@@ -243,7 +243,7 @@ fn send_with(
         .reader()
         .take((MAX_BODY_BYTES + 1) as u64)
         .read_to_end(&mut raw)
-        .map_err(|e| format!("Falha ao ler resposta HTTP: {e}"))?;
+        .map_err(|e| tr!("Falha ao ler resposta HTTP: {e}", "Failed to read the HTTP response: {e}"))?;
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -341,7 +341,7 @@ pub fn save(
                 )
                 .map_err(err)?;
             if changed == 0 {
-                return Err("Requisição não encontrada".into());
+                return Err(ts!("Requisição não encontrada", "Request not found").into());
             }
         }
         None => {
@@ -491,7 +491,7 @@ fn tokenize_shell(raw: &str) -> Result<Vec<String>, String> {
             i += 2;
             loop {
                 if i >= chars.len() {
-                    return Err("Aspas simples ($'...') não fechadas no comando cURL".into());
+                    return Err(ts!("Aspas simples ($'...') não fechadas no comando cURL", "Unclosed single quotes ($'...') in the cURL command").into());
                 }
                 if chars[i] == '\'' {
                     i += 1;
@@ -540,7 +540,7 @@ fn tokenize_shell(raw: &str) -> Result<Vec<String>, String> {
                 i += 1;
             }
             if i >= chars.len() {
-                return Err("Aspas simples não fechadas no comando cURL".into());
+                return Err(ts!("Aspas simples não fechadas no comando cURL", "Unclosed single quotes in the cURL command").into());
             }
             i += 1;
             continue;
@@ -551,7 +551,7 @@ fn tokenize_shell(raw: &str) -> Result<Vec<String>, String> {
             i += 1;
             loop {
                 if i >= chars.len() {
-                    return Err("Aspas duplas não fechadas no comando cURL".into());
+                    return Err(ts!("Aspas duplas não fechadas no comando cURL", "Unclosed double quotes in the cURL command").into());
                 }
                 if chars[i] == '"' {
                     i += 1;
@@ -605,14 +605,14 @@ fn next_flag_value(flag: &str, inline: Option<&str>, tokens: &[String], idx: &mu
         *idx += 1;
         return Ok(tokens[*idx].clone());
     }
-    Err(format!("A opção {flag} requer um argumento"))
+    Err(tr!("A opção {flag} requer um argumento", "The option {flag} requires an argument"))
 }
 
 /// Faz o parsing de um comando cURL para `ParsedRequest`.
 pub fn parse_curl(raw: &str) -> Result<ParsedRequest, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Informe um comando cURL".into());
+        return Err(ts!("Informe um comando cURL", "Enter a cURL command").into());
     }
 
     let mut tokens = tokenize_shell(trimmed)?;
@@ -623,7 +623,7 @@ pub fn parse_curl(raw: &str) -> Result<ParsedRequest, String> {
         tokens.remove(0);
     }
     if tokens.is_empty() {
-        return Err("Comando cURL sem parâmetros".into());
+        return Err(ts!("Comando cURL sem parâmetros", "cURL command without parameters").into());
     }
 
     let mut explicit_method: Option<String> = None;
@@ -738,7 +738,7 @@ pub fn parse_curl(raw: &str) -> Result<ParsedRequest, String> {
         i += 1;
     }
 
-    let raw_url = url.ok_or_else(|| "Nenhuma URL encontrada no comando cURL".to_string())?;
+    let raw_url = url.ok_or_else(|| ts!("Nenhuma URL encontrada no comando cURL", "No URL found in the cURL command").to_string())?;
     let url = valid_url_template(&raw_url)?;
 
     let method = if let Some(m) = explicit_method {
@@ -978,11 +978,11 @@ fn extract_json_body(doc: &serde_json::Value, op: &serde_json::Value) -> Option<
 /// Importa endpoints de uma especificação OpenAPI 3.x ou Swagger 2.0 em JSON (máx. 150).
 pub fn parse_openapi_json(raw: &str) -> Result<Vec<ParsedRequest>, String> {
     let doc: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| format!("JSON OpenAPI/Swagger inválido: {e}"))?;
+        serde_json::from_str(raw).map_err(|e| tr!("JSON OpenAPI/Swagger inválido: {e}", "Invalid OpenAPI/Swagger JSON: {e}"))?;
     let paths = doc
         .get("paths")
         .and_then(|v| v.as_object())
-        .ok_or_else(|| "Especificação OpenAPI/Swagger inválida: campo 'paths' ausente".to_string())?;
+        .ok_or_else(|| ts!("Especificação OpenAPI/Swagger inválida: campo 'paths' ausente", "Invalid OpenAPI/Swagger specification: the 'paths' field is missing").to_string())?;
 
     let base_url = extract_openapi_base_url(&doc);
     let methods = ["get", "post", "put", "patch", "delete", "head", "options"];
@@ -1131,13 +1131,13 @@ pub async fn http_import_openapi(
                 .method("GET")
                 .uri(&url)
                 .body(())
-                .map_err(|e| format!("URL OpenAPI inválida: {e}"))?;
+                .map_err(|e| tr!("URL OpenAPI inválida: {e}", "Invalid OpenAPI URL: {e}"))?;
             let mut resp = agent()
                 .run(req)
-                .map_err(|e| format!("Falha ao baixar OpenAPI: {e}"))?;
+                .map_err(|e| tr!("Falha ao baixar OpenAPI: {e}", "Failed to download OpenAPI: {e}"))?;
             let status = resp.status();
             if !status.is_success() {
-                return Err(format!("Falha ao baixar OpenAPI (HTTP {})", status.as_u16()));
+                return Err(tr!("Falha ao baixar OpenAPI (HTTP {})", "Failed to download OpenAPI (HTTP {})", status.as_u16()));
             }
             const MAX_OPENAPI_BYTES: usize = 4 * 1024 * 1024;
             let mut raw = Vec::new();
@@ -1147,12 +1147,12 @@ pub async fn http_import_openapi(
                 .reader()
                 .take((MAX_OPENAPI_BYTES + 1) as u64)
                 .read_to_end(&mut raw)
-                .map_err(|e| format!("Falha ao ler OpenAPI: {e}"))?;
+                .map_err(|e| tr!("Falha ao ler OpenAPI: {e}", "Failed to read OpenAPI: {e}"))?;
             if raw.len() > MAX_OPENAPI_BYTES {
-                return Err("Arquivo OpenAPI excede o limite de 4 MB".into());
+                return Err(ts!("Arquivo OpenAPI excede o limite de 4 MB", "The OpenAPI file exceeds the 4 MB limit").into());
             }
             let text = String::from_utf8(raw)
-                .map_err(|_| "Resposta OpenAPI não está em UTF-8 válido".to_string())?;
+                .map_err(|_| ts!("Resposta OpenAPI não está em UTF-8 válido", "The OpenAPI response is not valid UTF-8").to_string())?;
             parse_openapi_json(&text)
         } else {
             parse_openapi_json(trimmed)

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, Project, Update } from "./api";
 import { IconAlert, IconPlay, IconX } from "./Icons";
+import { tr } from "./i18n";
 
 /** Sugestões de todos os projetos, consultadas de tempos em tempos. */
 export function useUpdates() {
@@ -32,10 +33,10 @@ type Props = {
 export default function Updates({ project, items, run, dismiss }: Props) {
   if (!items.length) return null;
   return (
-    <section className="updates" aria-label="Atualizações pendentes">
+    <section className="updates" aria-label={tr.infra.pendingUpdates}>
       <div className="row">
         <IconAlert size={16} className="warn" />
-        <strong>O código mudou de commit. Falta atualizar:</strong>
+        <strong>{tr.infra.codeMovedToAnotherCommitStill}</strong>
       </div>
       {items.map((u) => {
         const stopped = !!u.service && project.services.find((s) => s.name === u.service)?.state !== "running";
@@ -44,17 +45,17 @@ export default function Updates({ project, items, run, dismiss }: Props) {
             <div className="grow">
               {u.reason}
               <div className="mono muted small wrap">
-                {commandFor(u)} · {u.service ? `container ${u.service}` : "terminal da pasta"}
-                {stopped ? " (suba o container primeiro)" : ""}
+                {commandFor(u)} · {u.service ? `container ${u.service}` : tr.infra.folderTerminal}
+                {stopped ? tr.infra.startTheContainerFirst : ""}
               </div>
             </div>
             <button className="start" disabled={stopped} onClick={() => run(u, commandFor(u))}>
               <IconPlay size={13} />
-              Rodar
+              {tr.common.run}
             </button>
             <button className="ghost" onClick={() => dismiss(u)}>
               <IconX size={13} />
-              Dispensar
+              {tr.common.dismiss}
             </button>
           </div>
         );

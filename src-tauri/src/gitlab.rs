@@ -38,7 +38,7 @@ fn check_slug(value: &str, label: &str) -> Result<(), String> {
     if valid_segment(value) {
         Ok(())
     } else {
-        Err(format!("{label} inválido: {value}"))
+        Err(tr!("{label} inválido: {value}", "Invalid {label}: {value}"))
     }
 }
 
@@ -47,13 +47,13 @@ fn check_namespace(value: &str, label: &str) -> Result<(), String> {
     if valid {
         Ok(())
     } else {
-        Err(format!("{label} inválido: {value}"))
+        Err(tr!("{label} inválido: {value}", "Invalid {label}: {value}"))
     }
 }
 
 fn project_id(owner: &str, repo: &str) -> Result<String, String> {
-    check_namespace(owner, "Grupo ou dono")?;
-    check_slug(repo, "Repositório")?;
+    check_namespace(owner, ts!("Grupo ou dono", "Group or owner"))?;
+    check_slug(repo, ts!("Repositório", "Repository"))?;
     Ok(percent_encode(&format!("{owner}/{repo}")))
 }
 
@@ -64,16 +64,16 @@ pub fn normalize_base_url(input: &str) -> Result<(String, String), String> {
         return Ok(("https://gitlab.com".into(), "gitlab.com".into()));
     }
     if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("A URL do GitLab não pode conter espaços nem caracteres de controle.".into());
+        return Err(ts!("A URL do GitLab não pode conter espaços nem caracteres de controle.", "The GitLab URL cannot contain spaces or control characters.").into());
     }
     if raw.contains('?') || raw.contains('#') {
-        return Err("A URL do GitLab não deve conter parâmetros de consulta ou fragmentos.".into());
+        return Err(ts!("A URL do GitLab não deve conter parâmetros de consulta ou fragmentos.", "The GitLab URL must not contain query parameters or fragments.").into());
     }
 
     let (scheme, rest) = if let Some((s, r)) = raw.split_once("://") {
         let lower = s.to_ascii_lowercase();
         if lower != "http" && lower != "https" {
-            return Err("A URL do GitLab deve começar com http:// ou https://.".into());
+            return Err(ts!("A URL do GitLab deve começar com http:// ou https://.", "The GitLab URL must start with http:// or https://.").into());
         }
         (lower, r)
     } else {
@@ -86,7 +86,7 @@ pub fn normalize_base_url(input: &str) -> Result<(String, String), String> {
         let looks_like_domain = !host_part.is_empty()
             && (host_part.contains('.') || host_part.eq_ignore_ascii_case("localhost"));
         if !looks_like_domain {
-            return Err("Informe uma URL ou domínio válido para o GitLab (ex.: gitlab.empresa.com).".into());
+            return Err(ts!("Informe uma URL ou domínio válido para o GitLab (ex.: gitlab.empresa.com).", "Enter a valid URL or domain for GitLab (e.g. gitlab.company.com).").into());
         }
         ("https".to_string(), raw)
     };
@@ -109,14 +109,14 @@ pub fn normalize_base_url(input: &str) -> Result<(String, String), String> {
         None => (after_scheme, None),
     };
     if authority.is_empty() {
-        return Err("Informe o host na URL do GitLab.".into());
+        return Err(ts!("Informe o host na URL do GitLab.", "Enter the host in the GitLab URL.").into());
     }
     if authority.contains('@') {
-        return Err("A URL do GitLab não deve conter usuário ou senha.".into());
+        return Err(ts!("A URL do GitLab não deve conter usuário ou senha.", "The GitLab URL must not contain a user or password.").into());
     }
 
     let (host, port) = if authority.starts_with('[') {
-        let end = authority.find(']').ok_or("Host IPv6 inválido na URL do GitLab.")?;
+        let end = authority.find(']').ok_or(ts!("Host IPv6 inválido na URL do GitLab.", "Invalid IPv6 host in the GitLab URL."))?;
         let h = &authority[..=end];
         let rest_port = &authority[end + 1..];
         if rest_port.is_empty() {
@@ -124,7 +124,7 @@ pub fn normalize_base_url(input: &str) -> Result<(String, String), String> {
         } else if let Some(p) = rest_port.strip_prefix(':') {
             (h, Some(p))
         } else {
-            return Err("Host inválido na URL do GitLab.".into());
+            return Err(ts!("Host inválido na URL do GitLab.", "Invalid host in the GitLab URL.").into());
         }
     } else if let Some((h, p)) = authority.split_once(':') {
         (h, Some(p))
@@ -134,7 +134,7 @@ pub fn normalize_base_url(input: &str) -> Result<(String, String), String> {
 
     if let Some(p) = port {
         if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
-            return Err("Porta inválida na URL do GitLab.".into());
+            return Err(ts!("Porta inválida na URL do GitLab.", "Invalid port in the GitLab URL.").into());
         }
     }
 
@@ -148,7 +148,7 @@ pub fn normalize_base_url(input: &str) -> Result<(String, String), String> {
             && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
     };
     if !host_valid {
-        return Err("Host inválido na URL do GitLab.".into());
+        return Err(ts!("Host inválido na URL do GitLab.", "Invalid host in the GitLab URL.").into());
     }
 
     let host_lower = host.to_ascii_lowercase();
@@ -471,7 +471,7 @@ fn pull_file(v: &Value) -> PullFile {
 }
 
 fn parse_pull_files(value: &Value) -> Result<Vec<PullFile>, String> {
-    let items = value.as_array().ok_or("Resposta inesperada do GitLab ao listar diffs")?;
+    let items = value.as_array().ok_or(ts!("Resposta inesperada do GitLab ao listar diffs", "Unexpected response from GitLab while listing diffs"))?;
     Ok(items.iter().map(pull_file).collect())
 }
 
@@ -712,7 +712,7 @@ impl GitLab {
         if let Some((etag, _)) = &cached {
             request = request.header("If-None-Match", etag.as_str());
         }
-        let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com o GitLab: {e}");
+        let failed = |e: &dyn std::fmt::Display| tr!("Não foi possível falar com o GitLab: {e}", "Could not reach GitLab: {e}");
         let mut response = match body {
             Some(body) => {
                 let request = request
@@ -791,7 +791,7 @@ impl GitLab {
 
         let detail = http::error_message(&text);
         Err(match status {
-            401 => "O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em IA e integrações.".into(),
+            401 => ts!("O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em IA e integrações.", "GitLab refused the token. Check the credentials or the GitLab CLI (glab) in AI and integrations.").into(),
             403 | 429 if exhausted || status == 429 => {
                 let wait = reset
                     .map(|r| {
@@ -799,17 +799,17 @@ impl GitLab {
                             .duration_since(std::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_secs() as i64);
                         let mins = ((r - now).max(60) + 59) / 60;
-                        format!(" (renova em ~{mins} min)")
+                        tr!(" (renova em ~{mins} min)", " (resets in ~{mins} min)")
                     })
                     .unwrap_or_default();
                 match self.token {
-                    Some(_) => format!("Limite de consultas do GitLab atingido{wait}. Tente mais tarde."),
-                    None => format!("Limite de consultas do GitLab sem login atingido{wait}. Conecte o GitLab em IA e integrações."),
+                    Some(_) => tr!("Limite de consultas do GitLab atingido{wait}. Tente mais tarde.", "GitLab request limit reached{wait}. Try again later."),
+                    None => tr!("Limite de consultas do GitLab sem login atingido{wait}. Conecte o GitLab em IA e integrações.", "GitLab request limit without a login reached{wait}. Connect GitLab in AI and integrations."),
                 }
             }
-            403 => format!("Permissão negada no GitLab ({detail}). Confira se o token ou o GitLab CLI (glab) possui os escopos api e read_api."),
-            404 => "Não encontrado no GitLab. Se o projeto é privado ou de grupo, confira as permissões (escopos api e read_api) do token ou do GitLab CLI (glab) em IA e integrações.".into(),
-            _ => format!("O GitLab respondeu {status}: {detail}"),
+            403 => tr!("Permissão negada no GitLab ({detail}). Confira se o token ou o GitLab CLI (glab) possui os escopos api e read_api.", "Permission denied on GitLab ({detail}). Check that the token or the GitLab CLI (glab) has the api and read_api scopes."),
+            404 => ts!("Não encontrado no GitLab. Se o projeto é privado ou de grupo, confira as permissões (escopos api e read_api) do token ou do GitLab CLI (glab) em IA e integrações.", "Not found on GitLab. If the project is private or belongs to a group, check the permissions (api and read_api scopes) of the token or of the GitLab CLI (glab) in AI and integrations.").into(),
+            _ => tr!("O GitLab respondeu {status}: {detail}", "GitLab responded {status}: {detail}"),
         })
     }
 
@@ -826,7 +826,7 @@ impl GitLab {
                 request = request.header("PRIVATE-TOKEN", token.as_str());
             }
         }
-        let failed = |e: &dyn std::fmt::Display| format!("Não foi possível falar com o GitLab: {e}");
+        let failed = |e: &dyn std::fmt::Display| tr!("Não foi possível falar com o GitLab: {e}", "Could not reach GitLab: {e}");
         let mut response = self.agent.run(request.body(()).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
         let status = response.status().as_u16();
         let text = response
@@ -840,10 +840,10 @@ impl GitLab {
         }
         let detail = http::error_message(&text);
         Err(match status {
-            401 => "O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em IA e integrações.".into(),
-            403 => format!("Permissão negada no GitLab ({detail}). Confira se o token possui os escopos api e read_api."),
-            404 | 410 => "Log do job não encontrado ou expirado no GitLab.".into(),
-            _ => format!("O GitLab respondeu {status}: {detail}"),
+            401 => ts!("O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em IA e integrações.", "GitLab refused the token. Check the credentials or the GitLab CLI (glab) in AI and integrations.").into(),
+            403 => tr!("Permissão negada no GitLab ({detail}). Confira se o token possui os escopos api e read_api.", "Permission denied on GitLab ({detail}). Check that the token has the api and read_api scopes."),
+            404 | 410 => ts!("Log do job não encontrado ou expirado no GitLab.", "Job log not found or expired on GitLab.").into(),
+            _ => tr!("O GitLab respondeu {status}: {detail}", "GitLab responded {status}: {detail}"),
         })
     }
 
@@ -874,7 +874,7 @@ impl GitLab {
                 &format!("/projects?membership=true&order_by=last_activity_at&sort=desc&per_page=100&page={page}"),
                 None,
             )?;
-            let items = list.as_array().ok_or("Resposta inesperada do GitLab")?;
+            let items = list.as_array().ok_or(ts!("Resposta inesperada do GitLab", "Unexpected response from GitLab"))?;
             all.extend(items.iter().map(repository));
             if items.len() < 100 {
                 break;
@@ -933,7 +933,7 @@ impl GitLab {
     pub fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String> {
         let proj = project_id(owner, repo)?;
         let value = self.call("GET", &format!("/projects/{proj}"), None)?;
-        value["default_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_string).ok_or_else(|| "O GitLab não informou a branch padrão".into())
+        value["default_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_string).ok_or_else(|| ts!("O GitLab não informou a branch padrão", "GitLab did not report the default branch").into())
     }
 
     /// Arquivos alterados no Merge Request, paginando até 2000 entradas.
@@ -1077,7 +1077,7 @@ impl GitLab {
         self.require_token()?;
         let tag = tag.trim();
         if tag.is_empty() {
-            return Err("A tag da release não pode estar vazia.".into());
+            return Err(ts!("A tag da release não pode estar vazia.", "The release tag cannot be empty.").into());
         }
         let proj = project_id(owner, repo)?;
         let mut payload = json!({
@@ -1095,7 +1095,7 @@ impl GitLab {
     fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
-            None => Err("Para publicar no Merge Request, conecte o GitLab em IA e integrações.".into()),
+            None => Err(ts!("Para publicar no Merge Request, conecte o GitLab em IA e integrações.", "To publish to the Merge Request, connect GitLab in AI and integrations.").into()),
         }
     }
 }

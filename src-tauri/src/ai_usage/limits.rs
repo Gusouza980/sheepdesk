@@ -45,10 +45,10 @@ const CURSOR: (&str, &str) = ("cursor", "Cursor");
 
 fn codex_window_label(minutes: i64) -> String {
     match minutes {
-        300 => "5 horas".into(),
-        10_080 => "Semanal".into(),
-        m if m > 0 && m % 1_440 == 0 => format!("{} dias", m / 1_440),
-        m if m > 0 && m % 60 == 0 => format!("{} horas", m / 60),
+        300 => ts!("5 horas", "5 hours").into(),
+        10_080 => ts!("Semanal", "Weekly").into(),
+        m if m > 0 && m % 1_440 == 0 => tr!("{} dias", "{} days", m / 1_440),
+        m if m > 0 && m % 60 == 0 => tr!("{} horas", "{} hours", m / 60),
         m => format!("{m} min"),
     }
 }
@@ -114,7 +114,7 @@ fn codex_limits_in(roots: &[PathBuf]) -> ProviderLimits {
         }
     }
     best.unwrap_or_else(|| {
-        ProviderLimits::failed(CODEX.0, CODEX.1, "Nenhuma leitura encontrada. Use o Codex CLI logado uma vez e atualize.")
+        ProviderLimits::failed(CODEX.0, CODEX.1, ts!("Nenhuma leitura encontrada. Use o Codex CLI logado uma vez e atualize.", "No reading found. Use the signed-in Codex CLI once and refresh."))
     })
 }
 
@@ -206,10 +206,10 @@ fn codex_limits() -> ProviderLimits {
 
 fn parse_claude_windows(body: &Value) -> Vec<LimitWindow> {
     [
-        ("five_hour", "5 horas"),
-        ("seven_day", "Semanal"),
-        ("seven_day_opus", "Semanal · Opus"),
-        ("seven_day_sonnet", "Semanal · Sonnet"),
+        ("five_hour", ts!("5 horas", "5 hours")),
+        ("seven_day", ts!("Semanal", "Weekly")),
+        ("seven_day_opus", ts!("Semanal · Opus", "Weekly · Opus")),
+        ("seven_day_sonnet", ts!("Semanal · Sonnet", "Weekly · Sonnet")),
     ]
     .into_iter()
     .filter_map(|(key, label)| {
@@ -250,10 +250,10 @@ fn fetch_claude_limits() -> ProviderLimits {
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|raw| parse_claude_credentials(&raw))
     else {
-        return fail("Login do Claude Code não encontrado nesta máquina.".into());
+        return fail(ts!("Login do Claude Code não encontrado nesta máquina.", "Claude Code login not found on this machine.").into());
     };
     let now = now_unix();
-    let expired = "O login do Claude Code expirou. Abra o Claude Code para renová-lo e atualize.";
+    let expired = ts!("O login do Claude Code expirou. Abra o Claude Code para renová-lo e atualize.", "The Claude Code login expired. Open Claude Code to renew it and refresh.");
     if expires_ms.is_some_and(|ms| ms / 1_000 <= now) {
         return fail(expired.into());
     }
@@ -268,13 +268,13 @@ fn fetch_claude_limits() -> ProviderLimits {
         .call();
     let mut response = match response {
         Ok(r) => r,
-        Err(_) => return fail("Não foi possível consultar os limites do Claude. Verifique a conexão.".into()),
+        Err(_) => return fail(ts!("Não foi possível consultar os limites do Claude. Verifique a conexão.", "Could not check the Claude limits. Check the connection.").into()),
     };
     match response.status().as_u16() {
         200 => {}
         401 | 403 => return fail(expired.into()),
-        429 => return fail("Muitas consultas seguidas. Tente de novo em alguns minutos.".into()),
-        code => return fail(format!("A consulta de limites do Claude respondeu {code}.")),
+        429 => return fail(ts!("Muitas consultas seguidas. Tente de novo em alguns minutos.", "Too many checks in a row. Try again in a few minutes.").into()),
+        code => return fail(tr!("A consulta de limites do Claude respondeu {code}.", "The Claude limits check responded {code}.")),
     }
     let body: Option<Value> = response
         .body_mut()
@@ -283,7 +283,7 @@ fn fetch_claude_limits() -> ProviderLimits {
         .and_then(|text| serde_json::from_str(&text).ok());
     let windows = body.as_ref().map(parse_claude_windows).unwrap_or_default();
     if windows.is_empty() {
-        return fail("A resposta de limites do Claude veio em um formato desconhecido.".into());
+        return fail(ts!("A resposta de limites do Claude veio em um formato desconhecido.", "The Claude limits response came in an unknown format.").into());
     }
     ProviderLimits { id: CLAUDE.0, name: CLAUDE.1, plan, windows, read_at: Some(now), error: None }
 }
@@ -303,9 +303,9 @@ fn parse_cursor_windows(body: &Value) -> Vec<LimitWindow> {
         .and_then(Value::as_f64)
         .or_else(|| (limit > 0.0).then(|| spent / limit * 100.0));
     [
-        ("Mensal · incluído", total),
-        ("Mensal · Auto", plan.get("autoPercentUsed").and_then(Value::as_f64)),
-        ("Mensal · modelos por API", plan.get("apiPercentUsed").and_then(Value::as_f64)),
+        (ts!("Mensal · incluído", "Monthly · included"), total),
+        (ts!("Mensal · Auto", "Monthly · Auto"), plan.get("autoPercentUsed").and_then(Value::as_f64)),
+        (ts!("Mensal · modelos por API", "Monthly · API models"), plan.get("apiPercentUsed").and_then(Value::as_f64)),
     ]
     .into_iter()
     .filter_map(|(label, used)| {
@@ -356,19 +356,19 @@ fn cursor_call(token: &str, method: &str) -> Result<Value, Option<u16>> {
 fn fetch_cursor_limits() -> ProviderLimits {
     let fail = |msg: String| ProviderLimits::failed(CURSOR.0, CURSOR.1, msg);
     let Some(token) = cursor_token() else {
-        return fail("Login do Cursor CLI não encontrado nesta máquina.".into());
+        return fail(ts!("Login do Cursor CLI não encontrado nesta máquina.", "Cursor CLI login not found on this machine.").into());
     };
     let body = match cursor_call(&token, "GetCurrentPeriodUsage") {
         Ok(body) => body,
-        Err(None) => return fail("Não foi possível consultar os limites do Cursor. Verifique a conexão.".into()),
-        Err(Some(401 | 403)) => return fail("O login do Cursor expirou. Rode `cursor-agent login` e atualize.".into()),
-        Err(Some(429)) => return fail("Muitas consultas seguidas. Tente de novo em alguns minutos.".into()),
-        Err(Some(200)) => return fail("A resposta de limites do Cursor veio em um formato desconhecido.".into()),
-        Err(Some(code)) => return fail(format!("A consulta de limites do Cursor respondeu {code}.")),
+        Err(None) => return fail(ts!("Não foi possível consultar os limites do Cursor. Verifique a conexão.", "Could not check the Cursor limits. Check the connection.").into()),
+        Err(Some(401 | 403)) => return fail(ts!("O login do Cursor expirou. Rode `cursor-agent login` e atualize.", "The Cursor login expired. Run `cursor-agent login` and refresh.").into()),
+        Err(Some(429)) => return fail(ts!("Muitas consultas seguidas. Tente de novo em alguns minutos.", "Too many checks in a row. Try again in a few minutes.").into()),
+        Err(Some(200)) => return fail(ts!("A resposta de limites do Cursor veio em um formato desconhecido.", "The Cursor limits response came in an unknown format.").into()),
+        Err(Some(code)) => return fail(tr!("A consulta de limites do Cursor respondeu {code}.", "The Cursor limits check responded {code}.")),
     };
     let windows = parse_cursor_windows(&body);
     if windows.is_empty() {
-        return fail("O Cursor não informou limites de uso para este plano.".into());
+        return fail(ts!("O Cursor não informou limites de uso para este plano.", "Cursor did not report usage limits for this plan.").into());
     }
     let plan = cursor_call(&token, "GetPlanInfo").ok().and_then(|v| {
         Some(v.pointer("/planInfo/planName")?.as_str()?.to_string())
@@ -404,10 +404,10 @@ pub async fn ai_subscription_limits(force: bool) -> Result<Vec<ProviderLimits>, 
             let codex = scope.spawn(|| cached(&CODEX_CACHE, force, codex_limits));
             let claude = cached(&CLAUDE_CACHE, force, fetch_claude_limits);
             let codex = codex.join().unwrap_or_else(|_| {
-                ProviderLimits::failed(CODEX.0, CODEX.1, "Falha ao consultar os limites do Codex.")
+                ProviderLimits::failed(CODEX.0, CODEX.1, ts!("Falha ao consultar os limites do Codex.", "Failed to check the Codex limits."))
             });
             let cursor = cursor.join().unwrap_or_else(|_| {
-                ProviderLimits::failed(CURSOR.0, CURSOR.1, "Falha ao consultar os limites do Cursor.")
+                ProviderLimits::failed(CURSOR.0, CURSOR.1, ts!("Falha ao consultar os limites do Cursor.", "Failed to check the Cursor limits."))
             });
             vec![claude, codex, cursor]
         })

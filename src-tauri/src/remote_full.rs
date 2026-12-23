@@ -48,6 +48,11 @@ pub(super) const DEFAULT_ALLOWED: &[&str] = &[
     "git status", "git diff", "git log",
 ];
 
+/// As regras estão em inglês; a conversa sai no idioma do app.
+pub(super) fn reply_rule() -> String {
+    format!("Write everything you say to the user in {}, unless they ask for another language.", crate::i18n::reply_language())
+}
+
 const COMMANDS_NOTE: &str = "You may run commands such as tests, linters and builds with the Bash tool. \
 Some run automatically; any other command is sent to the user's phone for approval and may be denied: if it is denied, do not retry it, find another way or explain. \
 Never use sudo, never install system packages and never read files outside this project.";
@@ -172,7 +177,7 @@ pub(super) fn offered(config: &Config, local: i64, now: u64) -> ProjectFull {
 /// Confere se o modo pedido está liberado neste computador agora. Mensagem para o celular.
 pub(super) fn allows(config: &Config, local: i64, need: Need) -> Result<(), String> {
     if !full_on(config, now()) {
-        return Err("O Acesso total não está ligado neste computador.".into());
+        return Err(ts!("O Acesso total não está ligado neste computador.", "Full access is not on on this computer.").into());
     }
     let p = offered(config, local, now());
     let ok = match need {
@@ -185,10 +190,10 @@ pub(super) fn allows(config: &Config, local: i64, need: Need) -> Result<(), Stri
         Ok(())
     } else {
         Err(match need {
-            Need::Folder => "A IA na pasta do projeto não está liberada neste computador.",
-            Need::Commands => "Comandos da IA não estão liberados neste computador.",
-            Need::Session => "A conversa com a IA não está liberada neste computador.",
-            Need::Direct => "Pedir à IA no computador não está liberado para este projeto.",
+            Need::Folder => ts!("A IA na pasta do projeto não está liberada neste computador.", "AI in the project folder is not allowed on this computer."),
+            Need::Commands => ts!("Comandos da IA não estão liberados neste computador.", "AI commands are not allowed on this computer."),
+            Need::Session => ts!("A conversa com a IA não está liberada neste computador.", "Conversation with the AI is not allowed on this computer."),
+            Need::Direct => ts!("Pedir à IA no computador não está liberado para este projeto.", "Asking the AI on the computer is not allowed for this project."),
         }
         .into())
     }
@@ -242,24 +247,24 @@ const NEVER_SECOND: &[&str] = &["-c", "-e", "--eval", "-p", "--print", "-r", "ex
 pub(super) fn check_pattern(pattern: &str) -> Result<String, String> {
     let p = pattern.split_whitespace().collect::<Vec<_>>().join(" ");
     if p.is_empty() {
-        return Err("Padrão vazio".into());
+        return Err(ts!("Padrão vazio", "Empty pattern").into());
     }
     if !simple(&p) || p.len() > 120 {
-        return Err(format!("\"{p}\": use só o comando e os argumentos, sem ; | & > $ aspas ou curingas"));
+        return Err(tr!("\"{p}\": use só o comando e os argumentos, sem ; | & > $ aspas ou curingas", "\"{p}\": use only the command and its arguments, without ; | & > $ quotes or wildcards"));
     }
     let words: Vec<&str> = p.split_whitespace().collect();
     let first = words[0].rsplit('/').next().unwrap_or(words[0]);
     if NEVER_FIRST.contains(&first) {
-        return Err(format!("\"{p}\": {first} nunca roda sem perguntar"));
+        return Err(tr!("\"{p}\": {first} nunca roda sem perguntar", "\"{p}\": {first} never runs without asking"));
     }
     if words.len() == 1 && INTERPRETERS.contains(&first) {
-        return Err(format!("\"{p}\": sozinho, {first} roda qualquer coisa. Escreva o subcomando (ex.: \"{first} test\")"));
+        return Err(tr!("\"{p}\": sozinho, {first} roda qualquer coisa. Escreva o subcomando (ex.: \"{first} test\")", "\"{p}\": on its own, {first} runs anything. Write the subcommand (e.g. \"{first} test\")"));
     }
     if words.len() >= 2 && NEVER_SECOND.contains(&words[1]) {
-        return Err(format!("\"{p}\": {} {} pode rodar qualquer coisa ou mexer fora do projeto", words[0], words[1]));
+        return Err(tr!("\"{p}\": {} {} pode rodar qualquer coisa ou mexer fora do projeto", "\"{p}\": {} {} can run anything or touch things outside the project", words[0], words[1]));
     }
     if deny_command(&p, &Guard::default()).is_some() {
-        return Err(format!("\"{p}\" está na lista de bloqueio"));
+        return Err(tr!("\"{p}\" está na lista de bloqueio", "\"{p}\" is on the block list"));
     }
     Ok(p)
 }
@@ -306,23 +311,23 @@ pub(super) fn deny_command(command: &str, guard: &Guard) -> Option<&'static str>
     let lower = command.to_lowercase();
     let words = words_of(&lower);
     if words.iter().any(|w| DENY_WORDS.contains(&w.rsplit('/').next().unwrap_or(w))) {
-        return Some("comando de administrador do sistema");
+        return Some(ts!("comando de administrador do sistema", "system administrator command"));
     }
     if SECRET_WORDS.iter().any(|s| lower.contains(s)) {
-        return Some("mexe em senhas, chaves ou configurações do computador");
+        return Some(ts!("mexe em senhas, chaves ou configurações do computador", "touches passwords, keys or computer settings"));
     }
     if !guard.data_dir.is_empty() && command.contains(&guard.data_dir) {
-        return Some("mexe na configuração do SheepDesk");
+        return Some(ts!("mexe na configuração do SheepDesk", "touches the SheepDesk configuration"));
     }
     // Baixar e rodar: qualquer pipe para um interpretador.
     for part in lower.split('|').skip(1) {
         let first = words_of(part).into_iter().next().unwrap_or_default();
         if SHELLS.contains(&first.rsplit('/').next().unwrap_or(&first)) {
-            return Some("manda texto para um interpretador (ex.: curl | sh)");
+            return Some(ts!("manda texto para um interpretador (ex.: curl | sh)", "sends text to an interpreter (e.g. curl | sh)"));
         }
     }
     if words.iter().any(|w| w == "base64") && (lower.contains("| sh") || lower.contains("|sh") || lower.contains("eval")) {
-        return Some("roda código escondido");
+        return Some(ts!("roda código escondido", "runs hidden code"));
     }
     // rm recursivo fora do projeto, na raiz, na home ou na pasta inteira.
     for segment in lower.split(|c| ";&|\n".contains(c)) {
@@ -339,15 +344,15 @@ pub(super) fn deny_command(command: &str, guard: &Guard) -> Option<&'static str>
             let bad = target == "/" || target == "." || target == "./" || target == "*" || target == "./*" || target.starts_with('~')
                 || target.starts_with('$') || target.contains("..") || (target.starts_with('/') && !inside);
             if bad {
-                return Some("apaga pastas fora do projeto ou o projeto inteiro");
+                return Some(ts!("apaga pastas fora do projeto ou o projeto inteiro", "deletes folders outside the project or the whole project"));
             }
         }
     }
     if words.iter().any(|w| w == "dd") && lower.contains("of=") {
-        return Some("grava direto em disco");
+        return Some(ts!("grava direto em disco", "writes directly to disk"));
     }
     if lower.contains("git") && lower.contains("core.hookspath") {
-        return Some("muda os hooks do Git");
+        return Some(ts!("muda os hooks do Git", "changes the Git hooks"));
     }
     None
 }
@@ -380,15 +385,15 @@ pub(super) fn deny_path(path: &str, guard: &Guard) -> Option<&'static str> {
             for d in SECRET_DIRS.iter().chain(SECRET_FILES) {
                 let base = format!("{}/{d}", guard.home);
                 if c == base || c.starts_with(&format!("{base}/")) {
-                    return Some("pasta ou arquivo com senhas e chaves");
+                    return Some(ts!("pasta ou arquivo com senhas e chaves", "folder or file with passwords and keys"));
                 }
             }
         }
         if !guard.data_dir.is_empty() && (c == guard.data_dir || c.starts_with(&format!("{}/", guard.data_dir))) {
-            return Some("configuração do SheepDesk");
+            return Some(ts!("configuração do SheepDesk", "SheepDesk configuration"));
         }
         if c.starts_with("/etc/shadow") || c.starts_with("/etc/sudoers") || c.starts_with("/proc/") || c.starts_with("/sys/") || c.starts_with("/dev/") {
-            return Some("arquivo do sistema");
+            return Some(ts!("arquivo do sistema", "system file"));
         }
     }
     None
@@ -433,40 +438,40 @@ pub(super) fn remember_key(tool: &str, input: &Value, guard: &Guard) -> Option<(
 /// Decide um pedido de permissão da CLI.
 pub(super) fn judge(tool: &str, input: &Value, blocked: Option<&str>, tools: &str, commands: bool, allowed: &[String], remembered: &BTreeSet<(String, String)>, guard: &Guard) -> Verdict {
     if !tools.split(',').any(|t| t == tool) {
-        return Verdict::Deny(format!("A ferramenta {tool} não está liberada aqui."));
+        return Verdict::Deny(tr!("A ferramenta {tool} não está liberada aqui.", "The tool {tool} is not allowed here."));
     }
     if tool == "TodoWrite" {
-        return Verdict::Allow("automático");
+        return Verdict::Allow(ts!("automático", "automatic"));
     }
     if tool == "Bash" {
-        let Some(command) = input["command"].as_str() else { return Verdict::Deny("Comando vazio.".into()) };
+        let Some(command) = input["command"].as_str() else { return Verdict::Deny(ts!("Comando vazio.", "Empty command.").into()) };
         if !commands {
-            return Verdict::Deny("Comandos não estão liberados.".into());
+            return Verdict::Deny(ts!("Comandos não estão liberados.", "Commands are not allowed.").into());
         }
         if let Some(why) = deny_command(command, guard) {
-            return Verdict::Deny(format!("Bloqueado neste computador: {why}."));
+            return Verdict::Deny(tr!("Bloqueado neste computador: {why}.", "Blocked on this computer: {why}."));
         }
         if let Some(p) = blocked.filter(|p| !p.is_empty()) {
             if let Some(why) = deny_path(p, guard) {
-                return Verdict::Deny(format!("Bloqueado neste computador: {why}."));
+                return Verdict::Deny(tr!("Bloqueado neste computador: {why}.", "Blocked on this computer: {why}."));
             }
         }
         if remember_key(tool, input, guard).is_some_and(|k| remembered.contains(&k)) {
-            return Verdict::Allow("lembrado nesta sessão");
+            return Verdict::Allow(ts!("lembrado nesta sessão", "remembered in this session"));
         }
         if allowed_match(allowed, command).is_some() {
-            return Verdict::Allow("lista permitida");
+            return Verdict::Allow(ts!("lista permitida", "allowed list"));
         }
         return Verdict::Ask;
     }
     if FILE_TOOLS.contains(&tool) {
         for p in [tool_path(input).as_str(), blocked.unwrap_or("")] {
             if let Some(why) = deny_path(p, guard) {
-                return Verdict::Deny(format!("Bloqueado neste computador: {why}."));
+                return Verdict::Deny(tr!("Bloqueado neste computador: {why}.", "Blocked on this computer: {why}."));
             }
         }
         if remember_key(tool, input, guard).is_some_and(|k| remembered.contains(&k)) {
-            return Verdict::Allow("lembrado nesta sessão");
+            return Verdict::Allow(ts!("lembrado nesta sessão", "remembered in this session"));
         }
         return Verdict::Ask;
     }
@@ -490,7 +495,7 @@ const SECRET_NAMES: &[&str] = &[
     "privatekey", "credential", "authorization", "client_secret", "session_key", "x-api-key", "auth_key", "passphrase", "senha",
 ];
 
-const HIDDEN: &str = "[oculto]";
+pub const HIDDEN: crate::i18n::Msg = msg!("[oculto]", "[hidden]");
 
 /// Valores que são código, não segredo.
 const CODE_WORDS: &[&str] = &["string", "str", "&str", "none", "null", "undefined", "true", "false", "number", "bool", "self", "this", "option<string>", "nil", "string?"];
@@ -528,7 +533,7 @@ pub(super) fn redact(text: &str) -> String {
             let start = i + 3;
             let j = scan(start, &|c| !c.is_ascii_whitespace() && !b"/@'\"<>".contains(&c));
             if j < b.len() && b[j] == b'@' && j > start {
-                replace(&mut out, &mut copied, start, j, HIDDEN);
+                replace(&mut out, &mut copied, start, j, &HIDDEN);
                 i = j;
                 continue;
             }
@@ -546,7 +551,7 @@ pub(super) fn redact(text: &str) -> String {
             let start = i + p.len();
             let j = scan(start, &|c| token_byte(c) || c == b'.');
             if j - start >= *min {
-                replace(&mut out, &mut copied, start, j, HIDDEN);
+                replace(&mut out, &mut copied, start, j, &HIDDEN);
                 i = j;
                 continue;
             }
@@ -555,7 +560,7 @@ pub(super) fn redact(text: &str) -> String {
         if b[i..].starts_with(b"eyJ") {
             let j = scan(i, &|c| token_byte(c) || c == b'.');
             if j - i >= 30 && text[i..j].matches('.').count() >= 2 {
-                replace(&mut out, &mut copied, i, j, "[jwt oculto]");
+                replace(&mut out, &mut copied, i, j, ts!("[jwt oculto]", "[hidden jwt]"));
                 i = j;
                 continue;
             }
@@ -568,7 +573,7 @@ pub(super) fn redact(text: &str) -> String {
             let value = &text[start..j];
             let mixed = value.chars().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase() || c == '=');
             if j - start >= 8 && (len == 7 || mixed) {
-                replace(&mut out, &mut copied, start, j, HIDDEN);
+                replace(&mut out, &mut copied, start, j, &HIDDEN);
                 i = j;
                 continue;
             }
@@ -603,9 +608,9 @@ pub(super) fn redact(text: &str) -> String {
                 let value = &text[start..end];
                 // Código (num diff) não é segredo: `token = get_token()`, `password: String`.
                 let code = value.contains('(') || CODE_WORDS.contains(&value.to_ascii_lowercase().trim_end_matches([';', ',']));
-                let empty = value.is_empty() || value == HIDDEN || value.starts_with('$') || value.starts_with("{{") || code;
+                let empty = value.is_empty() || *value == HIDDEN || value.starts_with('$') || value.starts_with("{{") || code;
                 if !empty {
-                    replace(&mut out, &mut copied, start, end, HIDDEN);
+                    replace(&mut out, &mut copied, start, end, &HIDDEN);
                     i = end;
                     continue;
                 }
@@ -630,7 +635,7 @@ fn redact_private_keys(text: &str) -> String {
             continue;
         }
         out.push_str(&rest[..start]);
-        out.push_str("[chave privada oculta]");
+        out.push_str(ts!("[chave privada oculta]", "[hidden private key]"));
         rest = match rest[head_end..].find("-----END ") {
             Some(e) => {
                 let after = head_end + e;
@@ -652,9 +657,9 @@ fn redact_private_keys(text: &str) -> String {
 pub(super) fn autonomous(verdict: Verdict, tool: &str, input: &Value, guard: &Guard) -> Verdict {
     match verdict {
         Verdict::Ask if EDIT_TOOLS.contains(&tool) && !inside(&tool_path(input), &guard.root) => {
-            Verdict::Deny("Sem aprovação, a IA só edita arquivos dentro do projeto. Peça ao usuário ou siga sem isso.".into())
+            Verdict::Deny(ts!("Sem aprovação, a IA só edita arquivos dentro do projeto. Peça ao usuário ou siga sem isso.", "Without approval, the AI only edits files inside the project. Ask the user or go on without it.").into())
         }
-        Verdict::Ask => Verdict::Allow("automático (IA no computador)"),
+        Verdict::Ask => Verdict::Allow(ts!("automático (IA no computador)", "automatic (AI on the computer)")),
         other => other,
     }
 }
@@ -700,12 +705,12 @@ pub(super) fn describe(tool: &str, input: &Value, root: &str) -> String {
 fn short(tool: &str, input: &Value, root: &str) -> String {
     let rel = |p: &str| p.strip_prefix(root).map(|r| r.trim_start_matches('/').to_string()).unwrap_or(p.to_string());
     let text = match tool {
-        "Bash" => format!("Rodando: {}", input["command"].as_str().unwrap_or("")),
-        "Read" => format!("Lendo {}", rel(&tool_path(input))),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => format!("Editando {}", rel(&tool_path(input))),
-        "Glob" | "Grep" => "Procurando no código".to_string(),
-        "TodoWrite" => "Organizando as próximas etapas".to_string(),
-        other => format!("Usando {other}"),
+        "Bash" => tr!("Rodando: {}", "Running: {}", input["command"].as_str().unwrap_or("")),
+        "Read" => tr!("Lendo {}", "Reading {}", rel(&tool_path(input))),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => tr!("Editando {}", "Editing {}", rel(&tool_path(input))),
+        "Glob" | "Grep" => ts!("Procurando no código", "Searching the code").to_string(),
+        "TodoWrite" => ts!("Organizando as próximas etapas", "Organizing the next steps").to_string(),
+        other => tr!("Usando {other}", "Using {other}"),
     };
     cut(&redact(&text.replace(['\n', '\r'], " ")), 380)
 }
@@ -773,8 +778,8 @@ impl Remote {
     /// Para tudo o que o Acesso total e a IA estão fazendo neste computador.
     pub(super) fn stop_all(&self, who: &str) {
         self.full.stop.fetch_add(1, Ordering::SeqCst);
-        self.audit("-", "-", "Parar tudo", "tudo interrompido", who);
-        self.push_full("Parar tudo: a IA foi interrompida");
+        self.audit("-", "-", ts!("Parar tudo", "Stop everything"), ts!("tudo interrompido", "everything interrupted"), who);
+        self.push_full(ts!("Parar tudo: a IA foi interrompida", "Stop everything: the AI was interrupted"));
     }
 
     pub(super) fn stop_generation(&self) -> u64 {
@@ -793,8 +798,8 @@ impl Remote {
                 c.full = false;
                 c.full_until = 0;
             });
-            self.audit("-", "-", "Acesso total", "desligado pelo prazo", "automático");
-            self.push_full("O Acesso total expirou");
+            self.audit("-", "-", ts!("Acesso total", "Full access"), ts!("desligado pelo prazo", "turned off when the time ran out"), ts!("automático", "automatic"));
+            self.push_full(ts!("O Acesso total expirou", "Full access expired"));
             return true;
         }
         false
@@ -812,7 +817,7 @@ impl Remote {
             *last = seen;
             drop(last);
             if !first {
-                self.stop_all("celular");
+                self.stop_all(on_phone());
             }
         } else if last.is_none() {
             *last = Some(String::new());
@@ -834,9 +839,9 @@ impl Remote {
             let changes = self.direct_changes(&self.session_dir(id));
             let changed = changes["files"].as_array().is_some_and(|f| !f.is_empty());
             let mut body = json!({ "status": "failed", "progress": null, "error": if changed {
-                "O SheepDesk reiniciou ou perdeu a conexão: a IA parou no meio. O que ela já tinha alterado continua na pasta (veja os arquivos alterados)."
+                ts!("O SheepDesk reiniciou ou perdeu a conexão: a IA parou no meio. O que ela já tinha alterado continua na pasta (veja os arquivos alterados).", "SheepDesk restarted or lost the connection: the AI stopped midway. What it had already changed is still in the folder (see the changed files).")
             } else {
-                "O SheepDesk reiniciou ou perdeu a conexão: a conversa foi encerrada."
+                ts!("O SheepDesk reiniciou ou perdeu a conexão: a conversa foi encerrada.", "SheepDesk restarted or lost the connection: the conversation was ended.")
             } });
             if let (Some(b), Some(c)) = (body.as_object_mut(), changes.as_object()) {
                 b.extend(c.clone());
@@ -1182,10 +1187,10 @@ impl Remote {
         command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command.spawn().map_err(|e| format!("Não consegui iniciar a jaula: {e}"))?;
-        let stdin = child.stdin.take().ok_or("Sem entrada para a IA")?;
-        let out = child.stdout.take().ok_or("Sem saída da IA")?;
-        let err = child.stderr.take().ok_or("Sem saída de erro da IA")?;
+        let mut child = command.spawn().map_err(|e| tr!("Não consegui iniciar a jaula: {e}", "Could not start the sandbox: {e}"))?;
+        let stdin = child.stdin.take().ok_or(ts!("Sem entrada para a IA", "No input for the AI"))?;
+        let out = child.stdout.take().ok_or(ts!("Sem saída da IA", "No output from the AI"))?;
+        let err = child.stderr.take().ok_or(ts!("Sem saída de erro da IA", "No error output from the AI"))?;
         let (tx, rx) = mpsc::channel();
         let finished = Arc::new(AtomicBool::new(false));
         {
@@ -1283,12 +1288,12 @@ impl Remote {
                         let refused = agent.denied.remove(id) || (is_error && text.trim_start().starts_with("Permission to use"));
                         if refused {
                             if !by_app {
-                                self.audit(&job.label, &job.mode, &format!("{name}: {what}"), "negado", "CLI (lista de bloqueio da CLI)");
+                                self.audit(&job.label, &job.mode, &format!("{name}: {what}"), ts!("negado", "denied"), ts!("CLI (lista de bloqueio da CLI)", "CLI (the CLI's block list)"));
                             }
                             continue;
                         }
                         if !by_app && !is_error {
-                            self.audit(&job.label, &job.mode, &format!("{name}: {what}"), "permitido", "CLI (leitura ou edição na pasta)");
+                            self.audit(&job.label, &job.mode, &format!("{name}: {what}"), ts!("permitido", "allowed"), ts!("CLI (leitura ou edição na pasta)", "CLI (read or edit in the folder)"));
                         }
                         // Só a saída de comandos vai ao celular; conteúdo de arquivo lido, não.
                         if name == "Bash" {
@@ -1299,11 +1304,11 @@ impl Remote {
                             };
                             let shown = tail(&redact(body.trim()), 1500);
                             let decision = match code {
-                                Some(c) => format!("terminou com código {c}"),
-                                None => "terminou com erro".to_string(),
+                                Some(c) => tr!("terminou com código {c}", "finished with code {c}"),
+                                None => ts!("terminou com erro", "finished with an error").to_string(),
                             };
-                            self.audit(&job.label, &job.mode, &format!("{name}: {what}"), &decision, "resultado");
-                            out.push(Out::Output { text: if shown.is_empty() { "(sem saída)".into() } else { shown }, code });
+                            self.audit(&job.label, &job.mode, &format!("{name}: {what}"), &decision, ts!("resultado", "result"));
+                            out.push(Out::Output { text: if shown.is_empty() { ts!("(sem saída)", "(no output)").into() } else { shown }, code });
                         }
                     }
                 }
@@ -1345,20 +1350,20 @@ impl Remote {
         agent.decided.lock().unwrap().insert(tool_use.clone());
         match verdict {
             Verdict::Allow(who) => {
-                self.audit(&job.label, &job.mode, &what, "permitido", who);
+                self.audit(&job.label, &job.mode, &what, ts!("permitido", "allowed"), who);
                 respond(true, "");
                 None
             }
             Verdict::Deny(why) => {
-                self.audit(&job.label, &job.mode, &what, "negado", "lista de bloqueio");
+                self.audit(&job.label, &job.mode, &what, ts!("negado", "denied"), ts!("lista de bloqueio", "block list"));
                 respond(false, &why);
                 agent.denied.insert(tool_use);
-                Some(Out::Denied(cut(&format!("Negado: {} ({})", describe(&tool, &input, &job.root), why.trim_end_matches('.')), 1500)))
+                Some(Out::Denied(cut(&tr!("Negado: {} ({})", "Denied: {} ({})", describe(&tool, &input, &job.root), why.trim_end_matches('.')), 1500)))
             }
             Verdict::Ask => {
                 if agent.asks.fetch_add(1, Ordering::SeqCst) >= MAX_ASKS {
-                    self.audit(&job.label, &job.mode, &what, "negado", "limite de pedidos");
-                    respond(false, "Limite de pedidos de aprovação desta tarefa atingido.");
+                    self.audit(&job.label, &job.mode, &what, ts!("negado", "denied"), ts!("limite de pedidos", "request limit"));
+                    respond(false, ts!("Limite de pedidos de aprovação desta tarefa atingido.", "This task reached the limit of approval requests."));
                     return None;
                 }
                 let abort = Arc::new(AtomicBool::new(false));
@@ -1397,21 +1402,21 @@ impl Remote {
         // Cria o pedido no servidor (insiste até o prazo, se a internet cair).
         let id = loop {
             if gone() {
-                self.audit(&job.label, &job.mode, &what, "negado", "interrompido");
-                return (false, false, "Interrompido.".into());
+                self.audit(&job.label, &job.mode, &what, ts!("negado", "denied"), ts!("interrompido", "interrupted"));
+                return (false, false, ts!("Interrompido.", "Interrupted.").into());
             }
             match self.rest("POST", "ai_approvals", body.clone()) {
                 Ok(rows) => match rows[0]["id"].as_str().filter(|i| ai::valid_id(i)) {
                     Some(id) => break id.to_string(),
                     None => {
-                        self.audit(&job.label, &job.mode, &what, "negado", "servidor");
-                        return (false, false, "O servidor não aceitou o pedido de aprovação.".into());
+                        self.audit(&job.label, &job.mode, &what, ts!("negado", "denied"), ts!("servidor", "server"));
+                        return (false, false, ts!("O servidor não aceitou o pedido de aprovação.", "The server did not accept the approval request.").into());
                     }
                 },
                 Err(_) if Instant::now() < deadline => std::thread::sleep(TICK.max(Duration::from_millis(200))),
                 Err(_) => {
-                    self.audit(&job.label, &job.mode, &what, "negado", "sem conexão");
-                    return (false, false, "Sem conexão para pedir aprovação ao celular.".into());
+                    self.audit(&job.label, &job.mode, &what, ts!("negado", "denied"), ts!("sem conexão", "no connection"));
+                    return (false, false, ts!("Sem conexão para pedir aprovação ao celular.", "No connection to ask the phone for approval.").into());
                 }
             }
         };
@@ -1426,39 +1431,39 @@ impl Remote {
         let decided = |status: &str, remember: bool| -> Option<(bool, bool, String)> {
             match status {
                 "approved" => Some((true, remember, String::new())),
-                "denied" => Some((false, false, "Negado pelo celular. Não tente de novo; siga sem isso ou explique.".into())),
-                "expired" | "cancelled" => Some((false, false, "O pedido de aprovação foi encerrado sem resposta.".into())),
+                "denied" => Some((false, false, ts!("Negado pelo celular. Não tente de novo; siga sem isso ou explique.", "Denied on the phone. Do not try again; go on without it or explain.").into())),
+                "expired" | "cancelled" => Some((false, false, ts!("O pedido de aprovação foi encerrado sem resposta.", "The approval request was closed without an answer.").into())),
                 _ => None,
             }
         };
         let outcome = loop {
             if gone() {
                 let _ = self.rest("PATCH", &format!("{path}&status=eq.pending"), json!({ "status": "cancelled" }));
-                break (false, false, "Interrompido.".to_string(), "interrompido");
+                break (false, false, ts!("Interrompido.", "Interrupted.").to_string(), ts!("interrompido", "interrupted"));
             }
             if Instant::now() >= deadline {
                 // Fecha o pedido. Se alguém respondeu no último instante (antes do prazo do servidor), vale a resposta.
                 match self.rest("PATCH", &format!("{path}&status=eq.pending"), json!({ "status": "expired" })) {
                     Ok(rows) if rows.as_array().is_some_and(|r| r.is_empty()) => {
                         if let Some((allow, remember, why)) = read(self).and_then(|(s, r)| decided(&s, r)) {
-                            break (allow, remember, why, "celular");
+                            break (allow, remember, why, on_phone());
                         }
                     }
                     _ => {}
                 }
-                break (false, false, "Sem resposta do celular em 5 minutos.".to_string(), "prazo");
+                break (false, false, ts!("Sem resposta do celular em 5 minutos.", "No answer from the phone in 5 minutes.").to_string(), ts!("prazo", "timeout"));
             }
             std::thread::sleep(TICK.max(Duration::from_millis(200)).min(Duration::from_millis(1500)));
             if let Some((allow, remember, why)) = read(self).and_then(|(s, r)| decided(&s, r)) {
-                break (allow, remember, why, "celular");
+                break (allow, remember, why, on_phone());
             }
         };
         self.full.approvals.lock().unwrap().remove(&id);
         self.digest_answered(&id);
         let decision = match (outcome.0, outcome.1) {
-            (true, true) => "aprovado e lembrado",
-            (true, false) => "aprovado",
-            _ => "negado",
+            (true, true) => ts!("aprovado e lembrado", "approved and remembered"),
+            (true, false) => ts!("aprovado", "approved"),
+            _ => ts!("negado", "denied"),
         };
         self.audit(&job.label, &job.mode, &what, decision, outcome.3);
         (outcome.0, outcome.1, outcome.2)
@@ -1467,10 +1472,10 @@ impl Remote {
     /// Uma tarefa (degraus 2 e 3): uma vez só, com progresso, cancelamento e aprovações.
     /// Devolve o resumo da IA e o id da conversa, como `run_claude`.
     pub(super) fn run_task_agent(&self, job: &Job, dir: &std::path::Path, rules_folder: bool, prompt: &str, resume: Option<&str>, need: &[Need]) -> Result<(String, Option<String>), String> {
-        let rules = format!("{} {}", if rules_folder { FOLDER_RULES } else { COPY_RULES }, if job.commands { COMMANDS_NOTE } else { "You cannot run commands." });
+        let rules = format!("{} {} {}", if rules_folder { FOLDER_RULES } else { COPY_RULES }, if job.commands { COMMANDS_NOTE } else { "You cannot run commands." }, reply_rule());
         let generation = self.full.stop.load(Ordering::SeqCst);
         let mut agent = self.spawn_agent(job, dir, "acceptEdits", &rules, resume)?;
-        self.audit(&job.label, &job.mode, &format!("Tarefa: {}", cut(prompt, 300)), "iniciada", "celular");
+        self.audit(&job.label, &job.mode, &tr!("Tarefa: {}", "Task: {}", cut(prompt, 300)), ts!("iniciada", "started"), on_phone());
         agent.say(prompt);
         let started = Instant::now();
         let mut reported: Option<String> = None;
@@ -1503,13 +1508,13 @@ impl Remote {
             let config = self.config();
             if stop.is_none() {
                 if self.stopped_since(generation) {
-                    stop = Some("Parado pelo botão \"Parar tudo\".".into());
+                    stop = Some(ts!("Parado pelo botão \"Parar tudo\".", "Stopped by the \"Stop everything\" button.").into());
                 } else if !config.enabled {
-                    stop = Some("O acesso remoto foi desligado.".into());
+                    stop = Some(ts!("O acesso remoto foi desligado.", "Remote access was turned off.").into());
                 } else if let Some(e) = need.iter().find_map(|n| allows(&config, job.local, *n).err()) {
                     stop = Some(e);
                 } else if started.elapsed() > TASK_LIMIT {
-                    stop = Some("A IA passou de 30 minutos e foi interrompida.".into());
+                    stop = Some(ts!("A IA passou de 30 minutos e foi interrompida.", "The AI went over 30 minutes and was interrupted.").into());
                 }
             }
             if stop.is_some() {
@@ -1518,18 +1523,18 @@ impl Remote {
         }
         if let Some(reason) = stop {
             agent.stop();
-            self.audit(&job.label, &job.mode, "Tarefa", "interrompida", &cut(&reason, 60));
+            self.audit(&job.label, &job.mode, ts!("Tarefa", "Task"), ts!("interrompida", "interrupted"), &cut(&reason, 60));
             return Err(reason);
         }
         // Mais nada a dizer: fecha a entrada e espera a CLI sair.
         let stderr = agent.finish(Duration::from_secs(10));
         match result {
             Some((true, text, session)) => {
-                self.audit(&job.label, &job.mode, "Tarefa", "terminada", "IA");
+                self.audit(&job.label, &job.mode, ts!("Tarefa", "Task"), ts!("terminada", "finished"), ts!("IA", "AI"));
                 Ok((text, session))
             }
-            Some((false, text, _)) => Err(format!("A IA terminou com erro: {}", if text.is_empty() { tail(&stderr, 400) } else { text })),
-            None => Err(format!("A IA parou sem resposta. {}", tail(stderr.trim(), 400))),
+            Some((false, text, _)) => Err(tr!("A IA terminou com erro: {}", "The AI finished with an error: {}", if text.is_empty() { tail(&stderr, 400) } else { text })),
+            None => Err(tr!("A IA parou sem resposta. {}", "The AI stopped without an answer. {}", tail(stderr.trim(), 400))),
         }
     }
 }
@@ -1651,19 +1656,19 @@ impl Remote {
         let none = Value::Null;
         let config = self.config();
         let Some(local) = config.projects.iter().find(|(_, id)| **id == row.project_id).map(|(k, _)| *k) else {
-            return self.session_end(&row.id, "failed", Some("Este projeto não está liberado neste computador"), none);
+            return self.session_end(&row.id, "failed", Some(ts!("Este projeto não está liberado neste computador", "This project is not allowed on this computer")), none);
         };
         if !config.ai.contains(&local) {
-            return self.session_end(&row.id, "failed", Some("A IA pelo celular não está liberada para este projeto neste computador"), none);
+            return self.session_end(&row.id, "failed", Some(ts!("A IA pelo celular não está liberada para este projeto neste computador", "AI from the phone is not allowed for this project on this computer")), none);
         }
         let need = if row.direct() { Need::Direct } else { Need::Session };
         if let Err(e) = allows(&config, local, need).and_then(|_| ai::check_support()) {
             return self.session_end(&row.id, "failed", Some(&e), none);
         }
         if !self.busy.lock().unwrap().insert(local) {
-            return self.session_end(&row.id, "failed", Some("Já existe uma ação em andamento neste projeto"), none);
+            return self.session_end(&row.id, "failed", Some(ts!("Já existe uma ação em andamento neste projeto", "There is already an action in progress in this project")), none);
         }
-        let kind = if row.direct() { "IA no computador" } else { "conversa" };
+        let kind = if row.direct() { ts!("IA no computador", "AI on the computer") } else { ts!("conversa", "conversation") };
         self.full.live.lock().unwrap().insert(row.id.clone(), Live { project: local, kind: kind.into() });
         if row.direct() {
             self.push_watch(&row.id, local, None, 0, host.name(local));
@@ -1744,7 +1749,7 @@ impl Remote {
         let mut branch = String::new();
         let mut base = String::new();
         if direct {
-            self.session_put(&row.id, json!({ "jailed": false, "progress": "Registrando o estado da pasta..." }));
+            self.session_put(&row.id, json!({ "jailed": false, "progress": ts!("Registrando o estado da pasta...", "Recording the state of the folder...") }));
             branch = ai::current_branch(&repo);
             base = ai::track_start(&repo, dir).map_err(fail)?;
             let meta = DirectMeta { project: local, root: root.clone(), base: base.clone(), branch: branch.clone() };
@@ -1757,10 +1762,10 @@ impl Remote {
             project_uuid: row.project_id.clone(),
             label: host.name(local),
             mode: match (direct, auto, jailed) {
-                (true, true, _) => "IA no computador".into(),
-                (true, false, _) => "IA no computador (com aprovação)".into(),
-                (false, _, true) => "conversa (jaula)".into(),
-                (false, _, false) => "conversa (sem jaula)".into(),
+                (true, true, _) => ts!("IA no computador", "AI on the computer").into(),
+                (true, false, _) => ts!("IA no computador (com aprovação)", "AI on the computer (with approval)").into(),
+                (false, _, true) => ts!("conversa (jaula)", "conversation (sandbox)").into(),
+                (false, _, false) => ts!("conversa (sem jaula)", "conversation (no sandbox)").into(),
             },
             root: root.clone(),
             jailed,
@@ -1773,26 +1778,26 @@ impl Remote {
         };
         let (permission, rules) = if direct {
             let shown: String = branch.chars().filter(|c| !c.is_control()).take(120).collect();
-            let rules = DIRECT_RULES.replace("{branch}", &shown);
+            let rules = DIRECT_RULES.replace("{branch}", &shown) + " " + &reply_rule();
             ("acceptEdits", if auto { rules } else { format!("{rules} {DIRECT_ASK_NOTE}") })
         } else {
-            ("default", SESSION_RULES.to_string())
+            ("default", format!("{SESSION_RULES} {}", reply_rule()))
         };
-        let mut first = json!({ "jailed": jailed, "progress": "Iniciando o Claude Code..." });
+        let mut first = json!({ "jailed": jailed, "progress": ts!("Iniciando o Claude Code...", "Starting Claude Code...") });
         if direct {
             first["branch"] = json!(cut(&branch, 190));
         }
         self.session_put(&row.id, first);
         let generation = self.full.stop.load(Ordering::SeqCst);
         let mut agent = self.spawn_agent(&job, dir, permission, &rules, None).map_err(fail)?;
-        self.audit(&job.label, &job.mode, &format!("{}: {}", if direct { "Pedido" } else { "Conversa" }, cut(&row.prompt, 300)), "iniciada", "celular");
+        self.audit(&job.label, &job.mode, &format!("{}: {}", if direct { ts!("Pedido", "Request") } else { ts!("Conversa", "Conversation") }, cut(&row.prompt, 300)), ts!("iniciada", "started"), on_phone());
         agent.say(&row.prompt);
         let started = Instant::now();
         let mut turn: Option<Instant> = Some(Instant::now());
         let mut idle_since = Instant::now();
         let mut events = Events::new();
         if direct {
-            events.push("status", &format!("Começou na pasta do projeto, na branch {branch}."), None);
+            events.push("status", &tr!("Começou na pasta do projeto, na branch {branch}.", "Started in the project folder, on the branch {branch}."), None);
         }
         let mut progress: Option<String> = None;
         let mut reported: Option<String> = None;
@@ -1806,7 +1811,7 @@ impl Remote {
             agent.stop();
             events.push("status", why, None);
             self.post_events(&row.id, events);
-            self.audit(&job.label, &job.mode, if direct { "IA no computador" } else { "Conversa" }, "encerrada", &cut(why, 60));
+            self.audit(&job.label, &job.mode, if direct { ts!("IA no computador", "AI on the computer") } else { ts!("Conversa", "Conversation") }, ts!("encerrada", "ended"), &cut(why, 60));
         };
         loop {
             std::thread::sleep(TICK);
@@ -1822,7 +1827,7 @@ impl Remote {
                     Out::Result { ok, text, .. } => {
                         let stopped = interrupted;
                         if !ok {
-                            let why = if interrupted { "Interrompido.".to_string() } else if text.is_empty() { "A IA parou com erro nesta vez.".to_string() } else { cut(&text, 1500) };
+                            let why = if interrupted { ts!("Interrompido.", "Interrupted.").to_string() } else if text.is_empty() { ts!("A IA parou com erro nesta vez.", "The AI stopped with an error this time.").to_string() } else { cut(&text, 1500) };
                             events.push("error", &why, None);
                         }
                         interrupted = false;
@@ -1835,7 +1840,7 @@ impl Remote {
                             let files = ai::track_live(&repo, dir).unwrap_or_default();
                             let diff = if files.is_empty() { String::new() } else { ai::track_diff(&repo, dir, &base).unwrap_or_default() };
                             files_sent = Value::Array(files.clone()).to_string();
-                            let summary = if text.trim().is_empty() { "A IA terminou sem escrever um resumo.".to_string() } else { cut(&redact(text.trim()), 7900) };
+                            let summary = if text.trim().is_empty() { ts!("A IA terminou sem escrever um resumo.", "The AI finished without writing a summary.").to_string() } else { cut(&redact(text.trim()), 7900) };
                             body = json!({
                                 "status": "idle", "progress": null, "files": files, "diff": diff, "summary": summary,
                                 "last_result": if ok { "done" } else if stopped { "stopped" } else { "failed" },
@@ -1852,21 +1857,21 @@ impl Remote {
             }
             if !agent.alive() {
                 let stderr = agent.finish(Duration::from_secs(1));
-                events.push("error", "O Claude Code fechou sozinho.", None);
+                events.push("error", ts!("O Claude Code fechou sozinho.", "Claude Code closed on its own."), None);
                 self.post_events(&row.id, &mut events);
-                return Err(("failed", format!("O Claude Code fechou. {}", tail(&redact(stderr.trim()), 400))));
+                return Err(("failed", tr!("O Claude Code fechou. {}", "Claude Code closed. {}", tail(&redact(stderr.trim()), 400))));
             }
             let config = self.config();
             let reason = if self.stopped_since(generation) {
-                Some("Parado pelo botão \"Parar tudo\".".to_string())
+                Some(ts!("Parado pelo botão \"Parar tudo\".", "Stopped by the \"Stop everything\" button.").to_string())
             } else if !config.enabled {
-                Some("O acesso remoto foi desligado.".to_string())
+                Some(ts!("O acesso remoto foi desligado.", "Remote access was turned off.").to_string())
             } else if let Err(e) = allows(&config, local, need) {
                 Some(e)
             } else if started.elapsed() > SESSION_LIMIT {
-                Some("A conversa passou de 4 horas e foi encerrada.".to_string())
+                Some(ts!("A conversa passou de 4 horas e foi encerrada.", "The conversation went over 4 hours and was ended.").to_string())
             } else if turn.is_none() && idle_since.elapsed() > IDLE_LIMIT {
-                Some("Conversa encerrada depois de 30 minutos sem mensagens.".to_string())
+                Some(ts!("Conversa encerrada depois de 30 minutos sem mensagens.", "Conversation ended after 30 minutes without messages.").to_string())
             } else {
                 None
             };
@@ -1877,7 +1882,7 @@ impl Remote {
             if turn.is_some_and(|t| t.elapsed() > TURN_LIMIT) && !interrupted {
                 agent.interrupt();
                 interrupted = true;
-                events.push("error", "Esta vez passou de 30 minutos e foi interrompida.", None);
+                events.push("error", ts!("Esta vez passou de 30 minutos e foi interrompida.", "This turn went over 30 minutes and was interrupted."), None);
             }
             // Arquivos alterados, quase em tempo real, enquanto a IA trabalha.
             if direct && turn.is_some() && last_live.elapsed() >= LIVE_EVERY {
@@ -1891,8 +1896,8 @@ impl Remote {
                 let now_branch = ai::current_branch(&repo);
                 if now_branch != branch && !branch_warned {
                     branch_warned = true;
-                    events.push("error", &format!("Atenção: a branch mudou de {branch} para {now_branch}."), None);
-                    self.audit(&job.label, &job.mode, &format!("Branch: {branch} -> {now_branch}"), "mudou", "IA");
+                    events.push("error", &tr!("Atenção: a branch mudou de {branch} para {now_branch}.", "Attention: the branch changed from {branch} to {now_branch}."), None);
+                    self.audit(&job.label, &job.mode, &format!("Branch: {branch} -> {now_branch}"), ts!("mudou", "changed"), ts!("IA", "AI"));
                 }
             }
             if last_sync.elapsed() < Duration::from_millis(if cfg!(test) { 50 } else { 2000 }) {
@@ -1907,12 +1912,12 @@ impl Remote {
             let Ok(state) = self.rest("GET", &format!("ai_sessions?id=eq.{}&select=status,interrupt_requested,end_requested", row.id), Value::Null) else { continue };
             let state = &state[0];
             if state.is_null() {
-                end(&mut agent, &mut events, "A conversa não existe mais no servidor.");
+                end(&mut agent, &mut events, ts!("A conversa não existe mais no servidor.", "The conversation no longer exists on the server."));
                 return Ok((None, turn.is_some()));
             }
             let status = state["status"].as_str().unwrap_or("");
             if state["end_requested"] == true || !matches!(status, "running" | "idle") {
-                let why = if direct { "Encerrada pelo celular." } else { "Conversa encerrada pelo celular." };
+                let why = if direct { ts!("Encerrada pelo celular.", "Ended from the phone.") } else { ts!("Conversa encerrada pelo celular.", "Conversation ended from the phone.") };
                 end(&mut agent, &mut events, why);
                 if status == "cancelled" {
                     return Err(("cancelled", why.into()));
@@ -1924,7 +1929,7 @@ impl Remote {
                 if turn.is_some() {
                     agent.interrupt();
                     interrupted = true;
-                    self.audit(&job.label, &job.mode, "Conversa", "interrompida", "celular");
+                    self.audit(&job.label, &job.mode, ts!("Conversa", "Conversation"), ts!("interrompida", "interrupted"), on_phone());
                 }
             }
             if turn.is_none() {
@@ -1933,11 +1938,11 @@ impl Remote {
                     if let (Some(id), Some(text)) = (msgs[0]["id"].as_i64(), msgs[0]["text"].as_str()) {
                         let taken = self.rest("PATCH", &format!("ai_events?id=eq.{id}&handled=eq.false"), json!({ "handled": true }));
                         if taken.is_ok_and(|r| r.as_array().is_some_and(|a| !a.is_empty())) {
-                            self.audit(&job.label, &job.mode, &format!("Mensagem: {}", cut(text, 300)), "enviada à IA", "celular");
+                            self.audit(&job.label, &job.mode, &tr!("Mensagem: {}", "Message: {}", cut(text, 300)), ts!("enviada à IA", "sent to the AI"), on_phone());
                             agent.say(text);
                             turn = Some(Instant::now());
                             last_live = Instant::now();
-                            self.session_put(&row.id, json!({ "status": "running", "progress": "Pensando..." }));
+                            self.session_put(&row.id, json!({ "status": "running", "progress": ts!("Pensando...", "Thinking...") }));
                         }
                     }
                 }

@@ -8,6 +8,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, usesDocker, Workspace } from "./api";
 import TerminalsTab, { GeneralTerminals, runSavedCommands, shellName } from "./TerminalsTab";
+import { DEFAULT_WORKSPACE, workspaceLabel } from "./workspace";
 import AppVersion from "./AppVersion";
 import EditorButton from "./EditorButton";
 import HealthChecks from "./HealthChecks";
@@ -98,6 +99,7 @@ import {
   IconZap,
   SheepLogo,
 } from "./Icons";
+import { decimal, isBackendMessage, language, tr } from "./i18n";
 
 const portUrl = (port: number, label?: PortLabel) => `http://localhost:${port}${label?.path ?? ""}`;
 
@@ -107,6 +109,7 @@ const level = (p: Project) => (running(p) === 0 ? "off" : running(p) === p.servi
 const dot = (p: Project) => (usesDocker(p) ? level(p) : "none");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
+
 type Tab = "containers" | "logs" | "db" | "infra" | "env" | "http" | "tests" | "terminals" | "git" | "prs" | "tasks" | "online";
 /** Abas que só existem com compose. */
 const DOCKER_TABS: Tab[] = ["containers", "logs", "infra"];
@@ -211,13 +214,13 @@ export default function App() {
           const key = `${p.id}:${s.name}`;
           const prev = prevStates.current.get(key);
           if (prev === "running" && (s.state === "exited" || s.state === "dead" || s.state === "restarting") && !busy.has(p.id)) {
-            notify(`Container ${s.name} caiu`, `Projeto ${p.name} (${s.state})`, "danger");
+            notify(tr.app.containerWentDown(s.name), tr.app.project(p.name, s.state), "danger");
           }
           if (s.oom_killed) {
             const oomKey = `${p.id}:${s.name}:oom`;
             if (!alertedHealth.current.has(oomKey)) {
               alertedHealth.current.add(oomKey);
-              notify(`OOMKilled em ${s.name}`, `Projeto ${p.name} atingiu o limite de memória`, "danger");
+              notify(tr.app.oomkilledIn(s.name), tr.app.projectHitItsMemoryLimit(p.name), "danger");
             }
           }
           const restarts = s.restarts ?? 0;
@@ -225,7 +228,7 @@ export default function App() {
             const crashKey = `${p.id}:${s.name}:restart:${restarts}`;
             if (!alertedHealth.current.has(crashKey)) {
               alertedHealth.current.add(crashKey);
-              notify(`Reinícios detectados em ${s.name}`, `${p.name} (${restarts} reinício(s))`, "warn");
+              notify(tr.app.restartsDetectedIn(s.name), tr.app.restarts(p.name, restarts), "warn");
             }
           }
           nextMap.set(key, s.state);
@@ -272,7 +275,7 @@ export default function App() {
               const memPct = parseFloat(stat.mem_percent) || 0;
               if (memPct >= 90 && !alertedHealth.current.has(`${key}:mem90`)) {
                 alertedHealth.current.add(`${key}:mem90`);
-                notify("Uso alto de memória", `${key} em ${stat.mem_percent}`, "warn");
+                notify(tr.app.highMemoryUsage, tr.app.usingMemory(key, stat.mem_percent), "warn");
               }
               const cur = next[key] ?? { cpu: [], memPct: [] };
               next[key] = {
@@ -380,7 +383,7 @@ export default function App() {
     if (due.length > 0) {
       due.forEach((t) => dueNotified.current.add(t.id));
       notify(
-        `${due.length} tarefa(s) com prazo hoje ou atrasada(s)`,
+        tr.app.tasksDueTodayOrOverdue(due.length),
         due.slice(0, 2).map((t) => t.title).join(" · "),
         "warn",
       );
@@ -395,7 +398,7 @@ export default function App() {
       await work();
     } catch (e) {
       // Cancelar foi escolha do usuário: não é uma falha.
-      if (String(e) !== "Operação cancelada") setFailure({ text: String(e), project: id });
+      if (!isBackendMessage(e, "composeCanceled")) setFailure({ text: String(e), project: id });
     }
     await reload(true);
     setBusy((b) => {
@@ -465,7 +468,7 @@ export default function App() {
         const conflicts = usesDocker(p) ? await api.up(p.id, null) : [];
         if (conflicts.length) {
           blocked ??= { id: p.id, service: null, environment: true, conflicts };
-          problems.push(`${p.name}: porta ${conflicts[0].port} em uso por ${conflicts[0].used_by}`);
+          problems.push(tr.app.portInUseBy({ name: p.name, port: conflicts[0].port, used_by: conflicts[0].used_by }));
         } else {
           await runSavedCommands(p.id);
           for (const s of (profile.scripts ?? []).filter((item) => item.project_id === p.id)) {
@@ -480,7 +483,7 @@ export default function App() {
           if (profile.wait_health) {
             const ready = await api.waitProjectReady(p.id, profile.boot_timeout_secs ?? 45).catch(() => false);
             if (!ready) {
-              notify(`Timeout em ${p.name}`, "Containers ou healthchecks não ficaram prontos a tempo", "warn");
+              notify(tr.app.timeoutIn(p.name), tr.app.containersOrHealthChecksWereNot, "warn");
             }
           }
         }
@@ -535,7 +538,7 @@ export default function App() {
     const cmd = resolvedCommand ?? snippet.command;
     if (snippet.target === "clipboard") {
       navigator.clipboard.writeText(cmd).catch(() => {});
-      notify("Snippet copiado", snippet.title, "success");
+      notify(tr.app.snippetCopied, snippet.title, "success");
       return;
     }
     const pid = targetProjectId !== undefined ? targetProjectId : (snippet.project_id ?? selected);
@@ -585,9 +588,9 @@ export default function App() {
         .map((s) => ({
           kind: "approval",
           project: s.projectId,
-          name: data?.projects.find((p) => p.id === s.projectId)?.name ?? "Terminais",
-          title: `A IA espera a sua resposta: ${s.title}`,
-          detail: "Sessão aberta neste computador",
+          name: data?.projects.find((p) => p.id === s.projectId)?.name ?? tr.app.terminals,
+          title: tr.app.aiIsWaitingForYourReply(s.title),
+          detail: tr.app.sessionOpenOnThisComputer,
           lines: [],
           at: null,
           target: { type: "session" },
@@ -597,7 +600,7 @@ export default function App() {
   function openDigestItem(item: DigestItem) {
     const target = item.target;
     if (target.type === "session") return openAiHub("sessions");
-    if (!data?.projects.some((p) => p.id === item.project)) return notify("Projeto não encontrado", item.name, "warn");
+    if (!data?.projects.some((p) => p.id === item.project)) return notify(tr.app.projectNotFound, item.name, "warn");
     setJump(target.type === "pull" ? { project: item.project, pull: target.number } : target.type === "task" ? { project: item.project, task: target.id } : null);
     setTab(target.type === "pull" ? "prs" : target.type === "task" ? "tasks" : target.type === "git" ? "git" : "containers");
     openProject(item.project);
@@ -607,10 +610,10 @@ export default function App() {
   /** Projetos que usam Docker: só eles contam em "no ar". */
   const dockerCount = data?.projects.filter(usesDocker).length ?? 0;
   // Com todos os projetos no Docker, o texto fica como sempre foi.
-  const upLabel = dockerCount === (data?.projects.length ?? 0) ? "projetos no ar" : "projetos com Docker no ar";
+  const upLabel = dockerCount === (data?.projects.length ?? 0) ? tr.app.projectsRunning : tr.app.dockerProjectsRunning;
   const openTasksCount = store.tasks.filter((t) => t.status < 3).length;
   const visibleProjects = useMemo(
-    () => (data?.projects ?? []).filter((p) => activeWorkspace === "all" || (p.workspace || "Pessoal") === activeWorkspace),
+    () => (data?.projects ?? []).filter((p) => activeWorkspace === "all" || (p.workspace || DEFAULT_WORKSPACE) === activeWorkspace),
     [data?.projects, activeWorkspace],
   );
   const visibleSnapshot = useMemo(
@@ -624,30 +627,31 @@ export default function App() {
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [
-      { id: "nav:overview", group: "Tela", label: "Visão geral", icon: <IconOverview size={15} />, run: () => openProject(null) },
-      { id: "nav:digest", group: "Tela", label: "Resumo do dia", icon: <IconSun size={15} />, run: () => setScreen("digest") },
-      { id: "nav:tasks", group: "Tela", label: "Todas as tarefas", icon: <IconTasks size={15} />, run: () => setScreen("tasks") },
-      { id: "nav:pr-inbox", group: "Tela", label: "Inbox Global de PRs / MRs", icon: <IconPullRequest size={15} />, run: () => setScreen("pr-inbox") },
-      { id: "nav:unified-logs", group: "Tela", label: "Logs unificados multi-serviço", icon: <IconLogs size={15} />, run: () => setScreen("unified-logs") },
-      { id: "nav:snippets", group: "Tela", label: "Snippets & Runbooks parametrizados", icon: <IconCommand size={15} />, run: () => setScreen("snippets") },
-      { id: "nav:ai-hub", group: "Tela", label: "Central de IAs (Sessões, Consumo, Histórico & Regras)", icon: <IconCpu size={15} />, run: () => openAiHub("sessions") },
-      { id: "nav:ai-usage", group: "Tela", label: "Consumo & Custos de IA", icon: <IconSparkles size={15} />, run: () => openAiHub("usage") },
-      { id: "nav:repos", group: "Tela", label: "Repositórios (GitHub e GitLab)", icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
-      { id: "nav:terminals", group: "Tela", label: "Terminais gerais", icon: <IconTerminal size={15} />, run: () => setScreen("terminals") },
-      { id: "nav:settings", group: "Tela", label: "IA e integrações", icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
-      { id: "act:compare", group: "Ferramentas", label: "Comparar Schemas (DB) & .env", icon: <IconColumns size={15} />, run: () => setCompareOpen(true) },
-      { id: "act:timesheet", group: "Produtividade", label: "Timesheet & Relatório Semanal", icon: <IconClock size={15} />, run: () => setTimesheetOpen(true) },
-      { id: "act:workspaces", group: "Organização", label: "Gerenciar Workspaces", icon: <IconLayers size={15} />, run: () => setWorkspaceModalOpen(true) },
-      { id: "act:standup", group: "Produtividade", label: "Daily / Standup com IA", icon: <IconSparkles size={15} />, run: () => setStandupOpen(true) },
-      { id: "act:cleanup", group: "Docker", label: "Disco e Limpeza Docker (prune)", icon: <IconArchive size={15} />, run: () => setCleanupOpen(true) },
-      { id: "act:add-proj", group: "Projeto", label: "Adicionar novo projeto", icon: <IconPlus size={15} />, run: () => setAdding(true) },
-      { id: "act:reload", group: "Sistema", label: "Atualizar status do Docker", icon: <IconRefresh size={15} />, run: () => reload(true) },
+      { id: "nav:overview", group: tr.app.screen, label: tr.app.overview, icon: <IconOverview size={15} />, run: () => openProject(null) },
+      { id: "nav:digest", group: tr.app.screen, label: tr.common.dailyDigest, icon: <IconSun size={15} />, run: () => setScreen("digest") },
+      { id: "nav:tasks", group: tr.app.screen, label: tr.app.allTasks, icon: <IconTasks size={15} />, run: () => setScreen("tasks") },
+      { id: "nav:pr-inbox", group: tr.app.screen, label: tr.app.globalPrMrInbox, icon: <IconPullRequest size={15} />, run: () => setScreen("pr-inbox") },
+      { id: "nav:unified-logs", group: tr.app.screen, label: tr.app.unifiedMultiServiceLogs, icon: <IconLogs size={15} />, run: () => setScreen("unified-logs") },
+      { id: "nav:snippets", group: tr.app.screen, label: tr.app.parameterizedSnippetsRunbooks, icon: <IconCommand size={15} />, run: () => setScreen("snippets") },
+      { id: "nav:ai-hub", group: tr.app.screen, label: tr.app.aiHubSessionsUsageHistoryRules, icon: <IconCpu size={15} />, run: () => openAiHub("sessions") },
+      { id: "nav:ai-usage", group: tr.app.screen, label: tr.app.aiUsageCosts, icon: <IconSparkles size={15} />, run: () => openAiHub("usage") },
+      { id: "nav:repos", group: tr.app.screen, label: tr.app.repositoriesGithubAndGitlab, icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
+      { id: "nav:terminals", group: tr.app.screen, label: tr.app.generalTerminals, icon: <IconTerminal size={15} />, run: () => setScreen("terminals") },
+      { id: "nav:settings", group: tr.app.screen, label: tr.common.aiIntegrations, icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
+      { id: "nav:language", group: tr.app.system, label: tr.system.languageCommand, icon: <IconGlobe size={15} />, run: () => setScreen("settings") },
+      { id: "act:compare", group: tr.app.tools, label: tr.app.compareSchemasDbEnv, icon: <IconColumns size={15} />, run: () => setCompareOpen(true) },
+      { id: "act:timesheet", group: tr.app.productivity, label: tr.common.timesheetWeeklyReport, icon: <IconClock size={15} />, run: () => setTimesheetOpen(true) },
+      { id: "act:workspaces", group: tr.app.organization, label: tr.app.manageWorkspaces, icon: <IconLayers size={15} />, run: () => setWorkspaceModalOpen(true) },
+      { id: "act:standup", group: tr.app.productivity, label: tr.app.dailyStandupWithAi, icon: <IconSparkles size={15} />, run: () => setStandupOpen(true) },
+      { id: "act:cleanup", group: "Docker", label: tr.app.dockerDiskCleanupPrune, icon: <IconArchive size={15} />, run: () => setCleanupOpen(true) },
+      { id: "act:add-proj", group: tr.common.project, label: tr.app.addNewProject, icon: <IconPlus size={15} />, run: () => setAdding(true) },
+      { id: "act:reload", group: tr.app.system, label: tr.app.refreshDockerStatus, icon: <IconRefresh size={15} />, run: () => reload(true) },
     ];
     if (store.running) {
       list.unshift({
         id: "timer:stop",
-        group: "Cronômetro",
-        label: `Pausar: ${store.running.title}`,
+        group: tr.app.timer,
+        label: tr.app.pause(store.running.title),
         hint: clock(elapsed(store.running)),
         icon: <IconPause size={15} />,
         run: () => store.change(api.stopTimer),
@@ -655,8 +659,8 @@ export default function App() {
     }
     list.unshift({
       id: "global:search",
-      group: "Geral",
-      label: "Busca global nos projetos",
+      group: tr.app.general,
+      label: tr.common.globalSearchAcrossProjects,
       hint: "Ctrl+Shift+F",
       icon: <IconSearch size={15} />,
       run: () => setGlobalSearchOpen(true),
@@ -666,19 +670,19 @@ export default function App() {
         { id: "containers", label: "Containers" },
         { id: "logs", label: "Logs" },
         { id: "env", label: ".env" },
-        { id: "infra", label: "Infra (Redis / E-mail / Filas)" },
+        { id: "infra", label: tr.app.infraRedisEmailQueues },
         { id: "http", label: "HTTP" },
-        { id: "tests", label: "Testes" },
-        { id: "terminals", label: "Terminais" },
+        { id: "tests", label: tr.common.tests },
+        { id: "terminals", label: tr.app.terminals },
         { id: "git", label: "Git" },
         { id: "prs", label: "Pull Requests" },
-        { id: "tasks", label: "Tarefas" },
+        { id: "tasks", label: tr.app.tasks },
       ];
       for (const t of tabs.filter((t) => usesDocker(project) || !DOCKER_TABS.includes(t.id))) {
         list.push({
           id: `tab:${t.id}`,
           group: project.name,
-          label: `Ir para aba ${t.label}`,
+          label: tr.app.goToTab(t.label),
           icon: <IconChevronRight size={15} />,
           run: () => setTab(t.id),
         });
@@ -686,28 +690,28 @@ export default function App() {
       list.push({
         id: `proj:env:${project.id}`,
         group: project.name,
-        label: usesDocker(project) ? `Iniciar ambiente de ${project.name}` : `Abrir comandos salvos de ${project.name}`,
+        label: usesDocker(project) ? tr.app.startEnvironment(project.name) : tr.app.openSavedCommandsFor(project.name),
         icon: <IconZap size={15} />,
         run: () => act(project.id, () => start(project.id, null, true)),
       });
       list.push({
         id: `proj:audit:${project.id}`,
         group: project.name,
-        label: `Auditar dependências de ${project.name}`,
+        label: tr.app.auditDependenciesOf(project.name),
         icon: <IconShield size={15} />,
         run: () => setAuditingProject(project),
       });
       list.push({
         id: `proj:chat:${project.id}`,
         group: project.name,
-        label: `Abrir chat IA contextual de ${project.name}`,
+        label: tr.app.openContextualAiChatFor(project.name),
         icon: <IconSparkles size={15} />,
         run: () => setChatOpen(true),
       });
       list.push({
         id: `proj:ai-worktree:${project.id}`,
         group: project.name,
-        label: `Lançar agente de IA em worktree de ${project.name}`,
+        label: tr.app.launchAiAgentInWorktreeOf(project.name),
         icon: <IconCpu size={15} />,
         run: () => openAiHub("sessions", { projectId: project.id, branch: project.branch ?? undefined }),
       });
@@ -715,7 +719,7 @@ export default function App() {
     for (const p of data?.projects ?? []) {
       list.push({
         id: `proj:open:${p.id}`,
-        group: "Projetos",
+        group: tr.app.projects,
         label: p.name,
         hint: p.branch ?? p.env,
         icon: <span className={"dot " + dot(p)} />,
@@ -724,7 +728,7 @@ export default function App() {
       if (usesDocker(p)) list.push({
         id: `proj:toggle:${p.id}`,
         group: "Docker",
-        label: level(p) === "off" ? `Subir ${p.name}` : `Derrubar ${p.name}`,
+        label: level(p) === "off" ? tr.app.start(p.name) : tr.app.stop(p.name),
         hint: p.env,
         icon: level(p) === "off" ? <IconPlay size={15} /> : <IconStop size={15} />,
         run: () => toggle(p),
@@ -742,13 +746,13 @@ export default function App() {
       });
     }
     return list;
-  }, [data?.projects, project, reload, store, snippets]);
+  }, [data?.projects, project, reload, store, snippets, language()]);
 
   /** `service`: inclui os logs dele; `logs`: texto já em mãos (a aba Logs). */
   function explain(target: Project, what: { service?: string; error?: string; logs?: string }) {
     setExplaining({
       projectId: target.id,
-      title: what.service ? `Explicar o serviço ${what.service}` : "Explicar o erro",
+      title: what.service ? tr.app.explainService(what.service) : tr.app.explainTheError,
       collect: async () => {
         const logs =
           what.logs ??
@@ -757,10 +761,10 @@ export default function App() {
             : "");
         const services = target.services.map((s) => `${s.name} (${s.image}): ${s.state}`).join("\n");
         return [
-          `Ambiente: ${target.env}`,
-          services && `Serviços:\n${services}`,
-          what.service && `Serviço com problema: ${what.service}`,
-          (what.error || target.error) && `Erro mostrado:\n${what.error || target.error}`,
+          tr.common.environment(target.env),
+          services && tr.app.services(services),
+          what.service && tr.app.serviceWithAProblem(what.service),
+          (what.error || target.error) && tr.app.errorShown(what.error || target.error),
           logs.trim() && `Logs:\n${logs.trim()}`,
         ]
           .filter(Boolean)
@@ -781,55 +785,55 @@ export default function App() {
             <span className="brand-sub">DEV COCKPIT</span>
           </div>
           {data && dockerCount > 0 && (
-            <span className="brand-pill" title={`${total} de ${dockerCount} ${upLabel}`}>
+            <span className="brand-pill" title={tr.app.of({ total, dockerCount, upLabel })}>
               {total}/{dockerCount}
             </span>
           )}
         </div>
 
         <div className="nav-group">
-          <button className="nav" onClick={() => setPaletteOpen(true)} title="Atalho: Ctrl+K">
+          <button className="nav" onClick={() => setPaletteOpen(true)} title={tr.app.shortcutCtrlK}>
             <IconCommand size={16} />
-            <span className="grow">Comando rápido</span>
+            <span className="grow">{tr.app.quickCommand}</span>
             <span className="kbd-hint">Ctrl+K</span>
           </button>
-          <button className="nav" onClick={() => setGlobalSearchOpen(true)} title="Atalho: Ctrl+Shift+F">
+          <button className="nav" onClick={() => setGlobalSearchOpen(true)} title={tr.app.shortcutCtrlShiftF}>
             <IconSearch size={16} />
-            <span className="grow">Busca global</span>
+            <span className="grow">{tr.app.globalSearch}</span>
             <span className="kbd-hint">Ctrl+Shift+F</span>
           </button>
           <button className={"nav" + (!project && !screen ? " active" : "")} onClick={() => openProject(null)}>
             <IconOverview size={16} />
-            <span className="grow">Visão geral</span>
+            <span className="grow">{tr.app.overview}</span>
           </button>
           <button className={"nav" + (digestScreen ? " active" : "")} onClick={() => setScreen("digest")}>
             <IconSun size={16} />
-            <span className="grow">Resumo do dia</span>
+            <span className="grow">{tr.common.dailyDigest}</span>
             {digestNeed > 0 && (
-              <span className="nav-badge" title="Itens que precisam de você, na última leitura">
+              <span className="nav-badge" title={tr.app.itemsThatNeedYouAsOf}>
                 {digestNeed}
               </span>
             )}
           </button>
           <button className={"nav" + (allTasks ? " active" : "")} onClick={() => setScreen("tasks")}>
             <IconTasks size={16} />
-            <span className="grow">Todas as tarefas</span>
+            <span className="grow">{tr.app.allTasks}</span>
             {openTasksCount > 0 && <span className="nav-badge">{openTasksCount}</span>}
           </button>
           <button className={"nav" + (prInbox ? " active" : "")} onClick={() => setScreen("pr-inbox")}>
             <IconPullRequest size={16} />
-            <span className="grow">Inbox de PRs</span>
+            <span className="grow">{tr.app.prInbox}</span>
           </button>
           <button className={"nav" + (unifiedLogs ? " active" : "")} onClick={() => setScreen("unified-logs")}>
             <IconLogs size={16} />
-            <span className="grow">Logs unificados</span>
+            <span className="grow">{tr.app.unifiedLogs}</span>
           </button>
           <button className={"nav" + (serversScreen ? " active" : "")} onClick={() => setScreen("servers")}>
             <IconServer size={16} />
-            <span className="grow">Servidores</span>
+            <span className="grow">{tr.common.servers}</span>
             {serversBlocked ? (
-              <span className="nav-badge warn" title="Conexões bloqueadas (Desconectar tudo)">
-                bloq.
+              <span className="nav-badge warn" title={tr.app.connectionsBlockedDisconnectAll}>
+                {tr.app.blocked}
               </span>
             ) : (
               servers.length > 0 && <span className="nav-badge">{servers.length}</span>
@@ -837,47 +841,47 @@ export default function App() {
           </button>
           <button className={"nav" + (snippetsScreen ? " active" : "")} onClick={() => setScreen("snippets")}>
             <IconCommand size={16} />
-            <span className="grow">Snippets &amp; Runbooks</span>
+            <span className="grow">{tr.app.snippetsRunbooks}</span>
             {snippets.length > 0 && <span className="nav-badge">{snippets.length}</span>}
           </button>
           <button className={"nav" + (repos ? " active" : "")} onClick={() => setScreen("repos")}>
             <IconGitHub size={16} />
-            <span className="grow">Repositórios</span>
-            {cloneJob?.running && <span className="spinner" title="Clonando..." />}
+            <span className="grow">{tr.app.repositories}</span>
+            {cloneJob?.running && <span className="spinner" title={tr.app.cloning} />}
           </button>
           <button className={"nav" + (aiHub ? " active" : "")} onClick={() => openAiHub("sessions")}>
             <IconCpu size={16} />
-            <span className="grow">Central de IAs</span>
+            <span className="grow">{tr.common.aiHub}</span>
             {waitingAiCount > 0 ? (
-              <span className="nav-badge warn" title={`${waitingAiCount} sessão(ões) aguardando input`}>
+              <span className="nav-badge warn" title={tr.app.sessionsWaitingForInput(waitingAiCount)}>
                 {waitingAiCount}
               </span>
             ) : activeAiList.length > 0 ? (
-              <span className="nav-badge" title={`${activeAiList.length} agente(s) ativo(s)`}>
+              <span className="nav-badge" title={tr.app.activeAgents(activeAiList.length)}>
                 {activeAiList.length}
               </span>
             ) : null}
           </button>
           <button className={"nav" + (generalTerminals ? " active" : "")} onClick={() => setScreen("terminals")}>
             <IconTerminal size={16} />
-            <span className="grow">Terminais</span>
+            <span className="grow">{tr.app.terminals}</span>
             {sessionsOf(GENERAL).some((s) => !s.exited) && (
-              <span className="nav-badge" title="Terminais gerais abertos">
+              <span className="nav-badge" title={tr.app.openGeneralTerminals}>
                 {sessionsOf(GENERAL).filter((s) => !s.exited).length}
               </span>
             )}
           </button>
           <button className={"nav" + (settings ? " active" : "")} onClick={() => setScreen("settings")}>
             <IconSparkles size={16} />
-            <span className="grow">IA e integrações</span>
+            <span className="grow">{tr.common.aiIntegrations}</span>
           </button>
           <button className="nav" onClick={() => setRemoteOpen(true)}>
             <IconZap size={16} />
-            <span className="grow">Acesso remoto</span>
+            <span className="grow">{tr.common.remoteAccess}</span>
           </button>
           <button className="nav" onClick={() => setCompareOpen(true)}>
             <IconColumns size={16} />
-            <span className="grow">Comparar DB / .env</span>
+            <span className="grow">{tr.app.compareDbEnv}</span>
           </button>
           <button className="nav" onClick={() => setTimesheetOpen(true)}>
             <IconClock size={16} />
@@ -886,20 +890,20 @@ export default function App() {
         </div>
 
         <div className="side-head">
-          <span className="grow">Projetos</span>
+          <span className="grow">{tr.app.projects}</span>
           {data && <span className="count">{visibleProjects.length}</span>}
           <button
             className="ghost icon-btn"
-            title="Gerenciar Workspaces"
-            aria-label="Gerenciar Workspaces"
+            title={tr.app.manageWorkspaces}
+            aria-label={tr.app.manageWorkspaces}
             onClick={() => setWorkspaceModalOpen(true)}
           >
             <IconLayers size={14} />
           </button>
           <button
             className="ghost icon-btn"
-            title="Adicionar projeto"
-            aria-label="Adicionar projeto"
+            title={tr.app.addProject}
+            aria-label={tr.app.addProject}
             onClick={() => setAdding(true)}
           >
             <IconPlus size={14} />
@@ -907,13 +911,13 @@ export default function App() {
         </div>
 
         {workspaces.length > 0 && (
-          <div className="ws-bar" role="tablist" aria-label="Filtrar por workspace">
+          <div className="ws-bar" role="tablist" aria-label={tr.app.filterByWorkspace}>
             <button
               type="button"
               className={"ws-chip" + (activeWorkspace === "all" ? " active" : "")}
               onClick={() => setActiveWorkspace("all")}
             >
-              Todos
+              {tr.common.all3}
             </button>
             {workspaces.map((ws) => (
               <button
@@ -923,7 +927,7 @@ export default function App() {
                 onClick={() => setActiveWorkspace(ws.name)}
               >
                 <span className="ws-dot" style={{ background: ws.color }} />
-                {ws.name}
+                {workspaceLabel(ws.name)}
               </button>
             ))}
           </div>
@@ -933,8 +937,8 @@ export default function App() {
           <div className="side-search">
             <IconSearch size={13} />
             <input
-              aria-label="Filtrar projetos"
-              placeholder="Filtrar projetos..."
+              aria-label={tr.app.filterProjects}
+              placeholder={tr.app.filterProjects2}
               value={projectQuery}
               onChange={(e) => setProjectQuery(e.target.value)}
             />
@@ -944,15 +948,15 @@ export default function App() {
         <div className="side-projects">
           {filteredProjects?.map((p) => (
             <button key={p.id} className={"nav" + (p.id === project?.id ? " active" : "")} onClick={() => openProject(p.id)}>
-              <span className={"dot " + dot(p)} title={usesDocker(p) ? undefined : "Sem Docker"} />
+              <span className={"dot " + dot(p)} title={usesDocker(p) ? undefined : tr.app.noDocker} />
               <span className="grow ellipsis">{p.name}</span>
               {updates[p.id] && (
-                <span className="update-mark" title="Há atualizações pendentes">
+                <span className="update-mark" title={tr.app.thereArePendingUpdates}>
                   ↻
                 </span>
               )}
               {sessionsOf(p.id).some((s) => !s.exited) && (
-                <span className="ok small mono" title="Terminais abertos">
+                <span className="ok small mono" title={tr.app.openTerminals}>
                   &gt;_
                 </span>
               )}
@@ -963,10 +967,10 @@ export default function App() {
 
         <button className="dashed nav-add" onClick={() => setAdding(true)}>
           <IconPlus size={15} />
-          Adicionar projeto
+          {tr.app.addProject}
         </button>
 
-        <AppVersion />
+        <AppVersion openLanguage={() => setScreen("settings")} />
       </nav>
 
       <main>
@@ -977,26 +981,26 @@ export default function App() {
               {project
                 ? project.name
                 : digestScreen
-                  ? "Resumo do dia"
+                  ? tr.common.dailyDigest
                 : allTasks
-                  ? "Todas as tarefas"
+                  ? tr.app.allTasks
                   : prInbox
-                    ? "Inbox Global de PRs"
+                    ? tr.app.globalPrInbox
                     : unifiedLogs
-                      ? "Logs Unificados"
+                      ? tr.app.unifiedLogs2
                       : serversScreen
-                        ? "Servidores"
+                        ? tr.common.servers
                       : snippetsScreen
-                        ? "Snippets & Runbooks"
+                        ? tr.app.snippetsRunbooks
                         : aiHub
-                          ? "Central de IAs"
+                          ? tr.common.aiHub
                           : generalTerminals
-                            ? "Terminais"
+                            ? tr.app.terminals
                             : settings
-                              ? "IA e integrações"
+                              ? tr.common.aiIntegrations
                               : repos
-                                ? "Repositórios"
-                                : "Visão geral"}
+                                ? tr.app.repositories
+                                : tr.app.overview}
             </h1>
             <div className="topbar-meta">
               {project ? (
@@ -1007,9 +1011,9 @@ export default function App() {
                   </span>
                   <span className="meta-pill">{project.env}</span>
                   <select
-                    aria-label="Workspace do projeto"
+                    aria-label={tr.app.projectWorkspace}
                     className="ws-select"
-                    value={project.workspace || "Pessoal"}
+                    value={project.workspace || DEFAULT_WORKSPACE}
                     onChange={(e) => {
                       api
                         .setProjectWorkspace(project.id, e.target.value)
@@ -1017,9 +1021,9 @@ export default function App() {
                         .catch((err) => setError(String(err)));
                     }}
                   >
-                    {(workspaces.length > 0 ? workspaces : [{ name: "Pessoal", color: "#39ff14" }]).map((ws) => (
+                    {(workspaces.length > 0 ? workspaces : [{ name: DEFAULT_WORKSPACE, color: "#39ff14" }]).map((ws) => (
                       <option key={ws.name} value={ws.name}>
-                        {ws.name}
+                        {workspaceLabel(ws.name)}
                       </option>
                     ))}
                   </select>
@@ -1031,40 +1035,40 @@ export default function App() {
                   )}
                 </>
               ) : digestScreen ? (
-                <span>O que precisa de você agora, em todos os projetos</span>
+                <span>{tr.app.whatNeedsYouNowAcrossAll}</span>
               ) : prInbox ? (
-                <span>Pull Requests e Merge Requests abertos em todos os projetos conectados</span>
+                <span>{tr.app.openPullRequestsAndMergeRequests}</span>
               ) : unifiedLogs ? (
-                <span>Linha do tempo em tempo real combinando múltiplos serviços + diagnóstico IA</span>
+                <span>{tr.app.realTimeTimelineCombiningMultipleServices}</span>
               ) : serversScreen ? (
-                <span>Projetos online: logs e status por SSH, somente leitura</span>
+                <span>{tr.app.onlineProjectsLogsAndStatusOver}</span>
               ) : snippetsScreen ? (
-                <span>Comandos reutilizáveis parametrizados com execução rápida no Ctrl+K</span>
+                <span>{tr.app.reusableParameterizedCommandsWithQuickLaunch}</span>
               ) : aiHub ? (
-                <span>Sessões em worktrees, consumo/custos, histórico (--resume), handoff e regras MCP</span>
+                <span>{tr.app.worktreeSessionsUsageCostsHistoryResume}</span>
               ) : generalTerminals ? (
-                <span>Terminais do sistema, fora dos projetos</span>
+                <span>{tr.app.systemTerminalsOutsideProjects}</span>
               ) : settings ? (
-                <span>Modelos, logins, chaves, GitHub, GitLab e skills</span>
+                <span>{tr.app.modelsLoginsKeysGithubGitlabAnd}</span>
               ) : repos ? (
-                <span>GitHub e GitLab: pesquise, clone e adicione ao SheepDesk</span>
+                <span>{tr.app.githubAndGitlabSearchCloneAnd}</span>
               ) : allTasks ? (
-                <span>Quadro consolidado de todos os projetos</span>
+                <span>{tr.app.combinedBoardForAllProjects}</span>
               ) : data ? (
                 <span>
                   {dockerCount > 0
-                    ? `${total} de ${dockerCount} ${upLabel} · ${data.ports.length} portas em uso`
-                    : `${data.projects.length} projeto(s), nenhum com Docker`}
+                    ? tr.app.ofPortsInUse({ total, dockerCount, upLabel, n: data.ports.length })
+                    : tr.app.projectsNoneWithDocker(data.projects.length)}
                 </span>
               ) : (
-                <span>Consultando o Docker...</span>
+                <span>{tr.app.checkingDocker}</span>
               )}
             </div>
           </div>
 
           <div className="row">
             {store.running && (
-              <button className="pause" title="Parar o cronômetro" onClick={() => store.change(api.stopTimer)}>
+              <button className="pause" title={tr.app.stopTheTimer} onClick={() => store.change(api.stopTimer)}>
                 <IconPause size={14} />
                 <span className="mono">{clock(elapsed(store.running))}</span>
                 <span>{store.running.title}</span>
@@ -1074,13 +1078,13 @@ export default function App() {
             {!digestScreen && (
               <button onClick={() => reload(true)}>
                 <IconRefresh size={15} />
-                Atualizar
+                {tr.common.refresh}
               </button>
             )}
             {project && (
-              <button className={chatOpen ? "primary" : ""} onClick={() => setChatOpen((v) => !v)} title="Chat IA contextual do projeto">
+              <button className={chatOpen ? "primary" : ""} onClick={() => setChatOpen((v) => !v)} title={tr.app.contextualAiChatForProject}>
                 <IconSparkles size={14} />
-                Chat IA
+                {tr.app.aiChat}
               </button>
             )}
             {project && <EditorButton projectId={project.id} onError={setError} />}
@@ -1091,18 +1095,18 @@ export default function App() {
                 onClick={() => toggle(project)}
               >
                 {level(project) === "off" ? <IconPlay size={14} /> : <IconStop size={14} />}
-                {busy.has(project.id) ? "Aguarde..." : level(project) === "off" ? "Subir" : "Derrubar"}
+                {busy.has(project.id) ? tr.common.pleaseWait : level(project) === "off" ? tr.app.start2 : tr.app.stop2}
               </button>
             )}
             {project && (
               <button
                 className="primary"
                 disabled={busy.has(project.id)}
-                title={usesDocker(project) ? undefined : "Abre os comandos salvos do projeto nos terminais"}
+                title={usesDocker(project) ? undefined : tr.app.opensProjectsSavedCommandsInTerminals}
                 onClick={() => act(project.id, () => start(project.id, null, true))}
               >
                 <IconZap size={15} />
-                Iniciar ambiente
+                {tr.app.startEnvironment2}
               </button>
             )}
           </div>
@@ -1116,12 +1120,12 @@ export default function App() {
               {project && failure.project === project.id && (
                 <button onClick={() => explain(project, { error })}>
                   <IconSparkles size={14} />
-                  Explicar com IA
+                  {tr.common.explainWithAi}
                 </button>
               )}
               <button className="ghost" onClick={() => setError("")}>
                 <IconX size={14} />
-                Fechar
+                {tr.common.close}
               </button>
             </div>
           )}
@@ -1130,8 +1134,7 @@ export default function App() {
             <div role="alert" className="banner warning">
               <IconAlert size={17} />
               <div className="grow">
-                A porta {conflict.port} já está em uso por <b>{conflict.used_by}</b>. O serviço <b>{conflict.service}</b> não
-                pode subir nela.
+                {tr.app.portIsAlreadyInUseBy({ port: conflict.port, used_by: conflict.used_by, service: conflict.service })}
               </div>
               <button
                 className="primary"
@@ -1142,7 +1145,7 @@ export default function App() {
                   })
                 }
               >
-                Usar a porta {conflict.suggested}
+                {tr.app.usePort(conflict.suggested)}
               </button>
               {conflict.container_id && (
                 <button
@@ -1153,11 +1156,11 @@ export default function App() {
                     })
                   }
                 >
-                  Parar {conflict.used_by}
+                  {tr.app.stop3(conflict.used_by)}
                 </button>
               )}
               <button className="ghost" onClick={() => setPending(null)}>
-                Cancelar
+                {tr.common.cancel}
               </button>
             </div>
           )}
@@ -1179,7 +1182,7 @@ export default function App() {
             />
           )}
 
-          <Suspense fallback={<div className="row muted small" style={{ padding: 20 }}><span className="spinner" /><span>Carregando tela...</span></div>}>
+          <Suspense fallback={<div className="row muted small" style={{ padding: 20 }}><span className="spinner" /><span>{tr.app.loadingScreen}</span></div>}>
             {data && aiHub && (
               <AiHub
                 projects={data.projects}
@@ -1255,16 +1258,16 @@ export default function App() {
           {data && !screen && data.projects.length === 0 && (
             <div className="empty">
               <SheepLogo size={48} />
-              <h2>Nenhum projeto cadastrado</h2>
-              <p className="muted">Adicione a pasta de um projeto (com ou sem Docker) ou clone um repositório do GitHub para começar.</p>
+              <h2>{tr.common.noProjectsAdded}</h2>
+              <p className="muted">{tr.app.addProjectFolderWithOrWithout}</p>
               <div className="row center">
                 <button className="primary" onClick={() => setAdding(true)}>
                   <IconPlus size={15} />
-                  Adicionar o primeiro projeto
+                  {tr.app.addTheFirstProject}
                 </button>
                 <button onClick={() => setScreen("repos")}>
                   <IconGitHub size={15} />
-                  Clonar do GitHub
+                  {tr.app.cloneFromGithub}
                 </button>
               </div>
             </div>
@@ -1296,12 +1299,12 @@ export default function App() {
                 <div className="section-head">
                   <div className="section-title">
                     <IconBox size={17} />
-                    <h2>Projetos</h2>
+                    <h2>{tr.app.projects}</h2>
                     <span className="section-count">{visibleProjects.length}</span>
                   </div>
                   <button className="ghost" onClick={() => setCompareOpen(true)}>
                     <IconColumns size={14} />
-                    Comparar DB/.env
+                    {tr.app.compareDbEnv2}
                   </button>
                   <button className="ghost" onClick={() => setTimesheetOpen(true)}>
                     <IconClock size={14} />
@@ -1309,11 +1312,11 @@ export default function App() {
                   </button>
                   <button className="ghost" onClick={() => setCleanupOpen(true)}>
                     <IconArchive size={14} />
-                    Limpeza Docker
+                    {tr.common.dockerCleanup}
                   </button>
                   <button className="dashed" onClick={() => setAdding(true)}>
                     <IconPlus size={14} />
-                    Novo projeto
+                    {tr.app.newProject}
                   </button>
                 </div>
                 <Overview
@@ -1553,10 +1556,10 @@ function OverviewStats({
   const pct = dockerProjects ? Math.round((activeProjects / dockerProjects) * 100) : 0;
 
   return (
-    <section className="stats-grid" aria-label="Resumo do ambiente">
+    <section className="stats-grid" aria-label={tr.app.environmentSummary}>
       <div className="stat-card">
         <div className="stat-top">
-          <span>Projetos no ar</span>
+          <span>{tr.app.projectsRunning2}</span>
           <span className={"stat-icon" + (activeProjects > 0 ? " neon" : "")}>
             <IconOverview size={15} />
           </span>
@@ -1572,7 +1575,7 @@ function OverviewStats({
 
       <div className="stat-card">
         <div className="stat-top">
-          <span>Containers ativos</span>
+          <span>{tr.app.activeContainers}</span>
           <span className={"stat-icon" + (runningServices > 0 ? " neon" : "")}>
             <IconBox size={15} />
           </span>
@@ -1581,30 +1584,30 @@ function OverviewStats({
           {runningServices}
           <span className="muted small"> / {totalServices}</span>
         </div>
-        <div className="stat-sub">{runningServices === 0 ? "Nenhum serviço em execução" : "Containers rodando agora"}</div>
+        <div className="stat-sub">{runningServices === 0 ? tr.app.noServicesRunning : tr.app.containersRunningNow}</div>
       </div>
 
       <div className="stat-card">
         <div className="stat-top">
-          <span>Portas expostas</span>
+          <span>{tr.app.exposedPorts}</span>
           <span className={"stat-icon" + (data.ports.length > 0 ? " neon" : "")}>
             <IconPlug size={15} />
           </span>
         </div>
         <div className="stat-val mono">{data.ports.length}</div>
-        <div className="stat-sub">{data.ports.length ? "Mapeadas em localhost" : "Todas as portas livres"}</div>
+        <div className="stat-sub">{data.ports.length ? tr.app.mappedToLocalhost : tr.app.allPortsFree}</div>
       </div>
 
       <button className="stat-card clickable" onClick={openTasks}>
         <div className="stat-top">
-          <span>Tarefas abertas</span>
+          <span>{tr.app.openTasks}</span>
           <span className="stat-icon">
             <IconTasks size={15} />
           </span>
         </div>
         <div className="stat-val mono">{openTasksCount}</div>
         <div className="stat-sub row">
-          <span className="grow">Abrir quadro geral</span>
+          <span className="grow">{tr.app.openTheGeneralBoard}</span>
           <IconChevronRight size={13} />
         </div>
       </button>
@@ -1646,7 +1649,7 @@ function Overview(props: {
     return (
       <div className="row">
         <span className={"pill " + (failed > 0 ? "err-pill" : allOk ? "ok-pill" : "")}>
-          HTTP: {failed > 0 ? `${failed} falha(s)` : tested.length ? `${tested.length}/${checks.length} OK` : `${checks.length} rota(s)`}
+          HTTP: {failed > 0 ? tr.app.failures(failed) : tested.length ? `${tested.length}/${checks.length} OK` : tr.app.routes(checks.length)}
         </span>
       </div>
     );
@@ -1669,7 +1672,7 @@ function Overview(props: {
                 <div className="row">
                   <span className="dot none" />
                   <strong className="card-title grow ellipsis">{p.name}</strong>
-                  <span className="status-badge">Sem Docker</span>
+                  <span className="status-badge">{tr.app.noDocker}</span>
                   <span className="tag">{p.env}</span>
                 </div>
                 <div className="mono muted small ellipsis" title={p.path}>
@@ -1677,15 +1680,15 @@ function Overview(props: {
                 </div>
                 <div className="row small">
                   <span className="mono grow ellipsis muted">
-                    <IconGitBranch size={13} /> {p.branch ?? "sem Git"}
+                    <IconGitBranch size={13} /> {p.branch ?? tr.app.noGit}
                   </span>
                 </div>
                 {healthPill(p)}
-                <div className="muted small">Este projeto não usa Docker: Git, terminais, testes e tarefas funcionam normalmente.</div>
+                <div className="muted small">{tr.app.thisProjectDoesNotUseDocker}</div>
                 <div className="card-foot">
                   <span className="grow" />
                   <button onClick={() => props.openProject(p.id)}>
-                    Abrir
+                    {tr.common.open}
                     <IconChevronRight size={14} />
                   </button>
                 </div>
@@ -1698,7 +1701,7 @@ function Overview(props: {
               <div className="row">
                 <span className={"dot " + st} />
                 <strong className="card-title grow ellipsis">{p.name}</strong>
-                <span className={"status-badge " + st}>{st === "on" ? "No ar" : st === "partial" ? "Parcial" : "Parado"}</span>
+                <span className={"status-badge " + st}>{st === "on" ? tr.app.running : st === "partial" ? tr.app.partial : tr.app.stopped}</span>
                 <span className="tag">{p.env}</span>
               </div>
 
@@ -1708,7 +1711,7 @@ function Overview(props: {
 
               <div className="row small">
                 <span className="mono grow ellipsis muted">
-                  <IconGitBranch size={13} /> {p.branch ?? "sem Git"}
+                  <IconGitBranch size={13} /> {p.branch ?? tr.app.noGit}
                 </span>
                 <span className="mono muted">
                   {upCount}/{p.services.length} containers
@@ -1723,7 +1726,7 @@ function Overview(props: {
                 <div className="row">
                   <span className="metric-pill">
                     <IconCpu size={12} className="ok" />
-                    CPU {cpuSum.toFixed(1)}%
+                    CPU {decimal(cpuSum, 1)}%
                   </span>
                   <span className="metric-pill">{svcStats[0].mem.split(" / ")[0]} ({svcStats.length} proc)</span>
                 </div>
@@ -1740,7 +1743,7 @@ function Overview(props: {
                       <button
                         type="button"
                         className="port-chip"
-                        title={`Abrir ${url} no navegador`}
+                        title={tr.app.openInTheBrowser(url)}
                         onClick={() => openUrl(url)}
                       >
                         {lbl ? `${lbl.label} :${port}` : `:${port}`}
@@ -1749,7 +1752,7 @@ function Overview(props: {
                       <button
                         type="button"
                         className={tun ? "tunnel-pill" : "ghost icon-btn"}
-                        title={tun ? `Túnel ativo (${tun.public_url})` : `Expor porta ${port} via túnel público`}
+                        title={tun ? tr.app.tunnelActive(tun.public_url) : tr.app.exposePortThroughPublicTunnel(port)}
                         onClick={() => props.onOpenTunnel(port, p.id)}
                       >
                         <IconGlobe size={11} />
@@ -1758,7 +1761,7 @@ function Overview(props: {
                     </div>
                   );
                 })}
-                {!ports.length && <span className="muted small">Sem portas ativas</span>}
+                {!ports.length && <span className="muted small">{tr.app.noActivePorts}</span>}
               </div>
 
               {p.error && <div className="error small wrap">{p.error.split("\n")[0]}</div>}
@@ -1770,11 +1773,11 @@ function Overview(props: {
                   onClick={() => props.toggle(p)}
                 >
                   {st === "off" ? <IconPlay size={14} /> : <IconStop size={14} />}
-                  {props.busy.has(p.id) ? "Aguarde..." : st === "off" ? "Subir" : "Derrubar"}
+                  {props.busy.has(p.id) ? tr.common.pleaseWait : st === "off" ? tr.app.start2 : tr.app.stop2}
                 </button>
                 <span className="grow" />
                 <button onClick={() => props.openProject(p.id)}>
-                  Abrir
+                  {tr.common.open}
                   <IconChevronRight size={14} />
                 </button>
               </div>
@@ -1818,17 +1821,17 @@ function Ports({
       <div className="section-head">
         <div className="section-title">
           <IconPlug size={17} />
-          <h2>Portas em uso</h2>
+          <h2>{tr.app.portsInUse}</h2>
           <span className="section-count">{rows.length}</span>
         </div>
       </div>
       <table>
         <thead>
           <tr>
-            <th scope="col">Porta</th>
-            <th scope="col">Projeto</th>
-            <th scope="col">Serviço</th>
-            <th scope="col">Ação</th>
+            <th scope="col">{tr.common.port2}</th>
+            <th scope="col">{tr.common.project}</th>
+            <th scope="col">{tr.common.service}</th>
+            <th scope="col">{tr.app.action}</th>
           </tr>
         </thead>
         <tbody>
@@ -1840,24 +1843,24 @@ function Ports({
               <tr key={i}>
                 <th scope="row">
                   <div className="row">
-                    <button type="button" className="port-chip" title={`Abrir ${url}`} onClick={() => openUrl(url)}>
+                    <button type="button" className="port-chip" title={tr.app.open(url)} onClick={() => openUrl(url)}>
                       {match?.label ? `${match.label} · :${r.port}` : `localhost:${r.port}`}
                       <IconExternalLink size={11} />
                     </button>
                     <button
                       type="button"
                       className={tunnels[r.port] ? "tunnel-pill" : "ghost icon-btn"}
-                      title={tunnels[r.port] ? `Túnel ativo (${tunnels[r.port].public_url})` : `Expor porta ${r.port} via túnel público`}
+                      title={tunnels[r.port] ? tr.app.tunnelActive(tunnels[r.port].public_url) : tr.app.exposePortThroughPublicTunnel(r.port)}
                       onClick={() => onOpenTunnel(r.port, match?.project.id ?? null)}
                     >
                       <IconGlobe size={12} />
-                      {tunnels[r.port] && <span>Túnel</span>}
+                      {tunnels[r.port] && <span>{tr.app.tunnel}</span>}
                     </button>
                     {match && (
                       <button
                         type="button"
                         className="ghost icon-btn"
-                        title="Configurar apelido e caminho da porta"
+                        title={tr.app.setPortsNicknameAndPath}
                         onClick={() => editPort(match.project, r.port, match.label)}
                       >
                         <IconTag size={12} />
@@ -1876,11 +1879,11 @@ function Ports({
                   <button
                     className="stop"
                     disabled={busy || !r.container_id}
-                    title={`Parar container ${r.container_name || r.service}`}
+                    title={tr.app.stopContainer(r.container_name || r.service)}
                     onClick={() => stop(r)}
                   >
                     <IconStop size={13} />
-                    {busy ? "Parando..." : "Derrubar"}
+                    {busy ? tr.common.stopping : tr.app.stop2}
                   </button>
                 </td>
               </tr>
@@ -1964,7 +1967,7 @@ function ProjectPage(props: {
           <pre className="grow">{p.error}</pre>
           <button onClick={() => props.explain({})}>
             <IconSparkles size={14} />
-            Explicar com IA
+            {tr.common.explainWithAi}
           </button>
         </div>
       )}
@@ -1988,7 +1991,7 @@ function ProjectPage(props: {
         {databases.length > 0 && (
           <button className={tab === "db" ? "active" : ""} onClick={() => props.setTab("db")}>
             <IconDatabase size={15} />
-            Banco
+            {tr.common.database}
           </button>
         )}
         {docker && hasInfra && (
@@ -2007,11 +2010,11 @@ function ProjectPage(props: {
         </button>
         <button className={tab === "tests" ? "active" : ""} onClick={() => props.setTab("tests")}>
           <IconCheck size={15} />
-          Testes
+          {tr.common.tests}
         </button>
         <button className={tab === "terminals" ? "active" : ""} onClick={() => props.setTab("terminals")}>
           <IconTerminal size={15} />
-          Terminais
+          {tr.app.terminals}
           {termCount > 0 && <span className="tab-count">{termCount}</span>}
         </button>
         <button className={tab === "git" ? "active" : ""} onClick={() => props.setTab("git")}>
@@ -2024,7 +2027,7 @@ function ProjectPage(props: {
         </button>
         <button className={tab === "tasks" ? "active" : ""} onClick={() => props.setTab("tasks")}>
           <IconTasks size={15} />
-          Tarefas
+          {tr.app.tasks}
           {pendingTasks > 0 && <span className="tab-count">{pendingTasks}</span>}
         </button>
         {props.servers.length > 0 && (
@@ -2040,10 +2043,10 @@ function ProjectPage(props: {
         {!docker && (
           <span
             className="tabs-note muted small"
-            title="Não há compose.yaml nem docker-compose.yml na pasta. Se você criar um, as abas de containers aparecem sozinhas."
+            title={tr.app.thereIsNoComposeYamlOr}
           >
             <IconBox size={13} />
-            Este projeto não usa Docker
+            {tr.app.thisProjectDoesNotUseDocker2}
           </span>
         )}
       </div>
@@ -2067,7 +2070,7 @@ function ProjectPage(props: {
           services={p.services}
           start={props.up}
           console={(service, command) => {
-            openTerminal({ projectId: p.id, title: `banco (${service})`, shell: "container", service, command });
+            openTerminal({ projectId: p.id, title: tr.app.database(service), shell: "container", service, command });
             props.setTab("terminals");
           }}
           runCommand={(title, shell, service, command) => {
@@ -2092,7 +2095,7 @@ function ProjectPage(props: {
         />
       )}
 
-      <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando aba...</span></div>}>
+      <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>{tr.app.loadingTab}</span></div>}>
         {tab === "http" && (
           <HttpClient
             projectId={p.id}
@@ -2138,7 +2141,7 @@ function ProjectPage(props: {
       {tab === "terminals" && <TerminalsTab project={p} />}
 
       {tab === "online" && props.servers.length > 0 && (
-        <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando aba...</span></div>}>
+        <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>{tr.app.loadingTab}</span></div>}>
           <OnlinePanel
             servers={props.servers}
             projectId={p.id}
@@ -2149,7 +2152,7 @@ function ProjectPage(props: {
               await api.addTask(projectId, title, notes);
               await props.store.reload();
             }}
-            onFixLocally={(projectId, prompt) => props.onFixCiWithAi({ projectId, prompt, branch: `fix/investigacao-${Date.now().toString(36)}` })}
+            onFixLocally={(projectId, prompt) => props.onFixCiWithAi({ projectId, prompt, branch: `${tr.app.fixInvestigation}-${Date.now().toString(36)}` })}
           />
         </Suspense>
       )}
@@ -2180,7 +2183,7 @@ function ProjectPage(props: {
               return (
                 <div key={s.name} className="service">
                   <span className={"dot " + (on ? "on" : restarting ? "partial" : "off")} />
-                  <div className="grow">
+                  <div className="grow keep-text">
                     <div className="row">
                       <strong>{s.name}</strong>
                       {stat && (
@@ -2201,12 +2204,12 @@ function ProjectPage(props: {
                     <div className="mono muted small">{s.image}</div>
                   </div>
                 <span className={"status-badge " + (on ? "on" : restarting ? "partial" : "")}>
-                  {on ? "Rodando" : restarting ? "Reiniciando" : "Parado"}
+                  {on ? tr.common.running3 : restarting ? tr.app.restarting : tr.app.stopped}
                 </span>
                 {(s.state === "exited" || restarting || s.state === "dead") && (
-                  <button title="Analisar por que este serviço caiu" onClick={() => props.explain({ service: s.name })}>
+                  <button title={tr.app.analyzeWhyThisServiceWentDown} onClick={() => props.explain({ service: s.name })}>
                     <IconSparkles size={14} />
-                    Explicar com IA
+                    {tr.common.explainWithAi}
                   </button>
                 )}
                 <div className="row ports">
@@ -2220,7 +2223,7 @@ function ProjectPage(props: {
                             <button
                               type="button"
                               className="port-chip"
-                              title={`Abrir ${url} no navegador`}
+                              title={tr.app.openInTheBrowser(url)}
                               onClick={() => openUrl(url)}
                             >
                               {lbl ? `${lbl.label} :${x}` : `localhost:${x}`}
@@ -2232,16 +2235,16 @@ function ProjectPage(props: {
                           <button
                             type="button"
                             className={props.tunnels[x] ? "tunnel-pill" : "ghost icon-btn"}
-                            title={props.tunnels[x] ? `Túnel ativo (${props.tunnels[x].public_url})` : `Expor porta ${x} via túnel público`}
+                            title={props.tunnels[x] ? tr.app.tunnelActive(props.tunnels[x].public_url) : tr.app.exposePortThroughPublicTunnel2(x)}
                             onClick={() => props.onOpenTunnel(x)}
                           >
                             <IconGlobe size={12} />
-                            {props.tunnels[x] && <span>Túnel</span>}
+                            {props.tunnels[x] && <span>{tr.app.tunnel}</span>}
                           </button>
                           <button
                             type="button"
                             className="ghost icon-btn"
-                            title="Configurar apelido/caminho desta porta"
+                            title={tr.app.setThisPortsNicknamePath}
                             onClick={() => props.editPort(x, lbl)}
                           >
                             <IconTag size={12} />
@@ -2250,20 +2253,20 @@ function ProjectPage(props: {
                       );
                     })
                   ) : (
-                    <span className="muted small mono">interna</span>
+                    <span className="muted small mono">{tr.app.internal}</span>
                   )}
                 </div>
                 <button
                   disabled={!on}
-                  title={on ? "Explorar arquivos dentro do container" : "Inicie o serviço para navegar nos arquivos"}
+                  title={on ? tr.app.browseFilesInsideContainer : tr.app.startServiceToBrowseItsFiles}
                   onClick={() => props.onOpenFiles(s.name)}
                 >
                   <IconFolder size={14} />
-                  Arquivos
+                  {tr.common.files2}
                 </button>
                 <button
                   disabled={!on}
-                  title={on ? "Abrir terminal dentro do container" : "Inicie o serviço para abrir um terminal"}
+                  title={on ? tr.app.openTerminalInsideContainer : tr.app.startServiceToOpenTerminal}
                   onClick={() => {
                     openTerminal({ projectId: p.id, title: s.name, shell: "container", service: s.name });
                     props.setTab("terminals");
@@ -2282,11 +2285,11 @@ function ProjectPage(props: {
                   Logs
                 </button>
                 {on && (
-                  <button disabled={props.busy} title="Reiniciar serviço" onClick={() => props.restart(s.name)}>
+                  <button disabled={props.busy} title={tr.app.restartService} onClick={() => props.restart(s.name)}>
                     <IconRefresh size={13} />
                   </button>
                 )}
-                <button disabled={props.busy} title="Reconstruir imagem e recriar serviço" onClick={() => props.rebuild(s.name)}>
+                <button disabled={props.busy} title={tr.app.rebuildImageAndRecreateService} onClick={() => props.rebuild(s.name)}>
                   <IconHammer size={13} />
                 </button>
                 <button
@@ -2295,7 +2298,7 @@ function ProjectPage(props: {
                   onClick={() => (on ? props.stop(s.name) : props.up(s.name))}
                 >
                   {on ? <IconStop size={14} /> : <IconPlay size={14} />}
-                  {on ? "Parar" : "Iniciar"}
+                  {on ? tr.common.stop : tr.common.start}
                 </button>
               </div>
             );
@@ -2321,31 +2324,30 @@ function ProjectPage(props: {
       <div className="project-footer">
         <button type="button" onClick={props.audit}>
           <IconShield size={14} />
-          Auditar dependências
+          {tr.app.auditDependencies}
         </button>
         {p.has_overrides && (
           <button onClick={props.resetPorts}>
             <IconRotateCcw size={14} />
-            Restaurar portas originais
+            {tr.app.restoreOriginalPorts}
           </button>
         )}
         <span className="grow" />
         {confirming ? (
           <>
             <span className="muted small">
-              Remover do SheepDesk? {docker ? "A pasta e os containers não são alterados" : "A pasta não é alterada"}, mas as tarefas e o
-              tempo registrado serão apagados.
+              {tr.app.removeFromSheepdesk} {docker ? tr.app.folderAndContainersAreNotChanged : tr.app.folderIsNotChanged}{tr.app.butItsTasksAndLoggedTime}
             </span>
             <button className="stop" onClick={props.remove}>
               <IconTrash size={14} />
-              Remover
+              {tr.common.remove}
             </button>
-            <button onClick={() => setConfirming(false)}>Cancelar</button>
+            <button onClick={() => setConfirming(false)}>{tr.common.cancel}</button>
           </>
         ) : (
           <button className="ghost" onClick={() => setConfirming(true)}>
             <IconTrash size={14} />
-            Remover projeto
+            {tr.app.removeProject}
           </button>
         )}
       </div>
@@ -2385,40 +2387,39 @@ function AddProject({ close, added }: { close: () => void; added: (id: number) =
       <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close()}>
         <div className="row">
           <IconFolder size={18} className="ok" />
-          <h2 className="grow">Adicionar projeto</h2>
+          <h2 className="grow">{tr.app.addProject}</h2>
         </div>
         <div className="muted small">
-          Selecione a pasta raiz do projeto (pode ser um repositório Git). Se ela tiver um arquivo compose, os containers aparecem
-          sozinhos; sem Docker, o resto (Git, terminais, testes, tarefas) funciona normalmente.
+          {tr.app.selectProjectsRootFolderItCan}
         </div>
         <label>
-          Pasta do projeto
+          {tr.app.projectFolder}
           <div className="row">
             <input
               className="grow mono"
               value={path}
               onChange={(e) => setPath(e.target.value)}
-              placeholder={navigator.userAgent.includes("Windows") ? "C:\\projetos\\app ou ~/projetos/app" : "~/projetos/app"}
+              placeholder={navigator.userAgent.includes("Windows") ? tr.app.cProjectsAppOrProjectsApp : tr.app.projectsApp}
               autoFocus
             />
             <button type="button" onClick={pick}>
               <IconFolder size={14} />
-              Escolher
+              {tr.common.choose}
             </button>
           </div>
         </label>
         <label>
-          Nome
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Meu projeto" />
+          {tr.common.name}
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={tr.app.myProject} />
         </label>
         {error && <div className="error small">{error}</div>}
         <div className="row end">
           <button type="button" onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button className="primary" disabled={saving}>
             <IconPlus size={14} />
-            Adicionar
+            {tr.common.add}
           </button>
         </div>
       </form>
@@ -2462,17 +2463,17 @@ function PortLabelModal({
         <div className="row">
           <IconTag size={17} className="ok" />
           <h2 className="grow">
-            Porta :{port} · {projectName}
+            {tr.app.port(port)} · {projectName}
           </h2>
         </div>
-        <div className="muted small">Configure um apelido e caminho inicial para abrir no navegador com 1 clique.</div>
+        <div className="muted small">{tr.app.setNicknameAndStartingPathTo}</div>
         <label>
-          Apelido (ex.: App, Swagger, Mailpit)
+          {tr.app.nicknameEGAppSwaggerMailpit}
           <input value={label} onChange={(e) => setLabel(e.target.value)} autoFocus placeholder="App" />
         </label>
         <label>
-          Caminho (opcional)
-          <input className="mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/docs ou /api/health" />
+          {tr.app.pathOptional}
+          <input className="mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder={tr.app.docsOrApiHealth} />
         </label>
         <div className="row end">
           {current && (
@@ -2486,15 +2487,15 @@ function PortLabelModal({
                 saved();
               }}
             >
-              Limpar
+              {tr.common.clear}
             </button>
           )}
           <span className="grow" />
           <button type="button" onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button className="primary" disabled={busy}>
-            Salvar
+            {tr.common.save}
           </button>
         </div>
       </form>
@@ -2551,7 +2552,7 @@ function WorkspaceManagerModal({
         <header>
           <IconLayers size={16} className="accent" />
           <h3>Workspaces</h3>
-          <button type="button" className="ghost icon-btn" aria-label="Fechar" onClick={close} style={{ marginLeft: "auto" }}>
+          <button type="button" className="ghost icon-btn" aria-label={tr.common.close} onClick={close} style={{ marginLeft: "auto" }}>
             <IconX size={15} />
           </button>
         </header>
@@ -2559,19 +2560,19 @@ function WorkspaceManagerModal({
           <form onSubmit={addWorkspace} className="row">
             <input
               type="color"
-              aria-label="Cor do workspace"
+              aria-label={tr.app.workspaceColor}
               value={color}
               onChange={(e) => setColor(e.target.value)}
               style={{ width: 38, height: 32, padding: 2 }}
             />
             <input
               className="grow"
-              placeholder="Novo workspace (ex.: Freelance, Cliente X)"
+              placeholder={tr.app.newWorkspaceEGFreelanceClient}
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
             <button type="submit" className="primary" disabled={busy || !name.trim()}>
-              <IconPlus size={14} /> Salvar
+              <IconPlus size={14} /> {tr.common.save}
             </button>
           </form>
 
@@ -2582,13 +2583,13 @@ function WorkspaceManagerModal({
               <div key={ws.name} className="row between card">
                 <div className="row">
                   <span className="ws-dot" style={{ background: ws.color }} />
-                  <strong>{ws.name}</strong>
+                  <strong>{workspaceLabel(ws.name)}</strong>
                 </div>
-                {ws.name !== "Pessoal" && (
+                {ws.name !== DEFAULT_WORKSPACE && (
                   <button
                     type="button"
                     className="ghost icon-btn"
-                    title="Remover workspace"
+                    title={tr.app.removeWorkspace}
                     disabled={busy}
                     onClick={() => removeWorkspace(ws.name)}
                   >
@@ -2616,7 +2617,7 @@ function ToastStack() {
             <strong>{t.title}</strong>
             {t.body && <div className="muted small wrap">{t.body}</div>}
           </div>
-          <button type="button" className="ghost icon-btn" aria-label="Fechar aviso" onClick={() => dismissToast(t.id)}>
+          <button type="button" className="ghost icon-btn" aria-label={tr.app.dismissNotice} onClick={() => dismissToast(t.id)}>
             <IconX size={13} />
           </button>
         </div>

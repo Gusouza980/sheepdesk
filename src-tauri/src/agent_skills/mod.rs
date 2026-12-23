@@ -49,7 +49,7 @@ fn env(a: &App) -> Result<Env, String> {
         })
         .collect();
     if homes.is_empty() {
-        return Err("Não foi possível achar a pasta do usuário.".into());
+        return Err(ts!("Não foi possível achar a pasta do usuário.", "Could not find the user folder.").into());
     }
     let projects = db::list(&a.db.lock().unwrap())?;
     let projects = projects

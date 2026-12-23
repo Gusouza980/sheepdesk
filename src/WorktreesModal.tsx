@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconAlert, IconCheck, IconCopy, IconFolder, IconGitBranch, IconPlus, IconRefresh, IconTrash, IconX } from "./Icons";
 import { notify } from "./notifications";
+import { tr } from "./i18n";
 
 export type Worktree = {
   path: string;
@@ -135,11 +136,11 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
     try {
       await navigator.clipboard.writeText(path);
       setCopiedPath(path);
-      notify("Caminho copiado", path, "info");
+      notify(tr.common.pathCopied, path, "info");
       if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopiedPath(null), 1600);
     } catch (e) {
-      setError(`Não foi possível copiar o caminho: ${String(e)}`);
+      setError(tr.worktrees.couldNotCopyPath(String(e)));
     }
   }
 
@@ -159,7 +160,7 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
         createBranch,
         base: createBranch ? baseBranch || null : null,
       });
-      notify("Worktree criado", `${targetBranch} → ${targetPath}`, "success");
+      notify(tr.worktrees.worktreeCreated, `${targetBranch} → ${targetPath}`, "success");
       setNewBranch("");
       setFolderPath("");
       setPathEdited(false);
@@ -182,7 +183,7 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
         force,
       });
       setConfirmRemovePath(null);
-      notify("Worktree removido", wt.path, "success");
+      notify(tr.worktrees.worktreeRemoved, wt.path, "success");
       await loadWorktrees();
       changed();
     } catch (err) {
@@ -203,15 +204,15 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
 
   return (
     <div className="overlay" onClick={(e) => e.target === e.currentTarget && !busy && close()}>
-      <div className="modal wide worktrees-modal" role="dialog" aria-modal="true" aria-label="Git Worktrees">
+      <div className="modal wide worktrees-modal" role="dialog" aria-modal="true" aria-label={tr.worktrees.gitWorktrees}>
         <div className="row">
           <IconFolder size={18} className="ok" />
-          <h2 className="grow">Git Worktrees</h2>
+          <h2 className="grow">{tr.worktrees.gitWorktrees}</h2>
           <span className="pill">{worktrees.length}</span>
-          <button type="button" className="ghost" disabled={loading || busy} onClick={loadWorktrees} title="Atualizar worktrees">
+          <button type="button" className="ghost" disabled={loading || busy} onClick={loadWorktrees} title={tr.worktrees.refreshWorktrees}>
             {loading ? <span className="spinner" aria-hidden="true" /> : <IconRefresh size={14} />}
           </button>
-          <button type="button" className="ghost" disabled={busy} onClick={close} aria-label="Fechar">
+          <button type="button" className="ghost" disabled={busy} onClick={close} aria-label={tr.common.close}>
             <IconX size={15} />
           </button>
         </div>
@@ -223,22 +224,22 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
           </div>
         )}
 
-        <section className="panel" aria-label="Worktrees existentes">
+        <section className="panel" aria-label={tr.worktrees.existingWorktrees}>
           <div className="panel-head">
-            <strong className="small">Worktrees ativos</strong>
+            <strong className="small">{tr.worktrees.activeWorktrees}</strong>
             <label className="check small">
               <input type="checkbox" checked={forceRemove} disabled={busy} onChange={(e) => setForceRemove(e.target.checked)} />
-              Forçar (-f)
+              {tr.worktrees.forceF}
             </label>
           </div>
 
           {loading && !worktrees.length ? (
             <div className="row small muted">
               <span className="spinner" aria-hidden="true" />
-              <span>Carregando worktrees...</span>
+              <span>{tr.worktrees.loadingWorktrees}</span>
             </div>
           ) : !worktrees.length ? (
-            <div className="muted small">Nenhum worktree encontrado.</div>
+            <div className="muted small">{tr.worktrees.noWorktreesFound}</div>
           ) : (
             <div className="stack worktrees-list">
               {worktrees.map((wt) => {
@@ -264,10 +265,10 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
                       <div className="row" style={{ gap: 6 }}>
                         <IconGitBranch size={13} className={isMain ? "ok" : "muted"} />
                         <span className="mono small" style={{ fontWeight: 600 }}>
-                          {wt.branch ?? (wt.bare ? "(bare)" : "(HEAD destacado)")}
+                          {wt.branch ?? (wt.bare ? "(bare)" : tr.worktrees.detachedHead)}
                         </span>
                         {shortHash && <span className="chip mono small">{shortHash}</span>}
-                        {isMain && <span className="pill ok-pill">Principal</span>}
+                        {isMain && <span className="pill ok-pill">{tr.worktrees.main}</span>}
                         {wt.bare && <span className="tag">bare</span>}
                       </div>
                       <div className="mono small muted wrap">{wt.path}</div>
@@ -278,11 +279,11 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
                         type="button"
                         className="ghost small"
                         disabled={busy}
-                        title="Copiar caminho do worktree"
+                        title={tr.common.copyWorktreePath}
                         onClick={() => copyPath(wt.path)}
                       >
                         {isCopied ? <IconCheck size={13} className="ok" /> : <IconCopy size={13} />}
-                        {isCopied ? "Copiado" : "Copiar caminho"}
+                        {isCopied ? tr.common.copied : tr.common.copyPath}
                       </button>
 
                       {!isMain &&
@@ -290,10 +291,10 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
                           <div className="row" style={{ gap: 6 }}>
                             <button type="button" className="stop small" disabled={busy} onClick={() => handleRemove(wt)}>
                               <IconTrash size={13} />
-                              {forceRemove ? "Confirmar (-f)" : "Confirmar"}
+                              {forceRemove ? tr.worktrees.confirmF : tr.common.confirm}
                             </button>
                             <button type="button" className="ghost small" disabled={busy} onClick={() => setConfirmRemovePath(null)}>
-                              Cancelar
+                              {tr.common.cancel}
                             </button>
                           </div>
                         ) : (
@@ -301,11 +302,11 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
                             type="button"
                             className="stop small"
                             disabled={busy}
-                            title="Remover worktree"
+                            title={tr.worktrees.removeWorktree}
                             onClick={() => setConfirmRemovePath(wt.path)}
                           >
                             <IconTrash size={13} />
-                            Remover
+                            {tr.common.remove}
                           </button>
                         ))}
                     </div>
@@ -318,15 +319,15 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
 
         <form className="panel worktree-form" onSubmit={handleAdd}>
           <div className="panel-head">
-            <strong className="small">Adicionar worktree</strong>
-            <div className="segmented" role="group" aria-label="Tipo de branch do worktree">
+            <strong className="small">{tr.worktrees.addWorktree}</strong>
+            <div className="segmented" role="group" aria-label={tr.worktrees.worktreeBranchType}>
               <button
                 type="button"
                 className={createBranch ? "active" : ""}
                 disabled={busy}
                 onClick={() => setCreateBranch(true)}
               >
-                Nova branch
+                {tr.common.newBranch}
               </button>
               <button
                 type="button"
@@ -334,7 +335,7 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
                 disabled={busy}
                 onClick={() => setCreateBranch(false)}
               >
-                Branch existente
+                {tr.worktrees.existingBranch}
               </button>
             </div>
           </div>
@@ -342,21 +343,21 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
           {createBranch ? (
             <div className="row" style={{ alignItems: "flex-start", gap: 12 }}>
               <label className="grow" style={{ minWidth: 220 }}>
-                Nome da nova branch
+                {tr.common.newBranchName}
                 <input
                   value={newBranch}
                   disabled={busy}
                   onChange={(e) => setNewBranch(e.target.value)}
-                  placeholder="ex.: feat/nova-feature"
+                  placeholder={tr.worktrees.eGFeatNewFeature}
                 />
                 {showSlugSuggestion && (
                   <div className="row small" style={{ gap: 6 }}>
-                    <span className="muted">Sugestão de slug:</span>
+                    <span className="muted">{tr.worktrees.suggestedSlug}</span>
                     <button
                       type="button"
                       className="pick active mono"
                       onClick={() => setNewBranch(branchSlug)}
-                      title="Aplicar slug sugerido"
+                      title={tr.worktrees.applySuggestedSlug}
                     >
                       {branchSlug}
                     </button>
@@ -365,7 +366,7 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
               </label>
 
               <label style={{ minWidth: 200 }}>
-                Branch base
+                {tr.common.baseBranch}
                 <select value={baseBranch} disabled={busy} onChange={(e) => setBaseBranch(e.target.value)}>
                   {baseOptions.map((b) => (
                     <option key={`local-${b.name}`} value={b.name}>
@@ -373,7 +374,7 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
                     </option>
                   ))}
                   {remoteBranches.length > 0 && (
-                    <optgroup label="Remotas">
+                    <optgroup label={tr.worktrees.remote}>
                       {remoteBranches.map((b) => (
                         <option key={`remote-${b.name}`} value={b.name}>
                           {b.name}
@@ -381,23 +382,23 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
                       ))}
                     </optgroup>
                   )}
-                  {baseOptions.length === 0 && <option value="">HEAD atual</option>}
+                  {baseOptions.length === 0 && <option value="">{tr.worktrees.currentHead}</option>}
                 </select>
               </label>
             </div>
           ) : (
             <label>
-              Branch local existente
+              {tr.worktrees.existingLocalBranch}
               <select value={existingBranch} disabled={busy} onChange={(e) => setExistingBranch(e.target.value)}>
                 {localBranches.length === 0 ? (
-                  <option value="">Nenhuma branch local disponível</option>
+                  <option value="">{tr.worktrees.noLocalBranchesAvailable}</option>
                 ) : (
                   localBranches.map((b) => {
                     const inUse = usedBranches.has(b.name);
                     return (
                       <option key={b.name} value={b.name} disabled={inUse}>
                         {b.name}
-                        {inUse ? " (já em uso em outro worktree)" : ""}
+                        {inUse ? tr.worktrees.alreadyInUseInAnotherWorktree : ""}
                       </option>
                     );
                   })
@@ -407,7 +408,7 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
           )}
 
           <label>
-            Caminho da pasta
+            {tr.worktrees.folderPath}
             <div className="row">
               <input
                 className="grow mono"
@@ -429,7 +430,7 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
                     setFolderPath(suggestedPath);
                   }}
                 >
-                  Restaurar sugestão
+                  {tr.worktrees.restoreSuggestion}
                 </button>
               )}
             </div>
@@ -437,11 +438,11 @@ export default function WorktreesModal({ projectId, projectPath, currentBranch, 
 
           <div className="row end">
             <button type="button" disabled={busy} onClick={close}>
-              Fechar
+              {tr.common.close}
             </button>
             <button type="submit" className="primary" disabled={!canSubmit}>
               {busy ? <span className="spinner" aria-hidden="true" /> : <IconPlus size={14} />}
-              {busy ? "Criando..." : "Criar worktree"}
+              {busy ? tr.common.creating : tr.worktrees.createWorktree}
             </button>
           </div>
         </form>

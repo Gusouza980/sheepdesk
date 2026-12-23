@@ -163,7 +163,7 @@ pub fn describe(key: &str, services: &[String], sail_service: Option<&str>) -> O
         .or_else(|| preferred.iter().find_map(|p| services.iter().find(|s| *s == p).cloned()));
     Some(Update {
         key: key.to_string(),
-        reason: if kind == "migrate" { format!("Há migrations novas em {path}") } else { format!("{path} mudou") },
+        reason: if kind == "migrate" { tr!("Há migrations novas em {path}", "There are new migrations in {path}") } else { tr!("{path} mudou", "{path} changed") },
         command,
         service,
         sail: sail_service.map(str::to_string),

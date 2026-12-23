@@ -73,7 +73,7 @@ impl Runner {
 
     /// Como `run`, escrevendo `input` na entrada padrão do programa.
     pub fn run_with_input(&self, dir: Option<&str>, program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
-        let failed = |e: std::io::Error| format!("Não foi possível executar {program}: {e}");
+        let failed = |e: std::io::Error| tr!("Não foi possível executar {program}: {e}", "Could not run {program}: {e}");
         let mut cmd = self.build(dir, program, args);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         if input.is_some() {
@@ -100,7 +100,7 @@ impl Runner {
         let out = self
             .build(dir, program, args)
             .output()
-            .map_err(|e| format!("Não foi possível executar {program}: {e}"))?;
+            .map_err(|e| tr!("Não foi possível executar {program}: {e}", "Could not run {program}: {e}"))?;
         let text = decode(&out.stdout) + &decode(&out.stderr);
         if out.status.success() { Ok(text) } else { Err(text) }
     }
@@ -139,9 +139,9 @@ pub fn default_distro() -> Result<String, String> {
     let out = command("wsl.exe")
         .args(["--exec", "printenv", "WSL_DISTRO_NAME"])
         .output()
-        .map_err(|e| format!("WSL indisponível: {e}"))?;
+        .map_err(|e| tr!("WSL indisponível: {e}", "WSL unavailable: {e}"))?;
     let name = decode(&out.stdout).trim().to_string();
-    if name.is_empty() { Err("Nenhuma distro do WSL encontrada".into()) } else { Ok(name) }
+    if name.is_empty() { Err(ts!("Nenhuma distro do WSL encontrada", "No WSL distro found").into()) } else { Ok(name) }
 }
 
 /// Um processo parado dentro da distro. Termina sozinho se o app morrer, pois o pipe fecha.
@@ -180,7 +180,7 @@ pub fn resolve(path: &str) -> Result<Location, String> {
         return Ok(Location { runner, exec_dir: linux, host_dir });
     }
     if windows_to_mnt(path).is_none() {
-        return Err("Informe um caminho do Windows (C:\\...) ou do WSL (/home/... ou ~/...)".into());
+        return Err(ts!("Informe um caminho do Windows (C:\\...) ou do WSL (/home/... ou ~/...)", "Enter a Windows path (C:\\...) or a WSL path (/home/... or ~/...)").into());
     }
     let runner = if has_native_docker() { Runner::Native } else { Runner::Wsl(default_distro()?) };
     Ok(Location { exec_dir: runner.translate(path), runner, host_dir: path.to_string() })
@@ -192,7 +192,7 @@ fn resolve_unix(path: &str, home: Option<&str>) -> Result<Location, String> {
         _ => path.to_string(),
     };
     if !dir.starts_with('/') {
-        return Err("Informe um caminho completo (/home/... ou ~/...)".into());
+        return Err(ts!("Informe um caminho completo (/home/... ou ~/...)", "Enter a full path (/home/... or ~/...)").into());
     }
     Ok(Location { runner: Runner::Native, exec_dir: dir.clone(), host_dir: dir })
 }

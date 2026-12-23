@@ -56,7 +56,7 @@ pub fn b64url_decode(text: &str) -> Result<Vec<u8>, String> {
             b'0'..=b'9' => c - b'0' + 52,
             b'-' | b'+' => 62,
             b'_' | b'/' => 63,
-            _ => return Err("Texto base64 inválido".into()),
+            _ => return Err(ts!("Texto base64 inválido", "Invalid base64 text").into()),
         };
         acc = (acc << 6) | u32::from(v);
         bits += 6;
@@ -67,7 +67,7 @@ pub fn b64url_decode(text: &str) -> Result<Vec<u8>, String> {
         }
     }
     if bits >= 6 {
-        return Err("Texto base64 inválido".into());
+        return Err(ts!("Texto base64 inválido", "Invalid base64 text").into());
     }
     Ok(out)
 }
@@ -87,7 +87,7 @@ impl Vapid {
     /// A chave privada guardada (32 bytes em base64url).
     pub fn from_private(text: &str) -> Result<Self, String> {
         let bytes = b64url_decode(text.trim())?;
-        let secret = SecretKey::from_slice(&bytes).map_err(|_| "Chave VAPID guardada inválida".to_string())?;
+        let secret = SecretKey::from_slice(&bytes).map_err(|_| ts!("Chave VAPID guardada inválida", "Invalid stored VAPID key").to_string())?;
         Ok(Vapid { secret })
     }
 
@@ -115,7 +115,7 @@ impl Vapid {
 
 fn hkdf(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
-    Hkdf::<Sha256>::new(Some(salt), ikm).expand(info, &mut out).expect("tamanho válido para o HKDF");
+    Hkdf::<Sha256>::new(Some(salt), ikm).expand(info, &mut out).expect(ts!("tamanho válido para o HKDF", "valid size for HKDF"));
     out
 }
 
@@ -130,10 +130,10 @@ impl Receiver {
     pub fn parse(p256dh: &str, auth: &str) -> Result<Self, String> {
         let raw = b64url_decode(p256dh)?;
         if raw.len() != 65 || raw[0] != 4 {
-            return Err("Chave do aparelho inválida".into());
+            return Err(ts!("Chave do aparelho inválida", "Invalid device key").into());
         }
-        let public = PublicKey::from_sec1_bytes(&raw).map_err(|_| "Chave do aparelho inválida".to_string())?;
-        let auth: [u8; 16] = b64url_decode(auth)?.try_into().map_err(|_| "Segredo do aparelho inválido".to_string())?;
+        let public = PublicKey::from_sec1_bytes(&raw).map_err(|_| ts!("Chave do aparelho inválida", "Invalid device key").to_string())?;
+        let auth: [u8; 16] = b64url_decode(auth)?.try_into().map_err(|_| ts!("Segredo do aparelho inválido", "Invalid device secret").to_string())?;
         Ok(Receiver { public, public_raw: raw, auth })
     }
 }
@@ -141,7 +141,7 @@ impl Receiver {
 /// Monta o corpo cifrado com uma chave efêmera e um sal dados (os testes usam os do RFC).
 fn encrypt_with(receiver: &Receiver, plaintext: &[u8], sender: &SecretKey, salt: &[u8; 16], pad: bool) -> Result<Vec<u8>, String> {
     if plaintext.len() > PLAINTEXT_MAX {
-        return Err("Aviso grande demais".into());
+        return Err(ts!("Aviso grande demais", "Notification too large").into());
     }
     let sender_public = sender.public_key().to_encoded_point(false);
     let shared = p256::ecdh::diffie_hellman(sender.to_nonzero_scalar(), receiver.public.as_affine());
@@ -159,8 +159,8 @@ fn encrypt_with(receiver: &Receiver, plaintext: &[u8], sender: &SecretKey, salt:
         record.resize(target, 0);
     }
     let cipher = Aes128Gcm::new_from_slice(&cek).map_err(|e| e.to_string())?;
-    let nonce: [u8; 12] = nonce.try_into().map_err(|_| "Falha ao cifrar o aviso".to_string())?;
-    let sealed = cipher.encrypt(&Nonce::from(nonce), record.as_slice()).map_err(|_| "Falha ao cifrar o aviso".to_string())?;
+    let nonce: [u8; 12] = nonce.try_into().map_err(|_| ts!("Falha ao cifrar o aviso", "Failed to encrypt the notification").to_string())?;
+    let sealed = cipher.encrypt(&Nonce::from(nonce), record.as_slice()).map_err(|_| ts!("Falha ao cifrar o aviso", "Failed to encrypt the notification").to_string())?;
     let mut body = Vec::with_capacity(86 + sealed.len());
     body.extend_from_slice(salt);
     body.extend_from_slice(&RECORD.to_be_bytes());
@@ -248,7 +248,7 @@ pub fn send(vapid: &Vapid, delivery: &Delivery, now: u64) -> Result<u16, String>
     if let Some(topic) = &delivery.topic {
         request = request.header("topic", topic.as_str());
     }
-    let res = request.send(&delivery.body[..]).map_err(|e| format!("Sem conexão com o serviço de push: {e}"))?;
+    let res = request.send(&delivery.body[..]).map_err(|e| tr!("Sem conexão com o serviço de push: {e}", "No connection to the push service: {e}"))?;
     Ok(res.status().as_u16())
 }
 

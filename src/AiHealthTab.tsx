@@ -15,6 +15,7 @@ import {
   IconZap,
 } from "./Icons";
 import { notify } from "./notifications";
+import { language, tr } from "./i18n";
 
 export type ProviderHealth = {
   id: string;
@@ -66,34 +67,34 @@ type ProfileDefinition = {
 const PROFILES: ProfileDefinition[] = [
   {
     id: "economico",
-    title: "Econômico",
-    badge: "Menor custo",
-    description: "O modelo mais rápido e barato em tudo: review, resumo, explicação e commit.",
-    cliHint: "Claude Code: Haiku em tudo",
-    apiHint: "Haiku, GPT-4o mini ou Gemini Flash",
+    get title() { return tr.aiHub.budget; },
+    get badge() { return tr.aiHub.lowestCost; },
+    get description() { return tr.aiHub.fastestCheapestModelForEverythingReview; },
+    get cliHint() { return tr.aiHub.claudeCodeHaikuForEverything; },
+    get apiHint() { return tr.aiHub.haikuGpt4oMiniOrGemini; },
   },
   {
     id: "balanceado",
-    title: "Balanceado",
-    badge: "Recomendado",
-    description: "Modelo intermediário no review e no resumo; o rápido na explicação e no commit.",
+    get title() { return tr.aiHub.balanced; },
+    get badge() { return tr.aiHub.recommended; },
+    get description() { return tr.aiHub.midTierModelForReviewAnd; },
     cliHint: "Claude Code: Sonnet + Haiku",
-    apiHint: "Sonnet + Haiku, GPT-4o + mini ou Gemini Pro + Flash",
+    get apiHint() { return tr.aiHub.sonnetHaikuGpt4oMiniOr; },
   },
   {
     id: "qualidade",
-    title: "Máxima Qualidade",
-    badge: "Alta precisão",
-    description: "O modelo mais forte no review, um bom no resumo e na explicação, e o mais leve no commit.",
-    cliHint: "Claude Code: Opus, Sonnet e Haiku",
-    apiHint: "Opus, o3 ou Gemini Pro no review",
+    get title() { return tr.aiHub.bestQuality; },
+    get badge() { return tr.aiHub.highAccuracy; },
+    get description() { return tr.aiHub.strongestModelForReviewGoodOne; },
+    get cliHint() { return tr.aiHub.claudeCodeOpusSonnetAndHaiku; },
+    get apiHint() { return tr.aiHub.opusO3OrGeminiProFor; },
   },
 ];
 
 const ACTION_LABELS: { key: keyof Pick<Settings, "review" | "summary" | "explain" | "commit">; label: string }[] = [
-  { key: "review", label: "Code Review" },
-  { key: "summary", label: "Resumo & Changelog" },
-  { key: "explain", label: "Explicar & Chat" },
+  { key: "review", get label() { return tr.aiHub.codeReview; } },
+  { key: "summary", get label() { return tr.aiHub.summaryChangelog; } },
+  { key: "explain", get label() { return tr.aiHub.explainChat; } },
   { key: "commit", label: "Commit" },
 ];
 
@@ -136,17 +137,17 @@ function healthStatusMeta(status: ProviderHealth["status"]): {
 } {
   switch (status) {
     case "ok":
-      return { label: "Saudável", pillClass: "pill ok-pill", cardClass: "is-ok" };
+      return { label: tr.aiHub.healthy, pillClass: "pill ok-pill", cardClass: "is-ok" };
     case "unauthenticated":
-      return { label: "Sem login", pillClass: "pill badge-warn", cardClass: "is-warn" };
+      return { label: tr.aiHub.notLoggedIn, pillClass: "pill badge-warn", cardClass: "is-warn" };
     case "missing":
-      return { label: "Não instalado", pillClass: "pill", cardClass: "is-neutral" };
+      return { label: tr.common.notInstalled, pillClass: "pill", cardClass: "is-neutral" };
     case "no_key":
-      return { label: "Sem chave", pillClass: "pill", cardClass: "is-neutral" };
+      return { label: tr.aiHub.noKey, pillClass: "pill", cardClass: "is-neutral" };
     case "error":
-      return { label: "Erro", pillClass: "pill err-pill", cardClass: "is-danger" };
+      return { label: tr.common.error, pillClass: "pill err-pill", cardClass: "is-danger" };
     default:
-      return { label: status || "Desconhecido", pillClass: "pill", cardClass: "is-neutral" };
+      return { label: status || tr.common.unknown, pillClass: "pill", cardClass: "is-neutral" };
   }
 }
 
@@ -249,7 +250,7 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
         models: [],
       },
     ];
-  }, [view, fallbackProvider]);
+  }, [view, fallbackProvider, language()]);
 
   const healthStats = useMemo(() => {
     const total = healthList.length;
@@ -276,8 +277,8 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
           : prev,
       );
       const label = PROFILES.find((p) => p.id === profile)?.title ?? profile;
-      const modeLabel = mode === "cli" ? "Modo CLI" : "Modo API";
-      notify("Perfil aplicado", `${label} (${modeLabel})`, "success");
+      const modeLabel = mode === "cli" ? tr.aiHub.cliMode : tr.aiHub.apiMode;
+      notify(tr.aiHub.profileApplied, `${label} (${modeLabel})`, "success");
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -310,8 +311,8 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
         return nextView;
       });
       notify(
-        "Fallback atualizado",
-        fallbackEnabled ? `Reserva: ${provider || "padrão"}${model ? ` (${model})` : ""}` : "Fallback automático desativado",
+        tr.aiHub.fallbackUpdated,
+        fallbackEnabled ? tr.aiHub.backup(provider || tr.common.default, model ? ` (${model})` : "") : tr.aiHub.automaticFallbackTurnedOff,
         "success",
       );
     } catch (e) {
@@ -330,33 +331,31 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
           {settingsError && (
             <button type="button" className="ghost small" onClick={() => void loadSettings()}>
               <IconRefresh size={13} />
-              <span>Tentar novamente</span>
+              <span>{tr.common.tryAgain}</span>
             </button>
           )}
         </div>
       )}
 
       {/* 1. Perfis de Custo / Qualidade */}
-      <section className="card ai-profiles-section" aria-label="Perfis de Custo e Qualidade">
+      <section className="card ai-profiles-section" aria-label={tr.aiHub.costAndQualityProfiles}>
         <div className="row">
           <div className="row grow">
             <IconSparkles size={16} />
             <div>
-              <h2>Perfis de Custo &amp; Qualidade</h2>
+              <h2>{tr.aiHub.costQualityProfiles}</h2>
               <p className="muted small">
-                Trocam a IA e o modelo de 4 ações do SheepDesk: Code Review, Resumo, Explicar &amp; Chat e Commit.
-                Não mudam as sessões que você abre no terminal ou em worktrees.
+                {tr.aiHub.theySwitchAiAndModelFor}
               </p>
               <p className="muted small">
                 {mode === "cli"
-                  ? "No modo CLI as quatro ações usam o Claude Code (Cursor, Codex e Gemini CLI não entram)."
-                  : "No modo API é usado um provedor só: Anthropic se houver chave, senão OpenAI, senão Gemini."}{" "}
-                Aplicar um perfil substitui o que estiver escolhido em IA e integrações.
+                  ? tr.aiHub.inCliModeAllFourActions
+                  : tr.aiHub.inApiModeSingleProviderIs}{" "}{tr.aiHub.applyingProfileReplacesYourCurrentChoices}
               </p>
             </div>
           </div>
 
-          <div className="tabs" role="group" aria-label="Modo de execução do perfil">
+          <div className="tabs" role="group" aria-label={tr.aiHub.profileRunMode}>
             <button
               type="button"
               className={mode === "cli" ? "active" : ""}
@@ -365,7 +364,7 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
               disabled={applyingProfile !== null}
             >
               <IconTerminal size={13} />
-              <span>Modo CLI (login)</span>
+              <span>{tr.aiHub.cliModeLogin}</span>
             </button>
             <button
               type="button"
@@ -375,7 +374,7 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
               disabled={applyingProfile !== null}
             >
               <IconLock size={13} />
-              <span>Modo API (chave)</span>
+              <span>{tr.aiHub.apiModeKey}</span>
             </button>
           </div>
         </div>
@@ -398,7 +397,7 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
                   {isActive ? (
                     <span className="pill ok-pill">
                       <IconCheck size={11} />
-                      <span>Ativo</span>
+                      <span>{tr.aiHub.active}</span>
                     </span>
                   ) : (
                     <span className="tag">{profile.badge}</span>
@@ -413,7 +412,7 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
                   </span>
                   <span className="grow" />
                   <span className="small muted">
-                    {isApplying ? "Aplicando..." : isActive ? "Em uso" : "Aplicar"}
+                    {isApplying ? tr.common.applying : isActive ? tr.common.inUse : tr.common.apply}
                   </span>
                 </div>
               </button>
@@ -421,17 +420,17 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
           })}
         </div>
 
-        <div className="ai-actions-preview" aria-label="Resumo dos modelos ativos por ação">
+        <div className="ai-actions-preview" aria-label={tr.aiHub.summaryOfActiveModelsPerAction}>
           <div className="row ai-actions-preview-head">
-            <span className="small muted">Modelos ativos nas 4 ações do SheepDesk</span>
+            <span className="small muted">{tr.aiHub.activeModelsFor4SheepdeskActions}</span>
             {activeProfile && (
               <span className="tag">
-                Perfil: {PROFILES.find((p) => p.id === activeProfile)?.title ?? activeProfile}
+                {tr.aiHub.profile(PROFILES.find((p) => p.id === activeProfile)?.title ?? activeProfile)}
               </span>
             )}
           </div>
           {loadingSettings && !view ? (
-            <div className="muted small">Carregando configuração atual...</div>
+            <div className="muted small">{tr.aiHub.loadingCurrentSettings}</div>
           ) : view ? (
             <div className="ai-actions-preview-grid">
               {ACTION_LABELS.map(({ key, label }) => {
@@ -442,14 +441,14 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
                     <span className="small muted">{label}</span>
                     <div className="row">
                       <strong>{prov?.name ?? action.provider}</strong>
-                      <span className="chip mono small">{action.model || "padrão"}</span>
+                      <span className="chip mono small">{action.model || tr.common.default}</span>
                     </div>
                   </div>
                 );
               })}
             </div>
           ) : (
-            <div className="muted small">Configurações indisponíveis.</div>
+            <div className="muted small">{tr.aiHub.settingsUnavailable}</div>
           )}
         </div>
       </section>
@@ -460,14 +459,14 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
           <div className="row grow">
             <IconShield size={16} />
             <div>
-              <h2>Fallback Automático (429 / Cota esgotada)</h2>
+              <h2>{tr.aiHub.automaticFallback429QuotaExhausted}</h2>
               <p className="muted small">
-                Redireciona automaticamente requisições da IA para um provedor reserva em caso de rate limit.
+                {tr.aiHub.automaticallyRedirectsAiRequestsToBackup}
               </p>
             </div>
           </div>
           <span className={"pill " + (fallbackEnabled ? "ok-pill" : "")}>
-            {fallbackEnabled ? "Ativado" : "Desativado"}
+            {fallbackEnabled ? tr.aiHub.enabled : tr.aiHub.disabled}
           </span>
         </div>
 
@@ -479,13 +478,13 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
             disabled={loadingSettings || savingFallback}
           />
           <span>
-            Ativar fallback automático quando o provedor principal atingir limite de cota ou erro 429
+            {tr.aiHub.turnOnAutomaticFallbackWhenMain}
           </span>
         </label>
 
         <div className="row ai-fallback-controls">
           <label className="grow">
-            <span>Provedor reserva</span>
+            <span>{tr.aiHub.backupProvider}</span>
             <select
               value={fallbackProvider}
               onChange={(e) => {
@@ -495,7 +494,7 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
               disabled={loadingSettings || savingFallback || fallbackOptions.length === 0}
             >
               {fallbackOptions.length === 0 ? (
-                <option value="">Nenhum provedor disponível</option>
+                <option value="">{tr.aiHub.noProviderAvailable}</option>
               ) : (
                 fallbackOptions.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -507,13 +506,13 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
           </label>
 
           <label className="grow">
-            <span>Modelo reserva (opcional)</span>
+            <span>{tr.aiHub.backupModelOptional}</span>
             <input
               type="text"
               list="ai-fallback-models"
               value={fallbackModel}
               onChange={(e) => setFallbackModel(e.target.value)}
-              placeholder="Padrão do provedor"
+              placeholder={tr.aiHub.providerDefault}
               disabled={loadingSettings || savingFallback}
             />
             <datalist id="ai-fallback-models">
@@ -530,28 +529,28 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
               disabled={loadingSettings || savingFallback || !fallbackProvider}
             >
               <IconZap size={14} />
-              <span>{savingFallback ? "Salvando..." : "Salvar fallback"}</span>
+              <span>{savingFallback ? tr.common.saving : tr.aiHub.saveFallback}</span>
             </button>
           </div>
         </div>
       </form>
 
       {/* 3. Saúde, Conta & Latência dos Provedores */}
-      <section className="ai-health-section" aria-label="Saúde, Conta e Latência dos Provedores">
+      <section className="ai-health-section" aria-label={tr.aiHub.providerHealthAccountAndLatency}>
         <div className="toolbar-card">
           <div className="row grow">
             <IconCpu size={16} />
-            <h2>Saúde, Conta &amp; Latência dos Provedores</h2>
+            <h2>{tr.aiHub.providerHealthAccountLatency}</h2>
             {healthStats.total > 0 && (
               <span className="pill ok-pill">
-                {healthStats.healthy}/{healthStats.total} saudáveis
+                {tr.aiHub.healthy2(healthStats.healthy, healthStats.total)}
               </span>
             )}
             {healthStats.warn > 0 && (
-              <span className="pill badge-warn">{healthStats.warn} sem login</span>
+              <span className="pill badge-warn">{tr.aiHub.notLoggedIn2(healthStats.warn)}</span>
             )}
             {healthStats.err > 0 && (
-              <span className="pill err-pill">{healthStats.err} com erro</span>
+              <span className="pill err-pill">{tr.aiHub.withErrors(healthStats.err)}</span>
             )}
           </div>
 
@@ -562,19 +561,19 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
             disabled={loadingHealth}
           >
             <IconRefresh size={14} />
-            <span>{loadingHealth ? "Testando..." : "Testar todos agora"}</span>
+            <span>{loadingHealth ? tr.common.testing : tr.aiHub.testAllNow}</span>
           </button>
 
           <button type="button" className="start" onClick={onOpenSettings}>
             <IconPlug size={14} />
-            <span>Configurar chaves e logins</span>
+            <span>{tr.aiHub.setUpKeysAndLogins}</span>
           </button>
         </div>
 
         {loadingHealth && (
           <div className="banner working" role="status">
             <IconClock size={15} />
-            <span>Verificando disponibilidade, login e latência dos provedores de IA...</span>
+            <span>{tr.aiHub.checkingAvailabilityLoginAndLatencyOf}</span>
             <div className="progress" />
           </div>
         )}
@@ -589,10 +588,10 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
         {!loadingHealth && healthList.length === 0 && !healthError ? (
           <div className="empty">
             <IconCpu size={24} />
-            <p>Nenhum provedor retornado pelo diagnóstico.</p>
+            <p>{tr.aiHub.diagnosisReturnedNoProviders}</p>
             <button type="button" className="ghost" onClick={() => void loadHealth()}>
               <IconRefresh size={14} />
-              <span>Testar novamente</span>
+              <span>{tr.aiHub.testAgain}</span>
             </button>
           </div>
         ) : (
@@ -620,15 +619,15 @@ export default function AiHealthTab({ onOpenSettings }: Props) {
 
                   <dl className="ai-health-meta">
                     <div className="ai-health-meta-row">
-                      <dt className="muted small">Conta</dt>
+                      <dt className="muted small">{tr.aiHub.account}</dt>
                       <dd className="mono small">{provider.account || "—"}</dd>
                     </div>
                     <div className="ai-health-meta-row">
-                      <dt className="muted small">Versão</dt>
+                      <dt className="muted small">{tr.aiHub.version}</dt>
                       <dd className="mono small">{provider.version || "—"}</dd>
                     </div>
                     <div className="ai-health-meta-row">
-                      <dt className="muted small">Latência</dt>
+                      <dt className="muted small">{tr.aiHub.latency}</dt>
                       <dd className="mono small">{latencyLabel}</dd>
                     </div>
                   </dl>

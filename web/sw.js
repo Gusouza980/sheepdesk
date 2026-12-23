@@ -27,7 +27,8 @@ function notificationOf(data) {
       renotify: true,
       icon: "icon-256.png",
       badge: "icon-256.png",
-      lang: "pt-BR",
+      // O texto já chega pronto, no idioma do computador; `lang` só entra se ele disser qual é.
+      ...(/^[a-z]{2}(-[A-Z]{2})?$/.test(d.lang) ? { lang: d.lang } : {}),
       data: { url: safeLink(d.url) },
     },
   };

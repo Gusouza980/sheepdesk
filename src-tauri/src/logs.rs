@@ -56,10 +56,10 @@ fn pump(mut command: Command, stop: &AtomicBool, deliver: &dyn Fn(Option<Vec<Str
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().map_err(|e| format!("Não foi possível ler os logs: {e}"))?;
+    let mut child = command.spawn().map_err(|e| tr!("Não foi possível ler os logs: {e}", "Could not read the logs: {e}"))?;
     let (send, lines) = mpsc::channel();
-    read_lines(child.stdout.take().ok_or("sem saída")?, send.clone());
-    read_lines(child.stderr.take().ok_or("sem saída de erro")?, send);
+    read_lines(child.stdout.take().ok_or(ts!("sem saída", "no output"))?, send.clone());
+    read_lines(child.stderr.take().ok_or(ts!("sem saída de erro", "no error output"))?, send);
 
     let mut batch = Vec::new();
     let mut sent = Instant::now();
@@ -101,7 +101,7 @@ pub async fn logs_tail(app: State<'_, App>, id: i64, service: Option<String>) ->
         let mut args = vec!["compose", "logs", "--no-color", "--tail", "200"];
         if let Some(service) = &service {
             if service.starts_with('-') {
-                return Err("Serviço inválido".into());
+                return Err(ts!("Serviço inválido", "Invalid service").into());
             }
             args.push(service);
         }
@@ -125,7 +125,7 @@ pub async fn logs_follow(
         let mut args = vec!["compose", "logs", "--no-color", "--timestamps", "--follow", "--tail", "500"];
         if let Some(service) = &service {
             if service.starts_with('-') {
-                return Err("Serviço inválido".into());
+                return Err(ts!("Serviço inválido", "Invalid service").into());
             }
             args.push(service);
         }

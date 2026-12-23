@@ -1,3 +1,4 @@
+import { workspaceLabel } from "./workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { Project } from "./api";
@@ -11,6 +12,7 @@ import {
   IconRefresh,
   IconX,
 } from "./Icons";
+import { tr } from "./i18n";
 
 type DbService = { service: string; engine: string };
 type Databases = { names: string[]; default: string; console: string };
@@ -50,7 +52,7 @@ type Props = {
 
 function maskSecret(val: string | null): string {
   if (val == null) return "—";
-  if (val.length === 0) return "(vazio)";
+  if (val.length === 0) return tr.database.empty2;
   return "••••••••";
 }
 
@@ -177,7 +179,7 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
     try {
       if (mode === "schema") {
         if (leftProj == null || rightProj == null || !leftDb.service || !rightDb.service || !leftDb.database || !rightDb.database) {
-          throw new Error("Selecione projeto, serviço e banco nos dois lados.");
+          throw new Error(tr.database.selectProjectServiceAndDatabaseOn);
         }
         const res = await invoke<SchemaDiffResult>("db_schema_diff", {
           leftProjectId: leftProj,
@@ -190,7 +192,7 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
         setSchemaResult(res);
       } else {
         if (leftProj == null || rightProj == null || !leftEnv.file || !rightEnv.file) {
-          throw new Error("Selecione projeto e arquivo .env nos dois lados.");
+          throw new Error(tr.database.selectProjectAndEnvFileOn);
         }
         const res = await invoke<EnvDiffEntry[]>("env_diff_projects", {
           leftProjectId: leftProj,
@@ -215,16 +217,16 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
       <div className="dialog compare-dialog" onClick={(e) => e.stopPropagation()}>
         <header>
           <IconColumns size={16} className="accent" />
-          <h3>Comparador Visual entre Projetos</h3>
+          <h3>{tr.database.visualProjectComparison}</h3>
           <div className="seg" style={{ marginLeft: 8 }}>
             <button type="button" className={mode === "schema" ? "on" : ""} onClick={() => setMode("schema")}>
               <IconDatabase size={13} /> Schema (DB)
             </button>
             <button type="button" className={mode === "env" ? "on" : ""} onClick={() => setMode("env")}>
-              <IconEnv size={13} /> Arquivos .env
+              <IconEnv size={13} /> {tr.database.envFiles}
             </button>
           </div>
-          <button type="button" className="ghost icon-btn" aria-label="Fechar" onClick={onClose}>
+          <button type="button" className="ghost icon-btn" aria-label={tr.common.close} onClick={onClose}>
             <IconX size={15} />
           </button>
         </header>
@@ -232,23 +234,23 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
         <div className="dialog-body stack">
           <div className="arena-compare-grid">
             <div className="card">
-              <strong className="small">Base (Esquerda)</strong>
-              <label className="small muted">Projeto</label>
+              <strong className="small">{tr.database.baseLeft}</strong>
+              <label className="small muted">{tr.common.project}</label>
               <select value={leftProj ?? ""} onChange={(e) => setLeftProj(Number(e.target.value))}>
                 {projects.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name} ({p.workspace})</option>
+                  <option key={p.id} value={p.id}>{p.name} ({workspaceLabel(p.workspace)})</option>
                 ))}
               </select>
               {mode === "schema" ? (
                 <>
-                  <label className="small muted">Serviço</label>
+                  <label className="small muted">{tr.common.service}</label>
                   <select value={leftDb.service} onChange={(e) => leftDb.setService(e.target.value)}>
-                    {leftDb.services.length === 0 && <option value="">Nenhum banco detectado</option>}
+                    {leftDb.services.length === 0 && <option value="">{tr.database.noDatabasesDetected}</option>}
                     {leftDb.services.map((s) => (
                       <option key={s.service} value={s.service}>{s.service} ({s.engine})</option>
                     ))}
                   </select>
-                  <label className="small muted">Banco</label>
+                  <label className="small muted">{tr.common.database}</label>
                   <select value={leftDb.database} onChange={(e) => leftDb.setDatabase(e.target.value)}>
                     {leftDb.databases.length === 0 && <option value="">—</option>}
                     {leftDb.databases.map((d) => (
@@ -258,7 +260,7 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
                 </>
               ) : (
                 <>
-                  <label className="small muted">Arquivo .env</label>
+                  <label className="small muted">{tr.database.envFile}</label>
                   <select value={leftEnv.file} onChange={(e) => leftEnv.setFile(e.target.value)}>
                     {leftEnv.files.length === 0 && <option value=".env">.env</option>}
                     {leftEnv.files.map((f) => (
@@ -270,23 +272,23 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
             </div>
 
             <div className="card">
-              <strong className="small">Alvo (Direita)</strong>
-              <label className="small muted">Projeto</label>
+              <strong className="small">{tr.database.targetRight}</strong>
+              <label className="small muted">{tr.common.project}</label>
               <select value={rightProj ?? ""} onChange={(e) => setRightProj(Number(e.target.value))}>
                 {projects.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name} ({p.workspace})</option>
+                  <option key={p.id} value={p.id}>{p.name} ({workspaceLabel(p.workspace)})</option>
                 ))}
               </select>
               {mode === "schema" ? (
                 <>
-                  <label className="small muted">Serviço</label>
+                  <label className="small muted">{tr.common.service}</label>
                   <select value={rightDb.service} onChange={(e) => rightDb.setService(e.target.value)}>
-                    {rightDb.services.length === 0 && <option value="">Nenhum banco detectado</option>}
+                    {rightDb.services.length === 0 && <option value="">{tr.database.noDatabasesDetected}</option>}
                     {rightDb.services.map((s) => (
                       <option key={s.service} value={s.service}>{s.service} ({s.engine})</option>
                     ))}
                   </select>
-                  <label className="small muted">Banco</label>
+                  <label className="small muted">{tr.common.database}</label>
                   <select value={rightDb.database} onChange={(e) => rightDb.setDatabase(e.target.value)}>
                     {rightDb.databases.length === 0 && <option value="">—</option>}
                     {rightDb.databases.map((d) => (
@@ -296,7 +298,7 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
                 </>
               ) : (
                 <>
-                  <label className="small muted">Arquivo .env</label>
+                  <label className="small muted">{tr.database.envFile}</label>
                   <select value={rightEnv.file} onChange={(e) => rightEnv.setFile(e.target.value)}>
                     {rightEnv.files.length === 0 && <option value=".env">.env</option>}
                     {rightEnv.files.map((f) => (
@@ -312,18 +314,18 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
             <div className="row">
               <label className="check small">
                 <input type="checkbox" checked={onlyDiffs} onChange={(e) => setOnlyDiffs(e.target.checked)} />
-                Somente diferenças
+                {tr.database.differencesOnly}
               </label>
               {mode === "env" && (
                 <button type="button" className="ghost small" onClick={() => setRevealValues((v) => !v)}>
                   {revealValues ? <IconEyeOff size={13} /> : <IconEye size={13} />}
-                  {revealValues ? "Ocultar valores" : "Revelar valores"}
+                  {revealValues ? tr.database.hideValues : tr.database.revealValues}
                 </button>
               )}
             </div>
             <button type="button" className="primary" disabled={busy || projects.length === 0} onClick={runCompare}>
               <IconRefresh size={14} className={busy ? "spin" : ""} />
-              {busy ? "Comparando..." : "Comparar agora"}
+              {busy ? tr.database.comparing : tr.database.compareNow}
             </button>
           </div>
 
@@ -337,13 +339,13 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
           {mode === "schema" && schemaResult && (
             <div className="stack">
               <div className="row chips">
-                <span className="chip">Iguais: <strong className="mono ok">{schemaResult.summary_same}</strong></span>
-                <span className="chip">Alteradas: <strong className="mono warn">{schemaResult.summary_changed}</strong></span>
-                <span className="chip">Só Esquerda: <strong className="mono">{schemaResult.summary_only_left}</strong></span>
-                <span className="chip">Só Direita: <strong className="mono">{schemaResult.summary_only_right}</strong></span>
+                <span className="chip">{tr.database.same(schemaResult.summary_same)}</span>
+                <span className="chip">{tr.database.changed(schemaResult.summary_changed)}</span>
+                <span className="chip">{tr.database.leftOnly(schemaResult.summary_only_left)}</span>
+                <span className="chip">{tr.database.rightOnly(schemaResult.summary_only_right)}</span>
               </div>
               {visibleTables.length === 0 ? (
-                <p className="muted small">Nenhuma diferença de schema encontrada.</p>
+                <p className="muted small">{tr.database.noSchemaDifferencesFound}</p>
               ) : (
                 <div className="compare-list">
                   {visibleTables.map((t) => (
@@ -355,9 +357,9 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
                       <table className="compare-table">
                         <thead>
                           <tr>
-                            <th>Coluna</th>
-                            <th>Esquerda</th>
-                            <th>Direita</th>
+                            <th>{tr.database.column}</th>
+                            <th>{tr.common.left}</th>
+                            <th>{tr.common.right}</th>
                             <th>Status</th>
                           </tr>
                         </thead>
@@ -388,14 +390,14 @@ export default function CompareModal({ projects, currentProjectId, onClose }: Pr
           {mode === "env" && envResult && (
             <div className="stack">
               {visibleEnv.length === 0 ? (
-                <p className="muted small">Os arquivos .env selecionados têm as mesmas chaves e valores.</p>
+                <p className="muted small">{tr.database.selectedEnvFilesHaveSameKeys}</p>
               ) : (
                 <table className="compare-table">
                   <thead>
                     <tr>
-                      <th>Chave</th>
-                      <th>Esquerda</th>
-                      <th>Direita</th>
+                      <th>{tr.common.key}</th>
+                      <th>{tr.common.left}</th>
+                      <th>{tr.common.right}</th>
                       <th>Status</th>
                     </tr>
                   </thead>

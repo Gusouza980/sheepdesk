@@ -88,7 +88,10 @@ pub const COMPOSE_FILES: [&str; 4] = ["compose.yaml", "compose.yml", "docker-com
 
 /// Resposta de tudo que precisa de containers num projeto sem compose. Não é uma falha:
 /// o projeto só não usa Docker.
-pub const NO_COMPOSE: &str = "Este projeto não usa Docker (não há arquivo compose na pasta).";
+/// O lugar da imagem de um serviço que só tem `build`: identificador, traduzido só na tela.
+pub const LOCAL_BUILD: &str = "build local";
+
+pub const NO_COMPOSE: crate::i18n::Msg = msg!("Este projeto não usa Docker (não há arquivo compose na pasta).", "This project does not use Docker (there is no compose file in the folder).");
 
 /// O projeto tem compose? Olha só os arquivos da pasta (barato e sem rodar o Docker):
 /// um dos nomes padrão ou `COMPOSE_FILE` no `.env`, que o compose também respeita.
@@ -124,7 +127,7 @@ pub fn load_config(host_dir: &str, read: impl FnOnce() -> Result<String, String>
 
 pub fn parse_config(json: &str) -> Result<Config, String> {
     let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("Resposta inesperada do docker compose: {e}"))?;
+        serde_json::from_str(json).map_err(|e| tr!("Resposta inesperada do docker compose: {e}", "Unexpected response from docker compose: {e}"))?;
     let mut config = Config { name: v["name"].as_str().unwrap_or_default().to_string(), ..Default::default() };
     for (name, s) in v["services"].as_object().into_iter().flatten() {
         let number = |x: &serde_json::Value| {
@@ -146,7 +149,7 @@ pub fn parse_config(json: &str) -> Result<Config, String> {
         config.services.insert(
             name.clone(),
             Service {
-                image: s["image"].as_str().unwrap_or("build local").to_string(),
+                image: s["image"].as_str().unwrap_or(LOCAL_BUILD).to_string(),
                 ports,
                 depends_on: s["depends_on"].as_object().map(|d| d.keys().cloned().collect()).unwrap_or_default(),
             },
@@ -166,7 +169,7 @@ pub fn compose_args(location: &Location, config: &Config, overrides: &Overrides)
     let base = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"]
         .into_iter()
         .find(|f| exists(f))
-        .ok_or("Não encontrei o arquivo compose para aplicar a troca de porta")?;
+        .ok_or(ts!("Não encontrei o arquivo compose para aplicar a troca de porta", "Could not find the compose file to apply the port change"))?;
     let stem = base.rsplit_once('.').map(|x| x.0).unwrap_or(base);
     args.extend(["-f".into(), base.to_string()]);
     for ext in ["yaml", "yml"] {
@@ -309,7 +312,7 @@ pub fn find_conflicts(
                 port,
                 suggested,
                 container_id: holder.map(|c| c.id.clone()),
-                used_by: holder.map(|c| c.name.clone()).unwrap_or_else(|| "outro programa da máquina".into()),
+                used_by: holder.map(|c| c.name.clone()).unwrap_or_else(|| ts!("outro programa da máquina", "another program on the machine").into()),
             });
         }
     }
@@ -365,7 +368,7 @@ pub fn prune(runner: &Runner, target: &str) -> Result<String, String> {
         "volumes" => &["volume", "prune", "-f"],
         "build_cache" => &["builder", "prune", "-af"],
         "all" => &["system", "prune", "-af"],
-        _ => return Err("Tipo de limpeza inválido".into()),
+        _ => return Err(ts!("Tipo de limpeza inválido", "Invalid cleanup type").into()),
     };
     runner.run_combined(None, "docker", args).map(|t| t.trim().to_string())
 }

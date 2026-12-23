@@ -20,6 +20,7 @@ import {
   IconX,
 } from "./Icons";
 import { ago } from "./PullRequests";
+import { tr } from "./i18n";
 
 export type GlobalPullItem = {
   project_id: number;
@@ -65,9 +66,9 @@ function isCiRunning(status: string | null): boolean {
 }
 
 function ciBadge(status: string | null, conclusion: string | null) {
-  if (isCiFailed(conclusion)) return { cls: "pill err-pill", label: "CI falhou", icon: "fail" as const };
+  if (isCiFailed(conclusion)) return { cls: "pill err-pill", label: tr.pulls.ciFailed, icon: "fail" as const };
   if (conclusion?.toLowerCase() === "success") return { cls: "pill ok-pill", label: "CI OK", icon: "ok" as const };
-  if (isCiRunning(status)) return { cls: "pill stale", label: "CI rodando", icon: "run" as const };
+  if (isCiRunning(status)) return { cls: "pill stale", label: tr.pulls.ciRunning, icon: "run" as const };
   return null;
 }
 
@@ -158,11 +159,11 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
       <div className="toolbar-card wrap">
         <div className="row grow">
           <IconPullRequest size={17} className="ok" />
-          <strong>Inbox Global de PRs &amp; MRs</strong>
+          <strong>{tr.pulls.globalPrMrInbox}</strong>
           {report && (
             <span className="muted small">
-              {items.length} abertos em {report.checked_projects}{" "}
-              {report.checked_projects === 1 ? "repositório" : "repositórios"}
+              {tr.pulls.openIn(items.length, report.checked_projects)}{" "}
+              {report.checked_projects === 1 ? tr.pulls.repository : tr.pulls.repositories}
             </span>
           )}
         </div>
@@ -172,17 +173,17 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filtrar título, autor, #número, branch..."
-            aria-label="Filtrar pull requests"
+            placeholder={tr.pulls.filterByTitleAuthorNumberBranch}
+            aria-label={tr.pulls.filterPullRequests}
           />
         </div>
 
         <select
-          aria-label="Filtrar PRs por projeto"
+          aria-label={tr.pulls.filterPrsByProject}
           value={projectFilter}
           onChange={(e) => setProjectFilter(e.target.value)}
         >
-          <option value="all">Todos os projetos</option>
+          <option value="all">{tr.common.allProjects}</option>
           {projectOptions.map(([id, name]) => (
             <option key={id} value={String(id)}>
               {name}
@@ -192,25 +193,25 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
 
         <button type="button" className="ghost" disabled={loading} onClick={() => void load(true)}>
           {loading ? <span className="spinner" aria-hidden="true" /> : <IconRefresh size={14} />}
-          Atualizar
+          {tr.common.refresh}
         </button>
       </div>
 
       <div className="row wrap chips">
         <button type="button" className={"pick" + (filter === "all" ? " active" : "")} onClick={() => setFilter("all")}>
-          Todos ({counts.all})
+          {tr.pulls.all(counts.all)}
         </button>
         <button type="button" className={"pick" + (filter === "review" ? " active" : "")} onClick={() => setFilter("review")}>
-          Aguardando meu review ({counts.review})
+          {tr.pulls.waitingForMyReview(counts.review)}
         </button>
         <button type="button" className={"pick" + (filter === "mine" ? " active" : "")} onClick={() => setFilter("mine")}>
-          Meus PRs ({counts.mine})
+          {tr.pulls.myPrs(counts.mine)}
         </button>
         <button type="button" className={"pick" + (filter === "ci-fail" ? " active" : "")} onClick={() => setFilter("ci-fail")}>
-          CI com falha ({counts.ciFail})
+          {tr.pulls.ciFailing(counts.ciFail)}
         </button>
         <button type="button" className={"pick" + (filter === "draft" ? " active" : "")} onClick={() => setFilter("draft")}>
-          Rascunhos ({counts.draft})
+          {tr.pulls.drafts(counts.draft)}
         </button>
       </div>
 
@@ -225,11 +226,11 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
         <div className="banner warning small">
           <IconAlert size={15} />
           <div className="grow">
-            <strong>Alguns repositórios não puderam ser consultados:</strong>
+            <strong>{tr.pulls.someRepositoriesCouldNotBeChecked}</strong>
             <div className="muted small wrap">{report.errors.join(" · ")}</div>
           </div>
           <button type="button" className="ghost" onClick={onOpenSettings}>
-            Configurar integrações
+            {tr.pulls.setUpIntegrations}
           </button>
         </div>
       )}
@@ -237,16 +238,16 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
       {loading && !report ? (
         <div className="empty">
           <span className="spinner" />
-          <div className="muted">Consultando PRs e pipelines de todos os projetos...</div>
+          <div className="muted">{tr.pulls.fetchingPrsAndPipelinesFromAll}</div>
         </div>
       ) : filtered.length === 0 ? (
         <div className="empty">
           <IconPullRequest size={26} className="muted" />
-          <strong>Nenhum PR/MR encontrado neste filtro</strong>
+          <strong>{tr.pulls.noPrsMrsMatchThisFilter}</strong>
           <p className="muted small">
             {items.length === 0
-              ? "Nenhum Pull Request ou Merge Request aberto nos repositórios conectados."
-              : "Tente limpar o filtro de projeto ou texto para ver todos os PRs."}
+              ? tr.pulls.noOpenPullRequestsOrMerge
+              : tr.pulls.tryClearingProjectOrTextFilter}
           </p>
         </div>
       ) : (
@@ -269,9 +270,9 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
                     {item.project_name}
                   </span>
                   <span className="chip mono small">#{p.number}</span>
-                  {item.review_requested && <span className="pill badge-warn">Review solicitado</span>}
-                  {item.is_mine && <span className="pill ok-pill">Meu PR</span>}
-                  {p.draft && <span className="pill">Rascunho</span>}
+                  {item.review_requested && <span className="pill badge-warn">{tr.pulls.reviewRequested}</span>}
+                  {item.is_mine && <span className="pill ok-pill">{tr.pulls.myPr}</span>}
+                  {p.draft && <span className="pill">{tr.common.draft}</span>}
                   {ci && (
                     <span className={ci.cls}>
                       {ci.icon === "ok" && <IconCheck size={11} />}
@@ -296,7 +297,7 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
                     {p.head} → {p.base}
                   </span>
                   {p.requested_reviewers && p.requested_reviewers.length > 0 && (
-                    <span>Revisores: {p.requested_reviewers.join(", ")}</span>
+                    <span>{tr.pulls.reviewers(p.requested_reviewers.join(", "))}</span>
                   )}
                   {reviewCounts.map(([sev, count]) => (
                     <span key={sev} className={"pill " + (sev === "urgente" || sev === "alto" ? "err-pill" : "stale")}>
@@ -308,7 +309,7 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
                 <div className="card-foot" style={{ marginTop: 10 }}>
                   <button type="button" className="primary" onClick={() => onOpenProjectPrs(item.project_id)}>
                     <IconFolder size={14} />
-                    Abrir PRs do projeto
+                    {tr.pulls.openTheProjectsPrs}
                   </button>
                   <button
                     type="button"
@@ -317,16 +318,16 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
                       onStartWithAi({
                         projectId: item.project_id,
                         branch: p.head,
-                        prompt: `Trabalhar no PR #${p.number} (${p.title}) da branch ${p.head} -> ${p.base}. Verifique pendências, CI e alterações necessárias.`,
+                        prompt: tr.pulls.workOnPrFromBranchCheck({ numberText: p.number, title: p.title, head: p.head, base: p.base }),
                       })
                     }
                   >
                     <IconSparkles size={14} />
-                    Trabalhar com IA
+                    {tr.pulls.workWithAi}
                   </button>
                   <button type="button" className="ghost" onClick={() => void openUrl(p.url)}>
                     <IconExternalLink size={14} />
-                    Abrir no {isGitLab ? "GitLab" : "GitHub"}
+                    {tr.pulls.openOn2} {isGitLab ? "GitLab" : "GitHub"}
                   </button>
                 </div>
               </div>

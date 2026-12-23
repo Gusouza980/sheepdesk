@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -14,6 +14,9 @@
   <link rel="apple-touch-icon" href="icon-256.png">
   <link rel="stylesheet" href="style.css">
   <script src="config.js" defer></script>
+  <script src="i18n-pt.js" defer></script>
+  <script src="i18n-en.js" defer></script>
+  <script src="i18n.js" defer></script>
   <script src="ui.js" defer></script>
   <script src="mfa.js" defer></script>
   <script src="app.js" defer></script>
@@ -26,34 +29,38 @@
     <header>
       <img src="icon-256.png" alt="">
       <h1>SheepDesk</h1>
-      <button id="logout" type="button" class="ghost" hidden>Sair</button>
+      <div class="lang" role="group" data-i18n-label="lang.label">
+        <button type="button" data-lang="pt" lang="pt-BR" title="Português">PT</button>
+        <button type="button" data-lang="en" lang="en" title="English">EN</button>
+      </div>
+      <button id="logout" type="button" class="ghost" data-i18n="login.signOut" hidden></button>
     </header>
     <section id="setup" class="setup" hidden></section>
     <div id="schema" class="schema" role="status" hidden></div>
     <form id="login" hidden>
       <div class="login-head">
-        <h2>Entrar</h2>
-        <p class="muted">Use o mesmo e-mail e senha do Acesso remoto do SheepDesk no computador.</p>
+        <h2 data-i18n="login.title"></h2>
+        <p class="muted" data-i18n="login.intro"></p>
       </div>
-      <label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="username" inputmode="email" required></label>
-      <label class="field"><span>Senha</span><input name="password" type="password" autocomplete="current-password" required></label>
-      <button class="primary">Entrar</button>
+      <label class="field"><span data-i18n="login.email"></span><input name="email" type="email" autocomplete="username" inputmode="email" required></label>
+      <label class="field"><span data-i18n="login.password"></span><input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" data-i18n="login.title"></button>
     </form>
     <form id="code" hidden>
       <div class="login-head">
-        <h2>Código do autenticador</h2>
-        <p class="muted">Abra o aplicativo autenticador e digite os 6 números do SheepDesk.</p>
+        <h2 data-i18n="code.title"></h2>
+        <p class="muted" data-i18n="code.intro"></p>
       </div>
-      <label class="field"><span>Código de 6 números</span><input name="code" class="code-input" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" placeholder="000000" required></label>
-      <button class="primary">Entrar</button>
-      <button id="code-back" type="button" class="ghost">Voltar</button>
-      <p class="hint">Perdeu o autenticador? O dono do projeto remove a verificação pelo painel do Supabase. O guia do acesso remoto mostra como.</p>
+      <label class="field"><span data-i18n="code.field"></span><input name="code" class="code-input" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" placeholder="000000" required></label>
+      <button class="primary" data-i18n="login.title"></button>
+      <button id="code-back" type="button" class="ghost" data-i18n="common.back"></button>
+      <p class="hint" data-i18n="code.lost"></p>
     </form>
     <main id="machines" aria-live="off" hidden></main>
     <section id="screen" aria-live="off" hidden></section>
   </div>
   <div id="notices">
-    <div id="error" role="alert" hidden><span id="error-text"></span><button id="error-close" type="button" class="icon-btn" aria-label="Fechar aviso">×</button></div>
+    <div id="error" role="alert" hidden><span id="error-text"></span><button id="error-close" type="button" class="icon-btn" data-i18n-label="notice.close">×</button></div>
     <div id="toast" role="status" aria-live="polite"></div>
   </div>
   <div id="sheet" hidden></div>

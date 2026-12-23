@@ -16,6 +16,7 @@ import {
   IconX,
   IconZap,
 } from "./Icons";
+import { tr } from "./i18n";
 
 export type RedisService = { service: string; image: string };
 export type RedisKey = { key: string; kind: string; ttl: number };
@@ -38,9 +39,9 @@ function isServiceRunning(runningServices: Service[] | string[], serviceName: st
 }
 
 function formatTtl(ttl: number): string {
-  if (ttl === -1) return "sem TTL";
-  if (ttl === -2) return "expirada";
-  if (ttl < 0) return "sem TTL";
+  if (ttl === -1) return tr.infra.noTtl;
+  if (ttl === -2) return tr.infra.expired;
+  if (ttl < 0) return tr.infra.noTtl;
   if (ttl < 60) return `${ttl}s`;
   const mins = Math.floor(ttl / 60);
   const secs = ttl % 60;
@@ -251,7 +252,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
       setSelectedKey("");
       setDetail(null);
       setConfirmDeleteKey(false);
-      setStatusMessage({ text: `Chave "${deleted}" removida do DB ${dbIndex}.`, error: false });
+      setStatusMessage({ text: tr.infra.keyRemovedFromDb(deleted, dbIndex), error: false });
     } catch (e) {
       setDetailError(String(e));
     } finally {
@@ -275,7 +276,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
       setSelectedKey("");
       setDetail(null);
       setConfirmDeleteKey(false);
-      setStatusMessage({ text: `DB ${dbIndex} do serviço ${serviceName} limpo com sucesso (FLUSHDB).`, error: false });
+      setStatusMessage({ text: tr.infra.dbOfServiceClearedFlushdb(dbIndex, serviceName), error: false });
     } catch (e) {
       setShowFlushModal(false);
       setFlushConfirmText("");
@@ -289,7 +290,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
     return (
       <div className="empty muted">
         <IconZap size={26} />
-        <p>Nenhum serviço Redis ou Valkey detectado neste projeto.</p>
+        <p>{tr.infra.noRedisOrValkeyServiceDetected}</p>
       </div>
     );
   }
@@ -306,7 +307,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
       >
         {services.length > 1 ? (
           <select
-            aria-label="Serviço Redis ou Valkey"
+            aria-label={tr.infra.redisOrValkeyService}
             value={serviceName}
             onChange={(e) => setChosenService(e.target.value)}
           >
@@ -327,7 +328,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
         <label className="check">
           DB
           <select
-            aria-label="Índice do banco Redis"
+            aria-label={tr.infra.redisDatabaseIndex}
             value={dbIndex}
             onChange={(e) => setDbIndex(Number(e.target.value))}
           >
@@ -344,15 +345,15 @@ export default function RedisInspector({ projectId, services, runningServices, s
           <input
             value={pattern}
             onChange={(e) => setPattern(e.target.value)}
-            placeholder="Padrão de busca (ex.: *, session:*, user:*)"
-            aria-label="Padrão de busca de chaves"
+            placeholder={tr.infra.searchPatternEGSessionUser}
+            aria-label={tr.infra.keySearchPattern}
             disabled={!running}
           />
         </div>
 
         <button type="submit" className="primary" disabled={!running || scanning}>
           <IconRefresh size={14} />
-          {scanning ? "Buscando..." : "Buscar / Atualizar"}
+          {scanning ? tr.common.searching : tr.infra.searchRefresh}
         </button>
 
         <button
@@ -363,7 +364,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
             setFlushConfirmText("");
             setShowFlushModal(true);
           }}
-          title={`Apagar todas as chaves do DB ${dbIndex}`}
+          title={tr.infra.deleteAllKeysInDb(dbIndex)}
         >
           <IconTrash size={14} />
           FLUSHDB
@@ -374,11 +375,11 @@ export default function RedisInspector({ projectId, services, runningServices, s
         <div className="banner warning">
           <IconAlert size={17} />
           <span className="grow">
-            O serviço <b className="mono">{serviceName}</b> está parado. Inicie-o para inspecionar chaves e valores.
+            {tr.infra.serviceIsStoppedStartItTo(serviceName)}
           </span>
           <button type="button" className="start" onClick={() => startService(serviceName)}>
             <IconPlay size={14} />
-            Iniciar {serviceName}
+            {tr.infra.start(serviceName)}
           </button>
         </div>
       )}
@@ -388,7 +389,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
           <span className="grow">{statusMessage.text}</span>
           <button type="button" className="ghost" onClick={() => setStatusMessage(null)}>
             <IconX size={14} />
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       )}
@@ -407,16 +408,16 @@ export default function RedisInspector({ projectId, services, runningServices, s
             <div className="row">
               <div className="section-title">
                 <IconDatabase size={15} />
-                <h2>Chaves</h2>
+                <h2>{tr.infra.keys}</h2>
                 <span className="section-count">{keys.length}</span>
               </div>
               <span className="tag mono">DB {dbIndex}</span>
             </div>
 
-            {scanning && <div className="muted small">Escaneando chaves...</div>}
+            {scanning && <div className="muted small">{tr.infra.scanningKeys}</div>}
 
             {!scanning && !scanError && keys.length === 0 && (
-              <div className="muted small">Nenhuma chave encontrada para o padrão &quot;{pattern.trim() || "*"}&quot;.</div>
+              <div className="muted small">{tr.infra.noKeysFoundForPattern(pattern.trim() || "*")}</div>
             )}
 
             <div className="redis-key-list">
@@ -438,7 +439,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
             </div>
 
             {keys.length >= DEFAULT_SCAN_LIMIT && (
-              <div className="muted small">Exibindo até {DEFAULT_SCAN_LIMIT} chaves. Refine o padrão se necessário.</div>
+              <div className="muted small">{tr.infra.showingUpToKeysNarrowPattern(DEFAULT_SCAN_LIMIT)}</div>
             )}
           </aside>
 
@@ -447,11 +448,11 @@ export default function RedisInspector({ projectId, services, runningServices, s
             {!selectedKey && (
               <div className="empty muted">
                 <IconZap size={24} />
-                <p>Selecione uma chave na lista ao lado para visualizar o valor, TTL e tipo.</p>
+                <p>{tr.infra.selectKeyFromListToSee}</p>
               </div>
             )}
 
-            {selectedKey && loadingDetail && <div className="muted small">Carregando valor da chave...</div>}
+            {selectedKey && loadingDetail && <div className="muted small">{tr.infra.loadingKeyValue}</div>}
 
             {selectedKey && detailError && (
               <div className="banner danger" role="alert">
@@ -476,7 +477,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
                     <IconClock size={12} />
                     TTL: {formatTtl(detail.ttl)}
                   </span>
-                  <span className="tag mono">Tamanho: {detail.length}</span>
+                  <span className="tag mono">{tr.infra.size(detail.length)}</span>
                   {formatted.isJson && <span className="pill ok-pill mono">JSON</span>}
                   <span className="grow" />
                   {formatted.isJson && (
@@ -486,12 +487,12 @@ export default function RedisInspector({ projectId, services, runningServices, s
                       onClick={() => setShowRaw((v) => !v)}
                     >
                       <IconCode size={13} />
-                      {showRaw ? "Formatar JSON" : "Ver bruto"}
+                      {showRaw ? tr.common.formatJson : tr.common.viewRaw}
                     </button>
                   )}
                   <button type="button" onClick={() => void handleCopyValue()}>
                     {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                    {copied ? "Copiado!" : "Copiar valor"}
+                    {copied ? tr.common.copied2 : tr.infra.copyValue}
                   </button>
                   {confirmDeleteKey ? (
                     <>
@@ -501,16 +502,16 @@ export default function RedisInspector({ projectId, services, runningServices, s
                         disabled={deletingKey}
                         onClick={() => void handleDeleteKey()}
                       >
-                        {deletingKey ? "Excluindo..." : "Confirmar exclusão"}
+                        {deletingKey ? tr.common.deleting : tr.common.confirmDeletion}
                       </button>
                       <button type="button" disabled={deletingKey} onClick={() => setConfirmDeleteKey(false)}>
-                        Cancelar
+                        {tr.common.cancel}
                       </button>
                     </>
                   ) : (
                     <button type="button" className="stop" onClick={() => setConfirmDeleteKey(true)}>
                       <IconTrash size={14} />
-                      Excluir chave
+                      {tr.infra.deleteKey}
                     </button>
                   )}
                 </div>
@@ -535,7 +536,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
           <div
             className="modal"
             role="alertdialog"
-            aria-label="Confirmar FLUSHDB"
+            aria-label={tr.infra.confirmFlushdb}
             onKeyDown={(e) => {
               if (e.key === "Escape" && !flushing) {
                 setShowFlushModal(false);
@@ -543,18 +544,16 @@ export default function RedisInspector({ projectId, services, runningServices, s
               }
             }}
           >
-            <h2>Apagar todas as chaves do DB {dbIndex}?</h2>
+            <h2>{tr.infra.deleteAllKeysInDb2(dbIndex)}</h2>
             <div className="banner danger">
               <IconAlert size={16} />
               <span className="grow">
-                Esta ação executará <b className="mono">FLUSHDB</b> em{" "}
-                <b className="mono">{serviceName}</b> (<b className="mono">DB {dbIndex}</b>) e removerá permanentemente
-                todas as chaves armazenadas neste índice.
+                {tr.infra.thisWillRunFlushdbOnDb(serviceName, dbIndex)}
               </span>
             </div>
 
             <label>
-              Confirmação dupla — digite <b className="mono">FLUSHDB</b> para habilitar a limpeza:
+              {tr.infra.doubleConfirmationTypeFlushdbToEnable}
               <input
                 autoFocus
                 className="mono"
@@ -567,7 +566,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
                   }
                 }}
                 placeholder="FLUSHDB"
-                aria-label="Digite FLUSHDB para confirmar"
+                aria-label={tr.infra.typeFlushdbToConfirm}
                 disabled={flushing}
               />
             </label>
@@ -581,7 +580,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
                   setFlushConfirmText("");
                 }}
               >
-                Cancelar
+                {tr.common.cancel}
               </button>
               <button
                 type="button"
@@ -590,7 +589,7 @@ export default function RedisInspector({ projectId, services, runningServices, s
                 onClick={() => void handleFlushDb()}
               >
                 <IconTrash size={14} />
-                {flushing ? "Limpando..." : `Executar FLUSHDB (DB ${dbIndex})`}
+                {flushing ? tr.common.cleaningUp : tr.infra.runFlushdbDb(dbIndex)}
               </button>
             </div>
           </div>

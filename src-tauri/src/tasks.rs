@@ -98,7 +98,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
 
 fn title_of(title: &str) -> Result<&str, String> {
     let title = title.trim();
-    if title.is_empty() { Err("Informe o título da tarefa".into()) } else { Ok(title) }
+    if title.is_empty() { Err(ts!("Informe o título da tarefa", "Enter the task title").into()) } else { Ok(title) }
 }
 
 fn clean_due_date(due_date: Option<&str>) -> Option<&str> {
@@ -155,7 +155,7 @@ pub fn update(db: &Connection, id: i64, project_id: i64, title: &str, notes: &st
 /// Move para uma coluna, antes de `before` ou, sem ele, no fim.
 pub fn move_to(db: &Connection, id: i64, status: i64, before: Option<i64>, now: i64) -> Result<(), String> {
     if !(0..=DONE).contains(&status) {
-        return Err("Coluna inválida".into());
+        return Err(ts!("Coluna inválida", "Invalid column").into());
     }
     if before == Some(id) {
         return Ok(());
@@ -216,7 +216,7 @@ pub fn start_timer(db: &Connection, id: i64, now: i64) -> Result<(), String> {
 /// Corrige o total lançando um ajuste, sem apagar o que já foi registrado.
 pub fn set_time(db: &Connection, id: i64, seconds: i64, now: i64) -> Result<(), String> {
     if seconds < 0 {
-        return Err("O tempo não pode ser negativo".into());
+        return Err(ts!("O tempo não pode ser negativo", "The time cannot be negative").into());
     }
     let closed: i64 = db
         .query_row(

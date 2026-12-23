@@ -4,8 +4,9 @@ import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
 import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconSparkles, IconTrash } from "./Icons";
 import IssuesModal from "./IssuesModal";
+import { isoDate, locale, tr } from "./i18n";
 
-export const COLUMNS = ["A fazer", "Em andamento", "Em revisão", "Concluído"];
+const columns = () => [tr.tasks.toDo, tr.common.inProgress, tr.common.inReview, tr.tasks.done];
 
 export const elapsed = (t: Task) =>
   t.seconds + (t.running_since ? Math.max(0, Math.floor(Date.now() / 1000) - t.running_since) : 0);
@@ -21,22 +22,15 @@ function todayIso() {
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 }
 
-function formatDate(iso: string) {
-  const parts = iso.split("-");
-  if (parts.length !== 3) return iso;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
-}
-
 function dueState(dueDate: string, status: number): { cls: string; label: string } {
   if (status < 3) {
     const today = todayIso();
     if (dueDate < today) {
-      const [, m, d] = dueDate.split("-");
-      return { cls: "due-overdue", label: `Atrasada · ${d}/${m}` };
+      return { cls: "due-overdue", label: tr.tasks.overdue(isoDate(dueDate, false)) };
     }
-    if (dueDate === today) return { cls: "due-today", label: "Hoje" };
+    if (dueDate === today) return { cls: "due-today", label: tr.common.today };
   }
-  return { cls: "due-ok", label: formatDate(dueDate) };
+  return { cls: "due-ok", label: isoDate(dueDate) };
 }
 
 /** Tarefas de todos os projetos; redesenha a cada segundo enquanto há cronômetro. */
@@ -132,7 +126,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
     setDragging(null);
   }
 
-  if (!projects.length) return <div className="empty muted">Cadastre um projeto para criar tarefas.</div>;
+  if (!projects.length) return <div className="empty muted">{tr.tasks.addProjectToCreateTasks}</div>;
 
   return (
     <>
@@ -149,23 +143,23 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
         }}
       >
         <input
-          aria-label="Nova tarefa"
-          className="grow"
-          placeholder={`Nova tarefa em ${nameOf(destination)}...`}
+          aria-label={tr.tasks.newTask}
+          className="grow new-task"
+          placeholder={tr.tasks.newTaskIn(nameOf(destination))}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
         <input
           type="date"
-          aria-label="Prazo da nova tarefa"
-          title="Prazo (opcional)"
+          aria-label={tr.tasks.newTaskDueDate}
+          title={tr.tasks.dueDateOptional}
           value={dueDate}
           onChange={(e) => setDueDate(e.target.value)}
         />
         {!project && (
           <>
             {!filter && (
-              <select aria-label="Projeto da nova tarefa" value={destination} onChange={(e) => setTarget(Number(e.target.value))}>
+              <select aria-label={tr.tasks.newTaskProject} value={destination} onChange={(e) => setTarget(Number(e.target.value))}>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -173,11 +167,11 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                 ))}
               </select>
             )}
-            <select aria-label="Filtrar por projeto" value={filter} onChange={(e) => setFilter(Number(e.target.value))}>
-              <option value={0}>Todos os projetos</option>
+            <select aria-label={tr.common.filterByProject} value={filter} onChange={(e) => setFilter(Number(e.target.value))}>
+              <option value={0}>{tr.common.allProjects}</option>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  Só {p.name}
+                  {tr.tasks.only(p.name)}
                 </option>
               ))}
             </select>
@@ -185,23 +179,23 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
         )}
         <button className="primary" disabled={!title.trim()}>
           <IconPlus size={14} />
-          Adicionar
+          {tr.common.add}
         </button>
         <button
           type="button"
-          title="Criar tarefa com descrição e prazo"
+          title={tr.tasks.createTaskWithDescriptionAndDue}
           onClick={() => setCreating(true)}
         >
-          Detalhes...
+          {tr.tasks.details}
         </button>
         {destination > 0 && (
           <button
             type="button"
-            title={`Importar issues abertas do GitHub em ${nameOf(destination)}`}
+            title={tr.tasks.importOpenGithubIssuesInto(nameOf(destination))}
             onClick={() => setIssuesOpen(true)}
           >
             <IconGitHub size={14} />
-            Importar Issues
+            {tr.tasks.importIssues}
           </button>
         )}
         <span className="pill">
@@ -211,7 +205,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
       </form>
 
       <div className="board">
-        {COLUMNS.map((column, status) => {
+        {columns().map((column, status) => {
           const list = shown.filter((t) => t.status === status);
           return (
             <section key={column} className="column" data-col={status} onDragOver={(e) => e.preventDefault()} onDrop={(e) => drop(e, status, null)}>
@@ -234,15 +228,15 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => drop(e, status, t.id)}
                   >
-                    <button className="title" title="Editar" onClick={() => setEditing(t.id)}>
+                    <button className="title" title={tr.common.edit} onClick={() => setEditing(t.id)}>
                       {t.title}
                     </button>
                     {t.notes.trim() && <div className="task-desc muted small">{t.notes}</div>}
                     <div className="row">
                       {t.priority && <span className={"pill sev " + t.priority}>{SEVERITY_NAMES[t.priority]}</span>}
-                      {t.origin === "celular" && <span className="pill">pelo celular</span>}
+                      {t.origin === "celular" && <span className="pill">{tr.tasks.fromPhone}</span>}
                       {due && (
-                        <span className={"due-pill " + due.cls} title={`Prazo: ${formatDate(t.due_date!)}`}>
+                        <span className={"due-pill " + due.cls} title={tr.tasks.due(isoDate(t.due_date!))}>
                           <IconCalendar size={11} />
                           {due.label}
                         </span>
@@ -250,7 +244,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                     </div>
                     <div className="row small muted">
                       <span className="grow wrap">
-                        {[project ? "" : nameOf(t.project_id), t.completed_at && new Date(t.completed_at * 1000).toLocaleDateString("pt-BR")]
+                        {[project ? "" : nameOf(t.project_id), t.completed_at && new Date(t.completed_at * 1000).toLocaleDateString(locale())]
                           .filter(Boolean)
                           .join(" · ")}
                       </span>
@@ -260,7 +254,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                       <div className="row small">
                         <button
                           className="branch mono grow"
-                          title={currentBranch(t.project_id) === t.branch ? "Você está nesta branch" : "Mudar para esta branch"}
+                          title={currentBranch(t.project_id) === t.branch ? tr.tasks.youAreOnThisBranch : tr.tasks.switchToThisBranch}
                           disabled={currentBranch(t.project_id) === t.branch}
                           onClick={async () => {
                             await store.change(() => api.gitSwitch(t.project_id, t.branch!, false));
@@ -269,13 +263,13 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                         >
                           <IconGitBranch size={12} /> {t.branch}
                         </button>
-                        {t.commits.length > 0 && <span className="muted">{t.commits.length} commit(s)</span>}
+                        {t.commits.length > 0 && <span className="muted">{tr.tasks.commits(t.commits.length)}</span>}
                       </div>
                     ) : (
                       status < 3 &&
                       hasGit(t.project_id) && (
                         <button className="branch" onClick={() => setBranching(t.id)}>
-                          <IconGitBranch size={12} /> Iniciar com branch
+                          <IconGitBranch size={12} /> {tr.tasks.startWithABranch}
                         </button>
                       )
                     )}
@@ -283,27 +277,27 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                       {t.running_since ? (
                         <button className="pause grow" onClick={() => store.change(api.stopTimer)}>
                           <IconPause size={13} />
-                          Pausar
+                          {tr.common.pause}
                         </button>
                       ) : (
                         <button className="grow" onClick={() => store.change(() => api.startTimer(t.id))}>
                           <IconPlay size={13} />
-                          Cronometrar
+                          {tr.tasks.startTimer}
                         </button>
                       )}
-                      <button aria-label="Mover para a coluna anterior" disabled={status === 0} onClick={() => move(t.id, status - 1)}>
+                      <button aria-label={tr.tasks.moveToPreviousColumn} disabled={status === 0} onClick={() => move(t.id, status - 1)}>
                         ←
                       </button>
                       {status < 3 && (
                         <>
-                          <button aria-label="Mover para a próxima coluna" onClick={() => move(t.id, status + 1)}>
+                          <button aria-label={tr.tasks.moveToNextColumn} onClick={() => move(t.id, status + 1)}>
                             →
                           </button>
                           {onStartWithAi && hasGit(t.project_id) && (
                             <button
                               type="button"
                               className="pick"
-                              title="Iniciar tarefa com agente de IA em worktree isolado"
+                              title={tr.tasks.startTaskWithAiAgentIn}
                               onClick={() => {
                                 if (!t.running_since) void store.change(() => api.startTimer(t.id));
                                 onStartWithAi(t);
@@ -312,7 +306,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                               <IconSparkles size={13} />
                             </button>
                           )}
-                          <button className="start" aria-label="Concluir" title="Concluir" onClick={() => move(t.id, 3)}>
+                          <button className="start" aria-label={tr.common.done} title={tr.common.done} onClick={() => move(t.id, 3)}>
                             <IconCheck size={14} />
                           </button>
                         </>
@@ -398,19 +392,19 @@ function CreateTask({
   return (
     <div className="overlay">
       <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close(false)}>
-        <h2>Nova tarefa</h2>
+        <h2>{tr.tasks.newTask}</h2>
         <label>
-          Título
-          <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus required placeholder="O que precisa ser feito?" />
+          {tr.common.title}
+          <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus required placeholder={tr.tasks.whatNeedsToBeDone} />
         </label>
         <label>
-          Descrição
-          <textarea rows={5} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Detalhes, critérios de aceite, links..." />
+          {tr.common.description}
+          <textarea rows={5} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={tr.tasks.detailsAcceptanceCriteriaLinks} />
         </label>
         <div className="row">
           {!fixedProject && (
             <label className="grow">
-              Projeto
+              {tr.common.project}
               <select value={projectId} onChange={(e) => setProjectId(Number(e.target.value))}>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -421,12 +415,12 @@ function CreateTask({
             </label>
           )}
           <label className="grow">
-            Prazo
+            {tr.tasks.dueDate}
             <div className="row">
               <input className="grow" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
               {dueDate && (
                 <button type="button" className="ghost" onClick={() => setDueDate("")}>
-                  Limpar
+                  {tr.common.clear}
                 </button>
               )}
             </div>
@@ -434,11 +428,11 @@ function CreateTask({
         </div>
         <div className="row end">
           <button type="button" onClick={() => close(false)}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button className="primary" disabled={saving || !title.trim()}>
             <IconPlus size={14} />
-            Criar tarefa
+            {tr.common.createTask}
           </button>
         </div>
       </form>
@@ -472,18 +466,18 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
   return (
     <div className="overlay">
       <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close()}>
-        <h2>Tarefa</h2>
+        <h2>{tr.tasks.task}</h2>
         <label>
-          Título
+          {tr.common.title}
           <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus required />
         </label>
         <label>
-          Descrição / Anotações
+          {tr.tasks.descriptionNotes}
           <textarea rows={task.priority ? 12 : 5} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </label>
         <div className="row">
           <label className="grow">
-            Projeto
+            {tr.common.project}
             <select value={projectId} onChange={(e) => setProjectId(Number(e.target.value))}>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -493,19 +487,19 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
             </select>
           </label>
           <label className="grow">
-            Prazo
+            {tr.tasks.dueDate}
             <div className="row">
               <input className="grow" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
               {dueDate && (
                 <button type="button" className="ghost" onClick={() => setDueDate("")}>
-                  Limpar
+                  {tr.common.clear}
                 </button>
               )}
             </div>
           </label>
         </div>
         <label>
-          {task.running_since ? "Tempo registrado em minutos (pause o cronômetro para ajustar)" : "Tempo registrado em minutos"}
+          {task.running_since ? tr.tasks.timeLoggedInMinutesPauseTimer : tr.tasks.timeLoggedInMinutes}
           <input type="number" min={0} step={1} disabled={!!task.running_since} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
         </label>
         {task.branch && (
@@ -519,7 +513,7 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
                 </div>
               ))
             ) : (
-              <div className="small muted">Nenhum commit nesta branch ainda.</div>
+              <div className="small muted">{tr.tasks.noCommitsOnThisBranchYet}</div>
             )}
           </div>
         )}
@@ -533,19 +527,19 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
                 close();
               }}
             >
-              Confirmar exclusão
+              {tr.common.confirmDeletion}
             </button>
           ) : (
             <button type="button" onClick={() => setConfirming(true)}>
               <IconTrash size={14} />
-              Excluir
+              {tr.common.delete}
             </button>
           )}
           <span className="grow" />
           <button type="button" onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
-          <button className="primary">Salvar</button>
+          <button className="primary">{tr.common.save}</button>
         </div>
       </form>
     </div>
@@ -600,13 +594,13 @@ function StartBranch({ task, store, onGit, close }: { task: Task; store: Props["
   return (
     <div className="overlay">
       <form className="modal" onSubmit={start} onKeyDown={(e) => e.key === "Escape" && close()}>
-        <h2>Iniciar “{task.title}”</h2>
+        <h2>{tr.tasks.start(task.title)}</h2>
         <label>
-          Nova branch
+          {tr.common.newBranch}
           <input className="mono" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
         </label>
         <label>
-          A partir de
+          {tr.tasks.basedOn}
           <select value={base} onChange={(e) => setBase(e.target.value)}>
             {branches.map((b) => (
               <option key={b.name} value={b.name}>
@@ -615,16 +609,16 @@ function StartBranch({ task, store, onGit, close }: { task: Task; store: Props["
             ))}
           </select>
         </label>
-        {changes > 0 && <div className="small muted">{changes} alteração(ões) ainda sem commit vão junto para a nova branch.</div>}
-        {!branches.length && !error && <div className="small muted">Lendo as branches... (o repositório precisa de ao menos um commit)</div>}
+        {changes > 0 && <div className="small muted">{tr.tasks.uncommittedChangesGoAlongToNew(changes)}</div>}
+        {!branches.length && !error && <div className="small muted">{tr.tasks.readingBranchesRepositoryNeedsAtLeast}</div>}
         {error && <pre className="error small">{error}</pre>}
         <div className="row end">
           <button type="button" onClick={close}>
-            Cancelar
+            {tr.common.cancel}
           </button>
           <button className="primary" disabled={saving || !base || !name.trim()}>
             <IconGitBranch size={14} />
-            Criar branch e cronometrar
+            {tr.tasks.createBranchAndStartTimer}
           </button>
         </div>
       </form>

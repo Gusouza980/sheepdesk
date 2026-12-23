@@ -1,5 +1,7 @@
 # Acesso remoto: use o seu próprio projeto Supabase
 
+[English](remote-access.md) · **Português**
+
 O acesso remoto deixa o celular ver e controlar os projetos do seu computador. Ele tem três partes, e todas são suas:
 
 - **O SheepDesk no computador**, que executa os pedidos.
@@ -82,6 +84,8 @@ Mudou uma variável? Recrie o container (no EasyPanel, publique de novo) e recar
 ### No celular
 
 Abra o endereço, entre com o mesmo e-mail e senha e adicione à tela de início. No iPhone, os avisos só funcionam assim.
+
+A página abre no idioma do navegador (português ou inglês) e dá para trocar em **PT / EN**, no topo; a escolha fica guardada no aparelho e vale também para o ditado por voz. O que vem do computador (resultados, erros e avisos) chega no idioma dele.
 
 ## 7. Ative a verificação em duas etapas
 
@@ -217,4 +221,5 @@ Sem o SQL, tudo o que existia continua funcionando: só o resumo no celular e o 
 - Uma sessão sem a segunda etapa recebe HTTP 403 com `code: "PT403"`. Consulta que não acharia nenhuma linha pode devolver lista vazia, sem o erro: não conclua nada a partir de uma lista vazia.
 - O teste completo roda contra Auth, PostgREST e Postgres locais, com o SQL instalado e o cadastro aberto: `SHEEPDESK_TEST_URL=http://127.0.0.1:PORTA SHEEPDESK_TEST_KEY=sb_publishable_teste cargo test --manifest-path src-tauri/Cargo.toml duas_etapas_contra -- --ignored`. Ele lista tabelas e funções pela própria API, então o que for novo também precisa entrar nele.
 - Para testar o SQL num banco descartável: `SHEEPDESK_SQL_DIR=/tmp cargo test --manifest-path src-tauri/Cargo.toml grava_o_sql -- --ignored` grava os três arquivos (instalação, atualização da versão 10 e da anterior).
+- Texto da PWA: todo ele fica em `web/i18n-pt.js` e `web/i18n-en.js`, com as mesmas chaves. `node --test web/i18n.test.mjs` falha se faltar uma chave, se sobrar texto fora dos catálogos ou se uma mensagem nova do banco (`raise exception`) não tiver tradução em `db.*`.
 - As regras da URL e da chave existem em dois lugares: `remote_server.rs` (app) e `web/40-sheepdesk-config.sh` (PWA). Mude os dois.

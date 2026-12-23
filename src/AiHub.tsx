@@ -4,6 +4,7 @@ import type { InitialHandoff } from "./AiHistoryTab";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
 import { IconClock, IconCode, IconCpu, IconEdit, IconEnv, IconShield, IconSparkles, IconZap } from "./Icons";
 import { aiSessions, getVersion, subscribe } from "./terminals";
+import { tr } from "./i18n";
 
 const AgentSkillsTab = lazy(() => import("./AgentSkillsTab"));
 const AiHealthTab = lazy(() => import("./AiHealthTab"));
@@ -69,24 +70,24 @@ export default function AiHub({
       <header className="section-head ai-hub-head">
         <div className="section-title">
           <IconSparkles size={19} />
-          <h1>Central de IAs</h1>
+          <h1>{tr.common.aiHub}</h1>
           {activePtyCount > 0 && (
             <span
               className={"pill " + (waitingPtyCount > 0 ? "badge-warn" : "ok-pill")}
               title={
                 waitingPtyCount > 0
-                  ? `${waitingPtyCount} ${waitingPtyCount === 1 ? "sessão aguardando" : "sessões aguardando"} input no terminal`
-                  : `${activePtyCount} ${activePtyCount === 1 ? "terminal de IA ativo" : "terminais de IA ativos"}`
+                  ? tr.aiHub.sessionsWaitingForInputInTerminal(waitingPtyCount)
+                  : tr.aiHub.activeAiTerminals(activePtyCount)
               }
             >
               <span className={"dot " + (waitingPtyCount > 0 ? "partial" : "on")} />
-              {activePtyCount} {activePtyCount === 1 ? "ativa" : "ativas"}
-              {waitingPtyCount > 0 ? ` · ${waitingPtyCount} aguardando` : ""}
+              {activePtyCount} {activePtyCount === 1 ? tr.aiHub.active2 : tr.aiHub.active3}
+              {waitingPtyCount > 0 ? tr.aiHub.waiting(waitingPtyCount) : ""}
             </span>
           )}
         </div>
 
-        <nav className="tabs ai-hub-tabs" aria-label="Seções da Central de IAs">
+        <nav className="tabs ai-hub-tabs" aria-label={tr.aiHub.aiHubSections}>
           <button
             type="button"
             className={tab === "sessions" ? "active" : ""}
@@ -94,14 +95,14 @@ export default function AiHub({
             onClick={() => setTab("sessions")}
           >
             <IconCpu size={14} />
-            <span>Sessões &amp; Worktrees</span>
+            <span>{tr.aiHub.sessionsWorktrees}</span>
             {activePtyCount > 0 && (
               <span
                 className={"tab-count" + (waitingPtyCount > 0 ? " badge-warn" : "")}
                 title={
                   waitingPtyCount > 0
-                    ? `${waitingPtyCount} aguardando input`
-                    : `${activePtyCount} em execução`
+                    ? tr.aiHub.waitingForInput(waitingPtyCount)
+                    : tr.aiHub.running(activePtyCount)
                 }
               >
                 {waitingPtyCount > 0 && <span className="dot partial" style={{ marginRight: 4 }} />}
@@ -117,7 +118,7 @@ export default function AiHub({
             onClick={() => setTab("usage")}
           >
             <IconZap size={14} />
-            <span>Consumo &amp; Custos</span>
+            <span>{tr.aiHub.usageCosts}</span>
           </button>
 
           <button
@@ -127,7 +128,7 @@ export default function AiHub({
             onClick={() => setTab("history")}
           >
             <IconClock size={14} />
-            <span>Histórico &amp; Handoff</span>
+            <span>{tr.aiHub.historyHandoff}</span>
           </button>
 
           <button
@@ -137,7 +138,7 @@ export default function AiHub({
             onClick={() => setTab("rules")}
           >
             <IconCode size={14} />
-            <span>Instruções &amp; MCP</span>
+            <span>{tr.aiHub.instructionsMcp}</span>
           </button>
 
           <button
@@ -157,7 +158,7 @@ export default function AiHub({
             onClick={() => setTab("prompts")}
           >
             <IconEdit size={14} />
-            <span>Prompts do app</span>
+            <span>{tr.aiHub.appPrompts}</span>
           </button>
 
           <button
@@ -167,17 +168,17 @@ export default function AiHub({
             onClick={() => setTab("health")}
           >
             <IconShield size={14} />
-            <span>Saúde &amp; Perfis</span>
+            <span>{tr.aiHub.healthProfiles}</span>
           </button>
         </nav>
 
-        <button type="button" className="ghost" onClick={onOpenSettings} title="Configurar provedores e chaves de IA">
+        <button type="button" className="ghost" onClick={onOpenSettings} title={tr.aiHub.setUpAiProvidersAndKeys}>
           <IconEnv size={14} />
-          Configurar IAs
+          {tr.aiHub.setUpAis}
         </button>
       </header>
 
-      <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>Carregando módulo...</span></div>}>
+      <Suspense fallback={<div className="row muted small" style={{ padding: 16 }}><span className="spinner" /><span>{tr.aiHub.loadingModule}</span></div>}>
         {tab === "sessions" && (
           <AiSessionsTab
             projects={projects}

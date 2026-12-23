@@ -11,6 +11,7 @@ import {
   IconTerminal,
   IconX,
 } from "./Icons";
+import { tr } from "./i18n";
 
 export type AuditVuln = {
   package: string;
@@ -35,10 +36,10 @@ export type AuditReport = {
 type SeverityKey = "critical" | "high" | "moderate" | "low";
 
 const SEVERITY_META: Record<SeverityKey, { label: string; cls: string }> = {
-  critical: { label: "Crítica", cls: "urgente" },
-  high: { label: "Alta", cls: "alto" },
-  moderate: { label: "Média", cls: "medio" },
-  low: { label: "Baixa", cls: "baixo" },
+  critical: { get label() { return tr.quality.critical; }, cls: "urgente" },
+  high: { get label() { return tr.quality.high; }, cls: "alto" },
+  moderate: { get label() { return tr.quality.medium; }, cls: "medio" },
+  low: { get label() { return tr.quality.low; }, cls: "baixo" },
 };
 
 function normalizeSeverity(severity: string): SeverityKey | null {
@@ -106,20 +107,20 @@ export default function AuditModal({
       <div
         className="modal wide"
         role="dialog"
-        aria-label={`Auditoria de dependências de ${projectName}`}
+        aria-label={tr.quality.dependencyAuditFor(projectName)}
         onKeyDown={(e) => e.key === "Escape" && close()}
       >
         <div className="row">
           <IconBox size={18} className="ok" />
           <div className="grow">
-            <h2>Auditoria de dependências</h2>
+            <h2>{tr.quality.dependencyAudit}</h2>
             <div className="muted small">{projectName}</div>
           </div>
           <button type="button" disabled={loading} onClick={runAudit}>
             <IconRefresh size={14} />
-            {loading ? "Auditando..." : "Auditar novamente"}
+            {loading ? tr.quality.auditing : tr.quality.auditAgain}
           </button>
-          <button type="button" className="ghost" aria-label="Fechar" onClick={close}>
+          <button type="button" className="ghost" aria-label={tr.common.close} onClick={close}>
             <IconX size={15} />
           </button>
         </div>
@@ -134,13 +135,13 @@ export default function AuditModal({
         {loading && !reports && (
           <div className="row muted small">
             <span className="spinner" />
-            Analisando dependências do projeto...
+            {tr.quality.analyzingTheProjectsDependencies}
           </div>
         )}
 
         {reports && reports.length === 0 && (
           <div className="empty">
-            <p className="muted small">Nenhum ecossistema de dependências compatível foi detectado neste projeto.</p>
+            <p className="muted small">{tr.quality.noSupportedDependencyEcosystemWasDetected}</p>
           </div>
         )}
 
@@ -150,8 +151,8 @@ export default function AuditModal({
               <div className="side-search grow" style={{ marginBottom: 0 }}>
                 <IconSearch size={14} />
                 <input
-                  aria-label="Filtrar vulnerabilidades por pacote ou título"
-                  placeholder="Filtrar por pacote ou descrição..."
+                  aria-label={tr.quality.filterVulnerabilitiesByPackageOrTitle}
+                  placeholder={tr.quality.filterByPackageOrDescription}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
@@ -165,7 +166,7 @@ export default function AuditModal({
                     setHiddenLevels(new Set());
                   }}
                 >
-                  Limpar filtros
+                  {tr.common.clearFilters}
                 </button>
               )}
             </div>
@@ -173,10 +174,10 @@ export default function AuditModal({
             <div className="stack audit-reports" style={{ maxHeight: "62vh", overflow: "auto", marginTop: 0 }}>
               {reports.map((report) => {
                 const summaryCards: { key: SeverityKey; label: string; count: number }[] = [
-                  { key: "critical", label: "Críticas", count: report.critical },
-                  { key: "high", label: "Altas", count: report.high },
-                  { key: "moderate", label: "Médias", count: report.moderate },
-                  { key: "low", label: "Baixas", count: report.low },
+                  { key: "critical", label: tr.quality.critical2, count: report.critical },
+                  { key: "high", label: tr.quality.high2, count: report.high },
+                  { key: "moderate", label: tr.quality.medium2, count: report.moderate },
+                  { key: "low", label: tr.quality.low2, count: report.low },
                 ];
 
                 const filteredItems = report.items.filter((item) => {
@@ -208,7 +209,7 @@ export default function AuditModal({
                           }}
                         >
                           <IconTerminal size={14} />
-                          {`Executar ${report.fix_command} no terminal`}
+                          {tr.quality.runInTheTerminal(report.fix_command)}
                         </button>
                       )}
                     </div>
@@ -235,7 +236,7 @@ export default function AuditModal({
                               (c.count === 0 ? " zero" : "")
                             }
                             aria-pressed={!hidden}
-                            title={hidden ? `Mostrar ${c.label.toLowerCase()}` : `Ocultar ${c.label.toLowerCase()}`}
+                            title={hidden ? tr.quality.show(c.label.toLowerCase()) : tr.quality.hide(c.label.toLowerCase())}
                             onClick={() => toggleLevel(c.key)}
                           >
                             <b>{c.count}</b>
@@ -248,14 +249,14 @@ export default function AuditModal({
                     {!report.error && report.total === 0 && (
                       <div className="banner success">
                         <IconCheck size={16} />
-                        <span className="grow">Nenhuma vulnerabilidade encontrada em {report.ecosystem}.</span>
+                        <span className="grow">{tr.quality.noVulnerabilitiesFoundIn(report.ecosystem)}</span>
                       </div>
                     )}
 
                     {report.items.length > 0 && (
                       <div className="stack audit-list" style={{ marginTop: 2 }}>
                         {filteredItems.length === 0 ? (
-                          <div className="muted small">Nenhuma vulnerabilidade corresponde aos filtros atuais.</div>
+                          <div className="muted small">{tr.quality.noVulnerabilitiesMatchCurrentFilters}</div>
                         ) : (
                           filteredItems.map((item, idx) => {
                             const sevKey = normalizeSeverity(item.severity);
@@ -269,7 +270,7 @@ export default function AuditModal({
                                       {meta ? meta.label : item.severity}
                                     </span>
                                     <strong className="mono">{item.package}</strong>
-                                    {item.fix_available && <span className="pill ok-pill">Correção disponível</span>}
+                                    {item.fix_available && <span className="pill ok-pill">{tr.quality.fixAvailable}</span>}
                                   </div>
                                   <div className="small muted wrap" style={{ marginTop: 4 }}>
                                     {item.title}
@@ -279,7 +280,7 @@ export default function AuditModal({
                                   <button
                                     type="button"
                                     className="ghost small"
-                                    title="Abrir aviso no navegador"
+                                    title={tr.quality.openAdvisoryInBrowser}
                                     onClick={() => openUrl(safeUrl)}
                                   >
                                     <IconExternalLink size={13} />
@@ -301,7 +302,7 @@ export default function AuditModal({
 
         <div className="row end">
           <button type="button" onClick={close}>
-            Fechar
+            {tr.common.close}
           </button>
         </div>
       </div>

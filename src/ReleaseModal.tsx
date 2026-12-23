@@ -12,6 +12,7 @@ import {
   IconTag,
   IconX,
 } from "./Icons";
+import { tr } from "./i18n";
 
 export type CommitItem = {
   hash: string;
@@ -38,9 +39,9 @@ type Props = {
 
 function buildCommitListMarkdown(commits: CommitItem[], fromRef: string, toRef: string): string {
   const rangeLabel = fromRef ? `${fromRef}..${toRef}` : toRef;
-  const lines = [`## Alterações (${rangeLabel})`, ""];
+  const lines = [tr.git.changes(rangeLabel), ""];
   if (commits.length === 0) {
-    lines.push("- Nenhum commit listado neste intervalo.");
+    lines.push(tr.git.noCommitsListedInThisRange);
   } else {
     for (const commit of commits) {
       lines.push(`- ${commit.subject} (\`${commit.hash.slice(0, 7)}\`) — ${commit.author}`);
@@ -181,7 +182,7 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch (e) {
-      setError(`Não foi possível copiar as notas: ${String(e)}`);
+      setError(tr.git.couldNotCopyNotes(String(e)));
     }
   }
 
@@ -217,13 +218,13 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
         className="modal wide release-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={`Publicar Release — ${projectName}`}
+        aria-label={tr.git.publishRelease(projectName)}
         onSubmit={(e) => void submit(e)}
       >
         <div className="row">
           <IconTag size={18} className="ok" />
           <div className="grow">
-            <h2>Publicar Release</h2>
+            <h2>{tr.git.publishRelease2}</h2>
             <div className="small muted">{projectName}</div>
           </div>
           {currentBranch && (
@@ -232,21 +233,21 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
               {currentBranch}
             </span>
           )}
-          <button type="button" className="ghost" aria-label="Fechar modal" disabled={busy} onClick={close}>
+          <button type="button" className="ghost" aria-label={tr.common.closeDialog} disabled={busy} onClick={close}>
             <IconX size={15} />
           </button>
         </div>
 
         <div className="toolbar-card release-range-bar">
           <label className="grow">
-            Referência base (de)
+            {tr.git.baseRefFrom}
             <select
-              aria-label="Referência base"
+              aria-label={tr.git.baseRef}
               value={fromRef}
               disabled={loadingTags || busy}
               onChange={(e) => setFromRef(e.target.value)}
             >
-              <option value="">Histórico completo (início)</option>
+              <option value="">{tr.git.fullHistoryBeginning}</option>
               {tags.map((tag) => (
                 <option key={tag} value={tag}>
                   {tag}
@@ -256,9 +257,9 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
           </label>
 
           <label className="grow">
-            Referência alvo (até)
+            {tr.git.targetRefTo}
             <select
-              aria-label="Referência alvo"
+              aria-label={tr.git.targetRef}
               value={toRef}
               disabled={loadingTags || busy}
               onChange={(e) => setToRef(e.target.value)}
@@ -274,8 +275,8 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
           <button
             type="button"
             className="ghost"
-            title="Atualizar lista de commits do intervalo"
-            aria-label="Atualizar commits"
+            title={tr.git.refreshRangesCommitList}
+            aria-label={tr.git.refreshCommits}
             disabled={loadingCommits || loadingTags || busy}
             onClick={() => void loadCommits(fromRef, toRef)}
           >
@@ -288,17 +289,17 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
             <span className="pill">
               <IconGitBranch size={13} className="ok" />
               <span className="mono">{commits.length}</span>
-              <span>{commits.length === 1 ? "commit" : "commits"} no intervalo</span>
+              <span>{tr.git.commitsInTheRange(commits.length)}</span>
             </span>
             <span className="small mono muted">
               {fromRef ? `${fromRef}..${toRef}` : toRef}
             </span>
             <span className="grow" />
-            {loadingCommits && <span className="small muted">Carregando commits...</span>}
+            {loadingCommits && <span className="small muted">{tr.git.loadingCommits}</span>}
           </div>
 
           {!loadingCommits && commits.length === 0 ? (
-            <div className="small muted">Nenhum commit encontrado entre as referências selecionadas.</div>
+            <div className="small muted">{tr.git.noCommitsFoundBetweenSelectedRefs}</div>
           ) : (
             <div className="release-commits-list">
               {commits.slice(0, 30).map((commit) => (
@@ -311,7 +312,7 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
                 </div>
               ))}
               {commits.length > 30 && (
-                <div className="small muted">...e mais {commits.length - 30} commit(s) neste intervalo.</div>
+                <div className="small muted">{tr.git.andMoreCommitsInThisRange(commits.length - 30)}</div>
               )}
             </div>
           )}
@@ -319,7 +320,7 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
 
         <div className="row wrap">
           <label className="grow">
-            Tag da release
+            {tr.git.releaseTag}
             <input
               value={tagName}
               onChange={(e) => setTagName(e.target.value)}
@@ -331,7 +332,7 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
           </label>
 
           <label className="grow">
-            Título da release
+            {tr.git.releaseTitle}
             <input
               value={releaseName}
               onChange={(e) => setReleaseName(e.target.value)}
@@ -341,11 +342,11 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
           </label>
 
           <label className="grow">
-            Target (branch ou commit)
+            {tr.git.targetBranchOrCommit}
             <input
               value={target}
               onChange={(e) => setTarget(e.target.value)}
-              placeholder="main ou SHA (opcional)"
+              placeholder={tr.git.mainOrShaOptional}
               disabled={busy}
             />
           </label>
@@ -354,24 +355,24 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
         <div className="row wrap">
           <button type="button" className="start" disabled={busy || loadingTags} onClick={() => void generateWithAi()}>
             <IconSparkles size={14} />
-            {generating ? "Gerando changelog..." : "✦ Gerar changelog com IA"}
+            {generating ? tr.git.generatingChangelog : tr.git.generateChangelogWithAi}
           </button>
           <button
             type="button"
             disabled={busy || loadingCommits || commits.length === 0}
             onClick={fillFromCommits}
           >
-            Montar lista dos commits
+            {tr.git.buildListFromCommits}
           </button>
           <span className="grow" />
           <button type="button" className="ghost" disabled={!body.trim()} onClick={() => void copyNotes()}>
             {copied ? <IconCheck size={14} className="ok" /> : <IconCopy size={14} />}
-            {copied ? "Copiado!" : "Copiar notas"}
+            {copied ? tr.common.copied2 : tr.git.copyNotes}
           </button>
         </div>
 
         <label>
-          Notas da release (Markdown)
+          {tr.git.releaseNotesMarkdown}
           <textarea
             rows={8}
             className="mono"
@@ -379,14 +380,14 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
             value={body}
             disabled={busy}
             onChange={(e) => setBody(e.target.value)}
-            placeholder="Descreva novidades, correções e mudanças da versão ou clique em '✦ Gerar changelog com IA'..."
+            placeholder={tr.git.describeWhatsNewFixesAndChanges}
           />
         </label>
 
         <div className="row wrap">
           <label className="check small">
             <input type="checkbox" checked={draft} disabled={busy} onChange={(e) => setDraft(e.target.checked)} />
-            Salvar como rascunho (GitHub)
+            {tr.git.saveAsDraftGithub}
           </label>
           <label className="check small">
             <input
@@ -395,7 +396,7 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
               disabled={busy}
               onChange={(e) => setPrerelease(e.target.checked)}
             />
-            Marcar como pre-release
+            {tr.git.markAsPreRelease}
           </label>
         </div>
 
@@ -410,7 +411,7 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
                 openSettings();
               }}
             >
-              Configurar IA e Tokens
+              {tr.git.setUpAiAndTokens}
             </button>
           </div>
         )}
@@ -419,10 +420,10 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
           <div className="banner success" role="status">
             <IconCheck size={16} />
             <div className="grow">
-              <strong>Release {result.tag_name} criada!</strong>
+              <strong>{tr.git.releaseCreated(result.tag_name)}</strong>
               <div className="small">
                 {result.name}
-                {result.draft ? " · Rascunho" : ""}
+                {result.draft ? tr.git.draft : ""}
                 {result.prerelease ? " · Pre-release" : ""}
               </div>
             </div>
@@ -435,7 +436,7 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
                   void openUrl(result.url);
                 }}
               >
-                <span>Abrir release</span>
+                <span>{tr.git.openRelease}</span>
                 <IconExternalLink size={13} />
               </a>
             )}
@@ -444,11 +445,11 @@ export default function ReleaseModal({ projectId, projectName, currentBranch, cl
 
         <div className="row end">
           <button type="button" disabled={busy} onClick={close}>
-            {result ? "Fechar" : "Cancelar"}
+            {result ? tr.common.close : tr.common.cancel}
           </button>
           <button type="submit" className="primary" disabled={busy || !tagName.trim()}>
             <IconTag size={14} />
-            {publishing ? "Publicando..." : "Publicar Release"}
+            {publishing ? tr.common.publishing : tr.git.publishRelease2}
           </button>
         </div>
       </form>

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { FormEvent, useState } from "react";
+import { tr } from "./i18n";
 
 export type Mfa = "unknown" | "on" | "off";
 
@@ -10,7 +11,7 @@ type Enroll = { factor: string; secret: string; qr: string[] };
 export function CodeField({ value, onChange }: { value: string; onChange: (code: string) => void }) {
   return (
     <label>
-      Código do autenticador
+      {tr.remote.authenticatorCode}
       <input
         className="mfa-code"
         required
@@ -21,7 +22,7 @@ export function CodeField({ value, onChange }: { value: string; onChange: (code:
         autoComplete="one-time-code"
         pattern="[0-9]{6}"
         placeholder="000000"
-        title="6 números"
+        title={tr.remote.n6Digits}
       />
     </label>
   );
@@ -34,7 +35,7 @@ function Qr({ rows }: { rows: string[] }) {
     .join("");
   const side = rows.length + 8;
   return (
-    <svg className="mfa-qr" viewBox={`-4 -4 ${side} ${side}`} role="img" aria-label="QR code para o autenticador" shapeRendering="crispEdges">
+    <svg className="mfa-qr" viewBox={`-4 -4 ${side} ${side}`} role="img" aria-label={tr.remote.qrCodeForAuthenticator} shapeRendering="crispEdges">
       <rect x="-4" y="-4" width={side} height={side} fill="#fff" />
       <path d={path} fill="#000" />
     </svg>
@@ -50,16 +51,16 @@ export function RemoteCode({ busy, run }: { busy: boolean; run: Run }) {
   }
   return (
     <form className="stack remote-form" onSubmit={submit}>
-      <strong>Verificação em duas etapas</strong>
-      <p className="muted small">Abra o aplicativo autenticador e digite o código de 6 números do SheepDesk.</p>
+      <strong>{tr.remote.twoStepVerification}</strong>
+      <p className="muted small">{tr.remote.openYourAuthenticatorAppAndEnter}</p>
       <CodeField value={code} onChange={setCode} />
-      <p className="muted small">Perdeu o autenticador? O dono do projeto remove a verificação pelo painel do Supabase. O guia mostra como.</p>
+      <p className="muted small">{tr.remote.lostYourAuthenticatorProjectOwnerCan}</p>
       <div className="row end">
         <button type="button" className="ghost" disabled={busy} onClick={() => void run("remote_sign_in_cancel")}>
-          Voltar
+          {tr.common.back}
         </button>
         <button type="submit" className="primary" disabled={busy || code.length !== 6}>
-          {busy ? "Conferindo..." : "Entrar"}
+          {busy ? tr.remote.verifying : tr.remote.signIn}
         </button>
       </div>
     </form>
@@ -111,39 +112,38 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
       await navigator.clipboard.writeText(secret);
       setCopied(true);
     } catch {
-      onError("Não consegui copiar. Selecione o código e copie.");
+      onError(tr.remote.couldNotCopySelectCodeAnd);
     }
   }
 
   return (
     <div className="card stack" id="remote-mfa">
       <div className="row between">
-        <strong>Verificação em duas etapas</strong>
-        <span className="small">{mfa === "on" ? "Ativa" : mfa === "off" ? "Desativada" : "Conferindo..."}</span>
+        <strong>{tr.remote.twoStepVerification}</strong>
+        <span className="small">{mfa === "on" ? tr.remote.on2 : mfa === "off" ? tr.remote.off2 : tr.remote.verifying}</span>
       </div>
       {mfa === "on" && !removing && (
         <>
           <p className="muted small">
-            Entrar pelo celular ou por outro computador pede, além da senha, o código do autenticador. Quem exige é o banco do
-            seu projeto: só com a senha, ninguém lê os dados nem manda pedidos.
+            {tr.remote.signingInFromYourPhoneOr}
           </p>
           <div className="row end">
             <button type="button" className="ghost" disabled={busy} onClick={() => { setCode(""); setRemoving(true); }}>
-              Desativar
+              {tr.remote.turnOff}
             </button>
           </div>
         </>
       )}
       {mfa === "on" && removing && (
         <form className="stack remote-form" onSubmit={disable}>
-          <p className="small">Sem ela, a senha sozinha volta a bastar para controlar o que você liberou. Confirme com o código.</p>
+          <p className="small">{tr.remote.withoutItPasswordAloneIsOnce}</p>
           <CodeField value={code} onChange={setCode} />
           <div className="row end">
             <button type="button" className="ghost" disabled={busy} onClick={() => setRemoving(false)}>
-              Cancelar
+              {tr.common.cancel}
             </button>
             <button type="submit" className="stop" disabled={busy || code.length !== 6}>
-              Desativar
+              {tr.remote.turnOff}
             </button>
           </div>
         </form>
@@ -151,12 +151,11 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
       {mfa !== "on" && !enroll && (
         <>
           <p className="muted small">
-            Recomendada. Com ela, uma senha vazada não basta para entrar: também é preciso o código de um aplicativo
-            autenticador. O celular vai pedir para entrar de novo.
+            {tr.remote.recommendedWithItLeakedPasswordIs}
           </p>
           <div className="row end">
             <button type="button" className="primary" disabled={busy || starting || mfa === "unknown"} onClick={() => void start()}>
-              {starting ? "Preparando..." : "Ativar"}
+              {starting ? tr.common.preparing : tr.common.turnOn}
             </button>
           </div>
         </>
@@ -164,30 +163,29 @@ export default function RemoteMfa({ mfa, busy, run, onError }: { mfa: Mfa; busy:
       {mfa !== "on" && enroll && (
         <form className="stack remote-form" onSubmit={activate}>
           <p className="small">
-            1. Leia o QR code com o aplicativo autenticador. Prefira um que faça backup (Google Authenticator com conta, 1Password,
-            Bitwarden, Ente Auth): se perder o celular sem backup, só o painel do Supabase resolve.
+            {tr.remote.n1ScanQrCodeWithYour}
           </p>
           <div className="mfa-enroll">
             <Qr rows={enroll.qr} />
             <div className="stack">
-              <span className="muted small">Não dá para ler? Digite este código no autenticador:</span>
+              <span className="muted small">{tr.remote.cantScanItEnterThisCode}</span>
               <code className="mfa-secret">{enroll.secret.match(/.{1,4}/g)?.join(" ")}</code>
               <div className="row">
                 <button type="button" onClick={() => void copy(enroll.secret)}>
-                  {copied ? "Copiado" : "Copiar código"}
+                  {copied ? tr.common.copied : tr.remote.copyCode}
                 </button>
               </div>
-              <span className="muted small">Ele só aparece agora. Não mostre a ninguém nem salve em texto aberto.</span>
+              <span className="muted small">{tr.remote.itIsShownOnlyNowDo}</span>
             </div>
           </div>
-          <p className="small">2. Digite o código de 6 números que o aplicativo mostra.</p>
+          <p className="small">{tr.remote.n2Enter6DigitCodeApp}</p>
           <CodeField value={code} onChange={setCode} />
           <div className="row end">
             <button type="button" className="ghost" disabled={busy} onClick={() => void cancel()}>
-              Cancelar
+              {tr.common.cancel}
             </button>
             <button type="submit" className="primary" disabled={busy || code.length !== 6}>
-              {busy ? "Conferindo..." : "Confirmar e ativar"}
+              {busy ? tr.remote.verifying : tr.remote.confirmAndTurnOn}
             </button>
           </div>
         </form>

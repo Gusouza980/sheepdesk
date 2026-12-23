@@ -24,6 +24,7 @@ import Markdown from "./Markdown";
 import { ago } from "./PullRequests";
 import ReviewPanel from "./ReviewPanel";
 import SummaryPanel, { hasDraft } from "./SummaryPanel";
+import { locale, tr } from "./i18n";
 
 type Tab = "files" | "review" | "summary";
 type Props = {
@@ -35,14 +36,14 @@ type Props = {
   tasksChanged: () => Promise<unknown>;
 };
 
-const STATUS: Record<string, [string, string]> = {
-  added: ["A", "Adicionado"],
-  modified: ["M", "Modificado"],
-  removed: ["D", "Removido"],
-  renamed: ["R", "Renomeado"],
-  copied: ["R", "Copiado"],
-  changed: ["M", "Alterado"],
-};
+const fileStatus = (): Record<string, [string, string]> => ({
+  added: ["A", tr.common.added],
+  modified: ["M", tr.common.modified],
+  removed: ["D", tr.common.removed],
+  renamed: ["R", tr.common.renamed],
+  copied: ["R", tr.common.copied],
+  changed: ["M", tr.pulls.changed],
+});
 
 export default function PrView({ project, number, provider = "github", close, openSettings, tasksChanged }: Props) {
   const isGitLab = provider === "gitlab";
@@ -107,19 +108,19 @@ export default function PrView({ project, number, provider = "github", close, op
       onKeyDown={(e) => e.key === "Escape" && !(e.target as HTMLElement).closest("textarea, input") && close()}
     >
       <header>
-        <button onClick={close} title="Voltar (Esc)">
+        <button onClick={close} title={tr.pulls.backEsc}>
           <IconArrowLeft size={14} />
           {shortNoun}
         </button>
         <div className="grow">
           <div className="pr-title">
-            <strong>{pull?.title ?? "Carregando..."}</strong> <span className="muted mono">#{number}</span>
+            <strong>{pull?.title ?? tr.common.loading}</strong> <span className="muted mono">#{number}</span>
           </div>
           {pull && (
             <div className="muted small wrap">
               {pull.author} · <span className="mono">{pull.head}</span> → <span className="mono">{pull.base}</span>
-              {pull.commits != null && <> · {pull.commits} commit(s)</>} · <b className="plus">+{pull.additions ?? 0}</b>{" "}
-              <b className="minus">−{pull.deletions ?? 0}</b> · atualizado {ago(pull.updated_at)}
+              {pull.commits != null && <> · {tr.pulls.commits(pull.commits)}</>} · <b className="plus">+{pull.additions ?? 0}</b>{" "}
+              {tr.pulls.updated(pull.deletions ?? 0, ago(pull.updated_at))}
             </div>
           )}
         </div>
@@ -131,11 +132,11 @@ export default function PrView({ project, number, provider = "github", close, op
             </button>
             <button disabled={!!summary?.running} title={using("summary")} onClick={() => run("summary")}>
               <IconSparkles size={14} />
-              {results.summary ? "Refazer resumo" : "Gerar resumo"}
+              {results.summary ? tr.pulls.redoSummary : tr.pulls.generateSummary}
             </button>
             <button className="primary" disabled={!!review?.running} title={using("review")} onClick={() => run("review")}>
               <IconSparkles size={14} />
-              {results.review ? "Refazer code review" : "Code review"}
+              {results.review ? tr.pulls.redoCodeReview : tr.common.codeReview}
             </button>
           </>
         )}
@@ -143,27 +144,27 @@ export default function PrView({ project, number, provider = "github", close, op
 
       <div className="tabs">
         <button className={tab === "files" ? "active" : ""} onClick={() => setTab("files")}>
-          Alterações ({data?.files.length ?? "…"})
+          {tr.common.changes(data?.files.length ?? "…")}
         </button>
         <button className={tab === "review" ? "active" : ""} onClick={() => setTab("review")}>
-          Code review {review?.running ? <span className="spinner" /> : results.review ? `(${findings.length})` : ""}
+          {tr.common.codeReview} {review?.running ? <span className="spinner" /> : results.review ? `(${findings.length})` : ""}
         </button>
         <button className={tab === "summary" ? "active" : ""} onClick={() => setTab("summary")}>
-          Resumo {summary?.running ? <span className="spinner" /> : results.summary ? "✓" : ""}
+          {tr.pulls.summary} {summary?.running ? <span className="spinner" /> : results.summary ? "✓" : ""}
         </button>
       </div>
 
       {error && (
         <div role="alert" className="banner danger">
           <span className="grow wrap">{error}</span>
-          <button onClick={load}>Tentar de novo</button>
+          <button onClick={load}>{tr.common.tryAgain2}</button>
         </div>
       )}
       {replacing && (
         <div className="banner warning" role="alertdialog">
-          <span className="grow">Gerar de novo substitui o resumo que você editou.</span>
-          <button onClick={() => run("summary", true)}>Substituir</button>
-          <button onClick={() => setReplacing(false)}>Manter o meu</button>
+          <span className="grow">{tr.pulls.generatingAgainReplacesSummaryYouEdited}</span>
+          <button onClick={() => run("summary", true)}>{tr.pulls.replace}</button>
+          <button onClick={() => setReplacing(false)}>{tr.pulls.keepMine}</button>
         </div>
       )}
       {[review, summary].map(
@@ -183,7 +184,7 @@ export default function PrView({ project, number, provider = "github", close, op
           ),
       )}
 
-      {!data && !error && <div className="empty muted pr-empty">Baixando o pull request...</div>}
+      {!data && !error && <div className="empty muted pr-empty">{tr.pulls.downloadingThePullRequest}</div>}
 
       {data && tab === "files" && <Files files={data.files} findings={findings} target={target} body={data.pull.body} />}
 
@@ -240,16 +241,16 @@ function JobBanner(props: { job: Job; using: string; cancel: () => void; dismiss
     return () => clearInterval(timer);
   }, [job.running]);
   const seconds = Math.floor((Date.now() - job.started) / 1000);
-  const name = job.kind === "review" ? "Code review" : "Resumo";
+  const name = job.kind === "review" ? tr.common.codeReview : tr.pulls.summary;
 
   if (job.error)
     return (
       <div role="alert" className="banner danger">
         <span className="grow wrap">
-          <b>{name} não concluído.</b> {job.error}
+          <b>{tr.pulls.notCompleted(name)}</b> {job.error}
         </span>
-        <button onClick={props.openSettings}>IA e integrações</button>
-        <button onClick={props.dismiss}>Fechar</button>
+        <button onClick={props.openSettings}>{tr.common.aiIntegrations}</button>
+        <button onClick={props.dismiss}>{tr.common.close}</button>
       </div>
     );
 
@@ -261,11 +262,11 @@ function JobBanner(props: { job: Job; using: string; cancel: () => void; dismiss
         <span className="muted">
           {" "}
           · {props.using} · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-          {job.chars > 0 && ` · ${job.chars.toLocaleString("pt-BR")} caracteres recebidos`}
+          {job.chars > 0 && tr.pulls.charactersReceived(job.chars.toLocaleString(locale()))}
         </span>
       </span>
-      <span className="muted small">Pode fechar esta tela: o trabalho continua.</span>
-      <button onClick={props.cancel}>Cancelar</button>
+      <span className="muted small">{tr.pulls.youCanCloseThisScreenWork}</span>
+      <button onClick={props.cancel}>{tr.common.cancel}</button>
       <span className="progress" />
     </div>
   );
@@ -320,7 +321,7 @@ function Files(props: { files: PullFile[]; findings: Finding[]; target: { file: 
             <div key={folder}>
               {folder && <div className="folder mono muted">{folder}</div>}
               {list.map((f) => {
-                const [code, label] = STATUS[f.status] ?? ["M", f.status];
+                const [code, label] = fileStatus()[f.status] ?? ["M", f.status];
                 const count = props.findings.filter((x) => x.file === f.filename);
                 return (
                   <div key={f.filename} className={"entry" + (f === file ? " active" : "")}>
@@ -330,7 +331,7 @@ function Files(props: { files: PullFile[]; findings: Finding[]; target: { file: 
                       </span>
                       <span className="name grow">{f.filename.slice(folder.length)}</span>
                       {count.length > 0 && (
-                        <span className={"pill sev " + count[0].severity} title="Achados do code review">
+                        <span className={"pill sev " + count[0].severity} title={tr.pulls.codeReviewFindings}>
                           {count.length}
                         </span>
                       )}
@@ -353,20 +354,20 @@ function Files(props: { files: PullFile[]; findings: Finding[]; target: { file: 
           </div>
           {props.body.trim() && (
             <button className={description ? "toggled" : ""} onClick={() => setDescription(!description)}>
-              Descrição do PR
+              {tr.pulls.prDescription}
             </button>
           )}
-          <div className="segmented" role="group" aria-label="Disposição">
+          <div className="segmented" role="group" aria-label={tr.common.layout}>
             <button className={split ? "active" : ""} onClick={() => toggle("diff.split", true, setSplit)}>
-              Lado a lado
+              {tr.common.sideBySide}
             </button>
             <button className={split ? "" : "active"} onClick={() => toggle("diff.split", false, setSplit)}>
-              Unificado
+              {tr.common.unified}
             </button>
           </div>
           <label className="check small">
             <input type="checkbox" checked={wrap} onChange={(e) => toggle("diff.wrap", e.target.checked, setWrap)} />
-            Quebrar linhas
+            {tr.common.wrapLines}
           </label>
         </div>
         <div className={"code-view" + (split ? " split" : "") + (wrap ? " wrap-lines" : "")} ref={body}>
@@ -384,8 +385,8 @@ function Files(props: { files: PullFile[]; findings: Finding[]; target: { file: 
           {file && !file.patch && (
             <div className="empty muted">
               {file.status === "renamed" && !file.additions && !file.deletions
-                ? "Arquivo renomeado, sem mudanças no conteúdo."
-                : "A plataforma não mostra o conteúdo deste arquivo (binário ou grande demais)."}
+                ? tr.pulls.fileRenamedNoContentChanges
+                : tr.pulls.platformDoesNotShowThisFiles}
             </div>
           )}
         </div>
@@ -399,7 +400,7 @@ function Note({ finding }: { finding: Finding }) {
     <div className={"finding-note " + finding.severity}>
       <div>
         <span className={"pill sev " + finding.severity}>{SEVERITY_NAMES[finding.severity]}</span> <strong>{finding.title}</strong>
-        {finding.line !== null && <span className="muted small"> · linha {finding.line}</span>}
+        {finding.line !== null && <span className="muted small"> {tr.pulls.line(finding.line)}</span>}
       </div>
       <Markdown text={finding.description} />
     </div>

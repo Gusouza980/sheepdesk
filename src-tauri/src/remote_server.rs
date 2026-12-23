@@ -29,8 +29,8 @@ pub(super) const SCHEMA: u32 = MIGRATIONS.len() as u32;
 /// O banco de antes da função de versão: tem as tabelas, mas não diz o número.
 const UNVERSIONED: u32 = 10;
 
-pub(super) const NOT_CONFIGURED: &str = "Configure o seu projeto Supabase em Acesso remoto";
-pub(super) const NOT_INSTALLED: &str = "O banco do seu projeto Supabase ainda não tem as tabelas do SheepDesk. Em Acesso remoto, copie o SQL de instalação e rode no editor SQL do Supabase.";
+pub(super) const NOT_CONFIGURED: crate::i18n::Msg = msg!("Configure o seu projeto Supabase em Acesso remoto", "Set up your Supabase project in Remote access");
+pub(super) const NOT_INSTALLED: crate::i18n::Msg = msg!("O banco do seu projeto Supabase ainda não tem as tabelas do SheepDesk. Em Acesso remoto, copie o SQL de instalação e rode no editor SQL do Supabase.", "Your Supabase project's database does not have the SheepDesk tables yet. In Remote access, copy the installation SQL and run it in the Supabase SQL editor.");
 
 /// O projeto do usuário. A chave é a pública (publishable ou anon): quem protege os dados são o
 /// login e as regras de RLS. Chave secreta nunca chega aqui.
@@ -42,7 +42,7 @@ pub(super) struct Server {
 
 impl Server {
     pub fn parse(url: &str, key: &str) -> Result<Self, String> {
-        Ok(Server { url: check_url(url, "URL do projeto")?, key: check_key(key)? })
+        Ok(Server { url: check_url(url, ts!("URL do projeto", "Project URL"))?, key: check_key(key)? })
     }
 
     /// Servidor falso dos testes, sem conferência.
@@ -62,28 +62,28 @@ impl Server {
 pub(super) fn check_url(text: &str, what: &str) -> Result<String, String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err(format!("{what}: preencha o endereço"));
+        return Err(tr!("{what}: preencha o endereço", "{what}: fill in the address"));
     }
-    let url = tauri::Url::parse(text).map_err(|_| format!("{what}: endereço inválido. Exemplo: https://abcdefgh.supabase.co"))?;
+    let url = tauri::Url::parse(text).map_err(|_| tr!("{what}: endereço inválido. Exemplo: https://abcdefgh.supabase.co", "{what}: invalid address. Example: https://abcdefgh.supabase.co"))?;
     let host = url.host_str().unwrap_or("");
     let local = matches!(host, "127.0.0.1" | "localhost");
     match url.scheme() {
         "https" => {}
         "http" if local => {}
-        "http" => return Err(format!("{what}: use https:// (http só vale para 127.0.0.1 e localhost)")),
-        _ => return Err(format!("{what}: o endereço precisa começar com https://")),
+        "http" => return Err(tr!("{what}: use https:// (http só vale para 127.0.0.1 e localhost)", "{what}: use https:// (http is only valid for 127.0.0.1 and localhost)")),
+        _ => return Err(tr!("{what}: o endereço precisa começar com https://", "{what}: the address must start with https://")),
     }
     if !url.username().is_empty() || url.password().is_some() || text.contains('@') {
-        return Err(format!("{what}: não coloque usuário nem senha no endereço"));
+        return Err(tr!("{what}: não coloque usuário nem senha no endereço", "{what}: do not put a user or password in the address"));
     }
     if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-        return Err(format!("{what}: use só o endereço, sem nada depois do domínio"));
+        return Err(tr!("{what}: use só o endereço, sem nada depois do domínio", "{what}: use only the address, with nothing after the domain"));
     }
     let valid = host.len() <= 253
         && host.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
         && (local || host.contains('.'));
     if !valid {
-        return Err(format!("{what}: domínio inválido"));
+        return Err(tr!("{what}: domínio inválido", "{what}: invalid domain"));
     }
     let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
     Ok(format!("{}://{host}{port}", url.scheme()))
@@ -92,11 +92,11 @@ pub(super) fn check_url(text: &str, what: &str) -> Result<String, String> {
 /// Aceita a chave publishable (`sb_publishable_…`) ou a anon antiga (JWT com role `anon`).
 /// Chave secreta passa por cima das regras do banco: recusada, e o erro não a repete.
 pub(super) fn check_key(text: &str) -> Result<String, String> {
-    const SECRET: &str = "Esta é a chave SECRETA do projeto: ela passa por cima de todas as proteções do banco e não pode ser usada aqui. Copie a chave publishable (começa com sb_publishable_). Se colou a secreta em algum lugar público, troque-a no painel do Supabase.";
+    const SECRET: crate::i18n::Msg = msg!("Esta é a chave SECRETA do projeto: ela passa por cima de todas as proteções do banco e não pode ser usada aqui. Copie a chave publishable (começa com sb_publishable_). Se colou a secreta em algum lugar público, troque-a no painel do Supabase.", "This is the project's SECRET key: it bypasses all the database protections and cannot be used here. Copy the publishable key (starts with sb_publishable_). If you pasted the secret one anywhere public, rotate it in the Supabase dashboard.");
     let key = text.trim();
     let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     if key.is_empty() {
-        return Err("Preencha a chave publishable do projeto".into());
+        return Err(ts!("Preencha a chave publishable do projeto", "Fill in the project's publishable key").into());
     }
     if key.starts_with("sb_secret_") {
         return Err(SECRET.into());
@@ -110,22 +110,22 @@ pub(super) fn check_key(text: &str) -> Result<String, String> {
         return match claims.as_ref().and_then(|c| c["role"].as_str()) {
             Some("anon") => Ok(key.into()),
             Some("service_role") => Err(SECRET.into()),
-            _ => Err("Esta chave não é a pública do projeto. Copie a publishable (sb_publishable_…) ou a anon.".into()),
+            _ => Err(ts!("Esta chave não é a pública do projeto. Copie a publishable (sb_publishable_…) ou a anon.", "This is not the project's public key. Copy the publishable (sb_publishable_…) or the anon key.").into()),
         };
     }
-    Err("Chave não reconhecida. Copie a publishable (sb_publishable_…) em Project Settings › API Keys.".into())
+    Err(ts!("Chave não reconhecida. Copie a publishable (sb_publishable_…) em Project Settings › API Keys.", "Key not recognized. Copy the publishable key (sb_publishable_…) in Project Settings › API Keys.").into())
 }
 
 /// Um só comando SQL (tudo ou nada) que serve para projeto vazio e para projeto já instalado:
 /// confere a versão do banco e aplica só o que falta. Com `from`, leva só as migrações depois dela.
 pub(super) fn schema_sql(from: u32) -> String {
-    let mut sql = String::from("-- SheepDesk: cole no editor SQL do SEU projeto Supabase e execute.\n");
+    let mut sql = String::from(ts!("-- SheepDesk: cole no editor SQL do SEU projeto Supabase e execute.\n", "-- SheepDesk: paste into the SQL editor of YOUR Supabase project and run.\n"));
     if from == 0 {
-        sql += "-- Instalação completa. Serve para projeto vazio e para atualizar um já instalado.\n";
+        sql += ts!("-- Instalação completa. Serve para projeto vazio e para atualizar um já instalado.\n", "-- Full installation. Works for an empty project and to update an existing one.\n");
     } else {
-        sql += &format!("-- Atualização da versão {from} para a {SCHEMA}.\n");
+        sql += &tr!("-- Atualização da versão {from} para a {SCHEMA}.\n", "-- Update from version {from} to {SCHEMA}.\n");
     }
-    sql += "-- Roda tudo ou nada, e pode ser executado de novo sem problema.\n\n";
+    sql += ts!("-- Roda tudo ou nada, e pode ser executado de novo sem problema.\n\n", "-- Runs all or nothing, and can be run again without problems.\n\n");
     sql += "do $sheepdesk$\ndeclare\n  v integer;\nbegin\n";
     sql += "  perform pg_advisory_xact_lock(hashtextextended('sheepdesk-schema', 0));\n";
     sql += "  if to_regprocedure('public.sheepdesk_schema_version()') is not null then\n";
@@ -135,18 +135,18 @@ pub(super) fn schema_sql(from: u32) -> String {
     sql += &format!("    v := {UNVERSIONED};\n");
     sql += "  elsif to_regclass('public.machines') is not null or to_regclass('public.remote_projects') is not null\n";
     sql += "     or to_regclass('public.commands') is not null or to_regclass('public.ai_tasks') is not null then\n";
-    sql += "    raise exception 'Este banco tem tabelas com os mesmos nomes das do SheepDesk, mas não é uma instalação completa dele. Nada foi alterado. Use um projeto Supabase só para o SheepDesk.';\n";
+    sql += ts!("    raise exception 'Este banco tem tabelas com os mesmos nomes das do SheepDesk, mas não é uma instalação completa dele. Nada foi alterado. Use um projeto Supabase só para o SheepDesk.';\n", "    raise exception 'This database has tables with the same names as SheepDesk''s, but it is not a complete SheepDesk installation. Nothing was changed. Use a Supabase project just for SheepDesk.';\n");
     sql += "  else\n    v := 0;\n  end if;\n";
     if from > 0 {
-        sql += &format!("  if v < {from} then\n    raise exception 'O banco está na versão %, e este SQL só atualiza a partir da {from}. Nada foi alterado. Use o SQL de instalação completo.', v;\n  end if;\n");
+        sql += &tr!("  if v < {from} then\n    raise exception 'O banco está na versão %, e este SQL só atualiza a partir da {from}. Nada foi alterado. Use o SQL de instalação completo.', v;\n  end if;\n", "  if v < {from} then\n    raise exception 'The database is at version %, and this SQL only updates from {from} on. Nothing was changed. Use the full installation SQL.', v;\n  end if;\n");
     }
     for (i, (name, text)) in MIGRATIONS.iter().enumerate().skip(from as usize) {
         let tag = format!("$migracao_{}$", i + 1);
         sql += &format!("\n  -- {name}\n  if v < {} then\n    execute {tag}\n{}\n{tag};\n  end if;\n", i + 1, text.trim_end());
     }
     sql += "end $sheepdesk$;\n\n";
-    sql += "-- A API do Supabase relê as tabelas na hora.\nnotify pgrst, 'reload schema';\n\n";
-    sql += &format!("-- Deve mostrar {SCHEMA}.\nselect public.sheepdesk_schema_version() as versao_do_sheepdesk;\n");
+    sql += ts!("-- A API do Supabase relê as tabelas na hora.\nnotify pgrst, 'reload schema';\n\n", "-- The Supabase API reloads the tables right away.\nnotify pgrst, 'reload schema';\n\n");
+    sql += &tr!("-- Deve mostrar {SCHEMA}.\nselect public.sheepdesk_schema_version() as versao_do_sheepdesk;\n", "-- Should show {SCHEMA}.\nselect public.sheepdesk_schema_version() as versao_do_sheepdesk;\n");
     sql
 }
 
@@ -194,7 +194,7 @@ fn get(server: &Server, path: &str, body: Option<&str>) -> Result<(u16, Value), 
         None => agent.get(url).header("apikey", &server.key).call(),
         Some(b) => agent.post(url).header("apikey", &server.key).header("content-type", "application/json").send(b),
     };
-    let mut res = sent.map_err(|e| format!("Não consegui falar com o projeto: {e}"))?;
+    let mut res = sent.map_err(|e| tr!("Não consegui falar com o projeto: {e}", "Could not reach the project: {e}"))?;
     let status = res.status().as_u16();
     let text = res.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
@@ -209,10 +209,10 @@ fn missing(body: &Value) -> bool {
 pub(super) fn check(server: &Server) -> Result<Check, String> {
     let (status, body) = get(server, "/auth/v1/settings", None)?;
     if matches!(status, 401 | 403) {
-        return Err("O projeto respondeu, mas recusou a chave. Confira se a chave publishable é deste projeto.".into());
+        return Err(ts!("O projeto respondeu, mas recusou a chave. Confira se a chave publishable é deste projeto.", "The project responded, but refused the key. Check that the publishable key is from this project.").into());
     }
     if status != 200 || !body["external"].is_object() {
-        return Err(format!("O endereço respondeu, mas não parece um projeto Supabase (código {status}). Confira a URL. Projeto pausado também responde assim: reative no painel."));
+        return Err(tr!("O endereço respondeu, mas não parece um projeto Supabase (código {status}). Confira a URL. Projeto pausado também responde assim: reative no painel.", "The address responded, but it does not look like a Supabase project (code {status}). Check the URL. A paused project also responds this way: resume it in the dashboard."));
     }
     // Sem login as tabelas são proibidas; se nem existem, a API diz outra coisa.
     let schema = match get(server, "/rest/v1/machines?select=id&limit=1", None) {
@@ -228,7 +228,7 @@ impl Remote {
     pub(super) fn read_schema(&self) -> Result<Schema, String> {
         let (status, body) = self.rest_raw("POST", "rpc/sheepdesk_schema_version", json!({}), "return=representation")?;
         let found = if (200..300).contains(&status) {
-            Schema::of(body.as_u64().and_then(|v| u32::try_from(v).ok()).ok_or("O banco respondeu uma versão que não entendi")?)
+            Schema::of(body.as_u64().and_then(|v| u32::try_from(v).ok()).ok_or(ts!("O banco respondeu uma versão que não entendi", "The database reported a version that could not be understood"))?)
         } else if missing(&body) {
             // Sem a função: ou o banco é de antes dela, ou está vazio.
             let (status, body) = self.rest_raw("GET", "push_subscriptions?select=id&limit=1", Value::Null, "")?;

@@ -129,6 +129,11 @@ pub struct ConflictFile {
 }
 
 /// Nome curto da branch (sem o prefixo do remoto, ex.: `origin/develop` -> `develop`).
+/// Dia, mês e hora na ordem de cada idioma.
+fn short_date() -> &'static str {
+    ts!("--date=format:%d/%m %H:%M", "--date=format:%b %d %H:%M")
+}
+
 pub fn short_name(name: &str, remote: bool) -> &str {
     if remote { name.split_once('/').map(|x| x.1).unwrap_or(name) } else { name }
 }
@@ -234,7 +239,7 @@ impl Repo {
                 self.git(&["for-each-ref", "--format=%(HEAD)%09%(refname)%09%(upstream:short)", "refs/heads", "refs/remotes"])
             });
             let log = scope.spawn(|| {
-                self.git(&["log", "-n", "21", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"])
+                self.git(&["log", "-n", "21", short_date(), "--format=%h%x09%an%x09%ad%x09%s"])
             });
             let raw = self.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]);
             (raw, refs.join().unwrap(), log.join().unwrap())
@@ -269,7 +274,7 @@ impl Repo {
         let limit = limit.clamp(1, 100);
         let skip_arg = format!("--skip={skip}");
         let count_arg = (limit + 1).to_string();
-        let raw = match self.git(&["log", &skip_arg, "-n", &count_arg, "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"]) {
+        let raw = match self.git(&["log", &skip_arg, "-n", &count_arg, short_date(), "--format=%h%x09%an%x09%ad%x09%s"]) {
             Ok(out) => out,
             Err(e) if e.contains("does not have any commits yet") => return Ok(LogPage { commits: Vec::new(), has_more: false }),
             Err(e) => return Err(e),
@@ -341,7 +346,7 @@ impl Repo {
     }
     pub fn commit(&self, message: &str) -> Result<(), String> {
         if message.trim().is_empty() {
-            return Err("Escreva a mensagem do commit".into());
+            return Err(ts!("Escreva a mensagem do commit", "Write the commit message").into());
         }
         self.git_with_input(&["commit", "-F", "-"], Some(message)).map(|_| ())
     }
@@ -365,13 +370,13 @@ impl Repo {
             .lines()
             .find(|r| *r == "origin")
             .or_else(|| remotes.lines().next())
-            .ok_or("O repositório não tem remoto configurado")?;
+            .ok_or(ts!("O repositório não tem remoto configurado", "The repository has no remote configured"))?;
         self.talk(&["push", "-u", remote, &head.branch])
     }
 
     fn check_name(&self, name: &str) -> Result<(), String> {
         if name.starts_with('-') || self.git(&["check-ref-format", "--branch", name]).is_err() {
-            return Err(format!("Nome de branch inválido: {name}"));
+            return Err(tr!("Nome de branch inválido: {name}", "Invalid branch name: {name}"));
         }
         Ok(())
     }
@@ -387,7 +392,7 @@ impl Repo {
     }
 
     pub fn stash_list(&self) -> Result<Vec<StashEntry>, String> {
-        let raw = self.git(&["stash", "list", "--date=format:%d/%m %H:%M", "--format=%gd%x09%ad%x09%gs"])?;
+        let raw = self.git(&["stash", "list", short_date(), "--format=%gd%x09%ad%x09%gs"])?;
         Ok(parse_stashes(&raw))
     }
 
@@ -412,13 +417,13 @@ impl Repo {
         check_stash_ref(stash_ref)?;
         match action {
             "apply" | "pop" | "drop" => self.talk(&["stash", action, stash_ref]),
-            _ => Err(format!("Ação de stash inválida: {action}")),
+            _ => Err(tr!("Ação de stash inválida: {action}", "Invalid stash action: {action}")),
         }
     }
 
     pub fn commit_detail(&self, hash: &str) -> Result<CommitDetail, String> {
         check_hash(hash)?;
-        let meta = self.git(&["show", "-s", "--date=format:%d/%m/%Y %H:%M", "--format=%H%x09%an%x09%ad%x09%s%x1f%b", hash])?;
+        let meta = self.git(&["show", "-s", ts!("--date=format:%d/%m/%Y %H:%M", "--date=format:%b %d, %Y %H:%M"), "--format=%H%x09%an%x09%ad%x09%s%x1f%b", hash])?;
         let (header, body) = meta.split_once('\x1f').unwrap_or((meta.as_str(), ""));
         let mut cols = header.splitn(4, '\t');
         let full_hash = cols.next().unwrap_or(hash).trim().to_string();
@@ -451,7 +456,7 @@ impl Repo {
         match action {
             "cherry-pick" => self.talk(&["cherry-pick", hash]),
             "revert" => self.talk(&["revert", "--no-edit", hash]),
-            _ => Err(format!("Ação inválida: {action}")),
+            _ => Err(tr!("Ação inválida: {action}", "Invalid action: {action}")),
         }
     }
 
@@ -478,7 +483,7 @@ impl Repo {
     pub fn between(&self, base: &str, branch: &str) -> Result<Vec<Commit>, String> {
         self.check_name(branch)?;
         let range = format!("{base}..refs/heads/{branch}");
-        let log = self.git(&["log", "--first-parent", "--no-merges", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s", &range, "--"])?;
+        let log = self.git(&["log", "--first-parent", "--no-merges", short_date(), "--format=%h%x09%an%x09%ad%x09%s", &range, "--"])?;
         Ok(parse_log(&log))
     }
 
@@ -494,10 +499,10 @@ impl Repo {
             return self.git(&["branch", if force { "-D" } else { "-d" }, name]).map(|_| ());
         }
         let Some((remote_name, branch)) = name.split_once('/') else {
-            return Err(format!("Branch remota inválida: {name}"));
+            return Err(tr!("Branch remota inválida: {name}", "Invalid remote branch: {name}"));
         };
         if remote_name.is_empty() || remote_name.starts_with('-') {
-            return Err(format!("Remoto inválido: {remote_name}"));
+            return Err(tr!("Remoto inválido: {remote_name}", "Invalid remote: {remote_name}"));
         }
         self.check_name(branch)?;
         self.talk(&["push", remote_name, "--delete", branch]).map(|_| ())
@@ -551,7 +556,7 @@ impl Repo {
 
     pub fn recent_commits(&self, hours: u32) -> Result<Vec<Commit>, String> {
         let since = format!("--since={hours}.hours.ago");
-        let raw = match self.git(&["log", &since, "-n", "50", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s"]) {
+        let raw = match self.git(&["log", &since, "-n", "50", short_date(), "--format=%h%x09%an%x09%ad%x09%s"]) {
             Ok(out) => out,
             Err(e) if e.contains("does not have any commits yet") => return Ok(Vec::new()),
             Err(e) => return Err(e),
@@ -572,7 +577,7 @@ impl Repo {
 
     /// Quantos commits da branch não estão em nenhuma branch remota conhecida.
     pub fn unpublished(&self, branch: &str) -> Result<u32, String> {
-        self.git(&["rev-list", "--count", &format!("refs/heads/{branch}"), "--not", "--remotes"])?.trim().parse().map_err(|_| "Resposta inesperada do git".to_string())
+        self.git(&["rev-list", "--count", &format!("refs/heads/{branch}"), "--not", "--remotes"])?.trim().parse().map_err(|_| ts!("Resposta inesperada do git", "Unexpected response from git").to_string())
     }
 
     pub fn has_remote(&self) -> bool {
@@ -612,7 +617,7 @@ impl Repo {
         }
         if r.starts_with("refs/") {
             if self.git(&["check-ref-format", r]).is_err() {
-                return Err(format!("Referência inválida: {r}"));
+                return Err(tr!("Referência inválida: {r}", "Invalid reference: {r}"));
             }
             return Ok(());
         }
@@ -625,10 +630,10 @@ impl Repo {
             Runner::Wsl(_) => self
                 .runner
                 .run(Some(&self.dir), "cat", &["--", path])
-                .map_err(|e| format!("Não foi possível ler {path}: {e}"))?,
+                .map_err(|e| tr!("Não foi possível ler {path}: {e}", "Could not read {path}: {e}"))?,
             Runner::Native => {
                 let full = Path::new(&self.dir).join(path);
-                std::fs::read_to_string(&full).map_err(|e| format!("Não foi possível ler {path}: {e}"))?
+                std::fs::read_to_string(&full).map_err(|e| tr!("Não foi possível ler {path}: {e}", "Could not read {path}: {e}"))?
             }
         };
         Ok(parse_conflicts(path, &content))
@@ -640,11 +645,11 @@ impl Repo {
             Runner::Wsl(_) => {
                 self.runner
                     .run_with_input(Some(&self.dir), "sh", &["-c", "cat > \"$1\"", "sh", path], Some(content))
-                    .map_err(|e| format!("Não foi possível gravar {path}: {e}"))?;
+                    .map_err(|e| tr!("Não foi possível gravar {path}: {e}", "Could not save {path}: {e}"))?;
             }
             Runner::Native => {
                 let full = Path::new(&self.dir).join(path);
-                std::fs::write(&full, content).map_err(|e| format!("Não foi possível gravar {path}: {e}"))?;
+                std::fs::write(&full, content).map_err(|e| tr!("Não foi possível gravar {path}: {e}", "Could not save {path}: {e}"))?;
             }
         }
         self.git(&["add", "--", path]).map(|_| ())
@@ -665,7 +670,7 @@ impl Repo {
         let from = from.trim();
         let to = to.trim();
         if to.is_empty() {
-            return Err("Informe a referência de destino".into());
+            return Err(ts!("Informe a referência de destino", "Enter the target reference").into());
         }
         self.check_log_ref(to)?;
         let range = if from.is_empty() {
@@ -674,7 +679,7 @@ impl Repo {
             self.check_log_ref(from)?;
             format!("{from}..{to}")
         };
-        let raw = match self.git(&["log", "-n", "200", "--date=format:%d/%m %H:%M", "--format=%h%x09%an%x09%ad%x09%s", &range, "--"]) {
+        let raw = match self.git(&["log", "-n", "200", short_date(), "--format=%h%x09%an%x09%ad%x09%s", &range, "--"]) {
             Ok(out) => out,
             Err(e) if e.contains("does not have any commits yet") => return Ok(Vec::new()),
             Err(e) => return Err(e),
@@ -685,7 +690,7 @@ impl Repo {
 
 fn check_rel_path(path: &str) -> Result<(), String> {
     if path.trim().is_empty() || path.starts_with('-') || path.contains(['\0', '\n', '\r']) {
-        return Err(format!("Caminho relativo inválido: {path}"));
+        return Err(tr!("Caminho relativo inválido: {path}", "Invalid relative path: {path}"));
     }
     let p = Path::new(path);
     if p.is_absolute()
@@ -700,7 +705,7 @@ fn check_rel_path(path: &str) -> Result<(), String> {
         })
         || path.split(['/', '\\']).any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
-        return Err(format!("Caminho relativo inseguro: {path}"));
+        return Err(tr!("Caminho relativo inseguro: {path}", "Unsafe relative path: {path}"));
     }
     Ok(())
 }
@@ -959,17 +964,17 @@ fn check_stash_ref(r: &str) -> Result<(), String> {
         .strip_prefix("stash@{")
         .and_then(|s| s.strip_suffix('}'))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    if valid { Ok(()) } else { Err(format!("Stash inválido: {r}")) }
+    if valid { Ok(()) } else { Err(tr!("Stash inválido: {r}", "Invalid stash: {r}")) }
 }
 
 fn check_hash(h: &str) -> Result<(), String> {
     let valid = (4..=40).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit());
-    if valid { Ok(()) } else { Err(format!("Hash de commit inválido: {h}")) }
+    if valid { Ok(()) } else { Err(tr!("Hash de commit inválido: {h}", "Invalid commit hash: {h}")) }
 }
 
 fn check_worktree_path(path: &str) -> Result<(), String> {
     if path.trim().is_empty() || path.trim_start().starts_with('-') || path.contains(['\n', '\r', '\0']) {
-        return Err(format!("Caminho de worktree inválido: {path}"));
+        return Err(tr!("Caminho de worktree inválido: {path}", "Invalid worktree path: {path}"));
     }
     Ok(())
 }
@@ -986,7 +991,7 @@ fn check_ref(name: &str) -> Result<(), String> {
         || name.contains("@{")
         || name.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
         || name.split('/').any(|seg| seg.is_empty() || seg.starts_with('.') || seg.ends_with(".lock"));
-    if invalid { Err(format!("Referência inválida: {name}")) } else { Ok(()) }
+    if invalid { Err(tr!("Referência inválida: {name}", "Invalid reference: {name}")) } else { Ok(()) }
 }
 
 /// Interpreta a saída de `git worktree list --porcelain`.

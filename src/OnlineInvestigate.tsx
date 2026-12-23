@@ -12,6 +12,7 @@ import {
   type InvestigationSession,
   type SavedInvestigation,
 } from "./investigate";
+import { decimal, locale, tr } from "./i18n";
 
 const POLL_MS = 1500;
 
@@ -110,15 +111,15 @@ export default function OnlineInvestigate({
 
   const active = session && (session.status === "rodando" || session.status === "aguardando");
   const disabledReason = !server.ai_allowed
-    ? "A chave \"Permitir que a IA veja dados deste servidor\" está desligada no cadastro."
+    ? tr.online.allowAiToSeeThisServers
     : !trusted
-      ? "Confirme antes a impressão digital do servidor (Testar conexão)."
+      ? tr.online.firstConfirmServersFingerprintTestConnection
       : blocked
-        ? "As conexões estão bloqueadas (\"Desconectar tudo\")."
+        ? tr.online.connectionsAreBlockedDisconnectAll
         : !server.connected
-          ? "Conecte ao servidor primeiro (botão Conectar). A IA nunca abre a conexão."
+          ? tr.online.connectToServerFirstConnectButton
           : !project
-            ? "Abra a investigação a partir de um projeto associado a este servidor."
+            ? tr.online.openInvestigationFromProjectLinkedTo
             : support && !support.ok
               ? support.reason
               : null;
@@ -128,11 +129,11 @@ export default function OnlineInvestigate({
       <div className="investigate">
         <div className="toolbar-card">
           <button type="button" className="ghost" onClick={() => setViewing(null)}>
-            Voltar
+            {tr.common.back}
           </button>
-          <b className="grow">Relatório de {new Date(viewing.created_at * 1000).toLocaleString("pt-BR")}</b>
+          <b className="grow">{tr.online.reportFrom(new Date(viewing.created_at * 1000).toLocaleString(locale()))}</b>
         </div>
-        <p className="small muted">Pergunta: {viewing.question}</p>
+        <p className="small muted">{tr.online.question(viewing.question)}</p>
         <ReportCard report={viewing.report} reportId={viewing.id} projectId={viewing.project_id} timeline={viewing.timeline} onCreateTask={onCreateTask} onFixLocally={onFixLocally} />
       </div>
     );
@@ -145,20 +146,19 @@ export default function OnlineInvestigate({
           <div className="card investigate-off">
             <div className="row">
               <IconShield size={18} />
-              <b className="grow">Investigar com IA está desligado para este servidor</b>
+              <b className="grow">{tr.online.investigateWithAiIsTurnedOff}</b>
             </div>
             <p className="small">
-              Para a IA ler logs, arquivos e o banco deste servidor, ligue <b>"Permitir que a IA veja dados deste servidor"</b> no passo 4 do cadastro (Segurança
-              e IA). Ela vem desligada porque investigar significa <b>enviar dados do servidor ao provedor de IA</b>.
+              {tr.online.toLetAiReadThisServers}.
             </p>
             <div className="row">
               <button type="button" className="primary" disabled title={disabledReason ?? undefined}>
                 <IconSparkles size={14} />
-                Investigar
+                {tr.online.investigate}
               </button>
               {onEdit && (
                 <button type="button" onClick={() => onEdit(server)}>
-                  Abrir o cadastro
+                  {tr.online.openServerSettings}
                 </button>
               )}
             </div>
@@ -167,28 +167,24 @@ export default function OnlineInvestigate({
           <div className="card">
             <div className="row">
               <IconSparkles size={16} />
-              <b className="grow">Investigar um problema com IA (somente leitura)</b>
+              <b className="grow">{tr.online.investigateProblemWithAiReadOnly}</b>
             </div>
             <textarea
               className="investigate-question"
-              aria-label="O que está acontecendo"
+              aria-label={tr.online.whatIsGoingOn}
               rows={3}
               maxLength={4000}
-              placeholder="Ex.: desde as 8h o checkout devolve erro 500 para alguns clientes. O que está causando?"
+              placeholder={tr.online.eGSince8AmCheckout}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
             />
             <div className="ai-send-box small">
-              <b>O que vai para o provedor de IA:</b> trechos de logs, arquivos de texto das pastas liberadas, status do servidor e linhas de consultas SELECT
-              ao banco, <b>depois</b> de esconder segredos (senhas, tokens, chaves) e mascarar dados sensíveis (CPF, cartão, e-mail, colunas como senha). A IA também
-              lê uma cópia do seu código local (o commit atual, sem .env e chaves). Ela não tem terminal, não escreve nada e não altera o servidor; cada leitura
-              aparece na linha do tempo e na auditoria. Limites: {40} leituras, ~1,4 MB e 20 min por investigação.
+              {tr.online.whatGoesToAiProviderLog(40)}
             </div>
             {prod && (
               <label className="check small prod-confirm">
                 <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
-                Entendo que este é um servidor de <b>PRODUÇÃO</b> e que dados dele (mascarados) serão enviados ao provedor de IA. Isso inclui consultas SELECT ao banco
-                nesta investigação.
+                {tr.online.iUnderstandThatThisIsProduction}
               </label>
             )}
             {disabledReason && (
@@ -201,7 +197,7 @@ export default function OnlineInvestigate({
               <span className="grow" />
               <button type="button" className="primary" disabled={!!disabledReason || busy || !question.trim() || (prod && !confirm)} onClick={() => void start()}>
                 <IconSparkles size={14} />
-                {busy ? "Preparando..." : "Investigar"}
+                {busy ? tr.common.preparing : tr.online.investigate}
               </button>
             </div>
           </div>
@@ -217,17 +213,17 @@ export default function OnlineInvestigate({
         <span className={"dot " + (session.status === "rodando" ? "on pulse" : session.status === "erro" ? "err" : "none")} />
         <b>{STATUS[session.status] ?? session.status}</b>
         <span className="muted small grow">
-          {session.calls}/{session.max_calls} leituras do servidor · {fileSize(session.bytes)} de {fileSize(session.max_bytes)}
+          {tr.online.serverReadsOf({ calls: session.calls, max_calls: session.max_calls, fileSize: fileSize(session.bytes), fileSize2: fileSize(session.max_bytes) })}
         </span>
         {active && (
           <button type="button" className="stop" onClick={() => void stop()}>
             <IconStop size={13} />
-            Parar
+            {tr.common.stop}
           </button>
         )}
         {!active && (
           <button type="button" onClick={() => setSession(null)}>
-            Nova investigação
+            {tr.online.newInvestigation}
           </button>
         )}
         <DisconnectButton blocked={blocked} changed={changed} />
@@ -258,10 +254,10 @@ export default function OnlineInvestigate({
 }
 
 const STATUS: Record<string, string> = {
-  rodando: "A IA está investigando",
-  aguardando: "A IA respondeu: você pode perguntar mais",
-  parado: "Investigação parada",
-  erro: "A investigação falhou",
+  get rodando() { return tr.online.theAiIsInvestigating; },
+  get aguardando() { return tr.online.aiRepliedYouCanAskMore; },
+  get parado() { return tr.online.investigationStopped; },
+  get erro() { return tr.online.theInvestigationFailed; },
 };
 
 function CommitStrip({ session }: { session: InvestigationSession }) {
@@ -270,7 +266,7 @@ function CommitStrip({ session }: { session: InvestigationSession }) {
     return (
       <div className="banner info small">
         <IconCode size={14} />
-        <span>Código local: {session.local_head ? <code className="mono">{session.local_head.slice(0, 10)}</code> : "—"}. Sem pasta do projeto no servidor: o commit implantado não foi comparado.</span>
+        <span>{tr.online.localCode} {session.local_head ? <code className="mono">{session.local_head.slice(0, 10)}</code> : "—"}{tr.online.noProjectFolderOnServerDeployed}</span>
       </div>
     );
   }
@@ -280,8 +276,8 @@ function CommitStrip({ session }: { session: InvestigationSession }) {
       {same ? <IconCheck size={14} /> : <IconAlert size={14} />}
       {relationBadge(c)}
       <span className="grow">
-        {commitPhrase(c)} Servidor <code className="mono">{c.remote.slice(0, 10)}</code> · local <code className="mono">{(c.local ?? "").slice(0, 10) || "—"}</code>.
-        {!same && " A IA lê o código local: o que roda no servidor pode ser diferente."}
+        {tr.online.serverLocal({ commitPhrase: commitPhrase(c), remote: c.remote.slice(0, 10), local: (c.local ?? "").slice(0, 10) || "—" })}.
+        {!same && tr.online.aiReadsLocalCodeWhatRuns}
       </span>
     </div>
   );
@@ -295,17 +291,17 @@ function Conversation({ session, onSend }: { session: InvestigationSession; onSe
   }, [session.messages.length]);
   return (
     <section className="card conversation">
-      <div className="card-title">Conversa</div>
+      <div className="card-title">{tr.online.conversation}</div>
       <div className="messages" ref={box}>
         {session.messages.map((m, i) => (
           <div key={i} className={"msg " + m.role}>
-            <span className="msg-who">{m.role === "voce" ? "Você" : m.role === "ia" ? "IA" : "SheepDesk"}</span>
+            <span className="msg-who">{m.role === "voce" ? tr.common.you : m.role === "ia" ? tr.common.ai : "SheepDesk"}</span>
             <div className="msg-text">{m.text}</div>
           </div>
         ))}
         {session.status === "rodando" && (
           <div className="row muted small">
-            <span className="spinner" /> A IA está lendo e pensando...
+            <span className="spinner" /> {tr.online.aiIsReadingAndThinking}
           </div>
         )}
       </div>
@@ -318,9 +314,9 @@ function Conversation({ session, onSend }: { session: InvestigationSession; onSe
             void onSend(text).then(() => setText(""));
           }}
         >
-          <input className="grow" aria-label="Mensagem para a IA" placeholder="Pergunte mais ou peça para olhar outra coisa..." value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} />
+          <input className="grow" aria-label={tr.online.messageToTheAi} placeholder={tr.online.askMoreOrTellItTo} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} />
           <button type="submit" className="primary" disabled={!text.trim()}>
-            Enviar
+            {tr.common.send}
           </button>
         </form>
       )}
@@ -340,8 +336,8 @@ export function Timeline({ items, highlight }: { items: InvestigationItem[]; hig
   const [open, setOpen] = useState<Set<number>>(new Set());
   return (
     <section className="card timeline">
-      <div className="card-title">Linha do tempo ({items.filter((i) => i.source === "servidor").length} leituras do servidor)</div>
-      {!items.length && <p className="muted small">Cada leitura aparece aqui, recolhida. Abra para ver o que foi pedido e o que voltou (já mascarado).</p>}
+      <div className="card-title">{tr.online.timelineServerReads(items.filter((i) => i.source === "servidor").length)}</div>
+      {!items.length && <p className="muted small">{tr.online.eachReadShowsUpHereCollapsed}</p>}
       <div className="timeline-items">
         {items.map((it) => {
           const isOpen = open.has(it.n) || highlight === it.n;
@@ -360,16 +356,16 @@ export function Timeline({ items, highlight }: { items: InvestigationItem[]; hig
                 <span className="grow ellipsis">{it.summary}</span>
                 {it.source === "servidor" && (
                   <span className="muted small">
-                    {(it.ms / 1000).toFixed(1)} s · {fileSize(it.bytes)}
+                    {decimal(it.ms / 1000, 1)} s · {fileSize(it.bytes)}
                   </span>
                 )}
               </button>
               {isOpen && it.source === "servidor" && (
                 <div className="tl-body">
-                  <div className="small muted">Pedido:</div>
+                  <div className="small muted">{tr.online.request}</div>
                   <code className="mono small tl-args">{JSON.stringify(it.args)}</code>
-                  <div className="small muted">Resposta (mascarada) enviada à IA:</div>
-                  <pre className="tl-output mono">{it.output || "(vazio)"}</pre>
+                  <div className="small muted">{tr.online.responseMaskedSentToAi}</div>
+                  <pre className="tl-output mono">{it.output || tr.common.empty2}</pre>
                 </div>
               )}
             </div>
@@ -403,7 +399,7 @@ function ReportCard({
     try {
       const t = await investigateApi.texts(reportId);
       await onCreateTask(projectId, t.title, t.notes);
-      setDone("Tarefa criada com o relatório nas notas.");
+      setDone(tr.online.taskCreatedWithReportInIts);
     } catch (e) {
       setError(e);
     }
@@ -422,16 +418,16 @@ function ReportCard({
     <section className="card report">
       <div className="row">
         <IconSparkles size={16} />
-        <b className="grow">Relatório da investigação</b>
-        <span className={"status-badge " + (report.confidence === "alta" ? "on" : report.confidence === "media" ? "partial" : "")}>confiança {report.confidence === "media" ? "média" : report.confidence}</span>
+        <b className="grow">{tr.online.investigationReport}</b>
+        <span className={"status-badge " + (report.confidence === "alta" ? "on" : report.confidence === "media" ? "partial" : "")}>{tr.online.confidence} {{ alta: tr.online.high, media: tr.online.medium, baixa: tr.online.low }[report.confidence] ?? report.confidence}</span>
       </div>
       <div>
-        <div className="small muted">Causa provável</div>
+        <div className="small muted">{tr.online.likelyCause}</div>
         <p className="report-cause">{report.cause}</p>
       </div>
       {report.evidence.length > 0 && (
         <div>
-          <div className="small muted">Evidências</div>
+          <div className="small muted">{tr.online.evidence}</div>
           <ul className="tight">
             {report.evidence.map((e, i) => (
               <li key={i}>
@@ -452,12 +448,12 @@ function ReportCard({
       )}
       {report.files.length > 0 && (
         <div>
-          <div className="small muted">Código local envolvido</div>
+          <div className="small muted">{tr.online.localCodeInvolved}</div>
           <ul className="tight">
             {report.files.map((f, i) => (
               <li key={i}>
                 <code className="mono">{f.path}</code>
-                {f.lines && <span className="muted"> (linhas {f.lines})</span>}: {f.why}
+                {f.lines && <span className="muted"> {tr.online.lines(f.lines)}</span>}: {f.why}
               </li>
             ))}
           </ul>
@@ -465,7 +461,7 @@ function ReportCard({
       )}
       {report.next_steps.length > 0 && (
         <div>
-          <div className="small muted">Próximos passos</div>
+          <div className="small muted">{tr.online.nextSteps}</div>
           <ol className="tight">
             {report.next_steps.map((s, i) => (
               <li key={i}>{s}</li>
@@ -475,14 +471,14 @@ function ReportCard({
       )}
       {error !== null && <ErrorBox error={error} />}
       <div className="row">
-        <span className="small muted grow">{done || "A correção é feita no código local (cópia isolada + PR); nada é executado no servidor."}</span>
+        <span className="small muted grow">{done || tr.online.fixIsMadeInLocalCode}</span>
         <button type="button" disabled={!reportId || !onCreateTask} onClick={() => void task()}>
           <IconTasks size={13} />
-          Criar tarefa
+          {tr.common.createTask}
         </button>
         <button type="button" className="primary" disabled={!reportId || !onFixLocally} onClick={() => void fix()}>
           <IconCode size={13} />
-          Corrigir no código local
+          {tr.online.fixInLocalCode}
         </button>
       </div>
     </section>
@@ -493,7 +489,7 @@ function History({ items, open }: { items: SavedInvestigation[]; open: (s: Saved
   if (!items.length) return null;
   return (
     <section className="card">
-      <div className="card-title">Relatórios salvos deste servidor</div>
+      <div className="card-title">{tr.online.savedReportsForThisServer}</div>
       {items.map((h) => (
         <button key={h.id} type="button" className="history-row" onClick={() => open(h)}>
           <IconSparkles size={12} />
@@ -501,7 +497,7 @@ function History({ items, open }: { items: SavedInvestigation[]; open: (s: Saved
           <span className="muted small ellipsis" style={{ maxWidth: 260 }}>
             {h.question}
           </span>
-          <span className="muted small">{new Date(h.created_at * 1000).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+          <span className="muted small">{new Date(h.created_at * 1000).toLocaleString(locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
         </button>
       ))}
     </section>

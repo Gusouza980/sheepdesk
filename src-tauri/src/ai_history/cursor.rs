@@ -157,7 +157,7 @@ pub(super) fn excerpts(id: &str) -> Vec<String> {
     msgs[msgs.len().saturating_sub(MAX_EXCERPT_MESSAGES)..]
         .iter()
         .map(|(user, text)| {
-            let label = if *user { "Usuário" } else { "Assistente" };
+            let label = if *user { ts!("Usuário", "User") } else { ts!("Assistente", "Assistant") };
             format!("- **{label}**: {}", truncate_inline(text, MAX_MESSAGE_CHARS))
         })
         .collect()

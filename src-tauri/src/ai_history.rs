@@ -31,7 +31,7 @@ const MAX_HANDOFF_BRIEF_CHARS: usize = 3_500;
 const MAX_EXCERPT_MESSAGES: usize = 8;
 const MAX_MESSAGE_CHARS: usize = 500;
 
-const HANDOFF_SKILL: &str = "\
+const HANDOFF_SKILL: crate::i18n::Msg = msg!("\
 Você é um assistente técnico especialista em continuidade de tarefas entre agentes de código (Claude Code, Codex, Cursor e Gemini).\n\
 Com base EXCLUSIVAMENTE no contexto fornecido (diretório, branch, arquivos modificados, diff e trechos recentes da sessão),\n\
 gere um resumo de handoff claro, objetivo e estruturado em Markdown (pt-BR) contendo:\n\
@@ -39,7 +39,15 @@ gere um resumo de handoff claro, objetivo e estruturado em Markdown (pt-BR) cont
 2. O que já foi alterado ou investigado\n\
 3. Arquivos principais envolvidos\n\
 4. Próximos passos recomendados para continuar sem perder contexto\n\
-Não invente arquivos, comandos ou alterações que não estejam no contexto.";
+Não invente arquivos, comandos ou alterações que não estejam no contexto.", "\
+You are a technical assistant specialized in handing tasks over between coding agents (Claude Code, Codex, Cursor and Gemini).\n\
+Based EXCLUSIVELY on the context provided (directory, branch, modified files, diff and recent excerpts of the session),\n\
+write a clear, objective and structured handoff summary in Markdown, in English, containing:\n\
+1. Current goal of the task\n\
+2. What has already been changed or investigated\n\
+3. Main files involved\n\
+4. Recommended next steps to continue without losing context\n\
+Do not invent files, commands or changes that are not in the context.");
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct CliSessionSummary {
@@ -95,7 +103,7 @@ fn validate_session_id(id: &str) -> Result<&str, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     if !valid {
-        return Err(format!("ID de sessão inválido: {trimmed}"));
+        return Err(tr!("ID de sessão inválido: {trimmed}", "Invalid session ID: {trimmed}"));
     }
     Ok(trimmed)
 }
@@ -108,7 +116,7 @@ pub fn build_resume_command(cli: &str, id: &str) -> Result<String, String> {
         "codex" => Ok(format!("codex resume {safe_id}")),
         "gemini" => Ok(format!("gemini --resume {safe_id}")),
         "cursor" => Ok(format!("cursor-agent --resume {safe_id}")),
-        other => Err(format!("CLI não suporta resume: {other}")),
+        other => Err(tr!("CLI não suporta resume: {other}", "The CLI does not support resume: {other}")),
     }
 }
 
@@ -118,19 +126,19 @@ pub fn validate_rule_filename(filename: &str) -> Result<&'static str, String> {
         .iter()
         .copied()
         .find(|allowed| *allowed == filename)
-        .ok_or_else(|| format!("Arquivo de regra não permitido: {filename}"))
+        .ok_or_else(|| tr!("Arquivo de regra não permitido: {filename}", "Rule file not allowed: {filename}"))
 }
 
 fn validate_cwd_input(cwd: &str) -> Result<String, String> {
     let trimmed = cwd.trim();
     if trimmed.contains('\0') {
-        return Err("Diretório inválido".into());
+        return Err(ts!("Diretório inválido", "Invalid directory").into());
     }
     let has_parent_segment = trimmed
         .split(['/', '\\'])
         .any(|seg| seg == "..");
     if has_parent_segment {
-        return Err("Diretório não pode conter '..'".into());
+        return Err(ts!("Diretório não pode conter '..'", "The directory cannot contain '..'").into());
     }
     Ok(trimmed.to_string())
 }
@@ -276,7 +284,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        format!("{head}\n... [truncado]")
+        tr!("{head}\n... [truncado]", "{head}\n... [truncated]")
     } else {
         head
     }
@@ -306,7 +314,7 @@ fn read_project_file(location: &Location, filename: &str) -> Result<Option<Strin
             match fs::read_to_string(&path) {
                 Ok(content) => Ok(Some(content)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(format!("Falha ao ler {filename}: {e}")),
+                Err(e) => Err(tr!("Falha ao ler {filename}: {e}", "Failed to read {filename}: {e}")),
             }
         }
     }
@@ -327,10 +335,10 @@ fn write_project_file(location: &Location, filename: &str, content: &str) -> Res
             let path = Path::new(&location.host_dir).join(filename);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)
-                    .map_err(|e| format!("Falha ao criar diretório para {filename}: {e}"))?;
+                    .map_err(|e| tr!("Falha ao criar diretório para {filename}: {e}", "Failed to create the directory for {filename}: {e}"))?;
             }
             fs::write(&path, content.as_bytes())
-                .map_err(|e| format!("Falha ao gravar {filename}: {e}"))
+                .map_err(|e| tr!("Falha ao gravar {filename}: {e}", "Failed to save {filename}: {e}"))
         }
     }
 }
@@ -582,8 +590,8 @@ fn extract_recent_excerpts_from_gemini_json(path: &Path) -> Vec<String> {
             .and_then(Value::as_str)
             .unwrap_or("");
         let label = match role {
-            "user" => "Usuário",
-            "gemini" | "model" | "assistant" => "Assistente",
+            "user" => ts!("Usuário", "User"),
+            "gemini" | "model" | "assistant" => ts!("Assistente", "Assistant"),
             _ => continue,
         };
         if let Some(text) = extract_jsonl_text(msg.get("content").or_else(|| msg.get("parts"))) {
@@ -621,12 +629,12 @@ fn extract_recent_excerpts_from_jsonl(path: &Path, kind: SessionCli) -> Vec<Stri
                     let is_meta = val.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
                     if !is_meta {
                         if let Some(text) = extract_jsonl_text(val.pointer("/message/content")) {
-                            messages.push(format!("- **Usuário**: {}", truncate_inline(&text, MAX_MESSAGE_CHARS)));
+                            messages.push(tr!("- **Usuário**: {}", "- **User**: {}", truncate_inline(&text, MAX_MESSAGE_CHARS)));
                         }
                     }
                 } else if top_type == "assistant" {
                     if let Some(text) = extract_jsonl_text(val.pointer("/message/content")) {
-                        messages.push(format!("- **Assistente**: {}", truncate_inline(&text, MAX_MESSAGE_CHARS)));
+                        messages.push(tr!("- **Assistente**: {}", "- **Assistant**: {}", truncate_inline(&text, MAX_MESSAGE_CHARS)));
                     }
                 }
             }
@@ -636,20 +644,20 @@ fn extract_recent_excerpts_from_jsonl(path: &Path, kind: SessionCli) -> Vec<Stri
                     let role = val.pointer("/payload/role").and_then(Value::as_str).unwrap_or("");
                     if matches!(role, "user" | "assistant") {
                         if let Some(text) = extract_jsonl_text(val.pointer("/payload/content")) {
-                            let label = if role == "user" { "Usuário" } else { "Assistente" };
+                            let label = if role == "user" { ts!("Usuário", "User") } else { ts!("Assistente", "Assistant") };
                             messages.push(format!("- **{label}**: {}", truncate_inline(&text, MAX_MESSAGE_CHARS)));
                         }
                     }
                 } else if top_type == "event_msg" && payload_type == "user_message" {
                     if let Some(msg) = val.pointer("/payload/message").and_then(Value::as_str) {
                         if !is_ignored_prompt(msg) {
-                            messages.push(format!("- **Usuário**: {}", truncate_inline(msg, MAX_MESSAGE_CHARS)));
+                            messages.push(tr!("- **Usuário**: {}", "- **User**: {}", truncate_inline(msg, MAX_MESSAGE_CHARS)));
                         }
                     }
                 } else if top_type == "event_msg" && payload_type == "agent_message" {
                     if let Some(msg) = val.pointer("/payload/message").and_then(Value::as_str) {
                         if !is_ignored_prompt(msg) {
-                            messages.push(format!("- **Assistente**: {}", truncate_inline(msg, MAX_MESSAGE_CHARS)));
+                            messages.push(tr!("- **Assistente**: {}", "- **Assistant**: {}", truncate_inline(msg, MAX_MESSAGE_CHARS)));
                         }
                     }
                 }
@@ -777,23 +785,25 @@ fn collect_git_context(cwd: &str, ctx: &mut HandoffContext) {
 }
 
 fn build_fallback_handoff_markdown(ctx: &HandoffContext) -> String {
-    let dir_label = if ctx.cwd.is_empty() { "(não informado)" } else { &ctx.cwd };
-    let branch_label = ctx.branch.as_deref().unwrap_or("(sem repositório Git)");
+    let dir_label = if ctx.cwd.is_empty() { ts!("(não informado)", "(not provided)") } else { &ctx.cwd };
+    let branch_label = ctx.branch.as_deref().unwrap_or(ts!("(sem repositório Git)", "(no Git repository)"));
 
-    let mut out = format!(
+    let mut out = tr!(
         "## Handoff de Contexto\n\n\
          - **Diretório**: `{dir_label}`\n\
+         - **Branch**: `{branch_label}`\n", "## Context handoff\n\n\
+         - **Directory**: `{dir_label}`\n\
          - **Branch**: `{branch_label}`\n"
     );
 
     if let Some(cli) = ctx.session_cli.as_deref().filter(|s| !s.is_empty()) {
-        let model = ctx.session_model.as_deref().filter(|s| !s.is_empty()).unwrap_or("padrão");
-        out.push_str(&format!("- **Sessão anterior**: `{cli}` ({model})\n"));
+        let model = ctx.session_model.as_deref().filter(|s| !s.is_empty()).unwrap_or(ts!("padrão", "default"));
+        out.push_str(&tr!("- **Sessão anterior**: `{cli}` ({model})\n", "- **Previous session**: `{cli}` ({model})\n"));
     }
 
-    out.push_str("\n### Arquivos modificados\n");
+    out.push_str(ts!("\n### Arquivos modificados\n", "\n### Modified files\n"));
     if ctx.modified_files.is_empty() {
-        out.push_str("- Nenhuma alteração pendente no working tree.\n");
+        out.push_str(ts!("- Nenhuma alteração pendente no working tree.\n", "- No pending changes in the working tree.\n"));
     } else {
         for line in &ctx.modified_files {
             out.push_str(line);
@@ -801,10 +811,10 @@ fn build_fallback_handoff_markdown(ctx: &HandoffContext) -> String {
         }
     }
 
-    out.push_str("\n### Resumo / Última atividade\n");
+    out.push_str(ts!("\n### Resumo / Última atividade\n", "\n### Summary / Latest activity\n"));
     let mut has_activity = false;
     if let Some(title) = ctx.session_title.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!("- **Tarefa inicial**: {title}\n"));
+        out.push_str(&tr!("- **Tarefa inicial**: {title}\n", "- **Initial task**: {title}\n"));
         has_activity = true;
     }
     if !ctx.recent_excerpts.is_empty() {
@@ -816,11 +826,11 @@ fn build_fallback_handoff_markdown(ctx: &HandoffContext) -> String {
     }
     if !ctx.diff_excerpt.is_empty() {
         let preview = truncate_chars(&ctx.diff_excerpt, 2_000);
-        out.push_str(&format!("\n#### Trecho do diff\n```diff\n{preview}\n```\n"));
+        out.push_str(&tr!("\n#### Trecho do diff\n```diff\n{preview}\n```\n", "\n#### Diff excerpt\n```diff\n{preview}\n```\n"));
         has_activity = true;
     }
     if !has_activity {
-        out.push_str("- Sem histórico de sessão ou alterações pendentes registradas.\n");
+        out.push_str(ts!("- Sem histórico de sessão ou alterações pendentes registradas.\n", "- No session history or pending changes recorded.\n"));
     }
 
     out
@@ -828,7 +838,7 @@ fn build_fallback_handoff_markdown(ctx: &HandoffContext) -> String {
 
 fn build_handoff_brief(summary_markdown: &str) -> String {
     let body = truncate_chars(summary_markdown.trim(), MAX_HANDOFF_BRIEF_CHARS);
-    format!("Continue a tarefa a partir do seguinte handoff de contexto:\n\n{body}")
+    tr!("Continue a tarefa a partir do seguinte handoff de contexto:\n\n{body}", "Continue the task from the following context handoff:\n\n{body}")
 }
 
 /// Monta resumo de handoff (offline ou via IA configurada) e comando pronto para abrir outra CLI.
@@ -908,8 +918,8 @@ pub async fn ai_build_handoff(
             let raw_ctx = if ctx.diff_excerpt.is_empty() {
                 fallback_markdown.clone()
             } else {
-                format!(
-                    "{fallback_markdown}\n\n### Diff completo (até {MAX_DIFF_CHARS} chars)\n```diff\n{}\n```",
+                tr!(
+                    "{fallback_markdown}\n\n### Diff completo (até {MAX_DIFF_CHARS} chars)\n```diff\n{}\n```", "{fallback_markdown}\n\n### Full diff (up to {MAX_DIFF_CHARS} chars)\n```diff\n{}\n```",
                     ctx.diff_excerpt
                 )
             };
@@ -920,7 +930,7 @@ pub async fn ai_build_handoff(
                 &action.model,
                 &action.effort,
                 "handoff",
-                HANDOFF_SKILL,
+                &HANDOFF_SKILL,
                 &raw_ctx,
                 &ai_ctx,
                 &cancel,
@@ -993,7 +1003,7 @@ pub async fn ai_project_rule_save(
         let safe_name = validate_rule_filename(&filename)?;
         if safe_name == ".mcp.json" && !content.trim().is_empty() {
             serde_json::from_str::<Value>(&content)
-                .map_err(|e| format!("JSON inválido em .mcp.json: {e}"))?;
+                .map_err(|e| tr!("JSON inválido em .mcp.json: {e}", "Invalid JSON in .mcp.json: {e}"))?;
         }
 
         let project = a.project(project_id)?;
@@ -1109,7 +1119,7 @@ pub fn parse_claude_json(raw: &str, project_paths: &[String]) -> Vec<McpServerIn
             if matches {
                 parse_mcp_servers_map(
                     entry.get("mcpServers"),
-                    "~/.claude.json (projeto)",
+                    ts!("~/.claude.json (projeto)", "~/.claude.json (project)"),
                     &mut out,
                 );
             }

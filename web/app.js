@@ -46,26 +46,19 @@ function issuer(token) {
   try { return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).iss; } catch { return null; }
 }
 
-const PROBLEMS = {
-  missing: "Defina as duas variáveis abaixo no serviço que publica esta página.",
-  "missing-url": "Falta a variável SUPABASE_URL.",
-  "missing-key": "Falta a variável SUPABASE_PUBLISHABLE_KEY.",
-  "bad-url": "SUPABASE_URL não é válida. Use só o endereço do projeto, com https:// e sem nada depois do domínio.",
-  "bad-key": "SUPABASE_PUBLISHABLE_KEY não é uma chave pública do Supabase.",
-  "secret-key": "SUPABASE_PUBLISHABLE_KEY está com uma chave SECRETA. Ela não foi publicada aqui, mas troque-a no painel do Supabase por segurança e use a publishable.",
-};
+const PROBLEMS = ["missing", "missing-url", "missing-key", "bad-url", "bad-key", "secret-key"];
 
 function showSetup() {
   const item = (name, text) => el("li", {}, [el("code", { textContent: name }), el("span", { className: "muted", textContent: text })]);
   $("setup").replaceChildren(
-    el("h2", { textContent: "Falta configurar esta página" }),
-    el("p", { className: CONFIG.problem === "secret-key" ? "error-text" : "", textContent: PROBLEMS[CONFIG.problem] || PROBLEMS.missing }),
+    el("h2", { textContent: msg("setup.title") }),
+    el("p", { className: CONFIG.problem === "secret-key" ? "error-text" : "", textContent: msg(`setup.${PROBLEMS.includes(CONFIG.problem) ? CONFIG.problem : "missing"}`) }),
     el("ul", {}, [
-      item("SUPABASE_URL", "O endereço do seu projeto, como https://abcdefgh.supabase.co"),
-      item("SUPABASE_PUBLISHABLE_KEY", "A chave que começa com sb_publishable_. Nunca a secreta."),
+      item("SUPABASE_URL", msg("setup.urlHint")),
+      item("SUPABASE_PUBLISHABLE_KEY", msg("setup.keyHint")),
     ]),
-    el("p", { className: "muted", textContent: "No EasyPanel, ficam em Environment do serviço; no Docker, use -e. Depois, publique ou reinicie e recarregue esta página." }),
-    el("a", { className: "button-link", href: "https://github.com/Gusouza980/sheepdesk/blob/main/docs/acesso-remoto.md", target: "_blank", rel: "noopener noreferrer" }, [el("span", { textContent: "Ver o passo a passo" }), icon("external")]),
+    el("p", { className: "muted", textContent: msg("setup.where") }),
+    el("a", { className: "button-link", href: msg("setup.guideUrl"), target: "_blank", rel: "noopener noreferrer" }, [el("span", { textContent: msg("setup.guide") }), icon("external")]),
   );
 }
 
@@ -83,11 +76,12 @@ async function checkSchema() {
   }
   schema.ok = version === SCHEMA;
   schema.version = Number(version) || 0;
+  showSchema();
+}
+function showSchema() {
   const box = $("schema");
-  box.hidden = schema.ok;
-  if (!schema.ok) box.textContent = version > SCHEMA
-    ? "O banco do seu projeto é mais novo que esta página. Publique a versão nova da página."
-    : "O banco do seu projeto Supabase precisa ser instalado ou atualizado. No SheepDesk do computador, abra Acesso remoto, copie o SQL e rode no editor SQL do Supabase.";
+  box.hidden = schema.ok || schema.version == null;
+  if (!box.hidden) box.textContent = msg(schema.version > SCHEMA ? "schema.newer" : "schema.older");
 }
 
 // ---------------- Servidor ----------------
@@ -100,7 +94,7 @@ async function token(grant, body) {
   });
   const data = await res.json();
   if (!res.ok) {
-    const error = new Error(data.msg === "Invalid login credentials" ? "E-mail ou senha incorretos." : data.msg || data.error_description || "O servidor recusou o login");
+    const error = new Error(data.error_code === "invalid_credentials" || data.msg === "Invalid login credentials" ? msg("login.wrong") : data.msg || data.error_description || msg("login.refused"));
     error.status = res.status;
     throw error;
   }
@@ -108,7 +102,7 @@ async function token(grant, body) {
   if (MFA.needsCode(data)) {
     if (session) signOut();
     MFA.wait(data.access_token, data.user);
-    const error = new Error("Digite o código do autenticador.");
+    const error = new Error(msg("code.need"));
     error.needsCode = true;
     throw error;
   }
@@ -162,9 +156,9 @@ async function rest(path, method = "GET", body) {
     const data = await res.json().catch(() => ({}));
     // A conta tem segunda etapa e esta sessão não passou por ela.
     if (data.code === "PT403") MFA.stepUp(bearer);
-    if (data.code === "23505") throw new Error("Já tem uma ação em andamento neste projeto. Espere ela terminar.");
+    if (data.code === "23505") throw new Error(msg("err.busyProject"));
     // A tabela não existe: o SQL de instalação ainda não foi executado neste projeto.
-    const error = new Error(data.code === "PGRST205" ? "O banco deste projeto ainda não tem as tabelas do SheepDesk." : data.message || `Erro ${res.status}`);
+    const error = new Error(data.code === "PGRST205" ? msg("err.noTables") : dbMessage(data.message) || msg("err.status", { status: res.status }));
     error.code = data.code;
     throw error;
   }
@@ -218,17 +212,6 @@ function clockText(node) {
   return Number.isNaN(since) ? "" : elapsed(until - since);
 }
 
-function ago(when) {
-  const m = Math.round((Date.now() - Date.parse(when)) / 60000);
-  if (!Number.isFinite(m)) return "";
-  if (m < 1) return "agora há pouco";
-  if (m < 60) return `há ${m} min`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `há ${h} h`;
-  const d = Math.round(h / 24);
-  return d === 1 ? "há 1 dia" : `há ${d} dias`;
-}
-
 // Ditado por voz: usa o reconhecimento do próprio navegador (em Chrome/Android o áudio vai ao
 // serviço de voz do Google; o SheepDesk e o Supabase só recebem o texto que você enviar).
 let dictating = null;
@@ -240,19 +223,19 @@ function stopDictating() {
 function micButton(area) {
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!Speech) return null;
-  const label = el("span", { className: "mic-label", textContent: "Ouvindo… toque para parar" });
-  const btn = el("button", { type: "button", className: "mic", title: "Ditar por voz (português)", attrs: { "aria-label": "Ditar por voz", "aria-pressed": "false" } }, [icon("mic"), label]);
+  const label = el("span", { className: "mic-label", textContent: msg("mic.listening") });
+  const btn = el("button", { type: "button", className: "mic", title: msg("mic.title"), attrs: { "aria-label": msg("mic.start"), "aria-pressed": "false" } }, [icon("mic"), label]);
   btn.dataset.mic = "1";
   const set = (on) => {
     btn.classList.toggle("on", on);
     btn.setAttribute("aria-pressed", String(on));
-    btn.setAttribute("aria-label", on ? "Parar ditado" : "Ditar por voz");
+    btn.setAttribute("aria-label", on ? msg("mic.stop") : msg("mic.start"));
   };
   btn.onclick = () => {
     if (dictating?.btn === btn) return stopDictating();
     stopDictating();
     const rec = new Speech();
-    rec.lang = "pt-BR";
+    rec.lang = LOCALE;
     rec.continuous = true;
     rec.interimResults = true;
     const base = area.value && !/\s$/.test(area.value) ? area.value + " " : area.value;
@@ -263,7 +246,7 @@ function micButton(area) {
       area.dispatchEvent(new Event("input"));
     };
     rec.onerror = (event) => {
-      const why = { "not-allowed": "Permita o microfone para este site no navegador.", "service-not-allowed": "Permita o microfone para este site no navegador.", network: "O ditado precisa de internet.", "audio-capture": "Não encontrei o microfone." }[event.error];
+      const why = { "not-allowed": msg("mic.allow"), "service-not-allowed": msg("mic.allow"), network: msg("mic.network"), "audio-capture": msg("mic.none") }[event.error];
       if (why) showError(why);
     };
     rec.onend = () => {
@@ -293,20 +276,20 @@ function sendButton(text, disabled, onclick, cls = "primary") {
   return el("button", { type: "button", className: `${cls} send`, disabled, onclick }, [el("span", { textContent: text }), icon("send")]);
 }
 
-function summaryBlock(text, title = "Resumo da IA") {
+function summaryBlock(text, title = msg("summary.ai")) {
   if (!text) return null;
   const long = text.length > 360 || text.split("\n").length > 7;
   return el("div", { className: "summary-box" }, [
-    el("div", { className: "label", textContent: "Resumo" }),
+    el("div", { className: "label", textContent: msg("summary.label") }),
     el("div", { className: "summary" + (long ? " clamp" : ""), textContent: text }),
-    long ? el("button", { type: "button", className: "link-btn", textContent: "Ler resumo completo", onclick: (e) => textSheet(() => ({ title, text }), null, e) }) : null,
+    long ? el("button", { type: "button", className: "link-btn", textContent: msg("summary.full"), onclick: (e) => textSheet(() => ({ title, text }), null, e) }) : null,
   ]);
 }
 
 // ---------------- Arquivos alterados e diff (folha) ----------------
 
-const CODES = { M: ["M", "Modificado", "mod"], A: ["A", "Novo", "add"], D: ["D", "Apagado", "del"], R: ["R", "Renomeado", "mod"], C: ["C", "Copiado", "add"], "?": ["?", "Novo, fora do Git", "add"], U: ["U", "Em conflito", "del"] };
-const codeOf = (code) => CODES[(code || "M").trim()[0]] || [String(code || "?").slice(0, 1), String(code || ""), "mod"];
+const CODES = () => ({ M: ["M", msg("file.modified"), "mod"], A: ["A", msg("file.new"), "add"], D: ["D", msg("file.deleted"), "del"], R: ["R", msg("file.renamed"), "mod"], C: ["C", msg("file.copied"), "add"], "?": ["?", msg("file.untracked"), "add"], U: ["U", msg("file.conflict"), "del"] });
+const codeOf = (code) => CODES()[(code || "M").trim()[0]] || [String(code || "?").slice(0, 1), String(code || ""), "mod"];
 
 function totals(files) {
   const has = files.some((f) => f.add != null || f.del != null);
@@ -320,16 +303,16 @@ function statNode(add, del) {
 // source() devolve o estado atual: { files, running, diffKey, diffPath, title }.
 function filesButton(source, key) {
   const { files, running } = source();
-  if (!files?.length) return el("p", { className: "muted", textContent: running ? "Nenhum arquivo alterado até agora." : "A IA não alterou nenhum arquivo." });
+  if (!files?.length) return el("p", { className: "muted", textContent: running ? msg("files.noneYet") : msg("files.none") });
   const t = totals(files);
-  const count = `${fmt(files.length)}${files.length >= 200 ? "+" : ""} ${files.length === 1 ? "arquivo alterado" : "arquivos alterados"}`;
+  const count = msgN("files.changed", files.length, { more: files.length >= 200 ? "+" : "" });
   const risky = files.filter((f) => f.risky).length;
   const btn = el("button", { type: "button", className: "files-btn", attrs: { "aria-haspopup": "dialog" }, onclick: () => openFiles(source, key) }, [
     icon("file"),
     el("span", { className: "grow" }, [
-      el("span", { className: "files-count", textContent: count + (running ? " até agora" : "") }),
+      el("span", { className: "files-count", textContent: count + (running ? ` ${msg("files.soFar")}` : "") }),
       t ? statNode(t.add, t.del) : null,
-      risky ? el("span", { className: "files-risk", textContent: risky === 1 ? "1 roda código ou configura o projeto" : `${risky} rodam código ou configuram o projeto` }) : null,
+      risky ? el("span", { className: "files-risk", textContent: msgN("files.risky", risky) }) : null,
     ]),
     icon("chevron"),
   ]);
@@ -359,8 +342,8 @@ function openFiles(source, key) {
     if (view == null) {
       const t = totals(files);
       return {
-        title: "Arquivos alterados",
-        subtitle: [plural(files.length, "arquivo", "arquivos"), t && `+${fmt(t.add)} −${fmt(t.del)}`, src.running && "a IA ainda está trabalhando"].filter(Boolean).join(" · "),
+        title: msg("files.title"),
+        subtitle: [msgN("common.file", files.length), t && `+${fmt(t.add)} −${fmt(t.del)}`, src.running && msg("files.working")].filter(Boolean).join(" · "),
         tall: true,
         body: el("ul", { className: "file-list", attrs: { role: "list" } }, files.map((f) => {
           const [letter, name, cls] = codeOf(f.code);
@@ -369,8 +352,8 @@ function openFiles(source, key) {
             el("span", { className: `code ${cls}`, textContent: letter, title: name, attrs: { "aria-label": name } }),
             el("span", { className: "file-name" }, [
               el("span", { className: "base", textContent: f.path.slice(cut + 1) }),
-              el("span", { className: "dir", textContent: cut > 0 ? f.path.slice(0, cut) : "pasta raiz" }),
-              f.risky ? el("span", { className: "file-risk", textContent: "Roda código ou configura o projeto: leia com atenção" }) : null,
+              el("span", { className: "dir", textContent: cut > 0 ? f.path.slice(0, cut) : msg("files.root") }),
+              f.risky ? el("span", { className: "file-risk", textContent: msg("files.riskyHint") }) : null,
             ]),
             f.add != null || f.del != null ? statNode(f.add ?? 0, f.del ?? 0) : null,
             icon("chevron"),
@@ -382,17 +365,17 @@ function openFiles(source, key) {
     const cut = f.path.lastIndexOf("/");
     const [, name] = codeOf(f.code);
     let body;
-    if (src.running) body = el("p", { className: "muted pad", textContent: "O diff fica pronto quando a IA terminar esta vez." });
+    if (src.running) body = el("p", { className: "muted pad", textContent: msg("diff.whenDone") });
     else if (diffErrors.has(src.diffKey)) body = el("div", { className: "pad stack" }, [
-      el("p", { className: "error-text", textContent: `Não consegui baixar o diff: ${diffErrors.get(src.diffKey)}` }),
-      el("button", { type: "button", className: "secondary", textContent: "Tentar de novo", onclick: () => { diffErrors.delete(src.diffKey); refreshSheet(); } }),
+      el("p", { className: "error-text", textContent: msg("diff.failed", { error: diffErrors.get(src.diffKey) }) }),
+      el("button", { type: "button", className: "secondary", textContent: msg("common.retry"), onclick: () => { diffErrors.delete(src.diffKey); refreshSheet(); } }),
     ]);
-    else if (diffs.get(src.diffKey) == null) body = el("p", { className: "muted pad loading", textContent: "Carregando o diff…" });
+    else if (diffs.get(src.diffKey) == null) body = el("p", { className: "muted pad loading", textContent: msg("diff.loading") });
     else {
       const part = fileDiff(diffs.get(src.diffKey), f.path);
       body = el("div", {}, [
         el("div", { className: "diff-tools" }, [wrapToggle(refreshSheet)]),
-        part ? diffView(part.lines) : el("p", { className: "muted pad", textContent: "Sem diff para este arquivo (binário, grande demais ou ignorado pelo Git)." }),
+        part ? diffView(part.lines) : el("p", { className: "muted pad", textContent: msg("diff.none") }),
       ]);
     }
     return {
@@ -409,7 +392,7 @@ function eventView(e) {
   if (e.kind === "output") {
     const failed = e.code != null && e.code !== 0;
     return el("div", { className: `ev out${failed ? " bad" : ""}` }, [
-      el("div", { className: "ev-code", textContent: e.code == null ? "Saída" : failed ? `Falhou (código ${e.code})` : "Ok (código 0)" }),
+      el("div", { className: "ev-code", textContent: e.code == null ? msg("tl.output") : failed ? msg("tl.failed", { code: e.code }) : msg("tl.ok") }),
       el("pre", { className: "output", textContent: e.text }),
     ]);
   }
@@ -439,7 +422,7 @@ function timeline(s, title) {
     const shown = all.slice(-200);
     return {
       title, tall: true, bottom: true,
-      subtitle: all.length > shown.length ? `Últimos ${fmt(shown.length)} de ${fmt(all.length)} itens` : plural(all.length, "item", "itens"),
+      subtitle: all.length > shown.length ? msg("tl.last", { n: fmt(shown.length), total: fmt(all.length) }) : msgN("common.item", all.length),
       body: el("div", { className: "events" }, shown.map(eventView)),
     };
   }, { opener: key });
@@ -453,14 +436,15 @@ function timeline(s, title) {
 // ---------------- Comandos do projeto (subir, parar, logs) ----------------
 
 const LABELS = {
-  pending: () => "Esperando o computador pegar o pedido…",
-  running: (c) => ({ git_pull: "Atualizando o código…", git_pull_up: "Atualizando e subindo…", up: "Subindo…", down: "Parando…", restart_service: `Reiniciando ${c.service}…`, logs: `Lendo os logs de ${c.service}…` })[c.action],
-  done: (c) => ({ git_pull: "Código atualizado", git_pull_up: "Atualizado e no ar", up: "No ar", down: "Projeto parado", restart_service: `${c.service} reiniciado`, logs: `Logs de ${c.service}` })[c.action],
-  failed: () => "Não deu certo",
-  cancelled: () => "Cancelado",
-  expired: () => "O computador não respondeu em 2 minutos",
+  pending: () => msg("job.waiting"),
+  running: (c) => ({ git_pull: msg("job.pulling"), git_pull_up: msg("job.pullingUp"), up: msg("job.starting"), down: msg("job.stopping"), restart_service: msg("job.restarting", { service: c.service }), logs: msg("job.readingLogs", { service: c.service }) })[c.action],
+  done: (c) => ({ git_pull: msg("job.pulled"), git_pull_up: msg("job.pulledUp"), up: msg("job.up"), down: msg("job.down"), restart_service: msg("job.restarted", { service: c.service }), logs: msg("job.logs", { service: c.service }) })[c.action],
+  failed: () => msg("job.failed"),
+  cancelled: () => msg("state.canceled"),
+  expired: () => msg("job.noReply2"),
 };
-const JOB_CHIP = { pending: ["Na fila", "pending"], running: ["Executando", "running"], done: ["Pronto", "done"], failed: ["Falhou", "failed"], cancelled: ["Cancelado", "stopped"], expired: ["Sem resposta", "expired"] };
+// Tabelas de texto são funções: o idioma pode mudar com a página aberta.
+const JOB_CHIP = () => ({ pending: [msg("state.queued"), "pending"], running: [msg("state.running"), "running"], done: [msg("state.done"), "done"], failed: [msg("state.failed"), "failed"], cancelled: [msg("state.canceled"), "stopped"], expired: [msg("state.noReply"), "expired"] });
 
 function send(project, action, service, button, ok) {
   act(() => rest("commands", "POST", { machine_id: project.machine_id, project_id: project.id, action, service: service ?? null }), { button, ok });
@@ -472,35 +456,35 @@ function cancel(command, button) {
     const path = `commands?id=eq.${command.id}&status=eq.`;
     const done = await rest(path + "pending", "PATCH", { status: "cancelled" });
     if (!done.length) await rest(path + "running", "PATCH", { cancel_requested: true });
-  }, { button, ok: "Cancelamento pedido" });
+  }, { button, ok: msg("common.cancelAsked") });
 }
 
 function jobView(command, on) {
   let status = command.status;
   if (status === "pending" && Date.parse(command.expires_at) < Date.now()) status = "expired";
   const busy = status === "pending" || status === "running";
-  const text = status === "running" && !on ? "O computador ficou offline no meio do pedido. Quando ele voltar, o resultado aparece aqui." : LABELS[status](command);
+  const text = status === "running" && !on ? msg("job.offline") : LABELS[status](command);
   const detail = status === "running" ? command.progress : command.result;
   const lines = detail ? detail.split("\n") : [];
   const key = `job:${command.id}`;
   const box = el("div", { className: `job ${status}`, attrs: { "aria-live": "polite" } }, [
-    el("div", { className: "row" }, [chip(...JOB_CHIP[status]), el("span", { className: "grow job-text", textContent: text })]),
+    el("div", { className: "row" }, [chip(...JOB_CHIP()[status]), el("span", { className: "grow job-text", textContent: text })]),
   ]);
   if (detail) box.append(el("pre", { className: "job-out", textContent: lines.slice(-5).join("\n") }));
   const actions = el("div", { className: "row actions" });
   if (detail && (lines.length > 5 || detail.length > 400)) {
-    const title = command.action === "logs" ? `Logs de ${command.service}` : text;
+    const title = command.action === "logs" ? msg("job.logs", { service: command.service }) : text;
     const b = el("button", { type: "button", className: "secondary", attrs: { "aria-haspopup": "dialog" }, onclick: () => textSheet(() => {
       const c = latestCommand(command.id) || command;
       const d = (c.status === "running" ? c.progress : c.result) || detail;
-      return { title, subtitle: plural(d.split("\n").length, "linha", "linhas"), text: d, mono: true, bottom: true };
-    }, key) }, [icon("list"), el("span", { textContent: command.action === "logs" ? "Ver logs completos" : "Ver saída completa" })]);
+      return { title, subtitle: msgN("common.line", d.split("\n").length), text: d, mono: true, bottom: true };
+    }, key) }, [icon("list"), el("span", { textContent: command.action === "logs" ? msg("job.fullLogs") : msg("job.fullOutput") })]);
     b.dataset.key = key;
     actions.append(b);
   }
   if (busy) {
     const stopping = command.cancel_requested;
-    actions.append(el("button", { type: "button", className: "secondary", textContent: stopping ? "Cancelando…" : "Cancelar", disabled: stopping, onclick: (e) => cancel(command, e.currentTarget) }));
+    actions.append(el("button", { type: "button", className: "secondary", textContent: stopping ? msg("common.canceling") : msg("common.cancel"), disabled: stopping, onclick: (e) => cancel(command, e.currentTarget) }));
   }
   if (actions.children.length) box.append(actions);
   return { box, busy };
@@ -514,10 +498,10 @@ function latestCommand(id) {
 function gitSummary(git) {
   if (git.error) return git.error;
   const parts = [];
-  if (git.behind) parts.push(git.behind === 1 ? "1 commit novo" : `${git.behind} commits novos`);
-  if (git.ahead) parts.push(git.ahead === 1 ? "1 commit não enviado" : `${git.ahead} commits não enviados`);
-  if (git.dirty) parts.push("alterações não commitadas");
-  if (!parts.length) parts.push("em dia");
+  if (git.behind) parts.push(msgN("git.behind", git.behind));
+  if (git.ahead) parts.push(msgN("git.ahead", git.ahead));
+  if (git.dirty) parts.push(msg("git.dirty"));
+  if (!parts.length) parts.push(msg("git.clean"));
   return parts.join(" · ");
 }
 
@@ -527,13 +511,13 @@ function serviceSheet(project, s, locked, on) {
     const live = (s.state || "").toLowerCase() === "running";
     return {
       title: s.name,
-      subtitle: `${project.name} · ${live ? "no ar" : s.state || "parado"}`,
+      subtitle: `${project.name} · ${live ? msg("svc.up") : s.state || msg("svc.down")}`,
       body: el("div", { className: "stack pad" }, [
-        locked ? el("p", { className: "muted", textContent: on ? "Espere a ação atual do projeto terminar." : "O computador está offline." }) : null,
-        el("button", { type: "button", className: "secondary big", disabled: locked, onclick: () => { closeSheet(); send(project, "restart_service", s.name, null, `Reiniciando ${s.name}`); } }, [el("span", { textContent: `Reiniciar ${s.name}` })]),
+        locked ? el("p", { className: "muted", textContent: on ? msg("svc.wait") : msg("svc.offline") }) : null,
+        el("button", { type: "button", className: "secondary big", disabled: locked, onclick: () => { closeSheet(); send(project, "restart_service", s.name, null, msg("svc.restarting", { service: s.name })); } }, [el("span", { textContent: msg("svc.restart", { service: s.name }) })]),
         project.logs_enabled
-          ? el("button", { type: "button", className: "secondary big", disabled: locked, onclick: () => { closeSheet(); send(project, "logs", s.name, null, `Pedindo os logs de ${s.name}`); } }, [el("span", { textContent: "Ver logs" })])
-          : el("p", { className: "muted", textContent: "Para ver os logs, marque “Permitir ver logs” no SheepDesk do computador." }),
+          ? el("button", { type: "button", className: "secondary big", disabled: locked, onclick: () => { closeSheet(); send(project, "logs", s.name, null, msg("svc.askLogs", { service: s.name })); } }, [el("span", { textContent: msg("svc.logs") })])
+          : el("p", { className: "muted", textContent: msg("svc.logsOff") }),
       ]),
     };
   }, { opener: key });
@@ -544,17 +528,17 @@ function serviceSheet(project, s, locked, on) {
 const OPEN_TASK = ["pending", "running", "review", "finishing"];
 const OPEN_SESSION = ["pending", "running", "idle"];
 
-const AI_LABELS = {
-  pending: "Esperando o computador pegar a tarefa…",
-  running: "A IA está trabalhando…",
-  finishing: "O computador está cuidando do seu pedido…",
-  cancelled: "Tarefa cancelada",
-  expired: "O computador não respondeu em 5 minutos",
-  discarded: "Tarefa descartada",
-  failed: "Não deu certo",
-  done: "Pull request aberto",
-};
-const TASK_CHIP = { pending: ["Na fila", "pending"], running: ["Executando", "running"], finishing: ["Finalizando", "running"], review: ["Para revisar", "review"], done: ["PR aberto", "done"], failed: ["Falhou", "failed"], cancelled: ["Cancelada", "stopped"], expired: ["Sem resposta", "expired"], discarded: ["Descartada", "stopped"] };
+const AI_LABELS = () => ({
+  pending: msg("ai.waiting"),
+  running: msg("ai.working"),
+  finishing: msg("ai.finishing"),
+  cancelled: msg("ai.canceled"),
+  expired: msg("ai.noReply"),
+  discarded: msg("ai.discarded"),
+  failed: msg("job.failed"),
+  done: msg("ai.prOpened"),
+});
+const TASK_CHIP = () => ({ pending: [msg("state.queued"), "pending"], running: [msg("state.running"), "running"], finishing: [msg("state.finishing"), "running"], review: [msg("state.toReview"), "review"], done: [msg("state.prOpen"), "done"], failed: [msg("state.failed"), "failed"], cancelled: [msg("state.canceledTask"), "stopped"], expired: [msg("state.noReply"), "expired"], discarded: [msg("state.discarded"), "stopped"] });
 
 // O que a IA do projeto está fazendo agora (usado no cabeçalho e no corpo da seção).
 function aiModel(project) {
@@ -572,7 +556,7 @@ function aiModel(project) {
 }
 
 function aiMeta(m) {
-  if (m.approvals.length) return chip("Aprovação pendente", "running");
+  if (m.approvals.length) return chip(msg("ai.approvalPending"), "running");
   if (m.showSession) {
     const [label, cls] = m.s.mode === "direct" ? directState(m.s) : sessionState(m.s);
     const node = el("span", { className: "meta-row" }, [chip(label, cls)]);
@@ -580,10 +564,10 @@ function aiMeta(m) {
     return node;
   }
   if (m.showTask) {
-    const [label, cls] = m.state === "done" && m.task.mode === "folder" ? ["Mantida", "done"] : m.state === "done" && m.task.pr_fix ? ["Enviada ao PR", "done"] : TASK_CHIP[m.state] || [m.state, "pending"];
+    const [label, cls] = m.state === "done" && m.task.mode === "folder" ? [msg("state.kept"), "done"] : m.state === "done" && m.task.pr_fix ? [msg("state.sentToPr"), "done"] : TASK_CHIP()[m.state] || [m.state, "pending"];
     return chip(label, cls);
   }
-  return m.modes ? el("span", { className: "badge", textContent: "Acesso total" }) : null;
+  return m.modes ? el("span", { className: "badge", textContent: msg("ai.fullAccess") }) : null;
 }
 
 function patchTask(task, from, body, opts) {
@@ -595,7 +579,7 @@ function cancelTask(task, button) {
     const path = `ai_tasks?id=eq.${task.id}&status=eq.`;
     const done = await rest(path + "pending", "PATCH", { status: "cancelled" });
     if (!done.length) await rest(path + "running", "PATCH", { cancel_requested: true });
-  }, { button, ok: "Cancelamento pedido" });
+  }, { button, ok: msg("common.cancelAsked") });
 }
 
 function aiView(project, on) {
@@ -608,7 +592,7 @@ function aiView(project, on) {
     if (m.modes?.direct) {
       box.append(directStart(project, on));
       // Os modos de antes continuam aqui, como opção.
-      box.append(disclosure({ key: `${project.id}:seguro`, title: "Modo seguro: cópia isolada", className: "sub", body: taskForm(project, on, m.modes) }));
+      box.append(disclosure({ key: `${project.id}:seguro`, title: msg("ai.safeMode"), className: "sub", body: taskForm(project, on, m.modes) }));
     } else box.append(...taskForm(project, on, m.modes));
   }
   return box;
@@ -620,21 +604,21 @@ const fixSeen = new Map();
 function taskView(task, state, on) {
   if (task.pr_fix) return fixSummary(task, state, on);
   const box = el("div", { className: "stack" });
-  const where = task.mode === "folder" ? (task.commands ? "Na pasta do projeto, com comandos" : "Na pasta do projeto") : task.commands ? "Numa cópia, com comandos" : "Numa cópia isolada";
+  const where = task.mode === "folder" ? (task.commands ? msg("ai.where.folderCmd") : msg("ai.where.folder")) : task.commands ? msg("ai.where.copyCmd") : msg("ai.where.copy");
   box.append(el("div", { className: "muted", textContent: where }));
   const offline = !on && (state === "running" || state === "finishing");
-  if (offline) box.append(el("div", { className: "warn", textContent: "O computador ficou offline no meio da tarefa. Quando ele voltar, o resultado aparece aqui." }));
-  else if (state === "review" && task.request) box.append(el("div", { className: "now", textContent: "O computador está cuidando do seu pedido…" }));
-  else if (["pending", "finishing", "expired", "cancelled", "discarded"].includes(state)) box.append(el("div", { className: "muted", textContent: AI_LABELS[state] }));
-  if (task.progress && state === "running") box.append(el("div", { className: "now", textContent: `Agora: ${task.progress}` }));
+  if (offline) box.append(el("div", { className: "warn", textContent: msg("ai.offlineTask") }));
+  else if (state === "review" && task.request) box.append(el("div", { className: "now", textContent: msg("ai.finishing") }));
+  else if (["pending", "finishing", "expired", "cancelled", "discarded"].includes(state)) box.append(el("div", { className: "muted", textContent: AI_LABELS()[state] }));
+  if (task.progress && state === "running") box.append(el("div", { className: "now", textContent: msg("ai.now", { what: task.progress }) }));
   if ((state === "failed" || state === "discarded" || state === "done") && task.error) box.append(el("div", { className: "err-box", textContent: task.error }));
   if (state === "done" && task.mode !== "folder" && task.summary) box.append(summaryBlock(task.summary));
   if (state === "done" && /^https:\/\//.test(task.pr_url || "")) {
-    box.append(el("a", { className: "button-link primary", href: task.pr_url, target: "_blank", rel: "noopener noreferrer" }, [el("span", { textContent: "Abrir o pull request" }), icon("external")]));
+    box.append(el("a", { className: "button-link primary", href: task.pr_url, target: "_blank", rel: "noopener noreferrer" }, [el("span", { textContent: msg("ai.openPull") }), icon("external")]));
     box.append(el("div", { className: "muted url", textContent: task.pr_url }));
   }
   if (state === "pending" || state === "running")
-    box.append(el("button", { type: "button", className: "danger", textContent: task.cancel_requested ? "Cancelando…" : "Cancelar tarefa", disabled: task.cancel_requested, onclick: (e) => cancelTask(task, e.currentTarget) }));
+    box.append(el("button", { type: "button", className: "danger", textContent: task.cancel_requested ? msg("common.canceling") : msg("ai.cancelTask"), disabled: task.cancel_requested, onclick: (e) => cancelTask(task, e.currentTarget) }));
   if (state === "review" && !task.request) box.append(reviewView(task, !on));
   return box;
 }
@@ -643,14 +627,14 @@ function taskView(task, state, on) {
 function fixSummary(task, state, on) {
   const n = task.pr_fix.number;
   const project = findProjectOfTask(task.id);
-  const box = el("div", { className: "stack" }, [el("div", { className: "muted", textContent: `Correção do PR #${n} · cópia isolada, na branch do PR` })]);
-  if (state === "running" && task.progress) box.append(el("div", { className: "now", textContent: `Agora: ${task.progress}` }));
-  else if (state === "review" && !task.request) box.append(el("div", { className: "muted", textContent: "Pronta para você revisar e decidir se envia ao PR." }));
-  else if (state === "done") box.append(el("div", { className: "muted", textContent: `Enviada ao PR #${n}.` }));
-  else if (AI_LABELS[state] && state !== "running") box.append(el("div", { className: "muted", textContent: AI_LABELS[state] }));
+  const box = el("div", { className: "stack" }, [el("div", { className: "muted", textContent: msg("ai.fixOf", { number: n }) })]);
+  if (state === "running" && task.progress) box.append(el("div", { className: "now", textContent: msg("ai.now", { what: task.progress }) }));
+  else if (state === "review" && !task.request) box.append(el("div", { className: "muted", textContent: msg("ai.fixReady") }));
+  else if (state === "done") box.append(el("div", { className: "muted", textContent: msg("ai.fixSent", { number: n }) }));
+  else if (AI_LABELS()[state] && state !== "running") box.append(el("div", { className: "muted", textContent: AI_LABELS()[state] }));
   if ((state === "failed" || state === "discarded") && task.error) box.append(el("div", { className: "err-box", textContent: task.error }));
-  if (!on && (state === "running" || state === "finishing")) box.append(el("div", { className: "warn", textContent: "O computador ficou offline no meio da correção." }));
-  if (project) box.append(el("button", { type: "button", className: state === "review" ? "primary" : "secondary", onclick: () => PR.openLink(`#/p/${project}/pr/${n}/resumo`) }, [el("span", { textContent: state === "review" ? "Revisar no PR" : `Abrir o PR #${n}` }), icon("chevron")]));
+  if (!on && (state === "running" || state === "finishing")) box.append(el("div", { className: "warn", textContent: msg("ai.fixOffline") }));
+  if (project) box.append(el("button", { type: "button", className: state === "review" ? "primary" : "secondary", onclick: () => PR.openLink(`#/p/${project}/pr/${n}/resumo`) }, [el("span", { textContent: state === "review" ? msg("ai.reviewInPr") : msg("ai.openPrN", { number: n }) }), icon("chevron")]));
   return box;
 }
 
@@ -663,7 +647,7 @@ function reviewView(task, locked) {
   const box = el("div", { className: "stack" });
   const files = task.files || [];
   if (task.error) box.append(el("div", { className: "err-box", textContent: task.error }));
-  box.append(summaryBlock(task.summary) || el("p", { className: "muted", textContent: "A IA terminou sem resumo." }));
+  box.append(summaryBlock(task.summary) || el("p", { className: "muted", textContent: msg("summary.none") }));
   box.append(filesButton(() => {
     const t = findTask(task.id) || task;
     return { files: t.files || [], running: false, diffKey: `${t.id}/${t.updated_at}`, diffPath: `ai_tasks?id=eq.${t.id}&select=diff` };
@@ -672,91 +656,91 @@ function reviewView(task, locked) {
   const decide = el("div", { className: "decide" });
   if (task.mode === "folder") {
     decide.append(
-      el("button", { type: "button", className: "danger", textContent: "Desfazer", disabled: locked || !files.length, onclick: async (e) => {
+      el("button", { type: "button", className: "danger", textContent: msg("ai.undo"), disabled: locked || !files.length, onclick: async (e) => {
         const b = e.currentTarget;
-        if (await confirmSheet({ title: "Desfazer as alterações?", text: "Desfaz na pasta do projeto o que a IA mudou. Arquivos que você mexeu depois ficam como estão.", ok: "Desfazer" }))
-          patchTask(task, "review", { request: "discard" }, { button: b, ok: "Pedido para desfazer enviado" });
+        if (await confirmSheet({ title: msg("ai.undoTitle"), text: msg("ai.undoText"), ok: msg("ai.undo") }))
+          patchTask(task, "review", { request: "discard" }, { button: b, ok: msg("ai.undoSent") });
       } }),
-      el("button", { type: "button", className: "primary", textContent: "Manter alterações", disabled: locked, onclick: async (e) => {
+      el("button", { type: "button", className: "primary", textContent: msg("ai.keep"), disabled: locked, onclick: async (e) => {
         const b = e.currentTarget;
-        if (await confirmSheet({ title: "Manter as alterações?", text: "O que a IA mudou fica na pasta do projeto.", ok: "Manter", danger: false }))
-          patchTask(task, "review", { request: "keep" }, { button: b, ok: "Alterações mantidas" });
+        if (await confirmSheet({ title: msg("ai.keepTitle"), text: msg("ai.keepText"), ok: msg("ai.keepOk"), danger: false }))
+          patchTask(task, "review", { request: "keep" }, { button: b, ok: msg("ai.keepSent") });
       } }),
     );
   } else {
     decide.append(
-      el("button", { type: "button", className: "danger", textContent: "Descartar", disabled: locked, onclick: async (e) => {
+      el("button", { type: "button", className: "danger", textContent: msg("ai.discard"), disabled: locked, onclick: async (e) => {
         const b = e.currentTarget;
-        if (await confirmSheet({ title: "Descartar o trabalho da IA?", text: "A cópia e a branch da IA são apagadas. Nada é enviado ao GitHub.", ok: "Descartar" }))
-          patchTask(task, "review", { request: "discard" }, { button: b, ok: "Trabalho descartado" });
+        if (await confirmSheet({ title: msg("ai.discardTitle"), text: msg("ai.discardText"), ok: msg("ai.discard") }))
+          patchTask(task, "review", { request: "discard" }, { button: b, ok: msg("ai.discardSent") });
       } }),
-      el("button", { type: "button", className: "primary", textContent: "Abrir PR", disabled: locked || !files.length, onclick: async (e) => {
+      el("button", { type: "button", className: "primary", textContent: msg("ai.openPr"), disabled: locked || !files.length, onclick: async (e) => {
         const b = e.currentTarget;
-        if (await confirmSheet({ title: "Abrir o pull request?", text: "Envia a branch ao GitHub e abre um pull request como rascunho.", ok: "Abrir PR", danger: false }))
-          patchTask(task, "review", { request: "open_pr" }, { button: b, ok: "Abrindo o pull request" });
+        if (await confirmSheet({ title: msg("ai.openPrTitle"), text: msg("ai.openPrText"), ok: msg("ai.openPr"), danger: false }))
+          patchTask(task, "review", { request: "open_pr" }, { button: b, ok: msg("ai.openPrSent") });
       } }),
     );
   }
   box.append(decide);
-  const area = textarea(`f${task.id}`, "Pedir um ajuste (a IA continua de onde parou)", 2);
-  box.append(composer(area, sendButton("Pedir ajuste", locked, (e) => {
+  const area = textarea(`f${task.id}`, msg("ai.adjustHint"), 2);
+  box.append(composer(area, sendButton(msg("ai.adjust"), locked, (e) => {
     const text = area.value.trim();
-    if (!text) return need(area, "Escreva o que ajustar.");
+    if (!text) return need(area, msg("ai.adjustNeed"));
     drafts.delete(`f${task.id}`);
-    patchTask(task, "review", { request: "followup", followup: text }, { button: e.currentTarget, ok: "Ajuste pedido" });
+    patchTask(task, "review", { request: "followup", followup: text }, { button: e.currentTarget, ok: msg("ai.adjustSent") });
   }, "secondary")));
   return box;
 }
 
 // O pedido de sempre (cópia ou pasta, com ou sem comandos) e a conversa com aprovação.
 function taskForm(project, on, modes) {
-  const area = textarea(project.id, "O que a IA deve fazer neste projeto?", 4);
+  const area = textarea(project.id, msg("ai.taskHint"), 4);
   const info = project.ai_info || {};
   const names = info.branches || [];
   const wanted = drafts.get(`b${project.id}`);
   const chosen = names.includes(wanted) ? wanted : info.current || info.default;
-  const pick = el("select", { disabled: !names.length }, names.map((n) => el("option", { value: n, textContent: n === info.current ? `${n} (a atual no computador)` : n, selected: n === chosen })));
+  const pick = el("select", { disabled: !names.length }, names.map((n) => el("option", { value: n, textContent: n === info.current ? msg("ai.branchNow", { branch: n }) : n, selected: n === chosen })));
   pick.onchange = () => drafts.set(`b${project.id}`, pick.value);
   // Onde a IA trabalha: só aparecem as opções que o computador oferece agora.
   const folder = !!modes?.folder && drafts.get(`m${project.id}`) === "folder";
   const where = el("select", {}, [
-    el("option", { value: "copy", textContent: "Numa cópia (o resultado vira PR)", selected: !folder }),
-    ...(modes?.folder ? [el("option", { value: "folder", textContent: "Na pasta do projeto (sem PR)", selected: folder })] : []),
+    el("option", { value: "copy", textContent: msg("ai.optCopy"), selected: !folder }),
+    ...(modes?.folder ? [el("option", { value: "folder", textContent: msg("ai.optFolder"), selected: folder })] : []),
   ]);
   where.onchange = () => { drafts.set(`m${project.id}`, where.value); lastPaint = ""; paint(latest); };
   const commands = el("input", { type: "checkbox", checked: drafts.get(`c${project.id}`) === "1" });
   commands.onchange = () => drafts.set(`c${project.id}`, commands.checked ? "1" : "");
   const options = [];
-  if (modes?.folder) options.push(el("label", { className: "field" }, [el("span", { textContent: "Onde a IA trabalha" }), where]));
-  if (!folder) options.push(el("label", { className: "field" }, [el("span", { textContent: "Partir da branch" }), pick]));
-  if (modes?.commands) options.push(el("label", { className: "check" }, [commands, el("span", { textContent: "Pode rodar comandos (testes, lint, build). Os outros pedem a sua aprovação aqui." })]));
-  const optMeta = [folder ? "Na pasta" : "Numa cópia", !folder && chosen, modes?.commands && commands.checked ? "com comandos" : null].filter(Boolean).join(" · ");
+  if (modes?.folder) options.push(el("label", { className: "field" }, [el("span", { textContent: msg("ai.whereLabel") }), where]));
+  if (!folder) options.push(el("label", { className: "field" }, [el("span", { textContent: msg("ai.fromBranch") }), pick]));
+  if (modes?.commands) options.push(el("label", { className: "check" }, [commands, el("span", { textContent: msg("ai.canRun") })]));
+  const optMeta = [folder ? msg("ai.metaFolder") : msg("ai.metaCopy"), !folder && chosen, modes?.commands && commands.checked ? msg("ai.metaCmd") : null].filter(Boolean).join(" · ");
   const nodes = [
-    el("div", { className: "form-title", textContent: "Pedir uma tarefa" }),
+    el("div", { className: "form-title", textContent: msg("ai.askTask") }),
     area,
-    disclosure({ key: `${project.id}:opcoes-tarefa`, title: "Opções", meta: el("span", { className: "muted", textContent: optMeta }), className: "sub", body: options }),
-    el("div", { className: "composer-actions" }, [micButton(area), sendButton("Pedir para a IA", !on, (e) => {
+    disclosure({ key: `${project.id}:opcoes-tarefa`, title: msg("ai.options"), meta: el("span", { className: "muted", textContent: optMeta }), className: "sub", body: options }),
+    el("div", { className: "composer-actions" }, [micButton(area), sendButton(msg("ai.askAi"), !on, (e) => {
       const text = area.value.trim();
-      if (!text) return need(area, "Escreva a tarefa.");
+      if (!text) return need(area, msg("ai.taskNeed"));
       drafts.delete(project.id);
       const body = { machine_id: project.machine_id, project_id: project.id, prompt: text, base_branch: !folder && names.length ? pick.value : null };
       if (folder) body.mode = "folder";
       if (modes?.commands && commands.checked) body.commands = true;
-      act(() => rest("ai_tasks", "POST", body), { button: e.currentTarget, ok: "Tarefa enviada ao computador" });
+      act(() => rest("ai_tasks", "POST", body), { button: e.currentTarget, ok: msg("ai.taskSent") });
     })]),
   ];
   if (modes?.session) {
-    const talk = textarea(`t${project.id}`, "Primeira mensagem da conversa", 2);
-    nodes.push(disclosure({ key: `${project.id}:conversa`, title: "Ou começar uma conversa", className: "sub", body: [
-      el("p", { className: modes.jailed ? "muted" : "warn", textContent: modes.jailed ? "Conversa na pasta do projeto, na jaula. Cada ação fora da lista liberada pede aprovação aqui." : "Conversa SEM jaula: a IA enxerga o computador todo. Cada ação fora da lista liberada pede aprovação aqui." }),
-      composer(talk, sendButton("Começar conversa", !on, (e) => {
+    const talk = textarea(`t${project.id}`, msg("ai.firstMsg"), 2);
+    nodes.push(disclosure({ key: `${project.id}:conversa`, title: msg("ai.orTalk"), className: "sub", body: [
+      el("p", { className: modes.jailed ? "muted" : "warn", textContent: modes.jailed ? msg("ai.talkJailed") : msg("ai.talkFree") }),
+      composer(talk, sendButton(msg("ai.talkStart"), !on, (e) => {
         const text = talk.value.trim();
-        if (!text) return need(talk, "Escreva a primeira mensagem.");
+        if (!text) return need(talk, msg("ai.firstMsgNeed"));
         drafts.delete(`t${project.id}`);
         act(async () => {
           const rows = await rest("ai_sessions", "POST", { machine_id: project.machine_id, project_id: project.id, prompt: text });
           if (rows[0]) talks.set(rows[0].id, { last: 0, list: [] });
-        }, { button: e.currentTarget, ok: "Conversa iniciada" });
+        }, { button: e.currentTarget, ok: msg("ai.talkStarted") });
       }, "secondary")),
     ] }));
   }
@@ -772,29 +756,28 @@ function askNotify() {
 function directStart(project, on) {
   const info = project.ai_info || {};
   const key = `d${project.id}`;
-  const area = textarea(key, "O que a IA deve fazer no computador?", 4);
+  const area = textarea(key, msg("direct.hint"), 4);
   const ask = el("input", { type: "checkbox", checked: drafts.get(`a${project.id}`) === "1" });
-  const meta = el("span", { className: "muted", textContent: ask.checked ? "pede aprovação" : "sem pedir aprovação" });
-  ask.onchange = () => { drafts.set(`a${project.id}`, ask.checked ? "1" : ""); meta.textContent = ask.checked ? "pede aprovação" : "sem pedir aprovação"; };
-  const where = info.current ? `na branch ${info.current}` : "na branch atual";
+  const meta = el("span", { className: "muted", textContent: ask.checked ? msg("direct.asks") : msg("direct.free") });
+  ask.onchange = () => { drafts.set(`a${project.id}`, ask.checked ? "1" : ""); meta.textContent = ask.checked ? msg("direct.asks") : msg("direct.free"); };
   return el("div", { className: "stack" }, [
     el("div", {}, [
-      el("div", { className: "form-title", textContent: "Pedir à IA no computador" }),
-      el("p", { className: "muted", textContent: `Na pasta real do projeto, ${where}, com terminal e sem jaula, como se você tivesse digitado lá. Ela não troca de branch sem você pedir.` }),
+      el("div", { className: "form-title", textContent: msg("direct.title") }),
+      el("p", { className: "muted", textContent: info.current ? msg("direct.text", { branch: info.current }) : msg("direct.textCurrent") }),
     ]),
     area,
-    disclosure({ key: `${project.id}:opcoes`, title: "Opções", meta, className: "sub", body: [
-      el("label", { className: "check" }, [ask, el("span", { textContent: "Pedir minha aprovação antes de comandos" })]),
+    disclosure({ key: `${project.id}:opcoes`, title: msg("ai.options"), meta, className: "sub", body: [
+      el("label", { className: "check" }, [ask, el("span", { textContent: msg("direct.askFirst") })]),
     ] }),
-    el("div", { className: "composer-actions" }, [micButton(area), sendButton("Pedir à IA", !on, (e) => {
+    el("div", { className: "composer-actions" }, [micButton(area), sendButton(msg("direct.send"), !on, (e) => {
       const text = area.value.trim();
-      if (!text) return need(area, "Escreva o pedido.");
+      if (!text) return need(area, msg("direct.need"));
       askNotify();
       act(async () => {
         const rows = await rest("ai_sessions", "POST", { machine_id: project.machine_id, project_id: project.id, prompt: text, mode: "direct", ask: ask.checked });
         drafts.delete(key);
         if (rows[0]) talks.set(rows[0].id, { last: 0, list: [] });
-      }, { button: e.currentTarget, ok: "Pedido enviado ao computador" });
+      }, { button: e.currentTarget, ok: msg("direct.sent") });
     })]),
   ]);
 }
@@ -802,43 +785,43 @@ function directStart(project, on) {
 function directState(s) {
   let status = s.status;
   if (status === "pending" && Date.parse(s.expires_at) < Date.now()) status = "expired";
-  if (status === "pending") return ["Na fila", "pending"];
-  if (status === "running") return ["Executando", "running"];
-  if (status === "expired") return ["Sem resposta", "expired"];
-  if (status === "failed" || s.last_result === "failed") return ["Falhou", "failed"];
-  if (status === "cancelled" || s.last_result === "stopped") return ["Parada", "stopped"];
-  if (status === "idle") return ["Concluída", "done"];
-  return [s.last_result === "done" ? "Concluída · encerrada" : "Encerrada", "done"];
+  if (status === "pending") return [msg("state.queued"), "pending"];
+  if (status === "running") return [msg("state.running"), "running"];
+  if (status === "expired") return [msg("state.noReply"), "expired"];
+  if (status === "failed" || s.last_result === "failed") return [msg("state.failed"), "failed"];
+  if (status === "cancelled" || s.last_result === "stopped") return [msg("state.stopped"), "stopped"];
+  if (status === "idle") return [msg("state.finished"), "done"];
+  return [s.last_result === "done" ? msg("state.finishedEnded") : msg("state.ended"), "done"];
 }
 
 function endSession(s, button, text) {
-  confirmSheet({ title: "Encerrar a conversa?", text, ok: "Encerrar" }).then((yes) => {
+  confirmSheet({ title: msg("talk.endTitle"), text, ok: msg("talk.endOk") }).then((yes) => {
     if (!yes) return;
     act(async () => {
       const done = await rest(`ai_sessions?id=eq.${s.id}&status=eq.pending`, "PATCH", { status: "cancelled" });
       if (!done.length) await rest(`ai_sessions?id=eq.${s.id}&status=in.(running,idle)`, "PATCH", { end_requested: true });
-    }, { button, ok: "Encerrando a conversa" });
+    }, { button, ok: msg("talk.ending") });
   });
 }
 
 function interruptButton(s, label, busyLabel) {
   if (s.status !== "running") return null;
   return el("button", { type: "button", className: "danger small", disabled: s.interrupt_requested, onclick: (e) =>
-    act(() => rest(`ai_sessions?id=eq.${s.id}&status=eq.running`, "PATCH", { interrupt_requested: true }), { button: e.currentTarget, ok: "Pedido de parada enviado" }),
+    act(() => rest(`ai_sessions?id=eq.${s.id}&status=eq.running`, "PATCH", { interrupt_requested: true }), { button: e.currentTarget, ok: msg("talk.stopSent") }),
   }, [icon("stop"), el("span", { textContent: s.interrupt_requested ? busyLabel : label })]);
 }
 
 function directView(project, s, talking, on) {
   const box = el("div", { className: "stack" });
-  const mode = s.branch ? `Pasta real · branch ${s.branch} · ${s.ask ? "pede aprovação antes de comandos" : "sem pedir aprovação"}` : "Na pasta real do projeto, na branch atual";
+  const mode = s.branch ? msg("direct.mode", { branch: s.branch, approval: s.ask ? msg("direct.asksCmd") : msg("direct.free") }) : msg("direct.modeCurrent");
   const line = el("div", { className: "muted grow" }, [mode]);
   // Trabalhando, o relógio fica no cabeçalho da seção; no fim, aqui mostra quanto durou.
-  if (s.turn_started_at && s.status !== "pending" && s.status !== "running") line.append(" · levou ", clock(s.turn_started_at, s.turn_ended_at || s.updated_at));
-  box.append(el("div", { className: "row top" }, [line, interruptButton(s, "Parar", "Parando…")]));
-  if (s.status === "pending") box.append(el("div", { className: "muted", textContent: Date.parse(s.expires_at) < Date.now() ? "O computador não respondeu em 5 minutos." : "Esperando o computador pegar o pedido…" }));
-  if (!on && talking) box.append(el("div", { className: "warn", textContent: "O computador ficou offline. Quando ele voltar, o pedido continua aqui." }));
-  box.append(el("div", { className: "prompt-quote" }, [el("span", { className: "label", textContent: "Pedido" }), el("span", { className: "clamp2", textContent: s.prompt })]));
-  if (s.status === "running" && s.progress) box.append(el("div", { className: "now", textContent: `Agora: ${s.progress}` }));
+  if (s.turn_started_at && s.status !== "pending" && s.status !== "running") line.append(` · ${msg("direct.took")} `, clock(s.turn_started_at, s.turn_ended_at || s.updated_at));
+  box.append(el("div", { className: "row top" }, [line, interruptButton(s, msg("direct.stop"), msg("job.stopping"))]));
+  if (s.status === "pending") box.append(el("div", { className: "muted", textContent: Date.parse(s.expires_at) < Date.now() ? msg("common.noReply5") : msg("job.waiting") }));
+  if (!on && talking) box.append(el("div", { className: "warn", textContent: msg("direct.offline") }));
+  box.append(el("div", { className: "prompt-quote" }, [el("span", { className: "label", textContent: msg("direct.request") }), el("span", { className: "clamp2", textContent: s.prompt })]));
+  if (s.status === "running" && s.progress) box.append(el("div", { className: "now", textContent: msg("ai.now", { what: s.progress }) }));
   const running = s.status === "running" || s.status === "pending";
   if (s.status !== "pending") box.append(filesButton(() => {
     const n = findSession(s.id) || s;
@@ -847,25 +830,25 @@ function directView(project, s, talking, on) {
   }, `files:${s.id}`));
   if (!running && s.summary) box.append(summaryBlock(s.summary));
   if (s.error && !talking) box.append(el("div", { className: "err-box", textContent: s.error }));
-  box.append(timeline(s, "Linha do tempo"));
+  box.append(timeline(s, msg("tl.title")));
   if (talking) {
-    const area = textarea(`s${s.id}`, s.status === "running" ? "Nova mensagem (vai quando a IA terminar esta vez)" : "Nova mensagem na mesma conversa", 2);
-    box.append(composer(area, sendButton("Enviar", !on, (e) => {
+    const area = textarea(`s${s.id}`, s.status === "running" ? msg("direct.msgLater") : msg("direct.msg"), 2);
+    box.append(composer(area, sendButton(msg("talk.send"), !on, (e) => {
       const text = area.value.trim();
-      if (!text) return need(area, "Escreva a mensagem.");
+      if (!text) return need(area, msg("talk.need"));
       act(async () => {
         await rest("ai_events", "POST", { session_id: s.id, machine_id: project.machine_id, kind: "user", text });
         drafts.delete(`s${s.id}`);
-      }, { button: e.currentTarget, ok: "Mensagem enviada" });
+      }, { button: e.currentTarget, ok: msg("talk.sent") });
     })));
-    box.append(el("button", { type: "button", className: "link-btn danger-text", textContent: s.end_requested ? "Encerrando…" : "Encerrar conversa", disabled: s.end_requested, onclick: (e) =>
-      endSession(s, e.currentTarget, "A IA para e esta conversa não pode ser retomada. O que ela alterou fica na pasta.") }));
+    box.append(el("button", { type: "button", className: "link-btn danger-text", textContent: s.end_requested ? msg("talk.endingShort") : msg("talk.end"), disabled: s.end_requested, onclick: (e) =>
+      endSession(s, e.currentTarget, msg("direct.endText")) }));
   } else {
-    box.append(el("button", { type: "button", className: "secondary", textContent: "Fechar", onclick: () => {
+    box.append(el("button", { type: "button", className: "secondary", textContent: msg("common.close"), onclick: () => {
       closed.add(s.id);
       localStorage.setItem(CLOSED, JSON.stringify([...closed].slice(-50)));
       talks.delete(s.id); lastPaint = ""; paint(latest);
-      toast("Resultado fechado");
+      toast(msg("direct.closed"));
     } }));
   }
   return box;
@@ -874,30 +857,30 @@ function directView(project, s, talking, on) {
 function sessionState(s) {
   let status = s.status;
   if (status === "pending" && Date.parse(s.expires_at) < Date.now()) status = "expired";
-  return { pending: ["Na fila", "pending"], running: ["Executando", "running"], idle: ["Sua vez", "review"], ended: ["Encerrada", "stopped"], failed: ["Falhou", "failed"], cancelled: ["Cancelada", "stopped"], expired: ["Sem resposta", "expired"] }[status] || [status, "pending"];
+  return { pending: [msg("state.queued"), "pending"], running: [msg("state.running"), "running"], idle: [msg("state.yourTurn"), "review"], ended: [msg("state.ended"), "stopped"], failed: [msg("state.failed"), "failed"], cancelled: [msg("state.canceledTask"), "stopped"], expired: [msg("state.noReply"), "expired"] }[status] || [status, "pending"];
 }
 
 function sessionView(project, s, talking, on) {
   const box = el("div", { className: "stack" });
-  box.append(el("div", { className: "row" }, [el("span", { className: "muted grow", textContent: s.jailed === false ? "Conversa sem jaula" : "Conversa na jaula, com aprovação" }), interruptButton(s, "Interromper", "Interrompendo…") || ""]));
-  if (!on && talking) box.append(el("div", { className: "warn", textContent: "O computador ficou offline. Quando ele voltar, a conversa continua aqui." }));
-  else if (s.status === "pending") box.append(el("div", { className: "muted", textContent: "Esperando o computador abrir a conversa…" }));
-  if (s.jailed === false) box.append(el("div", { className: "warn", textContent: "Sem jaula: a IA enxerga o computador todo." }));
-  if (s.status === "running" && s.progress) box.append(el("div", { className: "now", textContent: `Agora: ${s.progress}` }));
-  box.append(timeline(s, "Conversa"));
+  box.append(el("div", { className: "row" }, [el("span", { className: "muted grow", textContent: s.jailed === false ? msg("talk.free") : msg("talk.jailed") }), interruptButton(s, msg("talk.interrupt"), msg("talk.interrupting")) || ""]));
+  if (!on && talking) box.append(el("div", { className: "warn", textContent: msg("talk.offline") }));
+  else if (s.status === "pending") box.append(el("div", { className: "muted", textContent: msg("talk.waiting") }));
+  if (s.jailed === false) box.append(el("div", { className: "warn", textContent: msg("talk.freeWarn") }));
+  if (s.status === "running" && s.progress) box.append(el("div", { className: "now", textContent: msg("ai.now", { what: s.progress }) }));
+  box.append(timeline(s, msg("tl.talk")));
   if (s.error && !talking) box.append(el("div", { className: "err-box", textContent: s.error }));
   if (talking) {
-    const area = textarea(`s${s.id}`, s.status === "running" ? "Mensagem (vai quando a IA terminar esta vez)" : "Mensagem para a IA", 2);
-    box.append(composer(area, sendButton("Enviar", !on, (e) => {
+    const area = textarea(`s${s.id}`, s.status === "running" ? msg("talk.msgLater") : msg("talk.msg"), 2);
+    box.append(composer(area, sendButton(msg("talk.send"), !on, (e) => {
       const text = area.value.trim();
-      if (!text) return need(area, "Escreva a mensagem.");
+      if (!text) return need(area, msg("talk.need"));
       drafts.delete(`s${s.id}`);
-      act(() => rest("ai_events", "POST", { session_id: s.id, machine_id: project.machine_id, kind: "user", text }), { button: e.currentTarget, ok: "Mensagem enviada" });
+      act(() => rest("ai_events", "POST", { session_id: s.id, machine_id: project.machine_id, kind: "user", text }), { button: e.currentTarget, ok: msg("talk.sent") });
     })));
-    box.append(el("button", { type: "button", className: "link-btn danger-text", textContent: s.end_requested ? "Encerrando…" : "Encerrar conversa", disabled: s.end_requested, onclick: (e) =>
-      endSession(s, e.currentTarget, "A IA para e a conversa não pode ser retomada.") }));
+    box.append(el("button", { type: "button", className: "link-btn danger-text", textContent: s.end_requested ? msg("talk.endingShort") : msg("talk.end"), disabled: s.end_requested, onclick: (e) =>
+      endSession(s, e.currentTarget, msg("talk.endText")) }));
   } else {
-    box.append(el("button", { type: "button", className: "secondary", textContent: "Fechar conversa", onclick: () => { talks.delete(s.id); lastPaint = ""; paint(latest); } }));
+    box.append(el("button", { type: "button", className: "secondary", textContent: msg("talk.close"), onclick: () => { talks.delete(s.id); lastPaint = ""; paint(latest); } }));
   }
   return box;
 }
@@ -913,22 +896,22 @@ function approvalsView(project, on) {
   return (project.ai_approvals || []).filter((a) => a.status === "pending").map((a) => {
     const expired = Date.parse(a.expires_at) < Date.now();
     const edit = ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(a.tool);
-    const verb = a.tool === "Bash" ? "A IA quer rodar" : edit ? "A IA quer editar" : a.tool === "Read" ? "A IA quer ler" : `A IA quer usar ${a.tool}`;
-    const remember = a.tool === "Bash" ? "Aprovar e lembrar este comando" : edit ? "Aprovar e liberar edições no projeto" : "Aprovar e lembrar";
+    const verb = a.tool === "Bash" ? msg("appr.run") : edit ? msg("appr.edit") : a.tool === "Read" ? msg("appr.read") : msg("appr.use", { tool: a.tool });
+    const remember = a.tool === "Bash" ? msg("appr.keepCmd") : edit ? msg("appr.keepEdit") : msg("appr.keep");
     const answer = (status, keep, button, ok) => act(async () => {
       const rows = await rest(`ai_approvals?id=eq.${a.id}&status=eq.pending`, "PATCH", { status, remember: keep });
-      if (!rows.length) throw new Error("Este pedido já foi respondido ou expirou.");
+      if (!rows.length) throw new Error(msg("appr.gone"));
     }, { button, ok });
-    const count = el("span", { className: "countdown", textContent: expired ? "expirou" : `responda em ${left(a)}` });
+    const count = el("span", { className: "countdown", textContent: expired ? msg("appr.expired") : msg("appr.left", { time: left(a) }) });
     count.dataset.expires = a.expires_at;
     return el("div", { className: "approval", attrs: { role: "group", "aria-label": verb } }, [
       el("div", { className: "row" }, [el("b", { className: "grow", textContent: verb }), count]),
       el("pre", { textContent: a.summary }),
       el("div", { className: "row actions" }, [
-        el("button", { type: "button", className: "secondary", textContent: "Negar", disabled: expired, onclick: (e) => answer("denied", false, e.currentTarget, "Negado") }),
-        el("button", { type: "button", className: "primary", textContent: "Aprovar", disabled: !on || expired, onclick: (e) => answer("approved", false, e.currentTarget, "Aprovado") }),
+        el("button", { type: "button", className: "secondary", textContent: msg("appr.deny"), disabled: expired, onclick: (e) => answer("denied", false, e.currentTarget, msg("appr.denied")) }),
+        el("button", { type: "button", className: "primary", textContent: msg("appr.approve"), disabled: !on || expired, onclick: (e) => answer("approved", false, e.currentTarget, msg("appr.approved")) }),
       ]),
-      el("button", { type: "button", className: "link-btn", textContent: `${remember} (só nesta ${a.session_id ? "conversa" : "tarefa"})`, disabled: !on || expired, onclick: (e) => answer("approved", true, e.currentTarget, "Aprovado e lembrado") }),
+      el("button", { type: "button", className: "link-btn", textContent: `${remember} ${msg(a.session_id ? "appr.onlyTalk" : "appr.onlyTask")}`, disabled: !on || expired, onclick: (e) => answer("approved", true, e.currentTarget, msg("appr.kept")) }),
     ]);
   });
 }
@@ -941,8 +924,8 @@ function hasLive(machine) {
 }
 
 async function stopAll(machine, button) {
-  const yes = await confirmSheet({ title: `Parar tudo em ${machine.name}?`, ok: "Parar tudo", opener: `stop:${machine.id}`,
-    text: "A IA é interrompida, as conversas são encerradas e os pedidos de aprovação, negados. O Acesso total continua como está: só dá para desligá-lo no computador." });
+  const yes = await confirmSheet({ title: msg("stop.title", { machine: machine.name }), ok: msg("stop.all"), opener: `stop:${machine.id}`,
+    text: msg("stop.text") });
   if (!yes) return;
   act(async () => {
     const m = machine.id, errors = [];
@@ -955,8 +938,8 @@ async function stopAll(machine, button) {
       [`ai_tasks?machine_id=eq.${m}&status=eq.running`, { cancel_requested: true }],
     ];
     for (const [path, body] of steps) await rest(path, "PATCH", body).catch((e) => errors.push(e.message));
-    if (errors.length) throw new Error(`Nem tudo foi parado: ${errors[0]}`);
-  }, { button, ok: "Pedido de parada enviado" });
+    if (errors.length) throw new Error(msg("stop.partial", { error: errors[0] }));
+  }, { button, ok: msg("talk.stopSent") });
 }
 
 function projectView(project, on, single) {
@@ -965,8 +948,8 @@ function projectView(project, on, single) {
   const services = project.services || [];
   const live = services.filter((s) => (s.state || "").toLowerCase() === "running").length;
   // Sem serviços e sem Git, o cartão explica por que não há botões.
-  const sub = [services.length ? `${live} de ${services.length} no ar` : null, project.git && !project.git.error ? project.git.branch : null].filter(Boolean).join(" · ")
-    || (services.length || project.ai_enabled || project.pr_enabled ? "" : "Sem serviços Docker neste projeto.");
+  const sub = [services.length ? msg("svc.count", { live, total: services.length }) : null, project.git && !project.git.error ? project.git.branch : null].filter(Boolean).join(" · ")
+    || (services.length || project.ai_enabled || project.pr_enabled ? "" : msg("svc.noDocker"));
   const card = el("article", { className: "card", attrs: { "aria-label": project.name, "data-pid": project.id } }, [
     el("div", { className: "card-head" }, [el("h3", { textContent: project.name }), sub ? el("div", { className: "muted", textContent: sub }) : null]),
   ]);
@@ -979,17 +962,17 @@ function projectView(project, on, single) {
   if (project.ai_enabled) {
     const m = aiModel(project);
     const active = m.open || m.talking || m.showSession || m.approvals.length > 0;
-    card.append(disclosure({ key: `${project.id}:ia`, def: single || active, title: "IA", meta: aiMeta(m), body: [aiView(project, on)] }));
+    card.append(disclosure({ key: `${project.id}:ia`, def: single || active, title: msg("ai.title"), meta: aiMeta(m), body: [aiView(project, on)] }));
   }
 
   // Sem serviços (projeto sem Docker, ou compose que não pôde ser lido), não há o que subir nem parar.
   const docker = services.length > 0;
   const svcBody = [
     el("div", { className: "row actions" }, [
-      el("button", { type: "button", className: "primary", textContent: "Subir", disabled: locked, onclick: (e) => send(project, "up", null, e.currentTarget, "Pedido enviado: subir") }),
-      el("button", { type: "button", className: "danger", textContent: "Parar", disabled: locked, onclick: async (e) => {
+      el("button", { type: "button", className: "primary", textContent: msg("svc.start"), disabled: locked, onclick: (e) => send(project, "up", null, e.currentTarget, msg("sent.up")) }),
+      el("button", { type: "button", className: "danger", textContent: msg("svc.stop"), disabled: locked, onclick: async (e) => {
         const b = e.currentTarget;
-        if (await confirmSheet({ title: `Parar o ${project.name}?`, text: "Os containers do projeto serão removidos; os volumes ficam.", ok: "Parar projeto" })) send(project, "down", null, b, "Pedido enviado: parar");
+        if (await confirmSheet({ title: msg("svc.stopTitle", { project: project.name }), text: msg("svc.stopText"), ok: msg("svc.stopOk") })) send(project, "down", null, b, msg("sent.down"));
       } }),
     ]),
     services.length
@@ -997,22 +980,22 @@ function projectView(project, on, single) {
         const b = el("button", { type: "button", className: "svc", attrs: { "aria-haspopup": "dialog" }, onclick: () => serviceSheet(project, s, locked, on) }, [
           el("i", { className: "dot" + ((s.state || "").toLowerCase() === "running" ? " on" : ""), attrs: { "aria-hidden": "true" } }),
           el("span", { textContent: s.name }),
-          el("span", { className: "sr", textContent: (s.state || "").toLowerCase() === "running" ? " (no ar)" : " (parado)" }),
+          el("span", { className: "sr", textContent: ` (${msg((s.state || "").toLowerCase() === "running" ? "svc.up" : "svc.down")})` }),
         ]);
         b.dataset.key = `svc:${project.id}/${s.name}`;
         return b;
       }))
-      : el("p", { className: "muted", textContent: "Nenhum serviço encontrado." }),
-    services.length ? el("p", { className: "hint", textContent: "Toque num serviço para reiniciar ou ver os logs." }) : null,
+      : el("p", { className: "muted", textContent: msg("svc.none") }),
+    services.length ? el("p", { className: "hint", textContent: msg("svc.hint") }) : null,
   ];
-  if (docker) card.append(disclosure({ key: `${project.id}:svc`, def: !project.ai_enabled, title: "Serviços", meta: el("span", { className: "muted", textContent: `${live}/${services.length} no ar` }), body: svcBody }));
+  if (docker) card.append(disclosure({ key: `${project.id}:svc`, def: !project.ai_enabled, title: msg("svc.title"), meta: el("span", { className: "muted", textContent: msg("svc.meta", { live, total: services.length }) }), body: svcBody }));
 
   if (project.git) {
-    card.append(disclosure({ key: `${project.id}:git`, def: false, title: "Git", meta: el("span", { className: "muted ellipsis", textContent: project.git.error ? "erro" : `${project.git.branch} · ${gitSummary(project.git)}` }), body: [
-      el("div", { className: project.git.error ? "err-box" : "muted", textContent: project.git.error ? project.git.error : `Branch ${project.git.branch}: ${gitSummary(project.git)}` }),
+    card.append(disclosure({ key: `${project.id}:git`, def: false, title: "Git", meta: el("span", { className: "muted ellipsis", textContent: project.git.error ? msg("common.error") : `${project.git.branch} · ${gitSummary(project.git)}` }), body: [
+      el("div", { className: project.git.error ? "err-box" : "muted", textContent: project.git.error ? project.git.error : msg("git.branch", { branch: project.git.branch, summary: gitSummary(project.git) }) }),
       el("div", { className: "row actions" }, [
-        el("button", { type: "button", className: "secondary", textContent: "Atualizar", disabled: locked, onclick: (e) => send(project, "git_pull", null, e.currentTarget, "Pedido enviado: atualizar") }),
-        docker ? el("button", { type: "button", className: "secondary", textContent: "Atualizar e subir", disabled: locked, onclick: (e) => send(project, "git_pull_up", null, e.currentTarget, "Pedido enviado: atualizar e subir") }) : null,
+        el("button", { type: "button", className: "secondary", textContent: msg("git.pull"), disabled: locked, onclick: (e) => send(project, "git_pull", null, e.currentTarget, msg("sent.pull")) }),
+        docker ? el("button", { type: "button", className: "secondary", textContent: msg("git.pullUp"), disabled: locked, onclick: (e) => send(project, "git_pull_up", null, e.currentTarget, msg("sent.pullUp")) }) : null,
       ]),
     ] }));
   }
@@ -1056,11 +1039,11 @@ function paint(machines) {
       el("span", { className: "dot" + (on ? " on" : ""), attrs: { "aria-hidden": "true" } }),
       el("div", { className: "grow" }, [
         el("h2", { textContent: machine.name }),
-        el("div", { className: "muted", textContent: on ? "Online" : `Offline · visto ${ago(machine.last_seen)}` }),
+        el("div", { className: "muted", textContent: on ? msg("home.online") : msg("home.offline", { ago: ago(machine.last_seen) }) }),
       ]),
     ]);
     if (hasLive(machine)) {
-      const b = el("button", { type: "button", className: "danger small", onclick: (e) => stopAll(machine, e.currentTarget) }, [icon("power"), el("span", { textContent: "Parar tudo" })]);
+      const b = el("button", { type: "button", className: "danger small", onclick: (e) => stopAll(machine, e.currentTarget) }, [icon("power"), el("span", { textContent: msg("stop.all") })]);
       b.dataset.key = `stop:${machine.id}`;
       head.append(b);
     }
@@ -1068,10 +1051,10 @@ function paint(machines) {
     const single = machine.remote_projects.length === 1;
     section.append(...machine.remote_projects.map((project) => projectView(project, on, single)));
     if (!machine.remote_projects.length)
-      section.append(empty("Nenhum projeto liberado", "No SheepDesk do computador, em Acesso remoto, marque os projetos que o celular pode ver."));
+      section.append(empty(msg("home.noProjects"), msg("home.noProjectsText")));
     return section;
   });
-  if (!nodes.length) nodes.push(empty("Nenhum computador conectado", "No SheepDesk do computador, abra Acesso remoto e entre com esta mesma conta."));
+  if (!nodes.length) nodes.push(empty(msg("home.noComputer"), msg("home.noComputerText")));
   else {
     const digest = DIGEST.entry();
     if (digest) nodes.unshift(digest);
@@ -1120,12 +1103,12 @@ function notifyDone(machines) {
     const before = seenStatus.get(s.id);
     seenStatus.set(s.id, s.status);
     if (!(before === "running" || before === "pending") || s.status === "running" || s.status === "pending") continue;
-    const [label] = directState(s);
-    document.title = `${label === "Concluída" ? "✓" : "!"} ${label} · SheepDesk`;
-    toast(`IA em ${p.name}: ${label}`);
+    const [label, cls] = directState(s);
+    document.title = `${s.status === "idle" && cls === "done" ? "✓" : "!"} ${label} · SheepDesk`;
+    toast(msg("home.aiIn", { project: p.name, state: label }));
     try { navigator.vibrate?.(200); } catch {}
     if ("Notification" in window && Notification.permission === "granted") {
-      try { new Notification(`IA no computador: ${label}`, { body: p.name, tag: s.id }); } catch {}
+      try { new Notification(msg("home.aiOnPc", { state: label }), { body: p.name, tag: s.id }); } catch {}
     }
   }
 }
@@ -1157,7 +1140,7 @@ async function tick() {
     if (session) paint(machines);
     if ($("error").dataset.poll) { delete $("error").dataset.poll; showError(); }
   } catch (e) {
-    if (session) { $("error").dataset.poll = "1"; showError(navigator.onLine ? e.message : "Sem internet. Tentando de novo…"); }
+    if (session) { $("error").dataset.poll = "1"; showError(navigator.onLine ? e.message : msg("common.offlineRetry")); }
   }
   ticking = false;
   if (session) timer = setTimeout(tick, document.hidden ? 10000 : 3000);
@@ -1177,7 +1160,7 @@ function render() {
   $("machines").hidden = $("logout").hidden = !session;
   // prs.js carrega depois deste arquivo: na primeira chamada ele ainda não existe.
   if (session && typeof PR !== "undefined" && PR.route.name !== "home") PR.show();
-  if (session && !$("machines").children.length) $("machines").replaceChildren(el("p", { className: "muted loading", textContent: "Carregando os computadores…" }));
+  if (session && !$("machines").children.length) $("machines").replaceChildren(el("p", { className: "muted loading", textContent: msg("home.loading") }));
   if (session) tick();
 }
 
@@ -1228,10 +1211,23 @@ $("logout").onclick = async () => {
   signOut();
 };
 $("error-close").onclick = () => showError();
+// Troca de idioma, sem recarregar: o que estava sendo escrito fica (os rascunhos não mudam).
+for (const button of document.querySelectorAll("[data-lang]")) button.onclick = () => {
+  if (button.dataset.lang === LANG) return;
+  localStorage.setItem(LANG_KEY, button.dataset.lang);
+  stopDictating();
+  useLang(button.dataset.lang);
+  showError();
+  showSchema();
+  lastPaint = "";
+  if (latest.length) paint(latest);
+  else $("machines").replaceChildren();
+  render();
+};
 // Relógios e prazos andam sozinhos, sem redesenhar a tela.
 setInterval(() => {
   for (const c of document.querySelectorAll(".elapsed")) c.textContent = clockText(c);
-  for (const c of document.querySelectorAll(".countdown")) if (Date.parse(c.dataset.expires) > Date.now()) c.textContent = `responda em ${left({ expires_at: c.dataset.expires })}`;
+  for (const c of document.querySelectorAll(".countdown")) if (Date.parse(c.dataset.expires) > Date.now()) c.textContent = msg("appr.left", { time: left({ expires_at: c.dataset.expires }) });
 }, 1000);
 const resetTitle = () => { if (!document.hidden) document.title = "SheepDesk"; };
 document.addEventListener("click", resetTitle);

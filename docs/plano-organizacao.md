@@ -1,0 +1,165 @@
+# Plano: modo organização
+
+Estado: proposta para discussão. Nada implementado.
+
+## Decisões já tomadas
+- Público: **times em geral**, em um app distribuído publicamente. Nada pode presumir o jeito de trabalhar de um time
+  específico. Cada organização usa a própria infra, sem serviço hospedado nem cobrança.
+- Dados compartilhados num projeto Supabase da organização, mantido por um administrador.
+- O tech lead vê PRs, tarefas e o que o dev compartilha. Nunca tempo cronometrado nem uso de IA por pessoa.
+- GitHub e GitLab, com o mesmo comportamento.
+- Interface em **português e inglês** desde o início (computador, celular, avisos e documentação de instalação).
+
+## Princípios
+1. **O Git continua sendo a verdade.** PR, aprovação e proteção de branch ficam no GitHub/GitLab. O SheepDesk
+   organiza e acelera, e quem não usa o app continua vendo comentários e reviews normais.
+2. **Pessoal e equipe são separados.** A organização é uma segunda conexão. O acesso remoto pessoal (celular,
+   acesso total, diffs, servidores) continua no Supabase de cada um, porque o administrador da organização
+   enxerga tudo o que estiver no banco dela.
+3. **O dev vê o que sai da máquina dele.** Nada é compartilhado por padrão fora dos projetos da equipe, e há uma
+   tela "O que a equipe vê sobre mim".
+4. **Credenciais não se compartilham.** Token do Git, chave SSH, chave de API e senha de banco são de cada pessoa.
+5. **Sem a organização, o app é o mesmo de hoje.** Sem internet, mostra o último estado lido.
+
+## Para times em geral
+O que era suposição sobre um time vira configuração, sempre com um padrão que funciona sem mexer em nada:
+
+| Varia entre times | Configuração | Padrão |
+|---|---|---|
+| Quem revisa | só leads, qualquer dev ou donos por pasta (lê o `CODEOWNERS`) | qualquer dev |
+| Pré-review da IA | desligado, recomendado ou obrigatório para pedir revisão | recomendado |
+| Rigor | severidades que impedem pedir revisão; limite de tamanho de PR | nada impede |
+| Papéis | administrador, lead e dev; permissões por time | quem cria é administrador |
+| Tarefas | quadro do app, issues do GitHub/GitLab ou só o link externo (Jira etc.) | issues |
+| Skills | publicação livre ou com aprovação | com aprovação se tiver script |
+| IA | cada pessoa usa a que tiver; o time pode limitar os provedores | livre |
+
+Exigências que vêm de ser público:
+- **Montar a organização sem ajuda:** assistente que confere cada passo do Supabase (tabelas, contas, convite) e
+  diz o que falta. Se isso for difícil, o time desiste antes de ver valor.
+- **Funciona pela metade:** um time de 3 ou de 80, com uma ou várias organizações por pessoa. Lead sem IA e dev
+  sem Docker precisam conseguir usar.
+- **Versões diferentes no mesmo time:** o banco da organização aceita apps um pouco mais antigos e avisa quem
+  precisa atualizar; atualizar o banco não pode derrubar quem não atualizou.
+- **Plataformas:** Linux e Windows com o mesmo nível de teste. Sem build de macOS, muitos times ficam de fora.
+- **GitHub Enterprise e GitLab próprio**, não só os serviços públicos. Bitbucket e Azure DevOps ficam para depois.
+- **Idioma:** a interface hoje é só em português. Para alcançar times fora do Brasil, separar os textos antes de
+  criar as telas novas sai bem mais barato que depois.
+- **Limites do Supabase:** medir quanto um time consome e dizer a partir de qual tamanho o plano gratuito não basta.
+- **Privacidade e responsabilidade:** documento claro do que é guardado, exportar e apagar os dados de uma pessoa,
+  e licença do app definida.
+
+## Base (sem ela nada funciona)
+- **Organização, membros e papéis:** administrador (infra e membros), tech lead (padrões, aprovação de skills,
+  regras) e desenvolvedor. Uma pessoa pode liderar um time e ser dev em outro.
+- **Times:** agrupam pessoas e repositórios.
+- **Convite:** por e-mail e com validade; só convidado consegue criar conta.
+- **Projetos da equipe:** identificados pelo endereço do repositório (normalizado, SSH e HTTPS), nunca pela pasta.
+  Cada membro liga a própria pasta local ou clona pelo app.
+- **Segurança:** RLS por organização e time, verificação em duas etapas exigível, remoção de membro com efeito
+  imediato e auditoria de ações administrativas.
+
+## 1. Code review (o maior ganho)
+
+### Para o desenvolvedor
+- **Pré-review antes de abrir o PR:** a IA revisa a branch com as regras do time. O dev corrige, ou marca
+  "não se aplica" com o motivo, e o lead vê isso junto do PR. É o que mais reduz o trabalho do lead.
+- **Descrição pronta:** o que mudou, como testar e a tarefa ligada.
+- **Checklist do que foi pedido:** cada comentário vira um item, abre o arquivo na linha, pode ser corrigido com
+  IA e marcado como resolvido ao subir o commit.
+- **Situação clara:** quem pegou o review e desde quando.
+
+### Para o tech lead
+- **Fila de revisão do time:** todos os PRs dos repositórios, ordenados por urgência: idade, tamanho, CI,
+  quantas rodadas, se o pré-review foi feito. "Estou revisando" evita trabalho dobrado.
+- **Review assistido:** a IA propõe, o lead aceita, edita ou descarta e acrescenta os seus. Envia como review de
+  verdade, com comentários **na linha** e aprovar ou pedir mudanças. (Hoje o app só posta um comentário geral.)
+- **Só o que mudou:** na segunda rodada, o diff desde o último review e o estado de cada apontamento.
+- **Sinais de risco:** migração de banco, autenticação, dependência nova, PR grande, teste ausente.
+- **Distribuição:** sugestão de revisor por quem mexeu nos arquivos e pela carga atual, para o lead não ser o
+  único revisor.
+
+### Ciclo de aprendizado
+- Um comentário do lead vira **regra do time** em um clique. A regra entra no prompt de review e, se quiserem, no
+  `CLAUDE.md`/`AGENTS.md` por PR, para a IA do dev já escrever certo.
+- **Problemas que se repetem** por repositório (não por pessoa): mostra o que merece regra, teste ou conversa.
+
+## 2. Compartilhamento de conhecimento
+- **Biblioteca de skills da equipe:** publicar a partir do gerenciador de skills, com versões, quem publicou e
+  aprovação do lead. Instalar e atualizar mostrando o diff; marcar skills obrigatórias por repositório.
+  A aprovação vale para um conteúdo exato (hash); skill com script tem destaque, porque roda na máquina de todos.
+- **Kit do repositório:** regras de IA, prompts de review e commit, snippets e runbooks, requisições HTTP,
+  configuração de MCP sem segredos e o modelo do `.env` (só os nomes das variáveis).
+- **Base de soluções:** relatórios de investigação e de bugs resolvidos, pesquisáveis, e sugeridos quando um erro
+  parecido aparece.
+
+## 3. Entrada de gente nova
+"Entrar no time" clona os repositórios, sobe os containers, pede os valores do `.env` que faltam, instala as
+skills e regras e mostra uma lista de primeiros passos. Reaproveita quase tudo que o app já faz e transforma um
+ou dois dias de configuração em um roteiro.
+
+## 4. Trabalho do dia a dia
+- **Passar o bastão / pedir ajuda:** o dev envia um pacote com branch, resumo do problema, erro, o que já tentou
+  e, se quiser, a conversa com a IA resumida. Quem recebe abre o projeto já no ponto. O app mostra o conteúdo
+  antes de enviar e remove segredos.
+- **Aviso de colisão:** duas pessoas com branches mexendo nos mesmos arquivos, detectado pelos PRs e branches
+  enviados, antes do conflito.
+- **Tarefas da equipe:** quadro por repositório, responsável e PR ligado. Se o time já usa issues do
+  GitHub/GitLab ou Jira, sincronizar em vez de criar um segundo lugar.
+- **Daily do time:** cada um publica o próprio resumo (gerado e editável) com bloqueios. O lead lê numa tela só.
+- **Resumo do dia do lead:** reviews parados, PRs sem revisor, bloqueios e CI quebrado na branch principal.
+
+## 5. Entrega e produção
+- **O que falta publicar:** PRs mesclados e ainda não implantados, por ambiente, com o changelog.
+- **Servidores do time:** endereço, pastas de log e banco cadastrados uma vez; cada pessoa usa a própria chave.
+- **Incidente:** juntar logs, investigação, responsável e correção num registro que vira item da base de soluções.
+
+## Métricas
+Só de fluxo do time: tempo até o primeiro review, tempo até o merge, rodadas por PR e tamanho dos PRs. Sem
+ranking nem número por pessoa.
+
+## Arquitetura
+- Tabelas novas com `org_id`, em migrações próprias; o SQL de instalação da organização é separado do pessoal.
+- No app, a conexão "Organização" ao lado do acesso remoto, com login e versão de esquema próprios.
+- Um PR aparece para todos a partir do Git; no Supabase ficam só os metadados do time (quem pegou, pré-review,
+  apontamentos, regras). Apontamentos podem citar trechos de código, e isso precisa estar dito aos membros.
+- IA sempre na máquina e na assinatura de quem pede.
+- Avisos: no começo, o computador de cada um verifica e avisa o próprio celular (precisa estar ligado). Envio
+  pelo servidor exigiria uma Edge Function; fica para depois.
+- Comentários na linha são diferentes no GitHub e no GitLab: criar uma camada comum antes das telas.
+
+## Etapas
+| Etapa | Entrega | Por que nesta ordem |
+|---|---|---|
+| 0 | Idiomas: separar os textos do app, do celular, dos avisos e das mensagens do Rust; detectar e escolher o idioma | Toda tela criada depois já nasce nos dois |
+| 1 | Base: organização, papéis, convite, times e projetos | Tudo depende disso |
+| 2 | Fila de revisão, pré-review, review na linha e checklist do dev | Maior dor e uso diário |
+| 3 | Biblioteca de skills, regras do time e kit do repositório | Reaproveita o gerenciador de skills |
+| 4 | Entrada de gente nova, passar o bastão e daily | Valor alto, depende do kit |
+| 5 | Tarefas da equipe, colisões, entrega, incidentes e métricas | Só depois de o time usar o resto |
+
+Primeira versão para uso real: etapas 1 e 2 mais a biblioteca de skills, com as configurações acima no padrão.
+Validar com times diferentes antes da etapa 4.
+
+## Fora do escopo
+Chat, substituir GitHub/GitLab/Jira, monitorar a atividade das pessoas, cobrança e serviço hospedado.
+
+## Riscos
+- Uma função de equipe só vale se o time inteiro instalar o app; por isso o que sai dele (comentários, reviews,
+  regras) precisa servir a quem não usa.
+- Vazamento entre organizações ou times por erro de RLS: testes de isolamento obrigatórios em cada tabela.
+- O administrador do Supabase da organização lê todo o banco.
+- Skill maliciosa ou descuidada se espalhando pela equipe.
+- O app hoje identifica projetos pela pasta local; a identidade por repositório toca várias telas.
+- Falta testar em uso real boa parte do que já foi entregue, e no Windows.
+
+## Decisões em aberto
+1. Código aberto ou fechado? O repositório é público hoje; torná-lo privado quebra a atualização automática, que
+   baixa das releases dele, e pede outro lugar para os instaladores e outra forma de assinar o Windows e as builds.
+2. macOS entra quando?
+3. Como criar o convite com o cadastro público desligado (gancho do Auth antes de criar usuário, ou função no
+   servidor): verificar no Supabase antes de desenhar.
+
+## Antes de publicar para outros
+Validar com dois ou três times diferentes (um no GitHub, um no GitLab, um com Windows), porque um time só esconde
+o que é hábito dele.

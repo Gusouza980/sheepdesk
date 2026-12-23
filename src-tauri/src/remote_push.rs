@@ -47,12 +47,12 @@ impl Kind {
     }
     fn label(self) -> &'static str {
         match self {
-            Kind::Ia => "IA",
-            Kind::Aprovacao => "aprovação",
-            Kind::PrRevisao => "PR pede revisão",
-            Kind::AcessoTotal => "Acesso total",
-            Kind::Resumo => "resumo do dia",
-            Kind::Teste => "teste",
+            Kind::Ia => ts!("IA", "AI"),
+            Kind::Aprovacao => ts!("aprovação", "approval"),
+            Kind::PrRevisao => ts!("PR pede revisão", "PR asks for review"),
+            Kind::AcessoTotal => ts!("Acesso total", "Full access"),
+            Kind::Resumo => ts!("resumo do dia", "daily summary"),
+            Kind::Teste => ts!("teste", "test"),
         }
     }
 }
@@ -168,7 +168,7 @@ impl Remote {
             }
             // Marca antes de enviar: um teste não vira vários se a batida repetir.
             self.rest("PATCH", &format!("push_subscriptions?id=eq.{id}"), json!({ "tested_at": ai::iso_at(full::now()) }))?;
-            let notice = Notice { kind: Kind::Teste, title: "Teste do SheepDesk".into(), project: Some("Os avisos estão funcionando neste aparelho.".into()), tag: "teste".into(), link: "#/".into(), only: Some(id.to_string()) };
+            let notice = Notice { kind: Kind::Teste, title: ts!("Teste do SheepDesk", "SheepDesk test").into(), project: Some(ts!("Os avisos estão funcionando neste aparelho.", "Notifications are working on this device.").into()), tag: "teste".into(), link: "#/".into(), only: Some(id.to_string()) };
             self.notify(notice, None);
         }
         Ok(())
@@ -195,7 +195,7 @@ impl Remote {
                 recent.pop_front();
             }
             if recent.len() >= HOUR_MAX {
-                self.audit(notice.project.as_deref().unwrap_or("-"), "aviso", notice.kind.label(), "não enviado: limite por hora", "computador");
+                self.audit(notice.project.as_deref().unwrap_or("-"), ts!("aviso", "notification"), notice.kind.label(), ts!("não enviado: limite por hora", "not sent: hourly limit"), here());
                 return None;
             }
             recent.push_back(now);
@@ -204,12 +204,12 @@ impl Remote {
         Some(std::thread::spawn(move || {
             let outcome = remote.deliver(&notice, TTL);
             let what = match &outcome {
-                Ok((0, 0)) => "nenhum aparelho".to_string(),
-                Ok((sent, gone)) => format!("enviado a {sent} aparelho(s){}", if *gone > 0 { format!(", {gone} removido(s)") } else { String::new() }),
-                Err(e) => format!("falhou: {}", tail(e, 200)),
+                Ok((0, 0)) => ts!("nenhum aparelho", "no device").to_string(),
+                Ok((sent, gone)) => tr!("enviado a {sent} aparelho(s){}", "sent to {sent} device(s){}", if *gone > 0 { tr!(", {gone} removido(s)", ", {gone} removed") } else { String::new() }),
+                Err(e) => tr!("falhou: {}", "failed: {}", tail(e, 200)),
             };
             let project = if notice.kind == Kind::Teste { "-" } else { notice.project.as_deref().unwrap_or("-") };
-            remote.audit(project, "aviso", notice.kind.label(), &what, "computador");
+            remote.audit(project, ts!("aviso", "notification"), notice.kind.label(), &what, here());
         }))
     }
 
@@ -242,7 +242,7 @@ impl Remote {
             #[cfg(not(test))]
             let origin = webpush::endpoint_origin(endpoint);
             let Some(origin) = origin else {
-                errors.push("endereço de push não reconhecido".to_string());
+                errors.push(ts!("endereço de push não reconhecido", "unrecognized push address").to_string());
                 continue;
             };
             let receiver = match webpush::Receiver::parse(row["p256dh"].as_str().unwrap_or(""), row["auth"].as_str().unwrap_or("")) {
@@ -269,7 +269,7 @@ impl Remote {
                         gone += 1;
                     }
                 }
-                Ok(code) => errors.push(format!("o serviço de push respondeu {code}")),
+                Ok(code) => errors.push(tr!("o serviço de push respondeu {code}", "the push service responded {code}")),
                 Err(e) => errors.push(e),
             }
         }
@@ -309,10 +309,10 @@ impl Remote {
         // Anotado para o resumo do dia mesmo com os avisos desligados.
         self.digest_ai_end(id, round, local, ok, fix);
         let title = match (fix, ok) {
-            (Some(_), true) => "Correção do PR pronta para revisar",
-            (Some(_), false) => "A correção do PR falhou",
-            (None, true) => "IA concluída",
-            (None, false) => "IA falhou",
+            (Some(_), true) => ts!("Correção do PR pronta para revisar", "PR fix ready for review"),
+            (Some(_), false) => ts!("A correção do PR falhou", "The PR fix failed"),
+            (None, true) => ts!("IA concluída", "AI finished"),
+            (None, false) => ts!("IA falhou", "AI failed"),
         };
         let link = match fix {
             Some(n) => self.project_link(local, &format!("/pr/{n}/resumo")),
@@ -324,7 +324,7 @@ impl Remote {
 
     /// Uma aprovação está esperando no celular.
     pub(super) fn push_approval(&self, local: i64, name: &str) -> Option<std::thread::JoinHandle<()>> {
-        let notice = Notice { kind: Kind::Aprovacao, title: "Aprovação esperando".into(), project: Some(name.into()), tag: format!("aprovacao-{local}"), link: self.project_link(local, ""), only: None };
+        let notice = Notice { kind: Kind::Aprovacao, title: ts!("Aprovação esperando", "Approval waiting").into(), project: Some(name.into()), tag: format!("aprovacao-{local}"), link: self.project_link(local, ""), only: None };
         self.notify(notice, Some((format!("aprovacao:{local}"), APPROVAL_EVERY)))
     }
 
@@ -352,7 +352,7 @@ impl Remote {
         new.into_iter()
             .take(5)
             .filter_map(|n| {
-                let notice = Notice { kind: Kind::PrRevisao, title: "PR pede sua revisão".into(), project: Some(name.into()), tag: format!("pr-{local}-{n}"), link: self.project_link(local, &format!("/pr/{n}/resumo")), only: None };
+                let notice = Notice { kind: Kind::PrRevisao, title: ts!("PR pede sua revisão", "PR asks for your review").into(), project: Some(name.into()), tag: format!("pr-{local}-{n}"), link: self.project_link(local, &format!("/pr/{n}/resumo")), only: None };
                 self.notify(notice, Some((format!("pr:{local}:{n}"), 3600)))
             })
             .collect()
