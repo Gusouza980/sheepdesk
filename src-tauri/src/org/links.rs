@@ -25,6 +25,19 @@ impl Local {
         &self.project
     }
 
+    pub fn linked(&self) -> Option<i64> {
+        self.linked
+    }
+
+    /// As pastas que são mesmo deste repositório.
+    pub fn same(&self) -> Vec<i64> {
+        self.matches.clone()
+    }
+
+    pub fn differs(&self) -> bool {
+        self.differs
+    }
+
     /// A pasta ligada, ou a que é do mesmo repositório.
     pub fn folder(&self) -> Option<i64> {
         self.linked.or_else(|| self.matches.first().copied())

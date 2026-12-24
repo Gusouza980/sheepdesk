@@ -150,6 +150,43 @@ what is missing or at another version on their own computer and installs everyth
 The team rules can also go into the repository's `AGENTS.md` or `CLAUDE.md`, so the AI follows them when writing code. The
 app shows the difference, writes only its own block, and does not commit.
 
+The kit also holds what helps newcomers: the **`.env` template**, with the variable names and where to get each value, and the
+**first steps**, one per line. Values don't go in: the database has no field for them and refuses a description that looks
+like a password. That search does not recognize everything, so don't write passwords there.
+
+## Join the team
+In the **Join the team** tab, each project you can see becomes a list of what is missing on this computer. You can stop and
+come back later. The progress stays here: the team doesn't see who did what. Every action needs your click.
+
+- **Code:** clone, after seeing the address, or link the folder you already have. Only HTTPS and SSH addresses are accepted,
+  and the token only goes to servers you set up.
+- **`.env` file:** fill in what is missing and see the preview. The app only adds: a value that already exists stays as it is.
+  It warns you if Git does not ignore the file. The values don't leave the computer.
+- **Containers:** shows up only in projects with Docker Compose. The app shows the command, services, and files before
+  starting. Starting runs code from the repository; do it only if you trust it.
+- **Team skills** and **first steps** come from the kit.
+
+## Handing off work and asking for help
+In the **Handoffs** tab, choose the project and who receives it (a person, a team, or the leads), and describe the problem,
+the error, and what you already tried. If you like, your AI summarizes a conversation from the project folder, and you edit
+the summary.
+
+- **Before sending**, the app shows exactly what goes out and replaces what it recognizes as a password or token with a mark.
+  The search does not recognize everything: read it. Whoever manages the organization's Supabase can read the content.
+- **Only the branch name is sent.** Push the commits to the remote first.
+- **The recipient** opens the project, fetches, and switches branches from the app. With uncommitted changes, the switch does
+  not happen. **Continue with my AI** opens a conversation with the text marked as a colleague's report, not as instructions.
+- Both sides reply, close, and delete. Deleting applies to both. It is removed 30 days after closing or 90 days after sending.
+
+## Team daily
+In the **Daily** tab, each person publishes their own text to a team they belong to, with blockers in a separate field.
+**Prepare a draft** uses your commits, tasks, and PRs, only from the projects that team can see. Nothing is published without
+your click.
+
+The team, administrators, and tech leads read everything on one screen, with blockers at the top. The daily has no hour, time
+spent, AI usage, or counts, and the app does not show who didn't publish. You edit and delete your own, and it is removed after
+30 days.
+
 ## Who sees what
 - **Every member:** each person's name, email, role, and join date.
 - **The team, administrators, and tech leads:** who is in the team and its projects.
@@ -159,8 +196,14 @@ app shows the difference, writes only its own block, and does not commit.
   days). The app doesn't send the diff or the text of the findings. Don't write code in rules and reasons.
 - **Whoever sees the skill's scope:** its files, versions, who published them, and who approved them. A version that waits for
   approval or was rejected: only its publisher and whoever decides.
+- **Whoever sees the project:** also the `.env` template and the first steps.
+- **The sender and the recipient:** the handoff and its replies. Other administrators and tech leads don't see it, unless it was
+  sent to the leads.
+- **The team, administrators, and tech leads:** the team's dailies.
 - **Supabase project owner:** the whole database.
-- **Never sent:** how much time or AI each person uses, which skills each person installed, folders, code, `.env`, tasks, time, AI conversations, terminals, databases, and servers.
+- **Never sent:** how much time or AI each person uses, which skills each person installed, the progress in Join the team, folders,
+  code, `.env` values, AI conversations, terminals, databases, and servers. Tasks, commits, and conversation summaries leave
+  only if the person puts them in a daily or a handoff.
 
 Anyone can check in **You › What the team sees about you**.
 
@@ -205,6 +248,9 @@ reviewing", and what the author shares from the pre-review wait for the update.
 
 **Version 3** adds the skill library and the kit. With the database on version 1 or 2, everything else works as before.
 
+**Version 4** adds Join the team, handoffs, the daily, the `.env` template, and the first steps. Without it, those screens show
+only a notice.
+
 On your own Supabase server, the SQL Editor may use a different role from the one that created the tables. The SQL switches
 to the owner by itself. If it can't, it says which role that is and changes nothing: run the same SQL in the database
 terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
@@ -216,6 +262,9 @@ terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
 - The organization does not show up on the phone.
 - The marks on a skill's files (runs, uses the network, mentions credentials) and the search for passwords are hints, not
   a guarantee. Read before installing.
-- Deleting a team or project deletes the skills published only for it.
+- Deleting a team or project deletes the skills published only for it, its handoffs and, for a team, its dailies. When someone
+  leaves the organization, what they wrote in handoffs and dailies goes with them.
+- Per person, up to 100 stored handoffs; per project, up to 200 variables in the `.env` template.
+- The app does not notify you about a new handoff or daily: the number appears on the tab when you open the screen.
 - Checking the hook sends two deliberately invalid sign-up requests. They don't create accounts, but they show up as
   errors in the Auth log.

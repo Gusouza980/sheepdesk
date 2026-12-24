@@ -6,12 +6,17 @@
 //! atualizada ou usada: não há laço em segundo plano. O último estado lido fica em disco para
 //! funcionar sem internet, e é apagado ao sair ou ao deixar de ser membro.
 
+pub mod daily;
+mod envmodel;
+pub mod handoff;
 mod invite;
 pub mod library;
 mod links;
+pub mod onboard;
 pub mod repo;
 mod server;
 mod standards;
+mod work;
 
 use crate::i18n::Msg;
 use crate::remote::mfa::{self, AuthError, Enroll, Lost, Mfa};
@@ -28,6 +33,7 @@ use tauri::State;
 
 pub use library::SCHEMA as LIBRARY_SCHEMA;
 pub use links::SCHEMA as LINKS_SCHEMA;
+pub use onboard::SCHEMA as PROGRESS_SCHEMA;
 pub use links::forget_project;
 pub use standards::{local_of, project_of, release_review, save_pre_review, team_projects, Policy, TeamProject};
 
@@ -413,6 +419,9 @@ impl Org {
             }
             if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(..=2))) {
                 snapshot["skills"] = self.rpc("sheepdesk_org_skills_state", json!({ "p_org": org.id }))?;
+            }
+            if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(..=3))) {
+                snapshot["work"] = self.rpc("sheepdesk_org_work_state", json!({ "p_org": org.id }))?;
             }
             if org.role == "admin" {
                 view.admin = Some(self.rpc("sheepdesk_org_admin_info", json!({ "p_org": org.id }))?);

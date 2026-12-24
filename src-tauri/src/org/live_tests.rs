@@ -27,10 +27,11 @@ fn psql_with(connection: &str, sql: &str) -> Result<String, String> {
 }
 
 const PASSWORD: &str = "Senha-de-teste-local-9!";
-const TABLES: [&str; 17] = [
+const TABLES: [&str; 22] = [
     "organizations", "org_members", "org_teams", "org_team_members", "org_projects", "org_project_teams", "org_invites", "org_audit",
     "org_review_settings", "org_rules", "org_review_claims", "org_pre_reviews",
     "org_skill_settings", "org_skills", "org_skill_versions", "org_skill_files", "org_kit_skills",
+    "org_kit_env", "org_kit_steps", "org_handoffs", "org_handoff_replies", "org_dailies",
 ];
 
 /// Volta ao projeto vazio.
@@ -333,11 +334,11 @@ fn isolamento_completo() {
             assert_eq!(ana.raw("POST", &format!("rpc/{name}"), args).1["code"], "42501", "o gancho é só do Auth");
         }
     }
-    assert_eq!(seen, 34);
-    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version"] {
+    assert_eq!(seen, 45);
+    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok"] {
         assert_eq!(ana.raw("POST", &format!("rpc/{name}"), json!({})).0, 404, "{name}");
         let schema = psql(&format!("select bool_or(has_function_privilege('authenticated', p.oid, 'execute')) from pg_proc p where p.pronamespace = 'sheepdesk_org'::regnamespace and p.proname = '{name}'")).unwrap();
-        assert_eq!(schema == "t", ["orgs", "managed_skills"].contains(&name), "{name}");
+        assert_eq!(schema == "t", ["orgs", "managed_skills", "my_handoffs"].contains(&name), "{name}");
     }
 
     // Papéis: ninguém se promove -----------------------------------------------------------------------
@@ -1000,7 +1001,7 @@ fn upgrade_and_share() {
     let about = fabi.org.rpc("sheepdesk_org_about_me", json!({ "p_org": fabi.org_id() })).unwrap();
     assert!(about["skills"].as_array().unwrap().iter().any(|s| s["name"] == "limpar"));
     ana.act(Action::RemoveMember { user: fabi.id() }).unwrap();
-    for table in &TABLES[12..] {
+    for table in &TABLES[12..17] {
         assert!(fabi.rows(table).is_empty(), "removida lê {table}");
     }
     assert!(content(&fabi, &risky_1) == 0 && content(&ana, &risky_1) > 0);
@@ -1018,4 +1019,243 @@ fn upgrade_and_share() {
 
     // Do servidor ao disco, com a conferência do app no caminho --------------------------------------------------------
     super::library::tests::round_trip(&|args| { let mut a = args; a["p_org"] = json!(ana.org_id()); ana.org.rpc("sheepdesk_org_publish_skill", a).map_err(Fail::text) }, &|version| ana.org.rpc("sheepdesk_org_skill_files", json!({ "p_org": ana.org_id(), "p_version": version })).unwrap());
+}
+
+/// Banco na versão 3, com dados: a atualização não perde nada, e o kit, as passagens e os dailies
+/// respeitam organização, time e papel.
+#[test]
+#[ignore]
+fn trabalho_em_equipe_e_atualizacao_da_versao_3() {
+    for first in ["PSQL", "PSQL_OTHER"] {
+        wipe();
+        psql_with(first, &format!("begin;\n{}\n{}\n{}\ncommit;\nnotify pgrst, 'reload schema';", server::MIGRATIONS[0].1, server::MIGRATIONS[1].1, server::MIGRATIONS[2].1)).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(server::schema(&Person::server()).unwrap(), server::Schema::Outdated(3));
+        upgrade_and_work();
+    }
+}
+
+fn upgrade_and_work() {
+    let created = |r: Result<Value, String>| r.unwrap().as_str().unwrap().to_string();
+    let team = |p: &Person, name: &str| created(p.act(Action::SaveTeam { team: None, name: name.into() }));
+    let (ana, zeca) = (Person::found("ana", "Equipe"), Person::found("zeca", "Outra"));
+    let (red, blue) = (team(&ana, "Vermelho"), team(&ana, "Azul"));
+    let (bia, davi) = (ana.bring("bia", "dev", Some(&red), "lead"), ana.bring("davi", "dev", Some(&blue), "dev"));
+    let (edu, fabi) = (ana.bring("edu", "lead", None, "dev"), ana.bring("fabi", "dev", Some(&red), "dev"));
+    let open = created(ana.act(project("Geral", "https://github.com/time/geral", true, &[])));
+    let api = created(ana.act(project("Api", "https://github.com/time/api", false, &[&red])));
+    let web = created(ana.act(project("Web", "https://github.com/time/web", false, &[&blue])));
+    let theirs = created(zeca.act(project("Deles", "https://github.com/outra/x", true, &[])));
+    ana.act(Action::SaveRule { rule: None, project: None, body: "Regra antiga.".into(), source_url: None, active: true }).unwrap();
+    publish(&fabi, "revisar", "um", &[], json!({})).unwrap();
+
+    ana.org.refresh().unwrap();
+
+    // App novo, banco na versão 3: o resto segue, e as telas novas explicam o que falta.
+    let view = ana.org.status().view.unwrap();
+    assert!(view["work"].is_null() && view["skills"]["skills"].as_array().unwrap().len() == 1 && view["review"].is_object());
+    let old = &TABLES[..17];
+    let dump = || old.iter().map(|t| psql_with("PSQL_OTHER", &format!("select jsonb_agg(to_jsonb(t) order by t::text) from public.{t} t")).unwrap()).collect::<Vec<_>>();
+    let before = dump();
+    // Rodar duas vezes também não muda nada.
+    for _ in 0..2 {
+        assert!(psql_with("PSQL_OTHER", &server::schema_sql()).unwrap().contains(&format!("\"version\": {}", server::SCHEMA)));
+    }
+    assert_eq!(dump(), before, "nenhum dado mudou");
+    let owners = psql("select count(distinct o) from (select tableowner o from pg_tables where schemaname = 'public' and (tablename like 'org\\_%' or tablename = 'organizations') union select pg_get_userbyid(proowner) from pg_proc where proname like 'sheepdesk_org%' or pronamespace = 'sheepdesk_org'::regnamespace) x").unwrap();
+    assert_eq!(owners, "1", "um dono só");
+    std::thread::sleep(Duration::from_secs(2));
+    let everybody = [&ana, &bia, &davi, &edu, &fabi, &zeca];
+    for p in everybody {
+        p.org.refresh().unwrap();
+        assert_eq!(p.org.status().view.unwrap()["work"], json!({ "env": [], "steps": [], "handoffs": [] }), "{}", p.name);
+    }
+    let rpc = |p: &Person, name: &str, args: Value| {
+        let mut args = args;
+        if args["p_org"].is_null() {
+            args["p_org"] = json!(p.org_id());
+        }
+        p.org.rpc(&format!("sheepdesk_org_{name}"), args).map_err(Fail::text)
+    };
+    let state = |p: &Person| rpc(p, "work_state", json!({})).unwrap();
+
+    // Banco e app conferem igual ------------------------------------------------------------------------
+    let ask = |function: &str, text: &str| psql_with("PSQL_OTHER", &format!("select sheepdesk_org.{function}(convert_from(decode('{}', 'hex'), 'UTF8'))", text.bytes().map(|b| format!("{b:02x}")).collect::<String>())).unwrap() == "t";
+    for (function, list) in [("env_file_ok", &envmodel::tests::FILES[..]), ("env_name_ok", &envmodel::tests::NAMES[..]), ("env_note_ok", &envmodel::tests::NOTES[..])] {
+        for (text, ok) in list {
+            assert_eq!(ask(function, text), *ok, "{function} {text:?}");
+        }
+    }
+
+    // Kit: quem edita é quem edita o projeto, e valor não entra --------------------------------------------
+    let env = |project: &str, vars: Value| json!({ "p_project": project, "p_vars": vars });
+    let good = json!([{ "file": ".env", "name": "DB_PASSWORD", "note": "Peça ao líder" }, { "file": "api/.env", "name": "DB_PASSWORD" }]);
+    rpc(&bia, "save_kit_env", env(&api, good.clone())).unwrap();
+    rpc(&edu, "save_kit_env", env(&open, good.clone())).unwrap();
+    said(rpc(&fabi, "save_kit_env", env(&api, good.clone())), "forbidden");
+    said(rpc(&bia, "save_kit_env", env(&open, good.clone())), "forbidden");
+    said(rpc(&bia, "save_kit_env", env(&web, good.clone())), "not_found");
+    said(rpc(&zeca, "save_kit_env", env(&api, good.clone())), "not_found");
+    said(rpc(&ana, "save_kit_env", json!({ "p_project": null, "p_vars": [] })), "not_found");
+    for bad in [
+        json!([{ "file": ".env", "name": "A", "value": "segredo" }]), json!([{ "file": ".env", "name": "A", "note": 7 }]), json!([{ "file": ".env", "name": "A=b" }]), json!([{ "file": ".env", "name": "A", "note": "x=1" }]),
+        json!([{ "file": "../.env", "name": "A" }]), json!([{ "name": "A" }]), json!([{ "file": ".env" }]), json!(["A"]), json!({}), json!([{ "file": ".env", "name": "ghp_16C7e42F292c6912E7710c838347Ae178B4a" }]), Value::Array(vec![json!({}); 201]),
+    ] {
+        said(rpc(&bia, "save_kit_env", env(&api, bad.clone())), "bad_env");
+    }
+    said(rpc(&bia, "save_kit_env", env(&api, json!([{ "file": ".env", "name": "A" }, { "file": ".env", "name": "A" }]))), "env_repeated");
+    assert_eq!(state(&fabi)["env"].as_array().unwrap().len(), 4, "um erro não apaga o modelo que havia");
+    let steps = |project: &str, body: &str| json!({ "p_project": project, "p_body": body });
+    rpc(&bia, "save_kit_steps", steps(&api, "  Pedir a VPN\r\nLer o README\n\n")).unwrap();
+    said(rpc(&fabi, "save_kit_steps", steps(&api, "x")), "forbidden");
+    said(rpc(&bia, "save_kit_steps", steps(&api, &"x".repeat(4001))), "bad_steps");
+    said(rpc(&bia, "save_kit_steps", steps(&api, "a\u{1b}[31m")), "bad_steps");
+    assert_eq!(state(&fabi)["steps"], json!([{ "project_id": api, "body": "Pedir a VPN\nLer o README" }]));
+    for (p, envs, step) in [(&ana, 4, 1), (&edu, 4, 1), (&bia, 4, 1), (&davi, 2, 0), (&zeca, 0, 0)] {
+        assert_eq!((state(p)["env"].as_array().unwrap().len(), p.rows("org_kit_env").len(), p.rows("org_kit_steps").len()), (envs, envs, step), "{}", p.name);
+    }
+    rpc(&bia, "save_kit_steps", steps(&api, " ")).unwrap();
+    assert!(state(&bia)["steps"].as_array().unwrap().is_empty());
+
+    // Passar o bastão ------------------------------------------------------------------------------------------
+    let send = |from: &Person, project: &str, user: Option<String>, team: Option<&str>, change: Value| {
+        let mut args = json!({ "p_project": project, "p_user": user, "p_team": team, "p_kind": "handoff", "p_title": "Login", "p_branch": "feat/x", "p_problem": "não entra", "p_error": "", "p_tried": "", "p_summary": "" });
+        args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        rpc(from, "send_handoff", args).map(|v| v.as_str().unwrap().to_string())
+    };
+    let to_bia = send(&fabi, &api, Some(bia.id()), None, json!({})).unwrap();
+    let to_red = send(&fabi, &open, None, Some(&red), json!({ "p_kind": "help" })).unwrap();
+    let to_leads = send(&fabi, &api, None, None, json!({})).unwrap();
+    let general_leads = send(&davi, &open, None, None, json!({})).unwrap();
+    let of_zeca = send(&zeca, &theirs, None, None, json!({})).unwrap();
+    // Quem não vê o projeto não manda nem recebe; ninguém manda para outra organização nem para si.
+    said(send(&fabi, &web, Some(bia.id()), None, json!({})), "not_found");
+    said(send(&fabi, &theirs, None, None, json!({})), "not_found");
+    said(send(&zeca, &api, None, None, json!({ "p_org": ana.org_id() })), "not_member");
+    for (user, to) in [(Some(davi.id()), None), (Some(zeca.id()), None), (Some(fabi.id()), None), (None, Some(blue.as_str()))] {
+        said(send(&fabi, &api, user, to, json!({})), "cannot_receive");
+    }
+    said(send(&fabi, &open, None, Some(&blue), json!({})), "cannot_receive");
+    said(send(&fabi, &api, Some(bia.id()), Some(&red), json!({})), "bad_handoff");
+    for bad in [json!({ "p_title": "" }), json!({ "p_title": null }), json!({ "p_kind": "ordem" }), json!({ "p_kind": null }), json!({ "p_title": "a\nb" }), json!({ "p_problem": "x".repeat(4001) }), json!({ "p_error": "\u{1b}]0;x" })] {
+        said(send(&fabi, &api, None, None, bad), "bad_handoff");
+    }
+    for branch in ["-x", "--upload-pack=x", "a b", "a..b", "a:b", "a~1", "a[b", "a\\b", "a\nb"] {
+        assert!(!handoff::branch_ok(branch), "{branch:?}");
+        said(send(&fabi, &api, None, None, json!({ "p_branch": branch })), "bad_handoff");
+    }
+    for branch in ["", "main", "feat/ação-1", "dependabot/npm/@x/y-1.2", "a#b"] {
+        assert!(branch.is_empty() || handoff::branch_ok(branch), "{branch:?}");
+        let id = send(&ana, &open, None, None, json!({ "p_branch": branch })).unwrap();
+        rpc(&ana, "delete_handoff", json!({ "p_handoff": id })).unwrap();
+    }
+
+    let read = |p: &Person, id: &str| rpc(p, "handoff", json!({ "p_handoff": id })).unwrap();
+    for (id, who) in [
+        (&to_bia, vec!["fabi", "bia"]),
+        (&to_red, vec!["fabi", "bia"]),
+        (&to_leads, vec!["fabi", "bia", "ana", "edu"]),
+        (&general_leads, vec!["davi", "ana", "edu"]),
+        (&of_zeca, vec!["zeca"]),
+    ] {
+        for p in everybody {
+            let sees = who.contains(&p.name.as_str());
+            assert_eq!(!read(p, id).is_null(), sees, "{} {id}", p.name);
+            assert_eq!(p.values("org_handoffs", "id").contains(id), sees, "{} {id}", p.name);
+            assert_eq!(state(p)["handoffs"].as_array().unwrap().iter().any(|h| h["id"] == id.as_str()), sees, "{} {id}", p.name);
+        }
+    }
+    assert!(state(&bia)["handoffs"][0].get("problem").is_none(), "a lista, que fica em disco, não leva o conteúdo");
+    let reply = |p: &Person, id: &str, body: &str| rpc(p, "reply_handoff", json!({ "p_handoff": id, "p_body": body }));
+    let close = |p: &Person, id: &str, closed: bool| rpc(p, "close_handoff", json!({ "p_handoff": id, "p_closed": closed }));
+    reply(&bia, &to_bia, "Estou vendo").unwrap();
+    reply(&fabi, &to_bia, "Valeu").unwrap();
+    assert_eq!(read(&fabi, &to_bia)["replies"].as_array().unwrap().iter().map(|r| r["body"].as_str().unwrap()).collect::<Vec<_>>(), ["Estou vendo", "Valeu"]);
+    for p in [&ana, &davi, &zeca] {
+        said(reply(p, &to_bia, "x"), "not_found");
+        said(close(p, &to_bia, true), "not_found");
+        said(rpc(p, "delete_handoff", json!({ "p_handoff": to_bia })), "not_found");
+        assert!(!p.values("org_handoff_replies", "handoff_id").contains(&to_bia));
+    }
+    said(reply(&bia, &to_bia, " \n"), "bad_handoff");
+    close(&bia, &to_bia, true).unwrap();
+    said(reply(&fabi, &to_bia, "x"), "handoff_closed");
+    close(&fabi, &to_bia, false).unwrap();
+    reply(&fabi, &to_bia, "de novo").unwrap();
+
+    // Quem perde o acesso ao projeto deixa de ver o que recebeu; quem enviou continua com o próprio.
+    ana.act(Action::SetTeamMember { team: red.clone(), user: bia.id(), role: None }).unwrap();
+    assert!(read(&bia, &to_bia).is_null() && read(&bia, &to_leads).is_null() && !read(&fabi, &to_bia).is_null());
+    ana.act(Action::SetTeamMember { team: red.clone(), user: bia.id(), role: Some("lead".into()) }).unwrap();
+    // Retenção: o que venceu some da leitura na hora e do banco na escrita seguinte.
+    psql(&format!("update public.org_handoffs set closed_at = now() - interval '31 days' where id = '{to_bia}'; update public.org_handoffs set created_at = now() - interval '91 days' where id = '{to_red}'")).unwrap();
+    assert!(read(&fabi, &to_bia).is_null() && read(&fabi, &to_red).is_null());
+    said(close(&fabi, &to_bia, false), "not_found");
+    let again = send(&fabi, &api, Some(bia.id()), None, json!({})).unwrap();
+    assert_eq!(psql(&format!("select count(*) from public.org_handoffs where id in ('{to_bia}', '{to_red}')")).unwrap(), "0");
+    rpc(&bia, "delete_handoff", json!({ "p_handoff": again })).unwrap();
+    assert!(read(&fabi, &again).is_null(), "quem recebe também apaga, para os dois");
+    reply(&edu, &to_leads, "vejo hoje").unwrap();
+
+    // Daily --------------------------------------------------------------------------------------------------------
+    let today = psql("select current_date").unwrap();
+    let daily = |p: &Person, team: &str, day: &str, body: &str, blockers: &str| rpc(p, "publish_daily", json!({ "p_team": team, "p_day": day, "p_body": body, "p_blockers": blockers }));
+    let of_fabi = created(daily(&fabi, &red, &today, "Ontem: login", ""));
+    assert_eq!(created(daily(&fabi, &red, &today, "Ontem: login\nHoje: api", "Falta a VPN")), of_fabi, "publicar de novo troca o próprio");
+    created(daily(&bia, &red, &today, "Revisões", ""));
+    created(daily(&davi, &blue, &today, "Web", ""));
+    said(daily(&fabi, &blue, &today, "x", ""), "not_found");
+    said(daily(&ana, &red, &today, "x", ""), "not_found");
+    said(daily(&zeca, &red, &today, "x", ""), "not_found");
+    said(daily(&fabi, &red, &today, " \n", ""), "bad_daily");
+    said(daily(&fabi, &red, &today, &"x".repeat(4001), ""), "bad_daily");
+    for days in ["- 8", "+ 2"] {
+        said(daily(&fabi, &red, &psql(&format!("select current_date {days}")).unwrap(), "x", ""), "bad_day");
+    }
+    let seen = |p: &Person| set(&rpc(p, "dailies", json!({ "p_day": today })).unwrap().as_array().unwrap().iter().map(|d| d["body"].as_str().unwrap().split(':').next().unwrap()).collect::<Vec<_>>());
+    for (p, want) in [(&fabi, vec!["Ontem", "Revisões"]), (&bia, vec!["Ontem", "Revisões"]), (&davi, vec!["Web"]), (&edu, vec!["Ontem", "Revisões", "Web"]), (&ana, vec!["Ontem", "Revisões", "Web"]), (&zeca, vec![])] {
+        assert_eq!(seen(p), set(&want), "{}", p.name);
+        assert_eq!(p.rows("org_dailies").len(), want.len(), "{}", p.name);
+    }
+    // Nada nas tabelas novas mede alguém.
+    let columns = psql("select string_agg(column_name, ' ' order by column_name) from information_schema.columns where table_schema = 'public' and table_name = 'org_dailies'").unwrap();
+    assert_eq!(columns, "blockers body day id org_id team_id user_id");
+    for p in [&bia, &ana, &davi, &zeca] {
+        said(rpc(p, "delete_daily", json!({ "p_daily": of_fabi })), "not_found");
+    }
+    // Saiu do time: o que escreveu ali ainda é dela, para ver e apagar.
+    ana.act(Action::SetTeamMember { team: red.clone(), user: fabi.id(), role: None }).unwrap();
+    assert_eq!(seen(&fabi), set(&["Ontem"]));
+    rpc(&fabi, "delete_daily", json!({ "p_daily": of_fabi })).unwrap();
+    assert_eq!(seen(&bia), set(&["Revisões"]));
+    ana.act(Action::SetTeamMember { team: red.clone(), user: fabi.id(), role: Some("dev".into()) }).unwrap();
+    daily(&fabi, &red, &today, "Outro", "").unwrap();
+    psql(&format!("insert into public.org_dailies (org_id, team_id, user_id, day, body) values ('{}', '{red}', '{}', current_date - 31, 'velho')", ana.org_id(), fabi.id())).unwrap();
+    assert!(!fabi.values("org_dailies", "body").contains("velho"));
+    daily(&bia, &red, &today, "Revisões", "").unwrap();
+    assert_eq!(psql("select count(*) from public.org_dailies where body = 'velho'").unwrap(), "0");
+
+    // O que a equipe vê sobre mim, auditoria e saída ------------------------------------------------------------------
+    let about = rpc(&fabi, "about_me", json!({})).unwrap();
+    assert_eq!((about["handoffs"].as_array().unwrap().len(), about["dailies"][0]["body"].as_str(), about["dailies"][0]["team"].as_str()), (1, Some("Outro"), Some("Vermelho")));
+    assert_eq!(rpc(&edu, "about_me", json!({})).unwrap()["replies"][0]["body"], "vejo hoje");
+    assert!(about["profile"]["name"] == "fabi" && about["skills"].as_array().unwrap().len() == 1 && about["claims"].is_array() && about["pre_reviews"].is_array() && about["teams"].is_array());
+    let events = ana.values("org_audit", "event");
+    assert!(events.contains("kit.env") && events.contains("kit.steps") && !events.iter().any(|e| e.contains("handoff") || e.contains("daily")), "{events:?}");
+    assert!(!ana.rows("org_audit").iter().any(|r| r.to_string().contains("DB_PASSWORD")));
+    ana.act(Action::RemoveMember { user: fabi.id() }).unwrap();
+    for table in &TABLES[17..] {
+        assert!(fabi.rows(table).is_empty(), "removida lê {table}");
+    }
+    assert_eq!(psql(&format!("select (select count(*) from public.org_handoffs where sender_id = '{0}') + (select count(*) from public.org_dailies where user_id = '{0}') + (select count(*) from public.org_handoff_replies where author_id = '{0}')", fabi.id())).unwrap(), "0", "o que a pessoa escreveu sai com ela");
+    ana.act(Action::DeleteProject { project: api.clone() }).unwrap();
+    assert_eq!(psql(&format!("select count(*) from public.org_kit_env where project_id = '{api}'")).unwrap(), "0");
+
+    // Limite por pessoa, sem travar as outras.
+    psql(&format!("insert into public.org_handoffs (org_id, project_id, sender_id, kind, title) select '{}', '{open}', '{}', 'help', 'n' || n from generate_series(1, 100) n", ana.org_id(), davi.id())).unwrap();
+    said(send(&davi, &open, None, None, json!({})), "too_many_handoffs");
+    send(&edu, &open, None, None, json!({})).unwrap();
+    let full = send(&ana, &open, Some(edu.id()), None, json!({})).unwrap();
+    psql(&format!("insert into public.org_handoff_replies (org_id, handoff_id, author_id, body) select '{}', '{full}', '{}', 'r' from generate_series(1, 100)", ana.org_id(), edu.id())).unwrap();
+    said(reply(&edu, &full, "x"), "too_many_replies");
 }

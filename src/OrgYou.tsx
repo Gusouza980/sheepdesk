@@ -5,7 +5,7 @@ import OrgSetup from "./OrgSetup";
 import type { OrgProps } from "./OrgPeople";
 import RemoteMfa from "./RemoteMfa";
 import { AboutMe, Audit, Run, day, orgApi, roleName, when } from "./org";
-import { tr } from "./i18n";
+import { isoDate, tr } from "./i18n";
 
 export function AuditList({ audit, empty }: { audit: Audit[]; empty: string }) {
   if (audit.length === 0) return <p className="muted small org-p">{empty}</p>;
@@ -94,6 +94,31 @@ export function OrgYou({ status, view, role, busy, act, run, onError }: OrgProps
                   ))}
                 </ul>
                 <p className="muted small org-p">{tr.library.aboutInstalled}</p>
+              </div>
+            )}
+            {about.handoffs && about.replies && (
+              <div className="org-wide">
+                <h3>{tr.work.aboutHandoffs} <span className="muted">({tr.work.aboutHandoffsWho})</span></h3>
+                {about.handoffs.length + about.replies.length === 0 && <p className="muted small org-p">{tr.work.aboutEmpty}</p>}
+                <ul className="team-plain small">
+                  {about.handoffs.map((h) => <li key={h.id}>{(h.sent ? tr.work.aboutHandoffSent : tr.work.aboutHandoffGot)(h.title, h.project, when(h.at))}</li>)}
+                  {about.replies.map((r, i) => <li key={`r${i}`}>{tr.work.aboutReply(r.title, when(r.at))}<div className="muted work-text">{r.body}</div></li>)}
+                </ul>
+              </div>
+            )}
+            {about.dailies && (
+              <div className="org-wide">
+                <h3>{tr.work.aboutDaily} <span className="muted">({tr.work.aboutDailyWho})</span></h3>
+                {about.dailies.length === 0 && <p className="muted small org-p">{tr.work.aboutEmpty}</p>}
+                <ul className="team-plain small">
+                  {about.dailies.map((d) => (
+                    <li key={d.id}>
+                      {isoDate(d.day)}, {d.team}
+                      <div className="muted work-text">{[d.body, d.blockers && `${tr.work.dailyBlockers}: ${d.blockers}`].filter(Boolean).join("\n")}</div>
+                    </li>
+                  ))}
+                </ul>
+                <p className="muted small org-p">{tr.work.aboutDelete} {tr.work.aboutJoin}</p>
               </div>
             )}
             <div className="org-wide">

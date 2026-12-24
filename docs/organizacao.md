@@ -148,6 +148,41 @@ falta ou está em outra versão no próprio computador e instala tudo de uma vez
 As regras da equipe também podem ir para o `AGENTS.md` ou o `CLAUDE.md` do repositório, para a IA segui-las ao escrever
 código. O app mostra a diferença, grava só o próprio bloco e não faz commit.
 
+O kit também guarda o que ajuda quem chega: o **modelo do `.env`**, com o nome das variáveis e onde conseguir cada valor, e
+os **primeiros passos**, um por linha. Valores não entram: o banco não tem campo para eles e recusa descrição com cara de
+senha. Essa busca não reconhece tudo, então não escreva senhas ali.
+
+## Entrar no time
+Na aba **Entrar no time**, cada projeto que você vê vira uma lista do que falta neste computador. Dá para parar e voltar
+depois. O progresso fica só aqui: a equipe não vê quem fez o quê. Cada ação depende de um clique seu.
+
+- **Código:** clone, depois de ver o endereço, ou ligue a pasta que já tem. São aceitos só endereços HTTPS e SSH, e o token
+  só vai para servidores que você configurou.
+- **Arquivo `.env`:** preencha o que falta e veja a prévia. O app só acrescenta: valor que já existe fica como está. Ele avisa
+  se o Git não ignora o arquivo. Os valores não saem do computador.
+- **Containers:** aparece só em projeto com Docker Compose. O app mostra o comando, os serviços e os arquivos antes de subir.
+  Subir executa código do repositório; faça isso só se confia nele.
+- **Skills da equipe** e **primeiros passos** vêm do kit.
+
+## Passar o bastão e pedir ajuda
+Na aba **Bastão**, escolha projeto, quem recebe (uma pessoa, um time ou os líderes) e conte o problema, o erro e o que já
+tentou. Se quiser, a sua IA resume uma conversa da pasta do projeto, e você edita o resumo.
+
+- **Antes de enviar**, o app mostra exatamente o que sai e troca o que reconhece como senha ou token por uma marca. A busca
+  não reconhece tudo: leia. Quem administra o Supabase da organização consegue ler o conteúdo.
+- **Vai só o nome da branch.** Envie os commits ao remoto antes.
+- **Quem recebe** abre o projeto, busca e troca de branch pelo app. Com mudanças sem commit, a troca não acontece.
+  **Continuar com a minha IA** abre uma conversa com o texto marcado como relato de um colega, não como instrução.
+- Os dois lados respondem, encerram e apagam. Apagar vale para os dois. Some 30 dias depois de encerrado ou 90 dias depois
+  de enviado.
+
+## Daily do time
+Na aba **Daily**, cada pessoa publica o próprio texto para um time de que faz parte, com os bloqueios em um campo separado.
+**Montar rascunho** usa os seus commits, tarefas e PRs, só dos projetos que esse time vê. Nada é publicado sem o seu clique.
+
+O time, os administradores e os tech leads leem tudo em uma tela, com os bloqueios no alto. O daily não tem hora, tempo, uso
+de IA nem contagem, e o app não mostra quem não publicou. Você edita e apaga o seu, e ele some depois de 30 dias.
+
 ## Quem vê o quê
 - **Todos os membros:** nome, e-mail, papel e data de entrada de cada um.
 - **Do time, administradores e tech leads:** quem está no time e os projetos dele.
@@ -157,8 +192,14 @@ código. O app mostra a diferença, grava só o próprio bloco e não faz commit
   90 dias). O app não envia o diff nem o texto dos apontamentos. Não escreva código nas regras e nos motivos.
 - **Quem vê o alcance da skill:** os arquivos, as versões, quem publicou e quem aprovou. Versão que espera aprovação ou foi
   recusada: só quem a publicou e quem decide.
+- **Quem vê o projeto:** também o modelo do `.env` e os primeiros passos.
+- **Quem enviou e quem recebeu:** a passagem de bastão e as respostas. Os outros administradores e tech leads não veem, a
+  menos que ela tenha ido para os líderes.
+- **O time, administradores e tech leads:** os dailies do time.
 - **Dono do projeto Supabase:** o banco inteiro.
-- **Nunca enviado:** quanto tempo ou IA cada um usa, quais skills cada um instalou, pastas, código, `.env`, tarefas, tempo, conversas com a IA, terminais, bancos e servidores.
+- **Nunca enviado:** quanto tempo ou IA cada um usa, quais skills cada um instalou, o progresso em Entrar no time, pastas, código, valores do
+  `.env`, conversas com a IA, terminais, bancos e servidores. Tarefas, commits e resumos de conversa só saem se a própria
+  pessoa os puser em um daily ou em uma passagem de bastão.
 
 Cada um confere em **Você › O que a equipe vê sobre você**.
 
@@ -203,6 +244,9 @@ configuração, "Estou revisando" e o que o autor compartilha do pré-review esp
 
 A **versão 3** acrescenta a biblioteca de skills e o kit. Com o banco na versão 1 ou 2, o resto funciona como antes.
 
+A **versão 4** acrescenta Entrar no time, a passagem de bastão, o daily, o modelo do `.env` e os primeiros passos. Sem ela,
+essas telas mostram só um aviso.
+
 No Supabase do próprio servidor, o SQL Editor pode usar um papel diferente do que criou as tabelas. O SQL troca para o
 dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o mesmo SQL no terminal do banco
 (`supabase-db`), com `psql -U PAPEL -d postgres`.
@@ -214,6 +258,9 @@ dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o 
 - A organização não aparece no celular.
 - As marcas nos arquivos de uma skill (executa, acessa a rede, cita credenciais) e a busca por senhas são pistas, não
   garantia. Leia antes de instalar.
-- Excluir um time ou projeto apaga as skills publicadas só para ele.
+- Excluir um time ou projeto apaga as skills publicadas só para ele, as passagens de bastão e, no caso do time, os dailies.
+  Quem sai da organização leva junto o que escreveu em passagens e dailies.
+- Por pessoa, até 100 passagens de bastão guardadas; por projeto, até 200 variáveis no modelo do `.env`.
+- O app não avisa sobre passagem ou daily novo: o número aparece na aba quando você abre a tela.
 - Conferir o gancho faz dois pedidos de cadastro inválidos de propósito. Eles não criam conta, mas aparecem como erro
   no registro do Auth.

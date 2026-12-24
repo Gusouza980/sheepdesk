@@ -137,6 +137,7 @@ export default function OrgProjects(props: Props) {
       )}
       {cloning && (
         <CloneDialog
+          address={cloning.clone_url}
           repo={{ owner: cloning.repo_key.split("/").slice(1, -1).join("/"), name: cloning.repo_key.split("/").pop()! }}
           projects={props.projects}
           close={() => setCloning(null)}
@@ -158,7 +159,7 @@ export default function OrgProjects(props: Props) {
   );
 }
 
-function LinkDialog({ project, projects, matches, close, link }: { project: TeamProject; projects: Project[]; matches: number[]; close: () => void; link: (id: number, force: boolean) => void }) {
+export function LinkDialog({ project, projects, matches, close, link }: { project: TeamProject; projects: Project[]; matches: number[]; close: () => void; link: (id: number, force: boolean) => void }) {
   const [id, setId] = useState(matches[0] ?? projects[0].id);
   const same = matches.includes(id);
   return (

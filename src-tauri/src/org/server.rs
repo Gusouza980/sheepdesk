@@ -9,6 +9,7 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ("20261226000000_base", include_str!("../../../supabase-org/migrations/20261226000000_base.sql")),
     ("20261227000000_review", include_str!("../../../supabase-org/migrations/20261227000000_review.sql")),
     ("20261228000000_skills", include_str!("../../../supabase-org/migrations/20261228000000_skills.sql")),
+    ("20261229000000_teamwork", include_str!("../../../supabase-org/migrations/20261229000000_teamwork.sql")),
 ];
 
 /// A versão do banco da organização que este app conhece.
@@ -140,6 +141,16 @@ pub(super) fn text_of(message: &str) -> Option<String> {
             "not_available" => ts!("Esta versão não está disponível: foi retirada, recusada ou a skill está arquivada.", "This version is not available: it was withdrawn or rejected, or the skill is archived."),
             "archive_first" => ts!("Arquive a skill antes de excluí-la.", "Archive the skill before deleting it."),
             "kit_scope" => ts!("Nem todos que veem este projeto veem essa skill. Publique-a para o projeto ou para toda a organização.", "Not everyone who sees this project sees that skill. Publish it for the project or for the whole organization."),
+            "bad_env" => ts!("O modelo do .env aceita só o nome de cada variável e uma descrição curta, sem sinal de igual e sem nada com cara de senha ou chave.", "The .env template takes only the name of each variable and a short description, with no equals sign and nothing that looks like a password or key."),
+            "env_repeated" => ts!("O modelo do .env tem a mesma variável duas vezes no mesmo arquivo.", "The .env template has the same variable twice in the same file."),
+            "bad_steps" => ts!("Os primeiros passos passam do limite de 4000 caracteres ou têm caracteres inválidos.", "The first steps exceed the 4000-character limit or contain invalid characters."),
+            "cannot_receive" => ts!("Esse destino não vê o projeto, então não pode receber a passagem.", "That recipient does not see the project, so they cannot receive the handoff."),
+            "bad_handoff" => ts!("A passagem está sem título, longa demais ou com caracteres inválidos.", "The handoff has no title, is too long or contains invalid characters."),
+            "handoff_closed" => ts!("Esta passagem foi encerrada. Reabra para responder.", "This handoff is closed. Reopen it to reply."),
+            "too_many_handoffs" => ts!("Você já tem 100 passagens guardadas. Apague as que não servem mais.", "You already have 100 stored handoffs. Delete the ones you no longer need."),
+            "too_many_replies" => ts!("Esta passagem já tem 100 respostas.", "This handoff already has 100 replies."),
+            "bad_day" => ts!("Só dá para publicar o daily dos últimos 7 dias. Confira o relógio do computador.", "You can only publish a daily for the last 7 days. Check this computer's clock."),
+            "bad_daily" => ts!("O daily está vazio, longo demais ou com caracteres inválidos.", "The daily is empty, too long or contains invalid characters."),
             "kit_full" => ts!("O kit já tem 50 skills.", "The kit already has 50 skills."),
             "immutable" => ts!("Uma versão publicada não pode ser alterada. Publique outra.", "A published version cannot be changed. Publish another one."),
             "bad_pre_review" => ts!("O banco não aceitou o resultado do pré-review.", "The database did not accept the pre-review result."),

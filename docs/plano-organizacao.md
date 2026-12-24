@@ -1,8 +1,9 @@
 # Plano: modo organização
 
-Estado: etapas 0 (idiomas), 1 (base), 2 (revisão de código) e 3 (biblioteca de skills e kit) implementadas. A etapa 1 está em uso em um Supabase no
-próprio servidor (Coolify), e ainda não foi testada em um projeto hospedado. A etapa 2 foi testada com Postgres, Auth e
-PostgREST locais e com GitHub e GitLab simulados, ainda não com repositórios reais. A etapa 3 foi testada com Postgres, Auth e PostgREST locais.
+Estado: etapas 0 (idiomas), 1 (base), 2 (revisão de código), 3 (biblioteca de skills e kit) e 4 (entrada de gente nova, bastão
+e daily) implementadas. A etapa 1 está em uso em um Supabase no próprio servidor (Coolify), e ainda não foi testada em um
+projeto hospedado. A etapa 2 foi testada com Postgres, Auth e PostgREST locais e com GitHub e GitLab simulados, ainda não com
+repositórios reais. As etapas 3 e 4 foram testadas com Postgres, Auth e PostgREST locais.
 Montagem: [organizacao.md](organizacao.md).
 
 ## Decisões já tomadas
@@ -180,6 +181,24 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 - **Ficou para depois:** prompts de review e commit, snippets e runbooks, requisições HTTP, MCP e modelo do `.env` no kit;
   arquivo do kit no repositório; assinatura de quem publica; avisos fora da tela.
 
+## Como ficou a etapa 4
+- **O roteiro é calculado, não gravado.** O app olha a pasta, o `.env`, o Docker e as skills a cada abertura. Só o que a pessoa
+  marca à mão fica guardado, no computador dela.
+- **O endereço do projeto é tratado como dado hostil:** o app o remonta a partir de servidor e caminho e só aceita HTTPS e SSH.
+- **Valor do `.env` não tem onde entrar:** a tabela só tem arquivo, nome e descrição, a função recusa campo a mais e a descrição
+  com cara de segredo não passa. Um segredo que não pareça um ainda passa pela descrição.
+- **Prévia presa ao conteúdo:** o que é gravado no `.env` ou enviado na passagem é o que a pessoa viu; se mudou, o app pede para
+  ver de novo.
+- **Segredos na passagem e no daily são sempre ocultados**, sem opção de enviar assim mesmo.
+- **Conteúdo de passagens e dailies não fica no computador de quem lê** nem entra no registro de atividade. Só a lista de
+  passagens, com títulos, fica guardada junto com o resto da organização.
+- **Prazos:** passagem, 30 dias depois de encerrada ou 90 depois de enviada; daily, 30 dias. Vencido, ninguém mais lê, e a linha
+  sai do banco na próxima escrita.
+- **O rascunho do daily não é o resumo pessoal:** usa só projetos que o time escolhido vê e deixa de fora horas, contagens, uso de
+  IA e commits de outras pessoas.
+- **Ficou para depois:** avisos fora da tela, anexos e diff na passagem, exportar os dados da pessoa em um arquivo, resumo do dia do
+  lead e o roteiro para a organização inteira de uma vez.
+
 ## Etapas
 | Etapa | Entrega | Por que nesta ordem |
 |---|---|---|
@@ -187,7 +206,7 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 | 1 (feita) | Base: organização, papéis, convite, times e projetos | Tudo depende disso |
 | 2 (feita) | Fila de revisão, pré-review, review na linha e checklist do dev | Maior dor e uso diário |
 | 3 (feita) | Biblioteca de skills, regras do time e kit do repositório | Reaproveita o gerenciador de skills |
-| 4 | Entrada de gente nova, passar o bastão e daily | Valor alto, depende do kit |
+| 4 (feita) | Entrada de gente nova, passar o bastão e daily | Valor alto, depende do kit |
 | 5 | Tarefas da equipe, colisões, entrega, incidentes e métricas | Só depois de o time usar o resto |
 
 Primeira versão para uso real: etapas 1 e 2 mais a biblioteca de skills, com as configurações acima no padrão.

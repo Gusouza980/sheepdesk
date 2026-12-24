@@ -117,7 +117,7 @@ export const org = messages(
     noMfa: "sem duas etapas",
     noMfaTitle: "Esta pessoa ainda não ativou a verificação em duas etapas",
     removeMember: "Remover da organização",
-    removeMemberConfirm: (name: string) => `Remover ${name} da organização? O acesso acaba na hora, inclusive onde a pessoa já está conectada. Os convites que ela criou também são cancelados. Os arquivos que já estão no computador dela ficam lá.`,
+    removeMemberConfirm: (name: string) => `Remover ${name} da organização? O acesso acaba na hora, inclusive onde a pessoa já está conectada. Os convites que ela criou são cancelados, e os dailies e passagens de bastão dela são apagados. Os arquivos que já estão no computador dela ficam lá.`,
     changeRoleConfirm: (name: string, role: string) => `Mudar o papel de ${name} para ${role}?`,
     demoteSelfConfirm: "Você vai deixar de ser administrador e não poderá desfazer isso sozinho. Continuar?",
     invitePerson: "Convidar",
@@ -153,7 +153,7 @@ export const org = messages(
     addPerson: "Incluir pessoa...",
     renameTeam: "Renomear time",
     deleteTeam: "Excluir time",
-    deleteTeamConfirm: (name: string) => `Excluir o time ${name}? As pessoas continuam na organização. Os projetos que eram só dele ficam visíveis apenas para administradores e tech leads, e as skills publicadas para ele são apagadas da biblioteca.`,
+    deleteTeamConfirm: (name: string) => `Excluir o time ${name}? As pessoas continuam na organização. Os projetos que eram só dele ficam visíveis apenas para administradores e tech leads, e as skills publicadas para ele são apagadas da biblioteca, com os dailies e as passagens de bastão do time.`,
     // Projetos
     addProject: "Cadastrar projeto",
     editProject: "Editar projeto",
@@ -185,7 +185,7 @@ export const org = messages(
     seesTeams: "Só estes times",
     seesTeamsHint: "Administradores e tech leads da organização sempre veem.",
     deleteProject: "Tirar da organização",
-    deleteProjectConfirm: (name: string) => `Tirar ${name} da organização? O kit e as skills publicadas só para ele são apagados. O repositório e as pastas de cada um não mudam.`,
+    deleteProjectConfirm: (name: string) => `Tirar ${name} da organização? O kit, as skills publicadas só para ele e as passagens de bastão sobre ele são apagados. O repositório e as pastas de cada um não mudam.`,
     // Você
     aboutTitle: "O que a equipe vê sobre você",
     aboutLoading: "Lendo do banco da organização...",
@@ -199,7 +199,7 @@ export const org = messages(
     aboutMfa: "Se a verificação em duas etapas está ativa (só administradores).",
     aboutOwner: "Quem é dono do projeto Supabase enxerga o banco inteiro, inclusive o e-mail da conta e quando você entrou pela última vez.",
     aboutNever: "O que nunca é enviado",
-    aboutNeverList: "Pastas e projetos do seu computador, código, .env, tarefas e tempo, conversas com a IA, terminais, bancos, servidores, quando você está trabalhando.",
+    aboutNeverList: "Pastas e projetos do seu computador, código, valores do .env, tempo, conversas com a IA, terminais, bancos, servidores, quando você está trabalhando. Tarefas, commits e resumos de conversa só saem se você mesmo os colocar em um daily ou em uma passagem de bastão, depois de ver o texto.",
     account: "Sua conta",
     changePassword: "Trocar senha",
     currentPassword: "Senha atual",
@@ -268,6 +268,8 @@ export const org = messages(
         case "skill.deleted": return `${who} excluiu a skill ${target} com todas as versões`;
         case "kit.skill": return `${who} pôs a skill ${d.skill}, versão ${d.version}, no kit do projeto ${target}`;
         case "kit.removed": return `${who} tirou a skill ${d.skill} do kit do projeto ${target}`;
+        case "kit.env": return `${who} mudou o modelo do .env do projeto ${target}`;
+        case "kit.steps": return `${who} mudou os primeiros passos do projeto ${target}`;
         default: return `${who}: ${event} ${target}`;
       }
     },
@@ -383,7 +385,7 @@ export const org = messages(
     noMfa: "no two-step",
     noMfaTitle: "This person has not turned on two-step verification yet",
     removeMember: "Remove from the organization",
-    removeMemberConfirm: (name) => `Remove ${name} from the organization? Access ends immediately, even where they are already signed in. Invitations they created are canceled too. Files already on their computer stay there.`,
+    removeMemberConfirm: (name) => `Remove ${name} from the organization? Access ends immediately, even where they are already signed in. Invitations they created are canceled, and their dailies and handoffs are deleted. Files already on their computer stay there.`,
     changeRoleConfirm: (name, role) => `Change ${name}'s role to ${role}?`,
     demoteSelfConfirm: "You will no longer be an administrator and won't be able to undo this yourself. Continue?",
     invitePerson: "Invite",
@@ -417,7 +419,7 @@ export const org = messages(
     addPerson: "Add person...",
     renameTeam: "Rename team",
     deleteTeam: "Delete team",
-    deleteTeamConfirm: (name) => `Delete the team ${name}? Its people stay in the organization. Projects that belonged only to it become visible only to administrators and tech leads, and the skills published for it are deleted from the library.`,
+    deleteTeamConfirm: (name) => `Delete the team ${name}? Its people stay in the organization. Projects that belonged only to it become visible only to administrators and tech leads, and the skills published for it are deleted from the library, along with the team's dailies and handoffs.`,
     addProject: "Register project",
     editProject: "Edit project",
     projectsEmpty: "No projects registered.",
@@ -448,7 +450,7 @@ export const org = messages(
     seesTeams: "Only these teams",
     seesTeamsHint: "The organization's administrators and tech leads always see it.",
     deleteProject: "Remove from the organization",
-    deleteProjectConfirm: (name) => `Remove ${name} from the organization? Its kit and the skills published only for it are deleted. The repository and each person's folders don't change.`,
+    deleteProjectConfirm: (name) => `Remove ${name} from the organization? Its kit, the skills published only for it and the handoffs about it are deleted. The repository and each person's folders don't change.`,
     aboutTitle: "What the team sees about you",
     aboutLoading: "Reading from the organization's database...",
     aboutText: "This is everything the organization's database holds about you, read just now.",
@@ -461,7 +463,7 @@ export const org = messages(
     aboutMfa: "Whether two-step verification is on (administrators only).",
     aboutOwner: "Whoever owns the Supabase project can see the whole database, including the account's email and when you last signed in.",
     aboutNever: "What is never sent",
-    aboutNeverList: "Folders and projects on your computer, code, .env, tasks and time, AI conversations, terminals, databases, servers, when you are working.",
+    aboutNeverList: "Folders and projects on your computer, code, .env values, time, AI conversations, terminals, databases, servers, when you are working. Tasks, commits and conversation summaries leave only if you put them in a daily or a handoff yourself, after seeing the text.",
     account: "Your account",
     changePassword: "Change password",
     currentPassword: "Current password",
@@ -527,6 +529,8 @@ export const org = messages(
         case "skill.deleted": return `${who} deleted the skill ${target} with all its versions`;
         case "kit.skill": return `${who} put the skill ${d.skill}, version ${d.version}, in the kit of the project ${target}`;
         case "kit.removed": return `${who} removed the skill ${d.skill} from the kit of the project ${target}`;
+        case "kit.env": return `${who} changed the .env template of the project ${target}`;
+        case "kit.steps": return `${who} changed the first steps of the project ${target}`;
         default: return `${who}: ${event} ${target}`;
       }
     },

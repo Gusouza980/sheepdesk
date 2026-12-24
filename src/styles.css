@@ -7279,3 +7279,40 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 @media (max-width: 900px) {
   .lib-approval, .lib-where { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------------------------------------------------------------- trabalho em equipe: entrar, bastão e daily */
+.work-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: 13px; line-height: 1.55; }
+.work-text.mono { font-size: 12px; }
+.work-address { display: block; padding: 8px 12px; background: var(--deep); border: 1px solid var(--line); border-radius: var(--r-md); font-size: 12.5px; overflow-wrap: anywhere; user-select: text; }
+.work-actions { flex-wrap: wrap; }
+.work-project .org-steps { margin-top: 14px; }
+.work-project .org-step .org-steps, .work-project .org-step ul { margin: 0; }
+.work-todo { list-style: none; padding: 0; display: grid; gap: 8px; }
+.work-todo .check { align-items: flex-start; }
+.work-todo span { overflow-wrap: anywhere; }
+.work-skipped summary { cursor: pointer; }
+.work-env label, .work-form > label { display: flex; flex-direction: column; gap: 6px; }
+.work-model { display: grid; grid-template-columns: minmax(150px, 1.1fr) minmax(170px, 1.6fr) minmax(100px, 0.8fr) 34px; gap: 8px; align-items: center; }
+.work-model input { min-width: 0; width: 100%; }
+.work-two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+.work-two label { min-width: 0; }
+.work-two select, .work-pick { width: 100%; min-width: 0; }
+.work-row { width: 100%; display: flex; align-items: center; gap: 12px; padding: 4px 6px; background: transparent; border-color: transparent; text-align: left; font-weight: 400; }
+.work-row .grow { display: flex; flex-direction: column; gap: 3px; white-space: normal; }
+.work-row > .small { flex: none; }
+.work-facts { margin: 0; display: grid; gap: 4px; }
+.work-facts dt { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.work-facts dd { margin: 0; min-width: 0; }
+.work-out { padding: 12px 14px; border: 1px solid var(--line2); border-radius: var(--r-md); background: var(--panel-2); min-width: 0; }
+.work-out .work-text { max-height: 260px; overflow: auto; }
+.work-here { gap: 8px; }
+.work-here svg { vertical-align: -2px; }
+.work-replies { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.work-foot { padding-top: 12px; border-top: 1px solid var(--line); }
+.card.work-blocked { border-color: var(--warn-border); }
+.work-blocked .card-title { color: var(--warn); }
+@media (max-width: 900px) {
+  .work-two { grid-template-columns: minmax(0, 1fr); }
+  .work-model { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 34px; }
+  .work-model > span { display: none; }
+}

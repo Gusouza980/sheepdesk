@@ -313,6 +313,8 @@ export function CloneProgress({ job, openProject }: { job: Job; openProject: (id
 export function CloneDialog(props: {
   repo: { owner: string; name: string };
   provider?: ForgeProvider;
+  /** O endereço cadastrado por outra pessoa: aparece inteiro antes de clonar. */
+  address?: string;
   projects: Project[];
   close: () => void;
   confirm: (request: CloneRequest) => void;
@@ -352,6 +354,7 @@ export function CloneDialog(props: {
         }}
       >
         <h2>{tr.workspace.clone2(full(props.repo))}</h2>
+        {props.address && <code className="work-address">{props.address}</code>}
         <label>
           {tr.workspace.cloneInto}
           <div className="row">

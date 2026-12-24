@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { language, locale, tr } from "./i18n";
 import type { Mfa } from "./RemoteMfa";
 import type { Approval, LibraryState, VersionStatus } from "./library";
+import type { WorkState } from "./work";
 import type { Dismissed, Policy, ReviewState } from "./team";
 import type { Severity } from "./ai";
 
@@ -28,6 +29,8 @@ export type View = {
   review?: ReviewState | null;
   /** Vazio até a versão 3. */
   skills?: LibraryState | null;
+  /** Vazio até a versão 4. */
+  work?: WorkState | null;
 };
 
 export type Membership = { id: string; name: string; role: Role; mfa_required: boolean };
@@ -67,6 +70,9 @@ export type AboutMe = { profile: Omit<Member, "user_id">; teams: { name: string;
   claims?: { project: string; number: number; since: string }[];
   pre_reviews?: { project: string; branch: string; at: string; open_counts: Record<Severity, number>; dismissed: Dismissed[] }[];
   skills?: { name: string; number: number; status: VersionStatus; at: string }[];
+  handoffs?: { id: string; title: string; project: string; sent: boolean; at: string; closed: boolean }[];
+  replies?: { title: string; body: string; at: string }[];
+  dailies?: { id: string; team: string; day: string; body: string; blockers: string }[];
 };
 
 /** Executa um comando que devolve o estado novo; `false` se falhou (o erro já aparece na tela). */

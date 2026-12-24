@@ -10,6 +10,7 @@ import { InstallDialog, PublishDialog, ReviewDialog, RulesFileDialog, WithdrawDi
 import type { OrgProps } from "./OrgPeople";
 import type { Local, OrgStatus } from "./org";
 import { when } from "./org";
+import ProjectStart from "./ProjectStart";
 import { canSetStandards } from "./team";
 import { tr } from "./i18n";
 
@@ -375,6 +376,7 @@ function Kit(p: Shared & { folders: Map<string, number> }) {
           </ul>
         )}
       </section>
+      <ProjectStart key={project} view={view} project={project} edits={edits} busy={busy} hasFolder={folder !== null} setStatus={p.setStatus} />
       {file && <RulesFileDialog project={project} file={file} close={(changed) => { setFile(null); if (changed) readRules(); }} />}
     </>
   );

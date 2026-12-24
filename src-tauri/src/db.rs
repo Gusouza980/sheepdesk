@@ -121,6 +121,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     db.execute_batch(crate::investigate::SCHEMA).map_err(err)?;
     db.execute_batch(crate::org::LINKS_SCHEMA).map_err(err)?;
     db.execute_batch(crate::org::LIBRARY_SCHEMA).map_err(err)?;
+    db.execute_batch(crate::org::PROGRESS_SCHEMA).map_err(err)?;
     db.execute_batch(crate::team_review::SCHEMA).map_err(err)?;
     Ok(db)
 }

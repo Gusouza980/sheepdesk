@@ -9,14 +9,18 @@ import OrgEntry from "./OrgEntry";
 import { NameField } from "./OrgFields";
 import { InviteDialog, OrgInvites, OrgMembers, OrgTeams } from "./OrgPeople";
 import OrgProjects from "./OrgProjects";
+import OrgDaily from "./OrgDaily";
+import OrgHandoffs from "./OrgHandoffs";
+import OrgJoin from "./OrgJoin";
 import TeamQueue from "./TeamQueue";
 import TeamRules from "./TeamRules";
 import { AuditList, OrgSettings, OrgYou } from "./OrgYou";
 import RemoteMfa, { RemoteCode } from "./RemoteMfa";
 import { Action, Local, orgApi, OrgStatus, Run, roleName, when } from "./org";
+import { waiting } from "./work";
 import { tr } from "./i18n";
 
-type Tab = "review" | "rules" | "skills" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
+type Tab = "review" | "handoffs" | "daily" | "join" | "rules" | "skills" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
 type Props = {
   projects: Project[];
   openProject: (id: number) => void;
@@ -146,6 +150,9 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
   const admin = current.role === "admin";
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "review", label: tr.team.tabReview },
+    { id: "handoffs", label: tr.work.tabHandoffs, count: view.work ? waiting(view, status.user_id).length : undefined },
+    { id: "daily", label: tr.work.tabDaily },
+    { id: "join", label: tr.work.tabJoin },
     { id: "rules", label: tr.team.tabRules, count: view.review?.rules.filter((r) => r.active).length },
     { id: "skills", label: tr.library.tab, count: view.skills?.skills.filter((s) => !s.archived).length },
     { id: "members", label: tr.org.tabMembers, count: view.members.length },
@@ -201,6 +208,9 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
       {/* A chave recomeça os campos ao trocar de organização. */}
       <div key={status.org} className="org-main">
         {shown === "review" && <TeamQueue {...props} projects={projects} local={local} refresh={() => run("org_refresh")} startWithAi={startWithAi} openSettings={openSettings} />}
+        {shown === "handoffs" && <OrgHandoffs {...props} projects={projects} local={local} setStatus={setStatus} openProject={openProject} startWithAi={startWithAi} goJoin={() => setTab("join")} />}
+        {shown === "daily" && <OrgDaily {...props} />}
+        {shown === "join" && <OrgJoin {...props} projects={projects} local={local} openProject={openProject} changed={changed} onError={setError} />}
         {shown === "rules" && <TeamRules {...props} />}
         {shown === "skills" && <Library {...props} local={local} setStatus={setStatus} onError={setError} />}
         {shown === "members" && <OrgMembers {...props} invite={() => setInviting(true)} />}

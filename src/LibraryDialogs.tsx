@@ -12,7 +12,7 @@ import { notify } from "./notifications";
 import type { Action, OrgStatus, View } from "./org";
 import { tr } from "./i18n";
 
-function Dialog({ title, busy, close, children }: { title: string; busy: boolean; close: () => void; children: ReactNode }) {
+export function Dialog({ title, busy, close, children }: { title: string; busy: boolean; close: () => void; children: ReactNode }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) close();

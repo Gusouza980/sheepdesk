@@ -25,6 +25,7 @@ import { tasks } from "./messages/tasks";
 import { team } from "./messages/team";
 import { terminals } from "./messages/terminals";
 import { workspace } from "./messages/workspace";
+import { work } from "./messages/work";
 import { worktrees } from "./messages/worktrees";
 
 export { decimal, isoDate, language, list, loadLanguage, locale, plural, saveLanguage, useLanguage } from "./core";
@@ -59,6 +60,7 @@ export const tr = {
   tasks,
   team,
   terminals,
+  work,
   workspace,
   worktrees,
 };

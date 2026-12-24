@@ -724,6 +724,19 @@ fn find_session_excerpts(session_id: &str, cli_hint: Option<&str>) -> Vec<String
     find_session_excerpts_in(&claude_roots, &codex_roots, &gemini_roots, session_id, cli_hint)
 }
 
+/// As conversas feitas na pasta de um projeto, da mais recente para a mais antiga.
+pub(crate) fn sessions_of(a: &App, project: i64) -> Result<Vec<CliSessionSummary>, String> {
+    let projects = db::list(&a.db.lock().unwrap())?;
+    let mut sessions = scan_local_cli_sessions(400);
+    sessions.extend(cursor::sessions(300));
+    Ok(build_session_summaries(sessions, &projects, Some(300)).into_iter().filter(|s| s.project_id == Some(project)).collect())
+}
+
+/// As últimas mensagens de uma conversa: só o que as duas partes escreveram, sem ferramentas nem diff.
+pub(crate) fn excerpts_of(id: &str, cli: &str) -> Result<Vec<String>, String> {
+    Ok(find_session_excerpts(validate_session_id(id)?, Some(cli)))
+}
+
 fn format_file_change(f: &git::FileChange) -> String {
     let tag = if f.conflict {
         "C"

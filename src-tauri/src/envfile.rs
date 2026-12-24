@@ -62,7 +62,7 @@ fn example_of(name: &str) -> Option<(&str, usize)> {
 }
 
 /// Só aceita um `.env` dentro da pasta do projeto, sem atalhos para fora.
-fn resolve(root: &Path, file: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve(root: &Path, file: &str) -> Result<PathBuf, String> {
     let parts: Vec<&str> = file.split('/').collect();
     let inside = parts.iter().all(|p| !p.is_empty() && *p != "." && *p != ".." && !p.contains(['\\', ':']));
     if !inside || !parts.last().is_some_and(|n| is_env_name(n)) {
@@ -79,7 +79,7 @@ fn resolve(root: &Path, file: &str) -> Result<PathBuf, String> {
 }
 
 /// Texto com quebras de linha `\n` e se o arquivo usava `\r\n`.
-fn read_text(path: &Path) -> Result<(String, bool), String> {
+pub(crate) fn read_text(path: &Path) -> Result<(String, bool), String> {
     let size = path.metadata().map_err(|e| tr!("Não foi possível ler o arquivo: {e}", "Could not read the file: {e}"))?.len();
     if size > LIMIT {
         return Err(ts!("O arquivo é grande demais para editar aqui", "The file is too large to edit here").into());
@@ -238,7 +238,7 @@ pub fn scan(root: &Path) -> Vec<EnvFile> {
 
 /// Cria o arquivo (nunca substitui um que já existe).
 fn create(root: &Path, file: &str, from_example: bool) -> Result<(), String> {
-    let path = resolve(root, file)?;
+    resolve(root, file)?;
     let content = if from_example {
         let example = scan(root)
             .into_iter()
@@ -249,15 +249,21 @@ fn create(root: &Path, file: &str, from_example: bool) -> Result<(), String> {
     } else {
         Vec::new()
     };
+    create_with(root, file, &content)
+}
+
+/// Cria o arquivo com este conteúdo (nunca substitui um que já existe).
+pub(crate) fn create_with(root: &Path, file: &str, content: &[u8]) -> Result<(), String> {
+    let path = resolve(root, file)?;
     let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => tr!("`{file}` já existe", "`{file}` already exists"),
         _ => tr!("Não foi possível criar `{file}`: {e}", "Could not create `{file}`: {e}"),
     })?;
-    target.write_all(&content).map_err(|e| tr!("Não foi possível gravar `{file}`: {e}", "Could not save `{file}`: {e}"))
+    target.write_all(content).map_err(|e| tr!("Não foi possível gravar `{file}`: {e}", "Could not save `{file}`: {e}"))
 }
 
 /// Grava o texto. `base` é o que foi lido: se o arquivo mudou depois, nada é gravado.
-fn save(root: &Path, file: &str, content: &str, base: Option<&str>) -> Result<(), String> {
+pub(crate) fn save(root: &Path, file: &str, content: &str, base: Option<&str>) -> Result<(), String> {
     let path = resolve(root, file)?;
     let (current, windows) = read_text(&path)?;
     if base.is_some_and(|b| b != current) {
