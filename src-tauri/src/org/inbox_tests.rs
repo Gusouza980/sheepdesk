@@ -34,6 +34,7 @@ fn entry(number: u64, turn: Turn) -> Entry {
         open_threads: 0,
         signals: vec![],
         owner: None,
+        paths: vec![],
     }
 }
 

@@ -671,6 +671,28 @@ impl Repo {
         self.git(&["add", "--", path]).map(|_| ())
     }
 
+    /// A branch principal do `origin`, como o último fetch a viu.
+    pub fn main_ref(&self) -> Option<String> {
+        if let Ok(name) = self.git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+            return Some(name.trim().to_string()).filter(|n| !n.is_empty());
+        }
+        ["main", "master"].into_iter().find(|n| self.git(&["show-ref", "--verify", "--quiet", &format!("refs/remotes/origin/{n}")]).is_ok()).map(|n| format!("origin/{n}"))
+    }
+
+    /// Os arquivos em que o trabalho daqui difere de `base`: commits da branch atual, mudanças sem commit
+    /// e arquivos novos. Não muda nada.
+    pub fn touched(&self, base: &str) -> Result<Vec<String>, String> {
+        self.check_name(base)?;
+        let from = self.git(&["merge-base", base, "HEAD"])?;
+        let from = from.trim();
+        let changed = self.git(&["diff", "--name-only", "--no-renames", "-z", from, "--"])?;
+        let new = self.git(&["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])?;
+        let mut all: Vec<String> = changed.split('\0').chain(new.split('\0')).map(|p| p.trim_matches('\n').to_string()).filter(|p| !p.is_empty()).collect();
+        all.sort();
+        all.dedup();
+        Ok(all)
+    }
+
     pub fn list_tags(&self) -> Result<Vec<String>, String> {
         let raw = self.git(&["tag", "--sort=-creatordate"])?;
         Ok(raw

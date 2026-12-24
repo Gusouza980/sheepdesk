@@ -100,7 +100,7 @@ export default function OrgInbox({ view, open, onError, openSettings }: Props) {
 }
 
 function Row({ item: i, open, see }: { item: InboxItem; open: () => void; see: (on: boolean) => void }) {
-  const pull = i.kind === "review" || i.kind === "again" || i.kind === "changes" || i.kind === "approved";
+  const pull = i.kind === "review" || i.kind === "again" || i.kind === "changes" || i.kind === "approved" || i.kind === "collision";
   const steps = i.keys.filter((k) => k.startsWith(`kit:${i.project}:step:`)).length;
   const named = i.keys.length - steps;
   const kit = [named > 0 && tr.inbox.missing(i.title, named - Math.min(named, 4)), steps > 0 && tr.inbox.steps(steps)].filter(Boolean).join(". ");
@@ -140,7 +140,7 @@ function Alerts({ prefs, save }: { prefs: AlertPrefs; save: (part: Partial<Alert
       <label className="check"><input type="checkbox" checked={prefs.on} onChange={(e) => save({ on: e.target.checked })} />{tr.inbox.alertsSwitch}</label>
       <fieldset className="inbox-kinds" disabled={!prefs.on}>
         <legend><b>{tr.inbox.alertsWhich}</b><br />{tr.inbox.alertsWhichText}</legend>
-        {KINDS.map((k) => (
+        {KINDS.filter((k) => k !== "collision").map((k) => (
           <label key={k} className="check">
             <input type="checkbox" checked={!prefs.off.includes(k)} onChange={(e) => save({ off: e.target.checked ? prefs.off.filter((x) => x !== k) : [...prefs.off, k] })} />
             {kindName(k)}

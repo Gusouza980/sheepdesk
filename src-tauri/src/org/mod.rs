@@ -7,17 +7,24 @@
 //! fica em disco para funcionar sem internet, e é apagado ao sair ou ao deixar de ser membro.
 
 pub mod alerts;
+pub mod collide;
 pub mod daily;
+pub mod deploys;
 mod envmodel;
+mod flow;
 pub mod handoff;
 mod inbox;
+pub mod incidents;
 mod invite;
 pub mod library;
 mod links;
+pub mod metrics;
 pub mod onboard;
 pub mod repo;
 mod server;
 mod standards;
+pub mod teamservers;
+pub mod tickets;
 mod work;
 
 use crate::i18n::Msg;
@@ -433,6 +440,10 @@ impl Org {
             if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(..=3))) {
                 snapshot["work"] = self.work(&org.id)?;
             }
+            // A versão 5: tarefas, ambientes, servidores e incidentes.
+            if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(..=4))) {
+                snapshot["delivery"] = self.rpc("sheepdesk_org_delivery_state", json!({ "p_org": org.id }))?;
+            }
             if org.role == "admin" {
                 view.admin = Some(self.rpc("sheepdesk_org_admin_info", json!({ "p_org": org.id }))?);
             }
@@ -786,6 +797,13 @@ pub enum Action {
     DeleteSkill { skill: String },
     /// Sem versão: tira do kit.
     SetKitSkill { project: String, skill: String, version: Option<String> },
+    /// Sem `mode`: volta ao padrão.
+    SaveTaskSettings { project: Option<String>, mode: Option<String>, url: String },
+    SaveEnvironment { environment: Option<String>, project: String, name: String, method: String, r#ref: String, source: String },
+    DeleteEnvironment { environment: String },
+    MarkPublished { environment: String, sha: String },
+    SaveServer { server: Option<String>, project: Option<String>, shared: teamservers::Shared },
+    DeleteServer { server: String },
 }
 
 impl Action {
@@ -822,6 +840,34 @@ impl Action {
             Action::ArchiveSkill { skill, archived } => ("sheepdesk_org_archive_skill", json!({ "p_org": org, "p_skill": skill, "p_archived": archived })),
             Action::DeleteSkill { skill } => ("sheepdesk_org_delete_skill", json!({ "p_org": org, "p_skill": skill })),
             Action::SetKitSkill { project, skill, version } => ("sheepdesk_org_set_kit_skill", json!({ "p_org": org, "p_project": project, "p_skill": skill, "p_version": version })),
+            Action::SaveTaskSettings { project, mode, url } => {
+                let url = url.trim();
+                if mode.as_deref() == Some("link") && !tickets::link_ok(url) {
+                    return Err(server::text_of("sheepdesk_org:bad_tasks").unwrap_or_default());
+                }
+                ("sheepdesk_org_save_task_settings", json!({ "p_org": org, "p_project": project, "p_mode": mode, "p_url": url }))
+            }
+            Action::SaveEnvironment { environment, project, name, method, r#ref, source } => {
+                let (r#ref, source) = (r#ref.trim(), source.trim());
+                deploys::check_ref(&method, r#ref)?;
+                if !source.is_empty() {
+                    deploys::check_ref("branch", source)?;
+                }
+                ("sheepdesk_org_save_environment", json!({ "p_org": org, "p_environment": environment, "p_project": project, "p_name": name, "p_method": method, "p_ref": r#ref, "p_source": source }))
+            }
+            Action::DeleteEnvironment { environment } => ("sheepdesk_org_delete_environment", json!({ "p_org": org, "p_environment": environment })),
+            Action::MarkPublished { environment, sha } => {
+                deploys::check_sha(&sha)?;
+                ("sheepdesk_org_mark_published", json!({ "p_org": org, "p_environment": environment, "p_sha": sha }))
+            }
+            Action::SaveServer { server, project, shared } => {
+                let s = teamservers::check(&shared)?;
+                (
+                    "sheepdesk_org_save_server",
+                    json!({ "p_org": org, "p_server": server, "p_project": project, "p_name": s.name, "p_host": s.host, "p_port": s.port, "p_environment": s.environment, "p_log_dirs": s.log_dirs, "p_db_engine": s.db_engine, "p_db_name": s.db_name }),
+                )
+            }
+            Action::DeleteServer { server } => ("sheepdesk_org_delete_server", json!({ "p_org": org, "p_server": server })),
         })
     }
 }

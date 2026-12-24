@@ -423,7 +423,7 @@ fn pull(v: &Value) -> Pull {
     }
 }
 
-fn issue(v: &Value) -> Issue {
+pub(crate) fn issue(v: &Value) -> Issue {
     let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
     let assignees = v
         .get("assignees")

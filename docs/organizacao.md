@@ -88,13 +88,14 @@ GitHub ou GitLab configurada nele; em outro servidor, vale o login que o Git da 
 ## Para você
 É a tela inicial da organização. Junta o que espera uma ação sua, do mais urgente ao menos: revisão pedida a você ou ao time
 (conforme quem revisa em cada projeto), nova rodada em um PR que você já revisou, mudanças pedidas ou aprovação no seu PR,
-passagem de bastão, resposta em uma passagem, skill para aprovar, atualização de skill e o que falta do kit nos projetos cuja
-pasta você ligou. Um clique leva ao lugar certo, e o item some quando você o resolve. **Marcar como visto** o tira da
+passagem de bastão, resposta em uma passagem, skill para aprovar, atualização de skill, o que falta do kit nos projetos cuja
+pasta você ligou e PR de outra pessoa que mexe nos arquivos em que você está trabalhando. Um clique leva ao lugar certo, e o item some quando você o resolve. **Marcar como visto** o tira da
 contagem do menu.
 
 - PR sem revisor escolhido aparece para todos os que podem revisar, até alguém tocar em **Estou revisando** ou dar um veredito.
 - Nos projetos marcados com **Não trabalho neste**, só aparece o que pediram a você pelo nome.
 - Os passos novos do kit aparecem só para quem já marcou algum passo daquele projeto.
+- A colisão de arquivos fica em **Quando puder** e nunca vira notificação do sistema.
 
 ### Avisos no computador
 Com uma conta conectada, o app verifica a cada 5 minutos e mostra uma notificação do sistema para o que é novo, mesmo com a
@@ -145,6 +146,23 @@ Estas opções valem para o que é feito pelo SheepDesk. Para impedir de verdade
 GitLab. No GitLab, o estado "mudanças pedidas" depende da versão, do plano e de a pessoa ser revisora do MR; se ele não
 for registrado, os comentários vão do mesmo jeito e o app avisa.
 
+## Colisões
+Em **Revisão › Colisões** ficam os trabalhos abertos que mexem nos mesmos arquivos: PRs abertos e branches enviadas sem PR.
+**Com o seu trabalho** compara esses PRs com a sua branch atual e o que você ainda não commitou, nas pastas que você ligou. A
+comparação é feita no seu computador, e a equipe não vê a sua branch nem os seus arquivos.
+
+- Ficam de fora arquivos que quase todo trabalho toca: lockfiles, gerados, minificados e traduções geradas.
+- Das branches sem PR, entram as 10 mais recentes de cada projeto, com commit nos últimos 14 dias.
+- Mesmo arquivo não quer dizer conflito. É um lembrete para combinar antes.
+
+## Métricas de fluxo
+Em **Revisão › Métricas**: tempo até o primeiro review, tempo até o merge, rodadas por PR e tamanho, por projeto e em 14, 30 ou
+90 dias. São do time: não existe número, filtro nem detalhe por pessoa, e nada é gravado.
+
+- Os tempos e o tamanho são a mediana (o valor do meio), contados de quando o PR ficou pronto para revisar.
+- Com menos de 5 PRs mesclados, ou PRs de menos de 3 pessoas, o app diz que não há dados suficientes.
+- Entram no máximo os 200 PRs mais recentes de cada projeto no GitHub e 40 no GitLab. A tela avisa quando houve corte.
+
 ## Biblioteca de skills
 Em **Projetos e skills › Skills**. Uma skill orienta a IA e pode trazer programas que ela executa no computador de quem instala. Por isso
 nada é instalado nem atualizado sozinho, e o app nunca executa o conteúdo.
@@ -190,6 +208,17 @@ depois. O progresso fica só aqui: a equipe não vê quem fez o quê. Cada açã
   Subir executa código do repositório; faça isso só se confia nele.
 - **Skills da equipe** e **primeiros passos** vêm do kit.
 
+## Tarefas da equipe
+Em **Colaboração › Tarefas** ficam as issues abertas do GitHub e do GitLab dos projetos que você vê, com responsável e PR ligado.
+Elas são lidas com o seu login e não são copiadas para o banco da organização.
+
+- Quem edita o projeto escolhe em **Onde acompanhamos**: issues (o padrão) ou só um link, como um quadro do Jira. A escolha vale
+  para a organização ou para um projeto.
+- **Nova tarefa** mostra o texto exato e em qual repositório ele será publicado. Trocar responsável e fechar também pedem
+  confirmação, e o app relê a issue antes: se alguém mudou, ele não grava por cima.
+- **Criar branch** busca o remoto e cria a branch a partir da principal. Se ela já existe, só troca para ela. Com mudanças sem
+  commit, nada acontece: faça commit ou stash antes.
+
 ## Passar o bastão e pedir ajuda
 Em **Colaboração › Bastão**, escolha projeto, quem recebe (uma pessoa, um time ou os líderes) e conte o problema, o erro e o que já
 tentou. Se quiser, a sua IA resume uma conversa da pasta do projeto, e você edita o resumo.
@@ -209,6 +238,41 @@ Em **Colaboração › Daily**, cada pessoa publica o próprio texto para um tim
 O time, os administradores e os tech leads leem tudo em uma tela, com os bloqueios no alto. O daily não tem hora, tempo, uso
 de IA nem contagem, e o app não mostra quem não publicou. Você edita e apaga o seu, e ele some depois de 30 dias.
 
+## Incidentes e base de soluções
+Em **Colaboração › Incidentes**, registre o que quebrou: título, projeto, ambiente, severidade, responsável e o erro. Na linha do
+tempo entram anotações, trechos de log e investigações da IA feitas no seu computador. Antes de enviar, você vê o texto, com o
+que parece senha ou token já trocado por uma marca. A busca não reconhece tudo: leia, e tire dados de clientes.
+
+- Encerrar exige a **correção**. O incidente encerrado entra na **Base de soluções**.
+- Ao registrar um incidente ou pedir ajuda no bastão, o app sugere soluções com palavras em comum. É uma busca de texto, sem IA.
+  Só as palavras vão ao banco, sem números nem o que parece segredo, e não ficam guardadas.
+- Quem vê o projeto lê, escreve, edita e encerra. Cada um apaga o que escreveu; quem edita o projeto apaga qualquer item.
+- Trechos de log somem 90 dias depois de encerrado. O resto fica, porque é a base de soluções.
+
+## O que falta publicar
+Em **Projetos e skills › Falta publicar**, por ambiente, o que já foi mesclado e ainda não está no ar. O SheepDesk não faz deploy.
+Quem edita o projeto cadastra o ambiente e diz como saber o que está publicado:
+
+| Jeito | O que está no ar |
+|---|---|
+| Pela tag | A tag mais recente que casa com o padrão, como `v*` |
+| Pela branch do ambiente | O que está na branch, como `production` |
+| Marcando à mão | Até onde quem edita o projeto tocou em **Publicado até aqui** |
+
+O **Changelog** nasce dos títulos dos PRs. O rascunho editado fica só no seu computador, até o próximo deploy. Se a promoção
+entre branches é feita com squash, o Git não liga os commits antigos ao novo, e a lista mostra como pendente o que já foi: use a
+tag ou a marcação à mão. A tela avisa quando percebe isso.
+
+## Servidores do time
+Em **Projetos e skills › Servidores**, quem lidera cadastra uma vez endereço, porta, ambiente, pastas de log e tipo e nome do banco.
+Usuário, chave, senha e texto de conexão não têm campo e nunca vão para o banco da organização.
+
+- **Importar** copia o cadastro para a sua tela Servidores, com o **seu** usuário e o caminho da **sua** chave. Não conecta. A primeira
+  conexão é sua, com a impressão digital para conferir. Confira o endereço: outra pessoa o escreveu.
+- Depois vale tudo o que já vale em Servidores: só leitura, uma conexão por vez e o aviso sobre fail2ban e firewall.
+- Se o endereço mudar no cadastro, o que você importou não muda sozinho: importe de novo.
+- Quem vê o projeto vê o endereço. Se ele não deve circular, não o cadastre.
+
 ## Quem vê o quê
 - **Todos os membros:** nome, e-mail, papel e data de entrada de cada um.
 - **Do time, administradores e tech leads:** quem está no time e os projetos dele.
@@ -218,15 +282,17 @@ de IA nem contagem, e o app não mostra quem não publicou. Você edita e apaga 
   90 dias). O app não envia o diff nem o texto dos apontamentos. Não escreva código nas regras e nos motivos.
 - **Quem vê o alcance da skill:** os arquivos, as versões, quem publicou e quem aprovou. Versão que espera aprovação ou foi
   recusada: só quem a publicou e quem decide.
-- **Quem vê o projeto:** também o modelo do `.env` e os primeiros passos.
+- **Quem vê o projeto:** também o modelo do `.env`, os primeiros passos, os ambientes, os servidores e os incidentes, com o nome de quem
+  os abriu, é responsável ou escreveu neles. Quem sai da organização some deles, e o texto fica.
 - **Quem enviou e quem recebeu:** a passagem de bastão e as respostas. Os outros administradores e tech leads não veem, a
   menos que ela tenha ido para os líderes.
 - **O time, administradores e tech leads:** os dailies do time.
 - **Dono do projeto Supabase:** o banco inteiro.
 - **Nunca enviado:** quanto tempo ou IA cada um usa, quais skills cada um instalou, o progresso em Entrar no time, o que cada um viu ou
   desligou nos avisos, pastas, código, valores do
-  `.env`, conversas com a IA, terminais, bancos e servidores. Tarefas, commits e resumos de conversa só saem se a própria
-  pessoa os puser em um daily ou em uma passagem de bastão.
+  `.env`, conversas com a IA, terminais, bancos, os servidores que cada um usa, com que usuário e chave, e se importou algum. Os avisos de
+  colisão com o seu trabalho. Tarefas, commits, trechos de log e resumos de conversa só saem se a própria pessoa os puser em um
+  daily, em uma passagem de bastão ou em um incidente.
 
 Cada um confere em **Você › O que a equipe vê sobre você**.
 
@@ -274,6 +340,9 @@ A **versão 3** acrescenta a biblioteca de skills e o kit. Com o banco na versã
 A **versão 4** acrescenta Entrar no time, a passagem de bastão, o daily, o modelo do `.env` e os primeiros passos. Sem ela,
 essas telas mostram só um aviso.
 
+A **versão 5** acrescenta Tarefas, Falta publicar, Servidores e Incidentes. Sem ela, essas telas mostram só um aviso. Colisões e
+Métricas não dependem do banco.
+
 No Supabase do próprio servidor, o SQL Editor pode usar um papel diferente do que criou as tabelas. O SQL troca para o
 dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o mesmo SQL no terminal do banco
 (`supabase-db`), com `psql -U PAPEL -d postgres`.
@@ -287,10 +356,13 @@ dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o 
 - A organização não aparece no celular.
 - As marcas nos arquivos de uma skill (executa, acessa a rede, cita credenciais) e a busca por senhas são pistas, não
   garantia. Leia antes de instalar.
-- Excluir um time ou projeto apaga as skills publicadas só para ele, as passagens de bastão e, no caso do time, os dailies.
+- Excluir um time ou projeto apaga as skills publicadas só para ele, as passagens de bastão e, no caso do time, os dailies. Excluir
+  o projeto apaga também os ambientes, os servidores e os incidentes dele, com as soluções.
   Quem sai da organização leva junto o que escreveu em passagens e dailies.
 - Por pessoa, até 100 passagens de bastão guardadas; por projeto, até 200 variáveis no modelo do `.env`.
-- Daily novo não gera aviso.
+- Até 10 ambientes por projeto, 200 servidores e 2.000 incidentes por organização, e 200 itens por linha do tempo.
+- As tarefas mostram até 300 issues abertas por projeto. O GitHub informa no máximo 100 arquivos por PR na comparação de colisões.
+- Daily, tarefa e incidente novos não geram aviso.
 - No Linux, a notificação depende do ambiente gráfico. No Windows, só aparece no app instalado, não ao rodar do código-fonte.
 - Conferir o gancho faz dois pedidos de cadastro inválidos de propósito. Eles não criam conta, mas aparecem como erro
   no registro do Auth.

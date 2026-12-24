@@ -103,7 +103,7 @@ pub struct Last {
 
 // Onde o projeto da equipe mora ------------------------------------------------------------------
 
-fn team_project(a: &App, id: &str) -> Result<TeamProject, String> {
+pub(crate) fn team_project(a: &App, id: &str) -> Result<TeamProject, String> {
     crate::org::team_projects(a)?.into_iter().find(|p| p.id == id).ok_or_else(|| ts!("Este projeto não está mais ao seu alcance na organização. Atualize a tela.", "This project is no longer within your reach in the organization. Refresh the screen.").into())
 }
 
@@ -131,7 +131,7 @@ fn server_of(url: &str, host: &str, enterprise: Option<&str>, gitlab_base: &str)
 }
 
 /// O serviço de um projeto da equipe.
-fn forge_at(a: &App, project: &TeamProject) -> Result<(Forge, String, String, String), String> {
+pub(crate) fn forge_at(a: &App, project: &TeamProject) -> Result<(Forge, String, String, String), String> {
     let base = a.gitlab_base_url();
     let repo = crate::org::repo::parse(&project.clone_url, Some(&base))?;
     if repo.key != project.key {
@@ -231,7 +231,7 @@ pub struct Wait {
 }
 
 /// Um quinto do limite fica para o que a pessoa faz no app. `Some`: esperar até lá.
-fn tight(limit: Option<RateLimit>, now: i64) -> Option<i64> {
+pub(crate) fn tight(limit: Option<RateLimit>, now: i64) -> Option<i64> {
     let l = limit?;
     let reset = l.reset.filter(|r| *r > now)?;
     (l.remaining? < l.limit? / 5).then_some(reset)

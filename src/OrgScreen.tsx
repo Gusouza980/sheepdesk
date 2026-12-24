@@ -10,9 +10,15 @@ import { NameField } from "./OrgFields";
 import { InviteDialog, OrgInvites, OrgMembers, OrgTeams } from "./OrgPeople";
 import OrgProjects from "./OrgProjects";
 import OrgDaily from "./OrgDaily";
+import OrgCollisions from "./OrgCollisions";
+import OrgDeploys from "./OrgDeploys";
 import OrgHandoffs from "./OrgHandoffs";
 import OrgInbox from "./OrgInbox";
+import OrgIncidents from "./OrgIncidents";
 import OrgJoin from "./OrgJoin";
+import OrgMetrics from "./OrgMetrics";
+import OrgServers from "./OrgServers";
+import OrgTasks from "./OrgTasks";
 import TeamQueue from "./TeamQueue";
 import TeamRules from "./TeamRules";
 import { AuditList, OrgSettings, OrgYou } from "./OrgYou";
@@ -22,18 +28,19 @@ import { inboxApi, onInboxChange, type InboxItem } from "./inbox";
 import { waiting } from "./work";
 import { tr } from "./i18n";
 
-type Tab = "inbox" | "review" | "handoffs" | "daily" | "join" | "rules" | "skills" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
+type Tab = "inbox" | "review" | "collisions" | "metrics" | "tasks" | "incidents" | "deploys" | "servers" | "handoffs" | "daily" | "join" | "rules" | "skills" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
 /** Os grupos da barra e o que há dentro de cada um. As abas continuam com os mesmos nomes. */
 const GROUPS: { id: string; name: () => string; tabs: Tab[] }[] = [
   { id: "inbox", name: () => tr.inbox.tab, tabs: ["inbox"] },
-  { id: "review", name: () => tr.inbox.groupReview, tabs: ["review", "rules"] },
-  { id: "work", name: () => tr.inbox.groupWork, tabs: ["handoffs", "daily"] },
-  { id: "projects", name: () => tr.inbox.groupProjects, tabs: ["join", "skills", "projects"] },
+  { id: "review", name: () => tr.inbox.groupReview, tabs: ["review", "collisions", "metrics", "rules"] },
+  { id: "work", name: () => tr.inbox.groupWork, tabs: ["tasks", "handoffs", "daily", "incidents"] },
+  { id: "projects", name: () => tr.inbox.groupProjects, tabs: ["join", "skills", "deploys", "servers", "projects"] },
   { id: "team", name: () => tr.inbox.groupTeam, tabs: ["members", "teams", "invites", "activity"] },
   { id: "you", name: () => tr.inbox.groupYou, tabs: ["you", "settings"] },
 ];
 /** Aonde ir dentro da organização. `n` recomeça a aba com o item já aberto. */
-type Place = { tab: Tab; n: number; item?: InboxItem };
+type Target = Pick<InboxItem, "kind" | "project" | "target">;
+type Place = { tab: Tab; n: number; item?: Target };
 type Props = {
   /** Muda quando a pessoa clica em uma notificação: volta para a caixa. */
   home: number;
@@ -42,14 +49,15 @@ type Props = {
   changed: () => void;
   startWithAi: (launch: InitialLaunch) => void;
   openSettings: () => void;
+  openServers: () => void;
 };
 
-export default function OrgScreen({ home, projects, openProject, changed, startWithAi, openSettings }: Props) {
+export default function OrgScreen({ home, projects, openProject, changed, startWithAi, openSettings, openServers }: Props) {
   const [status, setStatus] = useState<OrgStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [place, setPlace] = useState<Place>({ tab: "inbox", n: 0 });
-  const setTab = useCallback((tab: Tab, item?: InboxItem) => setPlace((p) => ({ tab, item, n: p.n + 1 })), []);
+  const setTab = useCallback((tab: Tab, item?: Target) => setPlace((p) => ({ tab, item, n: p.n + 1 })), []);
   /** A última aba usada em cada grupo: voltar ao grupo volta a ela. */
   const [last, setLast] = useState<Record<string, Tab>>({});
   const [count, setCount] = useState(0);
@@ -183,6 +191,12 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "inbox", label: tr.inbox.tab },
     { id: "review", label: tr.inbox.queue },
+    { id: "collisions", label: tr.flow.tabCollisions },
+    { id: "metrics", label: tr.flow.tabMetrics },
+    { id: "tasks", label: tr.flow.tabTasks },
+    { id: "incidents", label: tr.flow.tabIncidents, count: view.delivery?.incidents.filter((i) => !i.closed_at).length || undefined },
+    { id: "deploys", label: tr.flow.tabDeploys },
+    { id: "servers", label: tr.flow.tabServers, count: view.delivery?.servers.length || undefined },
     { id: "handoffs", label: tr.work.tabHandoffs, count: view.work ? waiting(view, status.user_id).length : undefined },
     { id: "daily", label: tr.work.tabDaily },
     { id: "join", label: tr.work.tabJoin },
@@ -199,7 +213,7 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
   const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.flatMap((id) => tabs.find((t) => t.id === id) ?? []) }));
   const group = groups.find((g) => g.tabs.some((t) => t.id === shown))!;
   const start = place.item;
-  function go(tab: Tab, item?: InboxItem) {
+  function go(tab: Tab, item?: Target) {
     const to = GROUPS.find((g) => g.tabs.includes(tab))!.id;
     setLast((l) => ({ ...l, [to]: tab }));
     setTab(tab, item);
@@ -207,7 +221,7 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
   function openItem(item: InboxItem) {
     // Uma aprovação é notícia: aberta, foi vista. O resto some quando for resolvido.
     if (item.kind === "approved") void inboxApi.see(item.keys, true).catch(() => {});
-    const to: Record<InboxItem["kind"], Tab> = { review: "review", again: "review", changes: "review", approved: "review", handoff: "handoffs", reply: "handoffs", skill_approval: "skills", skill_update: "skills", kit: "join" };
+    const to: Record<InboxItem["kind"], Tab> = { review: "review", again: "review", changes: "review", approved: "review", handoff: "handoffs", reply: "handoffs", skill_approval: "skills", skill_update: "skills", kit: "join", collision: "collisions" };
     go(to[item.kind], item);
   }
 
@@ -243,7 +257,7 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
         </div>
       </div>
 
-      <div className="tabs" role="tablist">
+      <div className="tabs org-tabs" role="tablist">
         {groups.map((g) => (
           <button key={g.id} type="button" role="tab" aria-selected={group.id === g.id} className={group.id === g.id ? "active" : ""} onClick={() => go(g.tabs.find((t) => t.id === last[g.id])?.id ?? g.tabs[0].id)}>
             {/* Quem não administra só tem uma aba neste grupo: vale o nome dela. */}
@@ -267,6 +281,12 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
       <div key={`${status.org}:${place.n}`} className="org-main">
         {shown === "inbox" && <OrgInbox {...props} open={openItem} onError={setError} openSettings={openSettings} />}
         {shown === "review" && <TeamQueue {...props} start={start && { project: start.project, number: Number(start.target) }} projects={projects} local={local} refresh={() => run("org_refresh")} startWithAi={startWithAi} openSettings={openSettings} />}
+        {shown === "collisions" && <OrgCollisions {...props} start={start?.project} openPull={(project, number) => go("review", { kind: "review", project, target: String(number) })} openSettings={openSettings} />}
+        {shown === "metrics" && <OrgMetrics {...props} openSettings={openSettings} />}
+        {shown === "tasks" && <OrgTasks {...props} openProject={openProject} goJoin={() => go("join")} openSettings={openSettings} />}
+        {shown === "incidents" && <OrgIncidents {...props} local={local} setStatus={setStatus} />}
+        {shown === "deploys" && <OrgDeploys {...props} />}
+        {shown === "servers" && <OrgServers {...props} local={local} openServers={openServers} />}
         {shown === "handoffs" && <OrgHandoffs {...props} start={start?.target} projects={projects} local={local} setStatus={setStatus} openProject={openProject} startWithAi={startWithAi} goJoin={() => go("join")} />}
         {shown === "daily" && <OrgDaily {...props} />}
         {shown === "join" && <OrgJoin {...props} start={start?.project} projects={projects} local={local} openProject={openProject} changed={changed} onError={setError} />}

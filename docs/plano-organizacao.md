@@ -1,9 +1,10 @@
 # Plano: modo organização
 
-Estado: etapas 0 (idiomas), 1 (base), 2 (revisão de código), 3 (biblioteca de skills e kit) e 4 (entrada de gente nova, bastão
-e daily) implementadas. A etapa 1 está em uso em um Supabase no próprio servidor (Coolify), e ainda não foi testada em um
+Estado: etapas 0 (idiomas), 1 (base), 2 (revisão de código), 3 (biblioteca de skills e kit), 4 (entrada de gente nova, bastão
+e daily) e 5 (tarefas, colisões, entrega, servidores, incidentes e métricas) implementadas. A etapa 1 está em uso em um Supabase no próprio servidor (Coolify), e ainda não foi testada em um
 projeto hospedado. A etapa 2 foi testada com Postgres, Auth e PostgREST locais e com GitHub e GitLab simulados, ainda não com
-repositórios reais. As etapas 3 e 4 foram testadas com Postgres, Auth e PostgREST locais.
+repositórios reais. As etapas 3 e 4 foram testadas com Postgres, Auth e PostgREST locais. A etapa 5 também,
+com GitHub e GitLab simulados e sem conectar em servidor nenhum.
 Montagem: [organizacao.md](organizacao.md).
 
 ## Decisões já tomadas
@@ -217,6 +218,25 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 - **Ficou para depois:** aviso no celular, daily novo, menção em comentário de PR, CI quebrado no próprio PR e mais de uma
   organização ao mesmo tempo.
 
+## Como ficou a etapa 5
+- **Tarefas: issues ou link, sem quadro próprio.** O quadro do app criaria um segundo lugar para manter e uma segunda verdade. Só a
+  escolha de onde acompanhar fica no banco; as issues são lidas na hora, com o login de cada um.
+- **Escrita no Git relê antes de gravar.** Se os responsáveis mudaram ou a issue foi fechada, o app para e mostra o estado novo.
+- **Começar uma tarefa nunca descarta trabalho:** com mudanças sem commit ou fora de uma branch, recusa. Se a branch já existe,
+  aqui ou no remoto, troca para ela.
+- **Colisão sai da leitura que a caixa já fazia:** os arquivos dos PRs vêm na mesma consulta da fila. O trabalho local é comparado só
+  no computador da pessoa. Na caixa, é o nível mais baixo, no máximo 5 por projeto, e nunca vira notificação.
+- **O que está no ar** é tag, branch ou marcação à mão. A conta segue a linha principal da branch de origem; promoção com squash
+  quebra a ligação, e a tela avisa.
+- **Servidor do time é dado hostil:** endereço, porta, pastas e banco são validados no banco, ao cadastrar e de novo ao importar. Nada
+  que comece com `-`, tenha espaço ou caractere de shell passa. Importar não conecta nem libera o servidor para a IA.
+- **Incidente encerrado é do time.** Se a pessoa sai, o texto fica sem o nome dela. Passagens e dailies continuam saindo junto.
+- **Base de soluções por palavras em comum,** sem extensão no Postgres e sem IA. Sinônimos e erros de digitação não casam.
+- **Métricas não têm como mostrar pessoas:** o autor serve só para contar se há pelo menos 3 e é descartado no Rust, antes de chegar à
+  tela. Mediana, mínimo de 5 PRs, robôs de fora, nada gravado.
+- **Ficou para depois:** quadro do app, mover tarefas entre colunas, aviso de incidente ou tarefa nova, atualizar quem já importou
+  um servidor, e evolução das métricas no tempo.
+
 ## Etapas
 | Etapa | Entrega | Por que nesta ordem |
 |---|---|---|
@@ -226,7 +246,7 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 | 3 (feita) | Biblioteca de skills, regras do time e kit do repositório | Reaproveita o gerenciador de skills |
 | 4 (feita) | Entrada de gente nova, passar o bastão e daily | Valor alto, depende do kit |
 | Avisos (feita) | Caixa "Para você" e notificações no computador | Sem aviso, o pedido espera até alguém abrir a tela |
-| 5 | Tarefas da equipe, colisões, entrega, incidentes e métricas | Só depois de o time usar o resto |
+| 5 (feita) | Tarefas da equipe, colisões, entrega, servidores, incidentes e métricas | Só depois de o time usar o resto |
 
 Primeira versão para uso real: etapas 1 e 2 mais a biblioteca de skills, com as configurações acima no padrão.
 Validar com times diferentes antes da etapa 4.

@@ -2820,7 +2820,7 @@ pub async fn ci_run_jobs(app: State<'_, App>, id: i64, run_id: u64) -> Result<Ve
     .await
 }
 
-fn issue_branch_slug(title: &str) -> String {
+pub(crate) fn issue_branch_slug(title: &str) -> String {
     let mut slug = String::new();
     let mut prev_dash = false;
     for ch in title.chars() {

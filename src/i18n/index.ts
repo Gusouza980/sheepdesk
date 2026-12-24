@@ -8,6 +8,7 @@ import { common } from "./messages/common";
 import { database } from "./messages/database";
 import { digest } from "./messages/digest";
 import { env } from "./messages/env";
+import { flow } from "./messages/flow";
 import { git } from "./messages/git";
 import { http } from "./messages/http";
 import { inbox } from "./messages/inbox";
@@ -45,6 +46,7 @@ export const tr = {
   database,
   digest,
   env,
+  flow,
   git,
   http,
   inbox,

@@ -27,6 +27,8 @@ pub enum Kind {
     SkillUpdate,
     /// Algo do kit de um projeto que ela ligou falta aqui.
     Kit,
+    /// O trabalho local dela mexe nos mesmos arquivos de um PR de outra pessoa.
+    Collision,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -273,6 +275,7 @@ fn one(kind: Kind) -> &'static str {
         Kind::SkillApproval => ts!("Skill esperando aprovação", "Skill waiting for approval"),
         Kind::SkillUpdate => ts!("Atualização de skill", "Skill update"),
         Kind::Kit => ts!("Novidade no kit do projeto", "New in the project kit"),
+        Kind::Collision => ts!("Mesmos arquivos em outro PR", "Same files in another PR"),
     }
 }
 
@@ -288,6 +291,7 @@ fn many(kind: Kind, n: usize) -> String {
             Kind::SkillApproval => ts!("1 skill para aprovar", "1 skill to approve"),
             Kind::SkillUpdate => ts!("1 atualização de skill", "1 skill update"),
             Kind::Kit => ts!("1 kit com novidade", "1 kit with news"),
+            Kind::Collision => ts!("1 PR nos mesmos arquivos", "1 PR on the same files"),
         }
         .into();
     }
@@ -301,6 +305,7 @@ fn many(kind: Kind, n: usize) -> String {
         Kind::SkillApproval => tr!("{n} skills para aprovar", "{n} skills to approve"),
         Kind::SkillUpdate => tr!("{n} atualizações de skill", "{n} skill updates"),
         Kind::Kit => tr!("{n} kits com novidade", "{n} kits with news"),
+        Kind::Collision => tr!("{n} PRs nos mesmos arquivos", "{n} PRs on the same files"),
     }
 }
 

@@ -121,6 +121,17 @@ export function OrgYou({ status, view, role, busy, act, run, onError }: OrgProps
                 <p className="muted small org-p">{tr.work.aboutDelete} {tr.work.aboutJoin}</p>
               </div>
             )}
+            {about.incidents && about.incident_notes && (
+              <div className="org-wide">
+                <h3>{tr.flow.about} <span className="muted">({tr.flow.aboutWho})</span></h3>
+                {about.incidents.length + about.incident_notes.length === 0 && <p className="muted small org-p">{tr.flow.aboutEmpty}</p>}
+                <ul className="team-plain small">
+                  {about.incidents.map((i) => <li key={i.id}>{(i.opened ? tr.flow.aboutOpened : tr.flow.aboutOwner)(i.title, i.project, when(i.at))}</li>)}
+                  {about.incident_notes.filter((n) => n.body).map((n, i) => <li key={`n${i}`}>{tr.flow.aboutNote(n.title, when(n.at))}<div className="muted work-text">{n.body}</div></li>)}
+                </ul>
+                <p className="muted small org-p">{tr.flow.aboutLeave}</p>
+              </div>
+            )}
             <div className="org-wide">
               <h3>{tr.org.aboutAudit} <span className="muted">({tr.org.aboutAuditWho})</span></h3>
               <AuditList audit={about.audit} empty={tr.org.aboutAuditEmpty} />

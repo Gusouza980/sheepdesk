@@ -88,13 +88,14 @@ GitHub or GitLab account set up in it; on other servers, it uses the login the m
 ## For you
 This is the organization's home screen. It gathers what is waiting for you, most urgent first: reviews asked of you or of the
 team (following who reviews in each project), a new round on a PR you already reviewed, changes requested or an approval on your
-PR, handoffs, replies on a handoff, skills to approve, skill updates, and what is missing from the kit in projects whose folder
-you linked. One click takes you to the right place, and an item goes away once you take care of it. **Mark as seen** takes it
+PR, handoffs, replies on a handoff, skills to approve, skill updates, what is missing from the kit in projects whose folder
+you linked, and someone else's PR that touches the files you are working on. One click takes you to the right place, and an item goes away once you take care of it. **Mark as seen** takes it
 out of the menu count.
 
 - A PR with no chosen reviewer shows up for everyone who can review it, until someone presses **I'm reviewing** or gives a verdict.
 - In projects you set aside in Join the team, only what was asked of you by name shows up.
 - New kit steps only show up for people who already checked a step in that project.
+- File collisions sit at the end of the list and never become a system notification.
 
 ### Alerts on the computer
 With an account signed in, the app checks every 5 minutes and shows a system notification for what is new, even with the window
@@ -146,6 +147,23 @@ These options cover what is done through SheepDesk. To really enforce them, use 
 GitLab, the "changes requested" state depends on the version, the plan, and the person being a reviewer of the MR; if it
 isn't registered, the comments still go and the app says so.
 
+## Collisions
+**Review › Collisions** lists open work that touches the same files: open PRs and pushed branches without a PR. **With your work**
+compares those PRs with your current branch and what you haven't committed, in the folders you linked. The comparison happens on
+your computer, and the team doesn't see your branch or your files.
+
+- Files that almost all work touches are left out: lockfiles, generated files, minified files, and generated translations.
+- Of the branches without a PR, the 10 most recent in each project count, with a commit in the last 14 days.
+- The same file doesn't mean a conflict. It is a reminder to talk first.
+
+## Flow metrics
+**Review › Metrics** shows time to the first review, time to merge, rounds per PR, and size, by project and over 14, 30, or 90 days.
+They belong to the team: there is no number, filter, or detail per person, and nothing is stored.
+
+- Times and size are the median (the middle value), counted from when the PR was ready for review.
+- With fewer than 5 merged PRs, or PRs from fewer than 3 people, the app says there isn't enough data.
+- At most the 200 most recent PRs per project count on GitHub and 40 on GitLab. The screen says when some were left out.
+
 ## Skill library
 In **Projects and skills › Skills**. A skill guides the AI and may bring programs that it runs on the computer of whoever installs it.
 That is why nothing is installed or updated by itself, and the app never runs the content.
@@ -191,6 +209,17 @@ come back later. The progress stays here: the team doesn't see who did what. Eve
   starting. Starting runs code from the repository; do it only if you trust it.
 - **Team skills** and **first steps** come from the kit.
 
+## Team tasks
+**Collaboration › Tasks** lists the open GitHub and GitLab issues of the projects you can see, with assignee and linked PR. They are
+read with your login and are not copied to the organization's database.
+
+- Whoever edits the project chooses in **Where we track work**: issues (the default) or just a link, such as a Jira board. The
+  choice applies to the organization or to one project.
+- **New task** shows the exact text and the repository where it will be published. Changing the assignee and closing also ask for
+  confirmation, and the app reads the issue again first: if someone changed it, nothing is overwritten.
+- **Create branch** fetches the remote and creates the branch from the main one. If it already exists, it only switches to it. With
+  uncommitted changes, nothing happens: commit or stash first.
+
 ## Handing off work and asking for help
 In **Collaboration › Handoffs**, choose the project and who receives it (a person, a team, or the leads), and describe the problem,
 the error, and what you already tried. If you like, your AI summarizes a conversation from the project folder, and you edit
@@ -212,6 +241,43 @@ The team, administrators, and tech leads read everything on one screen, with blo
 spent, AI usage, or counts, and the app does not show who didn't publish. You edit and delete your own, and it is removed after
 30 days.
 
+## Incidents and solutions
+In **Collaboration › Incidents**, record what broke: title, project, environment, severity, assignee, and the error. The timeline takes
+notes, log excerpts, and AI investigations done on your computer. Before sending, you see the text, with anything that looks like a
+password or token already replaced with a mark. The search does not recognize everything: read it, and remove customer data.
+
+- Closing requires the **fix**. A closed incident goes into **Solutions**.
+- When you record an incident or ask for help in a handoff, the app suggests solutions with words in common. It is a text search,
+  without AI. Only the words go to the database, without numbers or anything that looks like a secret, and they are not stored.
+- Whoever sees the project reads, writes, edits, and closes. Each person deletes what they wrote; whoever edits the project deletes
+  any item.
+- Log excerpts are removed 90 days after closing. The rest stays, because it is the solutions base.
+
+## What is left to publish
+**Projects and skills › To publish** shows, by environment, what is merged but not live yet. SheepDesk does not deploy. Whoever
+edits the project adds the environment and says how to tell what is published:
+
+| Method | What is live |
+|---|---|
+| By tag | The newest tag that matches the pattern, such as `v*` |
+| By the environment's branch | What is on the branch, such as `production` |
+| Marked by hand | Up to where someone who edits the project pressed **Published up to here** |
+
+The **Changelog** starts from the PR titles. Your edited draft stays on your computer, until the next deploy. If promotion between
+branches uses squash, Git doesn't link the old commits to the new one, and the list shows as pending what already went out: use the
+tag or marking by hand. The screen warns when it notices this.
+
+## Team servers
+In **Projects and skills › Servers**, a lead records once the address, port, environment, log folders, and database type and name.
+User, key, password, and connection string have no field and never go to the organization's database.
+
+- **Import** copies the entry to your Servers screen, with **your** user and the path of **your** key. It doesn't connect. The first
+  connection is yours to make, with the fingerprint to check. Check the address: someone else wrote it.
+- From then on, everything that applies in Servers applies: read-only, one connection at a time, and the fail2ban and firewall
+  warning.
+- If the address changes in the entry, what you imported doesn't change by itself: import it again.
+- Whoever sees the project sees the address. If it shouldn't circulate, don't add it.
+
 ## Who sees what
 - **Every member:** each person's name, email, role, and join date.
 - **The team, administrators, and tech leads:** who is in the team and its projects.
@@ -221,15 +287,17 @@ spent, AI usage, or counts, and the app does not show who didn't publish. You ed
   days). The app doesn't send the diff or the text of the findings. Don't write code in rules and reasons.
 - **Whoever sees the skill's scope:** its files, versions, who published them, and who approved them. A version that waits for
   approval or was rejected: only its publisher and whoever decides.
-- **Whoever sees the project:** also the `.env` template and the first steps.
+- **Whoever sees the project:** also the `.env` template, the first steps, the environments, the servers, and the incidents, with the
+  name of who opened them, is responsible, or wrote in them. When someone leaves, their name goes away and the text stays.
 - **The sender and the recipient:** the handoff and its replies. Other administrators and tech leads don't see it, unless it was
   sent to the leads.
 - **The team, administrators, and tech leads:** the team's dailies.
 - **Supabase project owner:** the whole database.
 - **Never sent:** how much time or AI each person uses, which skills each person installed, the progress in Join the team, what each
   person saw or turned off in alerts, folders,
-  code, `.env` values, AI conversations, terminals, databases, and servers. Tasks, commits, and conversation summaries leave
-  only if the person puts them in a daily or a handoff.
+  code, `.env` values, AI conversations, terminals, databases, which servers each person uses, with
+  which user and key, and whether they imported one. Collision warnings with your work. Tasks, commits, log excerpts, and
+  conversation summaries leave only if the person puts them in a daily, a handoff, or an incident.
 
 Anyone can check in **You › What the team sees about you**.
 
@@ -277,6 +345,9 @@ reviewing", and what the author shares from the pre-review wait for the update.
 **Version 4** adds Join the team, handoffs, the daily, the `.env` template, and the first steps. Without it, those screens show
 only a notice.
 
+**Version 5** adds Tasks, To publish, Servers, and Incidents. Without it, those screens show only a notice. Collisions and Metrics
+don't depend on the database.
+
 On your own Supabase server, the SQL Editor may use a different role from the one that created the tables. The SQL switches
 to the owner by itself. If it can't, it says which role that is and changes nothing: run the same SQL in the database
 terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
@@ -290,10 +361,13 @@ terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
 - The organization does not show up on the phone.
 - The marks on a skill's files (runs, uses the network, mentions credentials) and the search for passwords are hints, not
   a guarantee. Read before installing.
+- Deleting a project also deletes its environments, servers, and incidents, with their solutions.
 - Deleting a team or project deletes the skills published only for it, its handoffs and, for a team, its dailies. When someone
   leaves the organization, what they wrote in handoffs and dailies goes with them.
 - Per person, up to 100 stored handoffs; per project, up to 200 variables in the `.env` template.
-- A new daily does not trigger an alert.
+- Up to 10 environments per project, 200 servers and 2,000 incidents per organization, and 200 items per timeline.
+- Tasks show up to 300 open issues per project. GitHub reports at most 100 files per PR for the collision comparison.
+- A new daily, task, or incident does not trigger an alert.
 - On Linux, notifications depend on the desktop environment. On Windows, they only appear in the installed app, not when running
   from source.
 - Checking the hook sends two deliberately invalid sign-up requests. They don't create accounts, but they show up as

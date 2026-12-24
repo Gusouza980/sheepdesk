@@ -166,6 +166,7 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
     ("snippets.rs", "categoria gravada", &["geral", "CREATE TABLE IF NOT EXISTS runbook_snippets"]),
     ("ssh.rs", "estados internos", &["mudou", "sem_resposta", "sem_tipo"]),
     ("tasks.rs", "origem gravada", &["UPDATE tasks SET priority"]),
+    ("org/incidents.rs", "palavras comuns que a busca de soluções ignora, dos dois idiomas", &["que com para por uma"]),
 ];
 
 /// Palavras que só aparecem em texto em português. Sem as que também são inglês, SQL ou código.

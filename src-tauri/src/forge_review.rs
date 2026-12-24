@@ -136,17 +136,20 @@ pub struct Entry {
     pub signals: Vec<&'static str>,
     /// Pelo CODEOWNERS, quem usa o app pode revisar. `None`: não se aplica ou não dá para saber.
     pub owner: Option<bool>,
+    /// Os arquivos mexidos, para achar colisões. Só na memória.
+    #[serde(skip)]
+    pub paths: Vec<String>,
 }
 
-fn text(v: &Value) -> String {
+pub(crate) fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
-fn web(v: &Value) -> String {
+pub(crate) fn web(v: &Value) -> String {
     v.as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")).unwrap_or_default().to_string()
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
@@ -384,12 +387,12 @@ reviews(last:100){nodes{author{login} state body submittedAt url commit{oid}}}
 comments(last:50){nodes{id author{login} body createdAt url isMinimized}}
 reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine diffSide comments(first:50){nodes{author{login} body createdAt url}}}}}}}";
 
-fn login(v: &Value) -> String {
+pub(crate) fn login(v: &Value) -> String {
     // Conta apagada: o GitHub mostra "ghost".
     v["author"]["login"].as_str().unwrap_or("ghost").to_string()
 }
 
-fn github_opinion(v: &Value) -> Option<Opinion> {
+pub(crate) fn github_opinion(v: &Value) -> Option<Opinion> {
     let verdict = match v["state"].as_str()? {
         "APPROVED" => Verdict::Approve,
         "CHANGES_REQUESTED" => Verdict::Changes,
@@ -400,7 +403,7 @@ fn github_opinion(v: &Value) -> Option<Opinion> {
     Some(Opinion { author: login(v), verdict, at: text(&v["submittedAt"]), sha: text(&v["commit"]["oid"]), body: text(&v["body"]), url: web(&v["url"]) })
 }
 
-fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
 }
 
@@ -465,6 +468,7 @@ fn github_entry(v: &Value, me: &str, codeowners: Option<&str>, large: u64) -> En
         signals: signals(paths(), number("additions") + number("deletions"), large),
         owner: codeowners.and_then(|c| owns(c, paths(), me)),
         yours: opinions.iter().find(|o| same(&o.author, me)).cloned(),
+        paths: paths().map(String::from).collect(),
         opinions,
         author,
         head_sha,
@@ -487,7 +491,7 @@ fn since(turn: Turn, created: &str, pushed: &str, opinions: &[Opinion]) -> Strin
     .to_string()
 }
 
-fn epoch(at: &str) -> i64 {
+pub(crate) fn epoch(at: &str) -> i64 {
     gitlab::parse_iso_epoch_secs(at).unwrap_or(0)
 }
 
@@ -497,7 +501,7 @@ fn decode(content: &Value) -> Option<String> {
 }
 
 /// O serviço respondeu "não encontrado"?
-fn absent(error: &str) -> bool {
+pub(crate) fn absent(error: &str) -> bool {
     ["Não encontrado no Git", "Not found on Git"].iter().any(|p| error.starts_with(p))
 }
 
@@ -507,7 +511,7 @@ fn merge_files(a: &mut Vec<PullFile>, all: &[PullFile]) {
 }
 
 impl GitHub {
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
+    pub(crate) fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
         self.require_token()?;
         let answer = self.call("POST", github::GRAPHQL, Some(&json!({ "query": query, "variables": variables })))?;
         if let Some(e) = answer["errors"].get(0) {
@@ -619,7 +623,7 @@ fn versions(value: &Value) -> Vec<(i64, String)> {
 
 /// As conversas do MR. O veredito de cada um sai das notas que o próprio GitLab escreve; o estado
 /// atual dos revisores confirma os que ainda valem (veja `settle`).
-fn gitlab_talk(discussions: &[Value], versions: &[(i64, String)], head_sha: &str, web_url: &str) -> Talk {
+pub(crate) fn gitlab_talk(discussions: &[Value], versions: &[(i64, String)], head_sha: &str, web_url: &str) -> Talk {
     let mut talk = Talk::default();
     for d in discussions {
         let notes: Vec<&Value> = d["notes"].as_array().into_iter().flatten().collect();
@@ -700,7 +704,7 @@ struct Merge {
 }
 
 impl GitLab {
-    fn pages(&self, path: &str, max: usize) -> Result<Vec<Value>, String> {
+    pub(crate) fn pages(&self, path: &str, max: usize) -> Result<Vec<Value>, String> {
         let mut all = Vec::new();
         for page in 1..=max {
             let value = self.call("GET", &format!("{path}?per_page=100&page={page}"), None)?;
@@ -803,6 +807,8 @@ impl GitLab {
             open_threads: talk.threads.iter().filter(|t| t.resolved == Some(false)).count() as u64,
             signals: signals(paths(), additions + deletions, large),
             owner: codeowners.and_then(|c| owns(c, paths(), me)),
+            // O nome antigo também: mexer nele é mexer no mesmo arquivo.
+            paths: files.iter().flat_map(|f| f.previous_filename.iter().chain([&f.filename]).cloned()).collect(),
             yours: opinions.iter().find(|o| same(&o.author, me)).cloned(),
             opinions,
             title: m.pull.title,

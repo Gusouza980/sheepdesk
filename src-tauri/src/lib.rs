@@ -21,6 +21,7 @@ mod docker_ext;
 mod editor;
 mod envfile;
 mod files;
+mod forge_flow;
 mod forge_review;
 mod git;
 mod github;
@@ -1465,6 +1466,30 @@ pub fn run() {
             org::daily::org_daily_publish,
             org::daily::org_daily_delete,
             org::daily::org_dailies,
+            org::collide::org_collisions,
+            org::deploys::org_deploys,
+            org::teamservers::org_servers_here,
+            org::teamservers::org_server_import,
+            org::tickets::org_tasks,
+            org::tickets::org_task_people,
+            org::tickets::org_task_preview,
+            org::tickets::org_task_create,
+            org::tickets::org_task_assign,
+            org::tickets::org_task_close,
+            org::tickets::org_task_place,
+            org::tickets::org_task_start,
+            org::incidents::org_incident_preview,
+            org::incidents::org_incident_open,
+            org::incidents::org_incident_read,
+            org::incidents::org_incident_save,
+            org::incidents::org_incident_close,
+            org::incidents::org_incident_delete,
+            org::incidents::org_incident_note_preview,
+            org::incidents::org_incident_note,
+            org::incidents::org_incident_note_delete,
+            org::incidents::org_incident_investigations,
+            org::incidents::org_solutions,
+            org::metrics::org_flow,
             team_review::team_queue,
             team_review::team_pull,
             team_review::team_since,

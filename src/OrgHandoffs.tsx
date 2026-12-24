@@ -5,6 +5,7 @@ import type { Project } from "./api";
 import { IconAlert, IconChevronRight, IconGitBranch, IconPlus, IconSparkles } from "./Icons";
 import { Dialog } from "./LibraryDialogs";
 import { notify } from "./notifications";
+import { Similar } from "./OrgFlow";
 import type { OrgProps } from "./OrgPeople";
 import { when, type Local, type OrgStatus, type View } from "./org";
 import { memberName, recipient, waiting, workApi, type Conversation, type Handoff, type HandoffBody, type HandoffDraft, type HandoffPreview, type Place } from "./work";
@@ -196,6 +197,7 @@ function Compose({ view, status, projects, local, close }: Props & { close: (s?:
         </div>
         <label>{tr.work.problem}{area("problem", 3)}</label>
         <label>{tr.work.errorText}{area("error", 3)}</label>
+        {draft.kind === "help" && <Similar view={view} text={`${draft.title}\n${draft.problem}\n${draft.error}`} />}
         <label>{tr.work.tried}{area("tried", 3)}</label>
         <div className="sk-field">
           <span>{tr.work.summary}</span>

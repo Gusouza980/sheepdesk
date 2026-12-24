@@ -271,7 +271,7 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
     let sql = sql();
     let name = |rest: &str| rest.trim_start().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')).next().unwrap().to_string();
     let tables: BTreeSet<String> = sql.split("create table ").skip(1).map(name).collect();
-    assert_eq!(tables.len(), 22, "tabela nova: suba este número e inclua-a no teste de isolamento: {tables:?}");
+    assert_eq!(tables.len(), 27, "tabela nova: suba este número e inclua-a no teste de isolamento: {tables:?}");
     let revoke: String = sql.split("revoke all on public.").skip(1).map(|p| p.split(';').next().unwrap()).collect();
     for t in &tables {
         assert!(t.starts_with("public."), "{t}");
@@ -293,7 +293,7 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
         functions.insert(f);
     }
     let public: Vec<&String> = functions.iter().filter(|f| f.starts_with("public.")).collect();
-    assert_eq!(public.len(), 46, "função nova: suba este número e confira as permissões: {public:?}");
+    assert_eq!(public.len(), 61, "função nova: suba este número e confira as permissões: {public:?}");
     let revoked: String = sql.split("revoke execute on function\n").skip(1).map(|p| p.split(';').next().unwrap()).collect();
     for f in &public {
         assert!(revoked.contains(&format!("{f}(")), "{f} fica executável por todos");
@@ -303,7 +303,7 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
     for text in sql.replace("create or replace function ", "create function ").split("create function public.").skip(1) {
         let f = name(text);
         let body = &text[..text.find("end $$;").or_else(|| text.find("\n$$;")).unwrap()];
-        let free = ["sheepdesk_org_before_user_created", "sheepdesk_org_accept_invite", "sheepdesk_org_me", "sheepdesk_org_snapshot", "sheepdesk_org_schema", "sheepdesk_org_review_state", "sheepdesk_org_skills_state", "sheepdesk_org_skill_files", "sheepdesk_org_work_state", "sheepdesk_org_handoff", "sheepdesk_org_dailies"];
+        let free = ["sheepdesk_org_before_user_created", "sheepdesk_org_accept_invite", "sheepdesk_org_me", "sheepdesk_org_snapshot", "sheepdesk_org_schema", "sheepdesk_org_review_state", "sheepdesk_org_skills_state", "sheepdesk_org_skill_files", "sheepdesk_org_work_state", "sheepdesk_org_handoff", "sheepdesk_org_dailies", "sheepdesk_org_delivery_state", "sheepdesk_org_incident", "sheepdesk_org_solutions"];
         // As três conferem o papel lá dentro; as duas últimas também o projeto.
         let checks = ["require_role(p_org", "require_project(p_org", "require_standards(p_org"];
         assert!(checks.iter().any(|c| body.contains(&format!("sheepdesk_org.{c}"))) || free.contains(&f.as_str()), "{f} não confere o papel");

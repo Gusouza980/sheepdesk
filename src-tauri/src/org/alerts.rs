@@ -8,6 +8,7 @@
 use super::inbox::{self, Found, Item, Kind};
 use super::*;
 use crate::digest::{load_key, store_key, Clock};
+use crate::forge_review::Entry;
 use crate::team_review::{self, Read, Wait};
 use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet};
@@ -86,6 +87,8 @@ struct Held {
 #[derive(Default)]
 struct Memory {
     queues: HashMap<String, Read>,
+    /// O trabalho local de cada projeto, para as colisões. Nunca sai daqui.
+    mine: HashMap<String, collide::Mine>,
     held: HashMap<String, Held>,
     /// Epoch da última verificação completa. 0: nenhuma nesta execução.
     checked_at: i64,
@@ -162,8 +165,25 @@ fn read_queues(a: &App, screen: bool) -> Result<(), String> {
             }
         });
     }
-    watch.memory.lock().unwrap().checked_at = crate::now();
+    let mine = collide::all_mine(a, &projects);
+    let mut m = watch.memory.lock().unwrap();
+    m.mine = mine;
+    m.checked_at = crate::now();
     Ok(())
+}
+
+/// Atualiza agora as filas que não foram lidas no último minuto.
+pub fn read_now(a: &App) -> Result<(), String> {
+    read_queues(a, true)
+}
+
+/// A fila de um projeto como foi lida por último, ou por que não deu para ler.
+pub fn queue_of(a: &App, project: &str) -> Result<Vec<Entry>, String> {
+    let m = a.org.watch.memory.lock().unwrap();
+    match (m.held.get(project), m.queues.get(project)) {
+        (None, Some(r)) => Ok(r.entries.clone()),
+        (held, _) => Err(held.map_or_else(|| ts!("Os PRs deste projeto ainda não foram lidos.", "This project's PRs have not been read yet.").to_string(), |h| h.text.clone())),
+    }
 }
 
 /// Falhou: espera mais a cada vez, ou até quando o serviço disse.
@@ -216,6 +236,10 @@ fn collect(a: &App) -> Result<Found, String> {
         // Nele, só o que pediram a ela pelo nome.
         items.retain(|i| i.direct || steps.is_some());
         found.add(format!("pr:{}", p.id), items);
+        let mine = a.org.watch.memory.lock().unwrap().mine.get(&p.id).cloned();
+        // Sem pasta aqui, ou longe do trabalho da pessoa: a lista vazia tira os avisos antigos.
+        let mine = mine.filter(|_| steps.is_some()).unwrap_or_default();
+        found.add(format!("collision:{}", p.id), collide::items(p, &entries, &mine));
     }
     // Só nos projetos cuja pasta a pessoa ligou, e que ela não deixou de lado.
     for ((p, l), steps) in projects.iter().zip(&local).zip(steps).filter(|((_, l), _)| !l.differs()) {
@@ -252,7 +276,8 @@ fn settle(db: &mut Connection, s: &Scope, found: &Found, prefs: &Prefs, mode: Mo
             }
         }
         for item in &found.items {
-            let quiet = mode == Mode::Shown || first.contains(item.source.as_str()) || prefs.off.contains(&item.kind);
+            // Uma colisão só fica na caixa: quem está no meio do trabalho não precisa ser interrompido.
+            let quiet = mode == Mode::Shown || item.kind == Kind::Collision || first.contains(item.source.as_str()) || prefs.off.contains(&item.kind);
             let mut new = false;
             for key in &item.keys {
                 tx.execute("INSERT INTO org_alerts (server, org, user, item, last) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO UPDATE SET last = ?5", params![s.server, s.org, s.user, key, now]).map_err(fail)?;

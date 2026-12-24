@@ -305,11 +305,15 @@ pub fn check(sql: &str, engine: Engine) -> Result<Checked, String> {
 // Mascaramento: aplicado no computador, antes de mostrar e antes de qualquer coisa ir à IA.
 
 /// Lista padrão de nomes de coluna mascarados (editável por banco; a mesma de `servers.ts`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub const DEFAULT_MASK: &[&str] = &[
     "senha", "password", "passwd", "pwd", "token", "secret", "segredo", "api_key", "apikey", "access_key", "private_key", "credential",
     "cpf", "cnpj", "rg", "cartao", "card", "card_number", "cvv", "cvc", "hash", "salt", "otp", "pin", "iban", "ssn",
 ];
+
+/// As colunas mascaradas em todo banco novo.
+pub fn default_mask() -> Vec<String> {
+    DEFAULT_MASK.iter().map(|s| s.to_string()).collect()
+}
 
 pub const MASK: crate::i18n::Msg = msg!("[mascarado]", "[masked]");
 

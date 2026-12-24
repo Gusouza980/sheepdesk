@@ -1275,6 +1275,7 @@ export default function App() {
                 changed={() => reload(true)}
                 startWithAi={(launch) => openAiHub("sessions", launch)}
                 openSettings={() => setScreen("settings")}
+                openServers={() => setScreen("servers")}
               />
             </Suspense>
           )}

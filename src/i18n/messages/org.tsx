@@ -199,7 +199,7 @@ export const org = messages(
     aboutMfa: "Se a verificação em duas etapas está ativa (só administradores).",
     aboutOwner: "Quem é dono do projeto Supabase enxerga o banco inteiro, inclusive o e-mail da conta e quando você entrou pela última vez.",
     aboutNever: "O que nunca é enviado",
-    aboutNeverList: "Pastas e projetos do seu computador, código, valores do .env, tempo, conversas com a IA, terminais, bancos, servidores, quando você está trabalhando. Tarefas, commits e resumos de conversa só saem se você mesmo os colocar em um daily ou em uma passagem de bastão, depois de ver o texto.",
+    aboutNeverList: "Pastas e projetos do seu computador, código, valores do .env, tempo, conversas com a IA, terminais, bancos, quando você está trabalhando, os servidores que você usa, o seu usuário, chave e senha deles, e se você importou algum do time. Os avisos de colisão são calculados aqui e ninguém mais vê. As métricas são do time e não têm número por pessoa. Tarefas, commits, trechos de log e resumos de conversa só saem se você mesmo os colocar em um daily, em uma passagem de bastão ou em um incidente, depois de ver o texto.",
     account: "Sua conta",
     changePassword: "Trocar senha",
     currentPassword: "Senha atual",
@@ -229,7 +229,7 @@ export const org = messages(
     activityEmpty: "Nada registrado ainda.",
     activityHelp: "As 200 ações administrativas mais recentes. O registro é feito pelo banco e ninguém o altera pelo app.",
     bySql: "SQL Editor",
-    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean; version?: number; skill?: string; pending?: boolean; approval?: string }) => {
+    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean; version?: number; skill?: string; pending?: boolean; approval?: string; name?: string; sha?: string; mode?: string; host?: string }) => {
       const role = (r?: string) => (r === "admin" ? "administrador" : r === "lead" ? "tech lead" : r === "dev" ? "desenvolvedor" : (r ?? ""));
       switch (event) {
         case "org.created": return `${who} criou a organização ${target}`;
@@ -270,6 +270,14 @@ export const org = messages(
         case "kit.removed": return `${who} tirou a skill ${d.skill} do kit do projeto ${target}`;
         case "kit.env": return `${who} mudou o modelo do .env do projeto ${target}`;
         case "kit.steps": return `${who} mudou os primeiros passos do projeto ${target}`;
+        case "tasks.settings": return `${who} mudou onde as tarefas ${target ? `do projeto ${target}` : "da organização"} são acompanhadas`;
+        case "environment.saved": return `${who} salvou o ambiente ${d.name} do projeto ${target}`;
+        case "environment.deleted": return `${who} excluiu o ambiente ${d.name} do projeto ${target}`;
+        case "environment.published": return `${who} marcou o projeto ${target} como publicado em ${d.name} até ${d.sha}`;
+        case "server.created": return `${who} cadastrou o servidor ${target} (${d.host})`;
+        case "server.updated": return `${who} editou o servidor ${target} (${d.from ? `de ${d.from} para ` : ""}${d.host})`;
+        case "server.deleted": return `${who} tirou o servidor ${target} do cadastro`;
+        case "incident.deleted": return `${who} excluiu o incidente "${target}"`;
         default: return `${who}: ${event} ${target}`;
       }
     },
@@ -463,7 +471,7 @@ export const org = messages(
     aboutMfa: "Whether two-step verification is on (administrators only).",
     aboutOwner: "Whoever owns the Supabase project can see the whole database, including the account's email and when you last signed in.",
     aboutNever: "What is never sent",
-    aboutNeverList: "Folders and projects on your computer, code, .env values, time, AI conversations, terminals, databases, servers, when you are working. Tasks, commits and conversation summaries leave only if you put them in a daily or a handoff yourself, after seeing the text.",
+    aboutNeverList: "Folders and projects on your computer, code, .env values, time, AI conversations, terminals, databases, when you are working, the servers you use, your user, key and password for them, and whether you imported one from the team. Collision warnings are computed here and nobody else sees them. Metrics belong to the team and have no number per person. Tasks, commits, log excerpts and conversation summaries leave only if you put them in a daily, a handoff or an incident yourself, after seeing the text.",
     account: "Your account",
     changePassword: "Change password",
     currentPassword: "Current password",
@@ -531,6 +539,14 @@ export const org = messages(
         case "kit.removed": return `${who} removed the skill ${d.skill} from the kit of the project ${target}`;
         case "kit.env": return `${who} changed the .env template of the project ${target}`;
         case "kit.steps": return `${who} changed the first steps of the project ${target}`;
+        case "tasks.settings": return `${who} changed where ${target ? `the project ${target}'s` : "the organization's"} tasks are tracked`;
+        case "environment.saved": return `${who} saved the environment ${d.name} of the project ${target}`;
+        case "environment.deleted": return `${who} deleted the environment ${d.name} of the project ${target}`;
+        case "environment.published": return `${who} marked the project ${target} as published to ${d.name} up to ${d.sha}`;
+        case "server.created": return `${who} added the server ${target} (${d.host})`;
+        case "server.updated": return `${who} edited the server ${target} (${d.from ? `from ${d.from} to ` : ""}${d.host})`;
+        case "server.deleted": return `${who} removed the server ${target} from the list`;
+        case "incident.deleted": return `${who} deleted the incident "${target}"`;
         default: return `${who}: ${event} ${target}`;
       }
     },

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { language, locale, tr } from "./i18n";
 import type { Mfa } from "./RemoteMfa";
 import type { Approval, LibraryState, VersionStatus } from "./library";
+import type { DeliveryState, Method, NoteKind, Shared, TaskMode } from "./flow";
 import type { WorkState } from "./work";
 import type { Dismissed, Policy, ReviewState } from "./team";
 import type { Severity } from "./ai";
@@ -31,6 +32,8 @@ export type View = {
   skills?: LibraryState | null;
   /** Vazio até a versão 4. */
   work?: WorkState | null;
+  /** Vazio até a versão 5. */
+  delivery?: DeliveryState | null;
 };
 
 export type Membership = { id: string; name: string; role: Role; mfa_required: boolean };
@@ -73,6 +76,8 @@ export type AboutMe = { profile: Omit<Member, "user_id">; teams: { name: string;
   handoffs?: { id: string; title: string; project: string; sent: boolean; at: string; closed: boolean }[];
   replies?: { title: string; body: string; at: string }[];
   dailies?: { id: string; team: string; day: string; body: string; blockers: string }[];
+  incidents?: { id: string; title: string; project: string; opened: boolean; owner: boolean; at: string; closed: boolean }[];
+  incident_notes?: { title: string; kind: NoteKind | "opened" | "closed" | "reopened"; body: string; at: string }[];
 };
 
 /** Executa um comando que devolve o estado novo; `false` se falhou (o erro já aparece na tela). */
@@ -103,7 +108,14 @@ export type Action =
   | { kind: "archive_skill"; skill: string; archived: boolean }
   | { kind: "delete_skill"; skill: string }
   /** Sem versão: tira do kit. */
-  | { kind: "set_kit_skill"; project: string; skill: string; version: string | null };
+  | { kind: "set_kit_skill"; project: string; skill: string; version: string | null }
+  /** Sem `mode`: volta ao padrão. */
+  | { kind: "save_task_settings"; project: string | null; mode: TaskMode | null; url: string }
+  | { kind: "save_environment"; environment: string | null; project: string; name: string; method: Method; ref: string; source: string }
+  | { kind: "delete_environment"; environment: string }
+  | { kind: "mark_published"; environment: string; sha: string }
+  | { kind: "save_server"; server: string | null; project: string | null; shared: Shared }
+  | { kind: "delete_server"; server: string };
 
 export const orgApi = {
   check: () => invoke<Checks>("org_check"),

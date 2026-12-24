@@ -576,7 +576,7 @@ fn parse_jobs(value: &Value) -> Vec<WorkflowJob> {
         .unwrap_or_default()
 }
 
-fn issue(v: &Value) -> Issue {
+pub(crate) fn issue(v: &Value) -> Issue {
     let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
     let author = {
         let u = text("/author/username");

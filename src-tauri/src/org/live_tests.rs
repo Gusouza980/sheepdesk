@@ -27,11 +27,12 @@ fn psql_with(connection: &str, sql: &str) -> Result<String, String> {
 }
 
 const PASSWORD: &str = "Senha-de-teste-local-9!";
-const TABLES: [&str; 22] = [
+const TABLES: [&str; 27] = [
     "organizations", "org_members", "org_teams", "org_team_members", "org_projects", "org_project_teams", "org_invites", "org_audit",
     "org_review_settings", "org_rules", "org_review_claims", "org_pre_reviews",
     "org_skill_settings", "org_skills", "org_skill_versions", "org_skill_files", "org_kit_skills",
     "org_kit_env", "org_kit_steps", "org_handoffs", "org_handoff_replies", "org_dailies",
+    "org_task_settings", "org_environments", "org_servers", "org_incidents", "org_incident_notes",
 ];
 
 /// Volta ao projeto vazio.
@@ -334,11 +335,11 @@ fn isolamento_completo() {
             assert_eq!(ana.raw("POST", &format!("rpc/{name}"), args).1["code"], "42501", "o gancho é só do Auth");
         }
     }
-    assert_eq!(seen, 45);
-    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok"] {
+    assert_eq!(seen, 60);
+    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok", "host_ok", "log_dirs_ok", "purge_incidents", "require_incident", "check_owner", "fold"] {
         assert_eq!(ana.raw("POST", &format!("rpc/{name}"), json!({})).0, 404, "{name}");
         let schema = psql(&format!("select bool_or(has_function_privilege('authenticated', p.oid, 'execute')) from pg_proc p where p.pronamespace = 'sheepdesk_org'::regnamespace and p.proname = '{name}'")).unwrap();
-        assert_eq!(schema == "t", ["orgs", "managed_skills", "my_handoffs"].contains(&name), "{name}");
+        assert_eq!(schema == "t", ["orgs", "managed_skills", "my_handoffs", "fold"].contains(&name), "{name}");
     }
 
     // Papéis: ninguém se promove -----------------------------------------------------------------------
@@ -1270,4 +1271,299 @@ fn upgrade_and_work() {
     let full = send(&ana, &open, Some(edu.id()), None, json!({})).unwrap();
     psql(&format!("insert into public.org_handoff_replies (org_id, handoff_id, author_id, body) select '{}', '{full}', '{}', 'r' from generate_series(1, 100)", ana.org_id(), edu.id())).unwrap();
     said(reply(&edu, &full, "x"), "too_many_replies");
+}
+
+#[test]
+#[ignore]
+fn entregas_e_atualizacao_da_versao_4() {
+    for first in ["PSQL", "PSQL_OTHER"] {
+        wipe();
+        let old = server::MIGRATIONS[..4].iter().map(|m| m.1).collect::<Vec<_>>().join("\n");
+        psql_with(first, &format!("begin;\n{old}\ncommit;\nnotify pgrst, 'reload schema';")).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(server::schema(&Person::server()).unwrap(), server::Schema::Outdated(4));
+        upgrade_and_deliver();
+    }
+}
+
+fn upgrade_and_deliver() {
+    let created = |r: Result<Value, String>| r.unwrap().as_str().unwrap().to_string();
+    let team = |p: &Person, name: &str| created(p.act(Action::SaveTeam { team: None, name: name.into() }));
+    let (ana, zeca) = (Person::found("ana", "Equipe"), Person::found("zeca", "Outra"));
+    let (red, blue) = (team(&ana, "Vermelho"), team(&ana, "Azul"));
+    let (bia, davi) = (ana.bring("bia", "dev", Some(&red), "lead"), ana.bring("davi", "dev", Some(&blue), "dev"));
+    let (edu, fabi) = (ana.bring("edu", "lead", None, "dev"), ana.bring("fabi", "dev", Some(&red), "dev"));
+    let open = created(ana.act(project("Geral", "https://github.com/time/geral", true, &[])));
+    let api = created(ana.act(project("Api", "https://github.com/time/api", false, &[&red])));
+    let web = created(ana.act(project("Web", "https://github.com/time/web", false, &[&blue])));
+    let theirs = created(zeca.act(project("Deles", "https://github.com/outra/x", true, &[])));
+    ana.act(Action::SaveRule { rule: None, project: None, body: "Regra antiga.".into(), source_url: None, active: true }).unwrap();
+    publish(&fabi, "revisar", "um", &[], json!({})).unwrap();
+    ana.org.rpc("sheepdesk_org_save_kit_steps", json!({ "p_org": ana.org_id(), "p_project": api, "p_body": "Pedir a VPN" })).unwrap();
+    ana.org.refresh().unwrap();
+
+    // App novo, banco na versão 4: o resto segue; as telas novas dizem o que falta.
+    let view = ana.org.status().view.unwrap();
+    assert!(view["delivery"].is_null() && view["work"].is_object() && view["skills"].is_object() && view["review"].is_object());
+    let old = &TABLES[..22];
+    let dump = || old.iter().map(|t| psql_with("PSQL_OTHER", &format!("select jsonb_agg(to_jsonb(t) order by t::text) from public.{t} t")).unwrap()).collect::<Vec<_>>();
+    let before = dump();
+    for _ in 0..2 {
+        assert!(psql_with("PSQL_OTHER", &server::schema_sql()).unwrap().contains(&format!("\"version\": {}", server::SCHEMA)));
+    }
+    assert_eq!(dump(), before, "nenhum dado mudou");
+    let owners = psql("select count(distinct o) from (select tableowner o from pg_tables where schemaname = 'public' and (tablename like 'org\\_%' or tablename = 'organizations') union select pg_get_userbyid(proowner) from pg_proc where proname like 'sheepdesk_org%' or pronamespace = 'sheepdesk_org'::regnamespace) x").unwrap();
+    assert_eq!(owners, "1", "um dono só");
+    let bare = psql("select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname like 'org\\_%' and c.relkind = 'r' and not c.relrowsecurity").unwrap();
+    assert_eq!(bare, "0", "tabela sem RLS");
+    let loose = psql("select count(*) from pg_proc p where (p.proname like 'sheepdesk_org%' or p.pronamespace = 'sheepdesk_org'::regnamespace) and not coalesce('search_path=\"\"' = any(p.proconfig), false)").unwrap();
+    assert_eq!(loose, "0", "função sem search_path vazio");
+    std::thread::sleep(Duration::from_secs(2));
+    let everybody = [&ana, &bia, &davi, &edu, &fabi, &zeca];
+    for p in everybody {
+        p.org.refresh().unwrap();
+        assert_eq!(p.org.status().view.unwrap()["delivery"], json!({ "tasks": [], "environments": [], "servers": [], "incidents": [] }), "{}", p.name);
+    }
+    let rpc = |p: &Person, name: &str, args: Value| {
+        let mut args = args;
+        if args["p_org"].is_null() {
+            args["p_org"] = json!(p.org_id());
+        }
+        p.org.rpc(&format!("sheepdesk_org_{name}"), args).map_err(Fail::text)
+    };
+    let state = |p: &Person, part: &str| rpc(p, "delivery_state", json!({})).unwrap()[part].as_array().unwrap().clone();
+    // Quem não usa o app também não escreve direto nas tabelas.
+    for table in &TABLES[22..] {
+        for method in ["POST", "PATCH", "DELETE"] {
+            let (status, body) = ana.raw(method, &format!("{table}?org_id=eq.{}", ana.org_id()), json!({ "org_id": ana.org_id() }));
+            assert!(status == 403 || status == 401, "{method} {table}: {status} {body}");
+        }
+    }
+
+    // Tarefas: só o lugar ------------------------------------------------------------------------------------
+    let tasks = |p: &Person, project: Option<&str>, mode: Option<&str>, url: &str| rpc(p, "save_task_settings", json!({ "p_project": project, "p_mode": mode, "p_url": url }));
+    tasks(&ana, None, Some("link"), "https://time.atlassian.net/jira").unwrap();
+    tasks(&bia, Some(&api), Some("issues"), "ignorado").unwrap();
+    for p in [&bia, &fabi, &davi] {
+        said(tasks(p, None, Some("issues"), ""), "forbidden");
+    }
+    said(tasks(&fabi, Some(&api), Some("issues"), ""), "forbidden");
+    said(tasks(&bia, Some(&web), Some("issues"), ""), "not_found");
+    said(tasks(&zeca, Some(&api), Some("issues"), ""), "not_found");
+    for bad in ["", "http://x.com", "javascript:alert(1)", "https://ana:x@x.com", "https://x.com/a b", "https://x.com/<a>", "https://-x", "https://x.com/\n"] {
+        assert!(!tickets::link_ok(bad), "{bad:?}");
+        said(tasks(&bia, Some(&api), Some("link"), bad), "bad_tasks");
+    }
+    said(tasks(&bia, Some(&api), Some("quadro"), ""), "bad_tasks");
+    for (p, n) in [(&ana, 2), (&edu, 2), (&bia, 2), (&fabi, 2), (&davi, 1), (&zeca, 0)] {
+        assert_eq!((state(p, "tasks").len(), p.rows("org_task_settings").len()), (n, n), "{}", p.name);
+    }
+    tasks(&bia, Some(&api), None, "").unwrap();
+    assert_eq!(state(&fabi, "tasks").len(), 1, "voltou ao padrão da organização");
+
+    // Ambientes ------------------------------------------------------------------------------------------------
+    let env = |p: &Person, id: Option<&str>, project: &str, name: &str, method: &str, r: &str, source: &str| rpc(p, "save_environment", json!({ "p_environment": id, "p_project": project, "p_name": name, "p_method": method, "p_ref": r, "p_source": source }));
+    let prod = created(env(&bia, None, &api, "Produção", "manual", "", ""));
+    let homolog = created(env(&bia, None, &api, "Homologação", "tag", "v*-rc", "develop"));
+    created(env(&edu, None, &open, "Produção", "branch", "release/prod", ""));
+    said(env(&bia, None, &api, "produção", "manual", "", ""), "environment_exists");
+    said(env(&fabi, None, &api, "x", "manual", "", ""), "forbidden");
+    said(env(&bia, None, &web, "x", "manual", "", ""), "not_found");
+    said(env(&zeca, Some(&prod), &theirs, "x", "manual", "", ""), "not_found");
+    said(env(&bia, Some(&prod), &open, "x", "manual", "", ""), "forbidden");
+    for (m, r, s) in [("tag", "", ""), ("branch", "a*", ""), ("branch", "--x", ""), ("tag", "**", ""), ("tag", "a..b", ""), ("deploy", "x", ""), ("manual", "", "-x"), ("manual", "", "a*")] {
+        said(env(&bia, None, &api, "outro", m, r, s), "bad_environment");
+    }
+    for name in ["", " ", &"x".repeat(41), "a\nb"] {
+        said(env(&bia, None, &api, name, "manual", "", ""), "bad_environment");
+    }
+    let sha = "a1".repeat(20);
+    let mark = |p: &Person, id: &str, sha: &str| rpc(p, "mark_published", json!({ "p_environment": id, "p_sha": sha }));
+    said(mark(&fabi, &prod, &sha), "forbidden");
+    said(mark(&davi, &prod, &sha), "not_found");
+    said(mark(&zeca, &prod, &sha), "not_found");
+    said(mark(&bia, &homolog, &sha), "bad_environment");
+    for bad in ["HEAD", "a1a1", "", &"A1".repeat(20)] {
+        said(mark(&bia, &prod, bad), "bad_environment");
+    }
+    mark(&bia, &prod, &sha).unwrap();
+    assert_eq!(state(&fabi, "environments").iter().find(|e| e["id"] == prod.as_str()).unwrap()["published_sha"], sha.as_str());
+    env(&bia, Some(&prod), &api, "Produção", "manual", "", "main").unwrap();
+    assert_eq!(state(&fabi, "environments").iter().find(|e| e["id"] == prod.as_str()).unwrap()["published_sha"], sha.as_str(), "mudar o nome ou a origem não perde a marca");
+    env(&bia, Some(&prod), &api, "Produção", "branch", "prod", "").unwrap();
+    assert!(state(&fabi, "environments").iter().find(|e| e["id"] == prod.as_str()).unwrap()["published_sha"].is_null());
+    for (p, n) in [(&ana, 3), (&edu, 3), (&bia, 3), (&fabi, 3), (&davi, 1), (&zeca, 0)] {
+        assert_eq!((state(p, "environments").len(), p.rows("org_environments").len()), (n, n), "{}", p.name);
+    }
+    said(rpc(&fabi, "delete_environment", json!({ "p_environment": homolog })), "forbidden");
+    rpc(&bia, "delete_environment", json!({ "p_environment": homolog })).unwrap();
+    for i in 0..9 {
+        created(env(&bia, None, &api, &format!("e{i}"), "manual", "", ""));
+    }
+    said(env(&bia, None, &api, "e10", "manual", "", ""), "too_many_environments");
+
+    // Servidores -------------------------------------------------------------------------------------------------
+    let columns = psql("select string_agg(column_name, ' ' order by column_name) from information_schema.columns where table_schema = 'public' and table_name = 'org_servers'").unwrap();
+    assert_eq!(columns, "db_engine db_name environment host id log_dirs name org_id port project_id updated_at", "sem lugar para usuário, chave ou senha");
+    let server_args = |project: Option<&str>, change: Value| {
+        let mut args = json!({ "p_server": null, "p_project": project, "p_name": "App", "p_host": "app.exemplo.com", "p_port": 22, "p_environment": "producao", "p_log_dirs": ["/var/log/nginx"], "p_db_engine": "postgres", "p_db_name": "loja" });
+        args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        args
+    };
+    let save = |p: &Person, project: Option<&str>, change: Value| rpc(p, "save_server", server_args(project, change));
+    let general = created(save(&ana, None, json!({})));
+    let of_api = created(save(&bia, Some(&api), json!({ "p_host": "2001:db8::1", "p_db_engine": "", "p_db_name": "" })));
+    said(save(&bia, None, json!({})), "forbidden");
+    said(save(&fabi, Some(&api), json!({})), "forbidden");
+    said(save(&bia, Some(&web), json!({})), "not_found");
+    said(save(&bia, Some(&api), json!({ "p_server": general })), "forbidden");
+    said(save(&zeca, None, json!({ "p_server": general })), "not_found");
+    // O banco recusa o mesmo que o app, mesmo de quem fala direto com ele.
+    let shared = |v: &Value| teamservers::Shared {
+        name: v["p_name"].as_str().unwrap().into(),
+        host: v["p_host"].as_str().unwrap().into(),
+        port: v["p_port"].as_i64().unwrap(),
+        environment: v["p_environment"].as_str().unwrap().into(),
+        log_dirs: v["p_log_dirs"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().into()).collect(),
+        db_engine: v["p_db_engine"].as_str().unwrap().into(),
+        db_name: v["p_db_name"].as_str().unwrap().into(),
+    };
+    for bad in [
+        json!({ "p_host": "-oProxyCommand=sh" }), json!({ "p_host": "a b" }), json!({ "p_host": "x;id" }), json!({ "p_host": "ana@x.com" }), json!({ "p_host": "x\ny" }), json!({ "p_host": "" }), json!({ "p_host": "$(id)" }), json!({ "p_host": "x\n" }),
+        json!({ "p_port": -1 }), json!({ "p_port": 70000 }), json!({ "p_environment": "outro" }), json!({ "p_name": " " }), json!({ "p_name": concat!("ssh://ana:", "x@y") }),
+        json!({ "p_log_dirs": ["-x"] }), json!({ "p_log_dirs": ["/etc/ssh"] }), json!({ "p_log_dirs": ["/var/log/../../etc"] }), json!({ "p_log_dirs": ["/home/ana/.ssh"] }), json!({ "p_log_dirs": ["/var/log/a b"] }), json!({ "p_log_dirs": ["/var/log/$(id)"] }), json!({ "p_log_dirs": ["/var/log/x\n"] }), json!({ "p_log_dirs": ["/"] }),
+        json!({ "p_db_name": "" }), json!({ "p_db_name": concat!("postgres://ana:", "senha@x/loja") }), json!({ "p_db_name": "-h x" }), json!({ "p_db_engine": "oracle" }),
+    ] {
+        // O app apara as pontas antes de mandar; o banco não perdoa.
+        if !bad.to_string().contains("\\n\"") {
+            assert!(teamservers::check(&shared(&server_args(None, bad.clone()))).is_err(), "o app aceitou {bad}");
+        }
+        said(save(&ana, None, bad.clone()), "bad_server");
+    }
+    for good in [json!({ "p_host": "10.0.0.5" }), json!({ "p_host": "srv-1" }), json!({ "p_log_dirs": [] }), json!({ "p_log_dirs": ["/srv/app/storage/logs", "/var/log/app@1.2"] }), json!({ "p_db_engine": "", "p_db_name": "" })] {
+        teamservers::check(&shared(&server_args(None, good.clone()))).unwrap();
+        let id = created(save(&ana, None, good));
+        rpc(&ana, "delete_server", json!({ "p_server": id })).unwrap();
+    }
+    for (p, n) in [(&ana, 2), (&edu, 2), (&bia, 2), (&fabi, 2), (&davi, 1), (&zeca, 0)] {
+        assert_eq!((state(p, "servers").len(), p.rows("org_servers").len()), (n, n), "{}", p.name);
+    }
+    said(rpc(&fabi, "delete_server", json!({ "p_server": of_api })), "forbidden");
+    said(rpc(&davi, "delete_server", json!({ "p_server": of_api })), "not_found");
+    created(save(&ana, None, json!({ "p_server": general, "p_host": "novo.exemplo.com" })));
+    let moved = ana.rows("org_audit").into_iter().find(|a| a["event"] == "server.updated").unwrap();
+    assert_eq!((moved["details"]["from"].as_str(), moved["details"]["host"].as_str()), (Some("app.exemplo.com"), Some("novo.exemplo.com")), "trocar o endereço fica registrado");
+
+    // Incidentes ----------------------------------------------------------------------------------------------------
+    let incident = |p: &Person, project: &str, change: Value| {
+        let mut args = json!({ "p_project": project, "p_title": "Loja fora do ar", "p_environment": "Produção", "p_severity": "high", "p_owner": null, "p_error": "Conexão recusada pelo Redis" });
+        args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        rpc(p, "open_incident", args)
+    };
+    let one = created(incident(&fabi, &api, json!({ "p_owner": bia.id() })));
+    let general_one = created(incident(&davi, &open, json!({ "p_title": "Fila parada", "p_error": "" })));
+    let of_zeca = created(incident(&zeca, &theirs, json!({})));
+    said(incident(&fabi, &web, json!({})), "not_found");
+    said(incident(&zeca, &api, json!({})), "not_found");
+    for who in [&davi, &zeca] {
+        said(incident(&fabi, &api, json!({ "p_owner": who.id() })), "cannot_own");
+    }
+    for bad in [json!({ "p_title": "" }), json!({ "p_title": null }), json!({ "p_severity": "grave" }), json!({ "p_severity": null }), json!({ "p_error": "x".repeat(8001) }), json!({ "p_error": "\u{1b}[31m" }), json!({ "p_environment": "x".repeat(41) })] {
+        said(incident(&fabi, &api, bad), "bad_incident");
+    }
+    let read = |p: &Person, id: &str| rpc(p, "incident", json!({ "p_incident": id })).unwrap();
+    for (id, who) in [(&one, vec!["ana", "bia", "edu", "fabi"]), (&general_one, vec!["ana", "bia", "davi", "edu", "fabi"]), (&of_zeca, vec!["zeca"])] {
+        for p in everybody {
+            let sees = who.contains(&p.name.as_str());
+            assert_eq!(!read(p, id).is_null(), sees, "{} {id}", p.name);
+            assert_eq!(state(p, "incidents").iter().any(|i| i["id"] == id.as_str()), sees, "{} {id}", p.name);
+            assert_eq!(p.values("org_incidents", "id").contains(id), sees, "{} {id}", p.name);
+            assert_eq!(p.values("org_incident_notes", "incident_id").contains(id), sees, "{} {id}", p.name);
+        }
+    }
+    assert!(state(&bia, "incidents")[0].get("error").is_none(), "a lista, que fica em disco, não leva o conteúdo");
+    let add = |p: &Person, id: &str, kind: &str, body: &str| rpc(p, "add_incident_note", json!({ "p_incident": id, "p_kind": kind, "p_body": body }));
+    let log = created(add(&bia, &one, "log", "redis: OOM"));
+    let note = created(add(&fabi, &one, "note", "Reiniciei o Redis"));
+    said(add(&davi, &one, "note", "x"), "not_found");
+    said(add(&zeca, &one, "note", "x"), "not_found");
+    for (kind, body) in [("closed", ""), ("opened", "x"), ("note", " "), ("log", &"x".repeat(8001)[..])] {
+        said(add(&fabi, &one, kind, body), "bad_incident");
+    }
+    said(rpc(&fabi, "delete_incident_note", json!({ "p_note": log })), "forbidden");
+    said(rpc(&davi, "delete_incident_note", json!({ "p_note": note })), "not_found");
+    let extra = created(add(&fabi, &one, "note", "apagar"));
+    rpc(&bia, "delete_incident_note", json!({ "p_note": extra })).unwrap();
+    let opened = read(&fabi, &one)["notes"][0]["id"].as_str().unwrap().to_string();
+    said(rpc(&bia, "delete_incident_note", json!({ "p_note": opened })), "not_found");
+    // Encerrar pede a correção, e ninguém grava por cima do que não viu.
+    let close = |p: &Person, id: &str, closed: bool| rpc(p, "close_incident", json!({ "p_incident": id, "p_closed": closed }));
+    said(close(&fabi, &one, true), "needs_fix");
+    let update = |p: &Person, id: &str, seen: &Value, fix: &str| rpc(p, "update_incident", json!({ "p_incident": id, "p_seen": seen, "p_title": "Loja fora do ar", "p_environment": "Produção", "p_severity": "high", "p_owner": bia.id(), "p_error": "Conexão recusada pelo Redis", "p_cause": "Memória cheia", "p_fix": fix }));
+    let seen = read(&fabi, &one)["updated_at"].clone();
+    update(&fabi, &one, &seen, "Limitar a memória do Redis").unwrap();
+    said(update(&bia, &one, &seen, "outra"), "incident_changed");
+    said(update(&bia, &one, &Value::Null, "outra"), "incident_changed");
+    said(update(&davi, &one, &seen, "x"), "not_found");
+    let solutions = |p: &Person, words: &[&str]| rpc(p, "solutions", json!({ "p_words": words })).unwrap().as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["hits"].as_i64().unwrap())).collect::<Vec<_>>();
+    assert!(solutions(&fabi, &[]).is_empty(), "aberto não é solução");
+    close(&fabi, &one, true).unwrap();
+    close(&fabi, &one, true).unwrap();
+    assert_eq!(read(&fabi, &one)["notes"].as_array().unwrap().iter().map(|n| n["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["opened", "log", "note", "closed"]);
+    said(add(&fabi, &one, "note", "x"), "incident_closed");
+    said(update(&bia, &one, &read(&bia, &one)["updated_at"], " \n"), "needs_fix");
+    // A busca respeita quem vê o projeto e não liga para acento nem maiúscula, como o app.
+    let asked = incidents::words("CONEXAO recusada: redis");
+    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+    for p in everybody {
+        let want = if ["davi", "zeca"].contains(&p.name.as_str()) { vec![] } else { vec![(one.clone(), 3)] };
+        assert_eq!(solutions(p, &asked), want, "{}", p.name);
+    }
+    assert!(solutions(&fabi, &["%%%", "r_dis"]).is_empty() && solutions(&fabi, &["nada disso"]).is_empty());
+    let odd = "ÀÉÎÕÜÇÑ Ação ÿ ß %_";
+    assert_eq!(psql_with("PSQL_OTHER", &format!("select sheepdesk_org.fold('{odd}')")).unwrap(), incidents::fold(odd));
+    // Depois de encerrado é do time.
+    said(rpc(&fabi, "delete_incident", json!({ "p_incident": one })), "forbidden");
+    // Retenção: o log some 90 dias depois; a solução fica.
+    psql(&format!("update public.org_incidents set closed_at = now() - interval '91 days' where id = '{one}'")).unwrap();
+    assert!(!read(&fabi, &one)["notes"].as_array().unwrap().iter().any(|n| n["kind"] == "log") && !fabi.values("org_incident_notes", "kind").contains("log"));
+    assert_eq!(solutions(&fabi, &["redis"]).len(), 1);
+    assert!(!state(&fabi, "incidents").iter().any(|i| i["id"] == one.as_str()), "a lista só leva os recentes");
+    let mine = created(incident(&fabi, &api, json!({ "p_title": "Sem querer" })));
+    assert_eq!(psql(&format!("select count(*) from public.org_incident_notes where id = '{log}'")).unwrap(), "0");
+    rpc(&fabi, "delete_incident", json!({ "p_incident": mine })).unwrap();
+    close(&bia, &one, false).unwrap();
+    assert!(solutions(&fabi, &["redis"]).is_empty());
+    close(&bia, &one, true).unwrap();
+
+    // O que a equipe vê sobre mim, auditoria e saída --------------------------------------------------------------
+    let about = rpc(&fabi, "about_me", json!({})).unwrap();
+    assert_eq!((about["incidents"][0]["title"].as_str(), about["incidents"][0]["opened"].as_bool(), about["incidents"][0]["owner"].as_bool()), (Some("Loja fora do ar"), Some(true), Some(false)));
+    assert!(about["incident_notes"].to_string().contains("Reiniciei o Redis"));
+    for key in ["profile", "teams", "claims", "pre_reviews", "skills", "handoffs", "replies", "dailies", "audit"] {
+        assert!(!about[key].is_null(), "{key}");
+    }
+    let events = ana.values("org_audit", "event");
+    for e in ["tasks.settings", "environment.saved", "environment.published", "environment.deleted", "server.created", "server.updated", "server.deleted", "incident.deleted"] {
+        assert!(events.contains(e), "{e}");
+    }
+    ana.act(Action::RemoveMember { user: fabi.id() }).unwrap();
+    for table in &TABLES[22..] {
+        assert!(fabi.rows(table).is_empty(), "removida lê {table}");
+    }
+    let after = read(&bia, &one);
+    assert!(after["created_by"].is_null() && after["notes"].as_array().unwrap().iter().any(|n| n["body"] == "Reiniciei o Redis" && n["author_id"].is_null()), "a solução é do time e fica, sem o nome de quem saiu");
+    ana.act(Action::DeleteProject { project: api.clone() }).unwrap();
+    for table in &TABLES[22..] {
+        assert_eq!(psql(&format!("select count(*) from public.{table} where to_jsonb({table}) ->> 'project_id' = '{api}'")).unwrap(), "0");
+    }
+
+    // Limites.
+    psql_with("PSQL_OTHER", &format!("insert into public.org_incident_notes (org_id, incident_id, kind, body) select '{}', '{general_one}', 'note', 'n' from generate_series(1, 200)", ana.org_id())).unwrap();
+    said(add(&davi, &general_one, "note", "x"), "too_many_notes");
+    psql_with("PSQL_OTHER", &format!("insert into public.org_servers (org_id, name, host, environment) select '{}', 's' || n, 'x.com', 'teste' from generate_series(1, 199) n", ana.org_id())).unwrap();
+    said(save(&ana, None, json!({})), "too_many_servers");
+    psql_with("PSQL_OTHER", &format!("insert into public.org_incidents (org_id, project_id, title, severity) select '{}', '{open}', 'n', 'low' from generate_series(1, 2000)", ana.org_id())).unwrap();
+    said(incident(&edu, &open, json!({})), "too_many_incidents");
+    created(incident(&zeca, &theirs, json!({})));
 }

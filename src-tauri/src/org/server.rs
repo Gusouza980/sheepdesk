@@ -10,6 +10,7 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ("20261227000000_review", include_str!("../../../supabase-org/migrations/20261227000000_review.sql")),
     ("20261228000000_skills", include_str!("../../../supabase-org/migrations/20261228000000_skills.sql")),
     ("20261229000000_teamwork", include_str!("../../../supabase-org/migrations/20261229000000_teamwork.sql")),
+    ("20261230000000_delivery", include_str!("../../../supabase-org/migrations/20261230000000_delivery.sql")),
 ];
 
 /// A versão do banco da organização que este app conhece.
@@ -151,6 +152,19 @@ pub(super) fn text_of(message: &str) -> Option<String> {
             "too_many_replies" => ts!("Esta passagem já tem 100 respostas.", "This handoff already has 100 replies."),
             "bad_day" => ts!("Só dá para publicar o daily dos últimos 7 dias. Confira o relógio do computador.", "You can only publish a daily for the last 7 days. Check this computer's clock."),
             "bad_daily" => ts!("O daily está vazio, longo demais ou com caracteres inválidos.", "The daily is empty, too long or contains invalid characters."),
+            "bad_tasks" => ts!("O endereço das tarefas precisa começar com https:// e não pode ter usuário nem senha.", "The task address must start with https:// and cannot have a user or password."),
+            "bad_environment" => ts!("O banco não aceitou este ambiente. Confira o nome, a tag ou a branch.", "The database did not accept this environment. Check the name, the tag or the branch."),
+            "environment_exists" => ts!("Este projeto já tem um ambiente com esse nome.", "This project already has an environment with that name."),
+            "too_many_environments" => ts!("Este projeto já tem 10 ambientes.", "This project already has 10 environments."),
+            "bad_server" => ts!("O banco não aceitou este servidor. Confira o nome, o endereço, a porta, as pastas de log e o nome do banco.", "The database did not accept this server. Check the name, the address, the port, the log folders and the database name."),
+            "too_many_servers" => ts!("A organização já tem 200 servidores cadastrados.", "The organization already has 200 registered servers."),
+            "bad_incident" => ts!("O incidente está sem título, com um texto longo demais ou com caracteres inválidos.", "The incident has no title, a text that is too long or invalid characters."),
+            "cannot_own" => ts!("Essa pessoa não vê o projeto, então não pode ser responsável pelo incidente.", "That person does not see the project, so they cannot be responsible for the incident."),
+            "incident_changed" => ts!("Outra pessoa mudou este incidente enquanto você editava. Nada foi gravado: copie o que escreveu, atualize e tente de novo.", "Someone else changed this incident while you were editing. Nothing was saved: copy what you wrote, refresh and try again."),
+            "incident_closed" => ts!("Este incidente foi encerrado. Reabra para incluir algo.", "This incident is closed. Reopen it to add something."),
+            "needs_fix" => ts!("Escreva a correção antes de encerrar: é ela que ajuda quem tiver o mesmo problema.", "Write the fix before closing: that is what helps whoever has the same problem."),
+            "too_many_incidents" => ts!("A organização já tem 2000 incidentes guardados. Apague os que não servem mais.", "The organization already has 2000 stored incidents. Delete the ones that are no longer useful."),
+            "too_many_notes" => ts!("Este incidente já tem 200 registros.", "This incident already has 200 entries."),
             "kit_full" => ts!("O kit já tem 50 skills.", "The kit already has 50 skills."),
             "immutable" => ts!("Uma versão publicada não pode ser alterada. Publique outra.", "A published version cannot be changed. Publish another one."),
             "bad_pre_review" => ts!("O banco não aceitou o resultado do pré-review.", "The database did not accept the pre-review result."),
