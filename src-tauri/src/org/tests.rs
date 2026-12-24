@@ -346,3 +346,49 @@ fn o_comando_do_primeiro_administrador_nao_leva_o_codigo_nem_aceita_sql() {
 #[cfg(unix)]
 #[path = "live_tests.rs"]
 mod live;
+
+#[test]
+fn a_leitura_dos_avisos_pede_pouco_e_descobre_quem_saiu() {
+    let mode = Arc::new(Mutex::new("ok"));
+    let now = mode.clone();
+    let hand = json!({ "id": "h1", "closed_at": null, "replies": 1 });
+    let (base, seen) = fake(move |line| match *now.lock().unwrap() {
+        "fora" => (503, String::new()),
+        "removido" if line.contains("sheepdesk_org_me ") => (200, json!({ "state": "weak", "orgs": [] }).to_string()),
+        "papel" if line.contains("sheepdesk_org_me ") => (200, json!({ "state": "weak", "orgs": [{ "id": ORG, "name": "Equipe", "role": "dev", "mfa_required": false }] }).to_string()),
+        _ if line.contains("org_work_state") => (200, json!({ "handoffs": [hand] }).to_string()),
+        _ if line.contains("org_handoff_replies?") => (200, json!([{ "handoff_id": "h1", "author_id": "ana", "at": "T1" }]).to_string()),
+        _ if line.contains("org_review_claims?") => (200, json!([{ "project_id": "p", "number": 1, "user_id": "ana", "since": "T" }]).to_string()),
+        _ => answer(line),
+    });
+    let (org, dir) = app_in("avisos");
+    org.set_server(Some(parse(&base))).unwrap();
+    org.sign_in("ana@x.com", "SENHA").unwrap();
+    let asked = |from: usize| seen.lock().unwrap()[from..].iter().map(|r| r.lines().next().unwrap_or("").split(' ').take(2).collect::<Vec<_>>().join(" ").split('?').next().unwrap_or("").replace("/rest/v1/", "")).collect::<Vec<_>>();
+    let mark = || seen.lock().unwrap().len();
+
+    // Com o resto já lido nesta execução: quatro consultas pequenas.
+    let from = mark();
+    assert!(!org.read_quietly(false).unwrap());
+    assert_eq!(asked(from), ["POST rpc/sheepdesk_org_me", "POST rpc/sheepdesk_org_work_state", "GET org_handoff_replies", "GET org_review_claims"]);
+    let view = org.status().view.unwrap();
+    assert_eq!(view["work"]["talk"]["h1"], json!({ "at": "T1", "authors": ["ana"] }));
+    assert_eq!(view["review"]["claims"][0]["number"], 1);
+    // O texto da resposta nem é pedido.
+    assert!(!seen.lock().unwrap().iter().any(|r| r.contains("org_handoff_replies") && r.lines().next().unwrap().contains("body")));
+
+    // Sem internet, a tela não passa a mostrar erro.
+    *mode.lock().unwrap() = "fora";
+    assert!(matches!(org.read_quietly(false), Err(Fail::Offline(_))));
+    assert!(org.status().offline.is_none() && org.status().view.is_some());
+
+    // Mudou o papel: lê tudo. Removida: não sobra nada, e a organização deixa de estar escolhida.
+    *mode.lock().unwrap() = "papel";
+    assert!(org.read_quietly(false).unwrap());
+    *mode.lock().unwrap() = "removido";
+    assert!(org.read_quietly(false).unwrap());
+    assert!(org.status().view.is_none() && org.config().org.is_empty());
+    // Depois de reabrir o app, a primeira leitura é completa.
+    *mode.lock().unwrap() = "ok";
+    assert!(reopen(&dir).read_quietly(false).unwrap());
+}

@@ -7232,6 +7232,21 @@ input.new-task {
   .team-form { grid-template-columns: 1fr; }
 }
 
+/* Para você */
+.work-project { scroll-margin-top: 96px; }
+.org-sub { align-self: flex-start; max-width: 100%; }
+.org-sub button { display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; }
+.org-sub button + button { border-left: 1px solid var(--line); }
+.inbox-item { display: flex; align-items: stretch; }
+.inbox-item .team-row { flex: 1; min-width: 0; }
+.inbox-item .inbox-see { flex: none; align-self: center; margin-right: 10px; font-size: 12.5px; min-height: 30px; }
+.inbox-alerts > * { margin: 0; }
+.inbox-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px 16px; padding: 0; border: 0; background: none; max-height: none; overflow: visible; }
+.inbox-kinds legend { padding: 0 0 8px; font-size: 12.5px; color: var(--muted); }
+.inbox-kinds legend b { font-size: 13px; font-weight: 600; color: var(--text); }
+.inbox-kinds:disabled { opacity: 0.55; }
+.inbox-quiet { flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+
 /* ---------------------------------------------------------------- biblioteca de skills da organização */
 .lib-help { max-width: 80ch; }
 .lib-approval { display: grid; grid-template-columns: minmax(240px, auto) minmax(0, 70ch); gap: 8px 18px; align-items: end; }

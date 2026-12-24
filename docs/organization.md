@@ -85,6 +85,31 @@ A project is the repository address: SSH and HTTPS, with or without `.git`, are 
 person links their own folder or clones from the app, and that link stays on their computer. To clone, the app uses the
 GitHub or GitLab account set up in it; on other servers, it uses the login the machine's Git already has.
 
+## For you
+This is the organization's home screen. It gathers what is waiting for you, most urgent first: reviews asked of you or of the
+team (following who reviews in each project), a new round on a PR you already reviewed, changes requested or an approval on your
+PR, handoffs, replies on a handoff, skills to approve, skill updates, and what is missing from the kit in projects whose folder
+you linked. One click takes you to the right place, and an item goes away once you take care of it. **Mark as seen** takes it
+out of the menu count.
+
+- A PR with no chosen reviewer shows up for everyone who can review it, until someone presses **I'm reviewing** or gives a verdict.
+- In projects you set aside in Join the team, only what was asked of you by name shows up.
+- New kit steps only show up for people who already checked a step in that project.
+
+### Alerts on the computer
+With an account signed in, the app checks every 5 minutes and shows a system notification for what is new, even with the window
+closed to the tray. That is why, with alerts on, closing the window keeps the app in the tray; to quit, use **Quit** in its menu.
+Clicking the notification opens the list.
+
+- The first reading does not notify, the same item never notifies twice, and several at once become a single notification.
+- The notification shows the type, the project, and a short title (of the PR, handoff, or skill). Never the error, the problem,
+  the reply, the branch, or the name of a person or variable.
+- Under **Alerts on** you can turn everything off, or only some types, and set quiet hours. What arrives during quiet hours
+  becomes one alert when they end. With everything off, the app does not check in the background.
+- If GitHub or GitLab fails or is close to its request limit, the app waits longer. Without a login for the service, that
+  project's PRs do not show up in the list, and it says why.
+- When you sign out, switch organizations, or are removed, what this computer stored about alerts is deleted.
+
 ## Code review
 GitHub or GitLab stays the source of truth: a review sent from the app is an ordinary review, under the person's login,
 and people who don't use SheepDesk see it and answer as usual. The app never approves or merges on its own.
@@ -92,7 +117,7 @@ and people who don't use SheepDesk see it and answer as usual. The app never app
 Each person uses their own login. A self-hosted server (GitHub Enterprise or GitLab) must be set in **AI and
 integrations**: the app doesn't send a token to a server you haven't set up, even if a project's address points to it.
 
-- **Queue** (Review tab): the open PRs and MRs of every project, split by whose turn it is, longest wait first. It shows
+- **PR queue** (under Review): the open PRs and MRs of every project, split by whose turn it is, longest wait first. It shows
   CI, rounds, open comments, the pre-review, and hints such as database, sign-in, and missing tests. It reads the 50 most
   recent per repository (30 on GitLab).
 - **Reviewing:** open the PR, press **I'm reviewing** (only the team sees it, in SheepDesk), and comment by clicking a line
@@ -104,10 +129,10 @@ integrations**: the app doesn't send a token to a server you haven't set up, eve
   and marks it as resolved.
 - **Pre-review:** when creating a PR from the app, the author's AI reviews the branch first. The author fixes each finding
   or says why it doesn't apply.
-- **Rules** (Rules tab): short texts that everyone's AI uses. A comment becomes one with **Make it a team rule**.
+- **Rules** (under Review): short texts that everyone's AI uses. A comment becomes one with **Make it a team rule**.
 
 ### Settings
-In the **Rules** tab, for the whole organization or per project. Administrators and tech leads can change them, and so can
+In **Review › Rules**, for the whole organization or per project. Administrators and tech leads can change them, and so can
 a team's leader for projects that belong only to that team.
 
 | Option | Default | What it does |
@@ -122,7 +147,7 @@ GitLab, the "changes requested" state depends on the version, the plan, and the 
 isn't registered, the comments still go and the app says so.
 
 ## Skill library
-In the **Skills** tab. A skill guides the AI and may bring programs that it runs on the computer of whoever installs it.
+In **Projects and skills › Skills**. A skill guides the AI and may bring programs that it runs on the computer of whoever installs it.
 That is why nothing is installed or updated by itself, and the app never runs the content.
 
 - **Publishing:** in **Skills › Publish a skill**, or in **AI Hub › Skills › Publish to the team**. Choose the scope
@@ -155,7 +180,7 @@ The kit also holds what helps newcomers: the **`.env` template**, with the varia
 like a password. That search does not recognize everything, so don't write passwords there.
 
 ## Join the team
-In the **Join the team** tab, each project you can see becomes a list of what is missing on this computer. You can stop and
+In **Projects and skills › Join the team**, each project you can see becomes a list of what is missing on this computer. You can stop and
 come back later. The progress stays here: the team doesn't see who did what. Every action needs your click.
 
 - **Code:** clone, after seeing the address, or link the folder you already have. Only HTTPS and SSH addresses are accepted,
@@ -167,7 +192,7 @@ come back later. The progress stays here: the team doesn't see who did what. Eve
 - **Team skills** and **first steps** come from the kit.
 
 ## Handing off work and asking for help
-In the **Handoffs** tab, choose the project and who receives it (a person, a team, or the leads), and describe the problem,
+In **Collaboration › Handoffs**, choose the project and who receives it (a person, a team, or the leads), and describe the problem,
 the error, and what you already tried. If you like, your AI summarizes a conversation from the project folder, and you edit
 the summary.
 
@@ -179,7 +204,7 @@ the summary.
 - Both sides reply, close, and delete. Deleting applies to both. It is removed 30 days after closing or 90 days after sending.
 
 ## Team daily
-In the **Daily** tab, each person publishes their own text to a team they belong to, with blockers in a separate field.
+In **Collaboration › Daily**, each person publishes their own text to a team they belong to, with blockers in a separate field.
 **Prepare a draft** uses your commits, tasks, and PRs, only from the projects that team can see. Nothing is published without
 your click.
 
@@ -201,7 +226,8 @@ spent, AI usage, or counts, and the app does not show who didn't publish. You ed
   sent to the leads.
 - **The team, administrators, and tech leads:** the team's dailies.
 - **Supabase project owner:** the whole database.
-- **Never sent:** how much time or AI each person uses, which skills each person installed, the progress in Join the team, folders,
+- **Never sent:** how much time or AI each person uses, which skills each person installed, the progress in Join the team, what each
+  person saw or turned off in alerts, folders,
   code, `.env` values, AI conversations, terminals, databases, and servers. Tasks, commits, and conversation summaries leave
   only if the person puts them in a daily or a handoff.
 
@@ -258,13 +284,17 @@ terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
 ## Limits
 - A computer connects to one organization at a time. Several organizations in the same Supabase project show up in a
   selector.
-- The app does not refresh in the background: it reads when you open the screen and when you press Refresh.
+- With alerts off, the app only reads the organization when you open the screen and when you press Refresh.
+- Alerts need the computer on and the app open or in the tray. Each check reads the PR queue of at most 12 projects; with more
+  than that, they take turns.
 - The organization does not show up on the phone.
 - The marks on a skill's files (runs, uses the network, mentions credentials) and the search for passwords are hints, not
   a guarantee. Read before installing.
 - Deleting a team or project deletes the skills published only for it, its handoffs and, for a team, its dailies. When someone
   leaves the organization, what they wrote in handoffs and dailies goes with them.
 - Per person, up to 100 stored handoffs; per project, up to 200 variables in the `.env` template.
-- The app does not notify you about a new handoff or daily: the number appears on the tab when you open the screen.
+- A new daily does not trigger an alert.
+- On Linux, notifications depend on the desktop environment. On Windows, they only appear in the installed app, not when running
+  from source.
 - Checking the hook sends two deliberately invalid sign-up requests. They don't create accounts, but they show up as
   errors in the Auth log.

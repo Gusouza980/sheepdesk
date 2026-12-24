@@ -1,5 +1,5 @@
 // "Entrar no time": o que falta em cada projeto neste computador. Cada ação é um clique da pessoa.
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type Project } from "./api";
 import { IconAlert, IconCheck, IconDownload, IconEye, IconPlay, IconPlug } from "./Icons";
 import { kitRows, libraryApi, type Job, type LocalLibrary } from "./library";
@@ -12,7 +12,7 @@ import { orgApi, type Local, type TeamProject } from "./org";
 import { workApi, type Containers, type EnvFileState, type EnvPlan, type JoinEntry } from "./work";
 import { tr } from "./i18n";
 
-type Props = OrgProps & { projects: Project[]; local: Local[]; openProject: (id: number) => void; changed: () => void; onError: (text: string) => void };
+type Props = OrgProps & { projects: Project[]; local: Local[]; openProject: (id: number) => void; changed: () => void; onError: (text: string) => void; /** O projeto a mostrar aberto ao entrar. */ start?: string };
 type Opened =
   | { kind: "clone" | "link" | "containers"; project: TeamProject }
   | { kind: "env"; project: TeamProject; file: EnvFileState }
@@ -102,7 +102,11 @@ type Step = { id: string; title: string; ok: boolean; body: ReactNode };
 
 function ProjectCard(p: Props & { project: TeamProject; entry: JoinEntry; skills: LocalLibrary | null; cloning: boolean; open: (o: Opened) => void; mark: (step: string, on: boolean) => void; link: (id: number) => void }) {
   const { project, entry, view, projects } = p;
-  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const [expanded, setExpanded] = useState<boolean | null>(p.start === project.id ? true : null);
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (p.start === project.id) card.current?.scrollIntoView({ block: "start" });
+  }, [p.start, project.id]);
   const here = entry.local !== null && !entry.differs;
   const mine = projects.find((x) => x.id === entry.local);
   const match = p.local.find((l) => l.project === project.id)?.matches.find((id) => id !== entry.local);
@@ -210,7 +214,7 @@ function ProjectCard(p: Props & { project: TeamProject; entry: JoinEntry; skills
   const show = expanded ?? !all;
 
   return (
-    <section className="card work-project">
+    <section ref={card} className="card work-project">
       <div className="row between">
         <div className="row">
           <strong className="card-title">{project.name}</strong>

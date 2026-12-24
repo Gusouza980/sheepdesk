@@ -38,3 +38,9 @@ yaml-rust2 = { version = "0.13", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 # PR_SET_PDEATHSIG: a conexão SSH não sobrevive a uma queda do app.
 libc = "0.2"
+# Notificações com clique pelo D-Bus. Já vem com o Tauri (instância única, abrir links).
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+# Notificações com clique. É a mesma versão que o Tauri já usa.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }

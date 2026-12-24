@@ -11,17 +11,32 @@ import { InviteDialog, OrgInvites, OrgMembers, OrgTeams } from "./OrgPeople";
 import OrgProjects from "./OrgProjects";
 import OrgDaily from "./OrgDaily";
 import OrgHandoffs from "./OrgHandoffs";
+import OrgInbox from "./OrgInbox";
 import OrgJoin from "./OrgJoin";
 import TeamQueue from "./TeamQueue";
 import TeamRules from "./TeamRules";
 import { AuditList, OrgSettings, OrgYou } from "./OrgYou";
 import RemoteMfa, { RemoteCode } from "./RemoteMfa";
 import { Action, Local, orgApi, OrgStatus, Run, roleName, when } from "./org";
+import { inboxApi, onInboxChange, type InboxItem } from "./inbox";
 import { waiting } from "./work";
 import { tr } from "./i18n";
 
-type Tab = "review" | "handoffs" | "daily" | "join" | "rules" | "skills" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
+type Tab = "inbox" | "review" | "handoffs" | "daily" | "join" | "rules" | "skills" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
+/** Os grupos da barra e o que há dentro de cada um. As abas continuam com os mesmos nomes. */
+const GROUPS: { id: string; name: () => string; tabs: Tab[] }[] = [
+  { id: "inbox", name: () => tr.inbox.tab, tabs: ["inbox"] },
+  { id: "review", name: () => tr.inbox.groupReview, tabs: ["review", "rules"] },
+  { id: "work", name: () => tr.inbox.groupWork, tabs: ["handoffs", "daily"] },
+  { id: "projects", name: () => tr.inbox.groupProjects, tabs: ["join", "skills", "projects"] },
+  { id: "team", name: () => tr.inbox.groupTeam, tabs: ["members", "teams", "invites", "activity"] },
+  { id: "you", name: () => tr.inbox.groupYou, tabs: ["you", "settings"] },
+];
+/** Aonde ir dentro da organização. `n` recomeça a aba com o item já aberto. */
+type Place = { tab: Tab; n: number; item?: InboxItem };
 type Props = {
+  /** Muda quando a pessoa clica em uma notificação: volta para a caixa. */
+  home: number;
   projects: Project[];
   openProject: (id: number) => void;
   changed: () => void;
@@ -29,11 +44,15 @@ type Props = {
   openSettings: () => void;
 };
 
-export default function OrgScreen({ projects, openProject, changed, startWithAi, openSettings }: Props) {
+export default function OrgScreen({ home, projects, openProject, changed, startWithAi, openSettings }: Props) {
   const [status, setStatus] = useState<OrgStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<Tab>("review");
+  const [place, setPlace] = useState<Place>({ tab: "inbox", n: 0 });
+  const setTab = useCallback((tab: Tab, item?: InboxItem) => setPlace((p) => ({ tab, item, n: p.n + 1 })), []);
+  /** A última aba usada em cada grupo: voltar ao grupo volta a ela. */
+  const [last, setLast] = useState<Record<string, Tab>>({});
+  const [count, setCount] = useState(0);
   const [inviting, setInviting] = useState(false);
   const [local, setLocal] = useState<Local[]>([]);
 
@@ -75,6 +94,19 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
       (e) => setError(String(e)),
     );
   }, [run]);
+
+  useEffect(() => {
+    if (home > 0) setTab("inbox");
+  }, [home, setTab]);
+  // A verificação em segundo plano leu algo novo: mostra o mesmo estado dela, sem rede.
+  useEffect(() => {
+    const reload = () => {
+      invoke<OrgStatus>("org_status").then(setStatus, () => {});
+      inboxApi.get(false).then((i) => setCount(i.count), () => {});
+    };
+    reload();
+    return onInboxChange(reload);
+  }, []);
 
   // Que pasta daqui é de cada projeto: para abrir o arquivo e corrigir com a IA.
   useEffect(() => {
@@ -149,7 +181,8 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
   const props = { status, view, role: current.role, busy, act, attempt };
   const admin = current.role === "admin";
   const tabs: { id: Tab; label: string; count?: number }[] = [
-    { id: "review", label: tr.team.tabReview },
+    { id: "inbox", label: tr.inbox.tab },
+    { id: "review", label: tr.inbox.queue },
     { id: "handoffs", label: tr.work.tabHandoffs, count: view.work ? waiting(view, status.user_id).length : undefined },
     { id: "daily", label: tr.work.tabDaily },
     { id: "join", label: tr.work.tabJoin },
@@ -162,7 +195,21 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
     { id: "you", label: tr.org.tabYou },
     ...(admin ? ([{ id: "settings", label: tr.org.tabSettings }] as const) : []),
   ];
-  const shown = tabs.some((t) => t.id === tab) ? tab : "review";
+  const shown = tabs.some((t) => t.id === place.tab) ? place.tab : "inbox";
+  const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.flatMap((id) => tabs.find((t) => t.id === id) ?? []) }));
+  const group = groups.find((g) => g.tabs.some((t) => t.id === shown))!;
+  const start = place.item;
+  function go(tab: Tab, item?: InboxItem) {
+    const to = GROUPS.find((g) => g.tabs.includes(tab))!.id;
+    setLast((l) => ({ ...l, [to]: tab }));
+    setTab(tab, item);
+  }
+  function openItem(item: InboxItem) {
+    // Uma aprovação é notícia: aberta, foi vista. O resto some quando for resolvido.
+    if (item.kind === "approved") void inboxApi.see(item.keys, true).catch(() => {});
+    const to: Record<InboxItem["kind"], Tab> = { review: "review", again: "review", changes: "review", approved: "review", handoff: "handoffs", reply: "handoffs", skill_approval: "skills", skill_update: "skills", kit: "join" };
+    go(to[item.kind], item);
+  }
 
   return (
     <div className="stack">
@@ -171,7 +218,7 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
       {admin && status.schema.state === "outdated" && (
         <div className="banner warning small">
           <span className="grow">{tr.org.schemaOutdated(status.schema.version, status.schema_required)}</span>
-          <button type="button" onClick={() => setTab("settings")}>{tr.org.tabSettings}</button>
+          <button type="button" onClick={() => go("settings")}>{tr.org.tabSettings}</button>
         </div>
       )}
       {status.schema.state === "newer" && <div className="banner info small">{tr.org.schemaNewer(status.schema.version, status.schema_required)}</div>}
@@ -197,22 +244,34 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
       </div>
 
       <div className="tabs" role="tablist">
-        {tabs.map((t) => (
-          <button key={t.id} type="button" role="tab" aria-selected={shown === t.id} className={shown === t.id ? "active" : ""} onClick={() => setTab(t.id)}>
-            {t.label}
-            {t.count !== undefined && <span className="tab-count">{t.count}</span>}
+        {groups.map((g) => (
+          <button key={g.id} type="button" role="tab" aria-selected={group.id === g.id} className={group.id === g.id ? "active" : ""} onClick={() => go(g.tabs.find((t) => t.id === last[g.id])?.id ?? g.tabs[0].id)}>
+            {/* Quem não administra só tem uma aba neste grupo: vale o nome dela. */}
+            {g.tabs.length > 1 ? g.name() : g.tabs[0].label}
+            {g.id === "inbox" && count > 0 && <span className="tab-count">{count}</span>}
           </button>
         ))}
       </div>
+      {group.tabs.length > 1 && (
+        <div className="segmented org-sub" role="tablist" aria-label={tr.inbox.within(group.name())}>
+          {group.tabs.map((t) => (
+            <button key={t.id} type="button" role="tab" aria-selected={shown === t.id} className={shown === t.id ? "active" : ""} onClick={() => go(t.id)}>
+              {t.label}
+              {t.count !== undefined && <span className="tab-count">{t.count}</span>}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* A chave recomeça os campos ao trocar de organização. */}
-      <div key={status.org} className="org-main">
-        {shown === "review" && <TeamQueue {...props} projects={projects} local={local} refresh={() => run("org_refresh")} startWithAi={startWithAi} openSettings={openSettings} />}
-        {shown === "handoffs" && <OrgHandoffs {...props} projects={projects} local={local} setStatus={setStatus} openProject={openProject} startWithAi={startWithAi} goJoin={() => setTab("join")} />}
+      <div key={`${status.org}:${place.n}`} className="org-main">
+        {shown === "inbox" && <OrgInbox {...props} open={openItem} onError={setError} openSettings={openSettings} />}
+        {shown === "review" && <TeamQueue {...props} start={start && { project: start.project, number: Number(start.target) }} projects={projects} local={local} refresh={() => run("org_refresh")} startWithAi={startWithAi} openSettings={openSettings} />}
+        {shown === "handoffs" && <OrgHandoffs {...props} start={start?.target} projects={projects} local={local} setStatus={setStatus} openProject={openProject} startWithAi={startWithAi} goJoin={() => go("join")} />}
         {shown === "daily" && <OrgDaily {...props} />}
-        {shown === "join" && <OrgJoin {...props} projects={projects} local={local} openProject={openProject} changed={changed} onError={setError} />}
+        {shown === "join" && <OrgJoin {...props} start={start?.project} projects={projects} local={local} openProject={openProject} changed={changed} onError={setError} />}
         {shown === "rules" && <TeamRules {...props} />}
-        {shown === "skills" && <Library {...props} local={local} setStatus={setStatus} onError={setError} />}
+        {shown === "skills" && <Library {...props} start={start && { version: start.target, update: start.kind === "skill_update" }} local={local} setStatus={setStatus} onError={setError} />}
         {shown === "members" && <OrgMembers {...props} invite={() => setInviting(true)} />}
         {shown === "teams" && <OrgTeams {...props} />}
         {shown === "projects" && <OrgProjects {...props} projects={projects} openProject={openProject} changed={changed} onError={setError} />}

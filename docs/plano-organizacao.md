@@ -128,7 +128,7 @@ ranking nem número por pessoa.
 - Um PR aparece para todos a partir do Git; no Supabase ficam só os metadados do time (quem pegou, pré-review,
   apontamentos, regras). Apontamentos podem citar trechos de código, e isso precisa estar dito aos membros.
 - IA sempre na máquina e na assinatura de quem pede.
-- Avisos: no começo, o computador de cada um verifica e avisa o próprio celular (precisa estar ligado). Envio
+- Avisos: o computador de cada um verifica e avisa ali mesmo (precisa estar ligado). Celular fica para depois. Envio
   pelo servidor exigiria uma Edge Function; fica para depois.
 - Comentários na linha são diferentes no GitHub e no GitLab: criar uma camada comum antes das telas.
 
@@ -151,7 +151,8 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 - **Porta fora da identidade do repositório:** o mesmo servidor usa portas diferentes em SSH e HTTPS.
 - **Uma conexão por computador.** O banco aceita várias organizações no mesmo projeto Supabase e o app alterna entre
   elas; organizações em projetos diferentes, só uma por vez.
-- **Sem laço em segundo plano:** o app lê a organização ao abrir a tela, ao atualizar e depois de cada mudança.
+- **Sem laço em segundo plano:** o app lê a organização ao abrir a tela, ao atualizar e depois de cada mudança. (Mudou com os
+  avisos, abaixo.)
 
 ## Como ficou a etapa 2
 - **Uma camada para os dois serviços** (`forge_review.rs`): fila, conversas, veredito e envio com a mesma cara. No GitHub o
@@ -164,7 +165,7 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 - **Regras são dado, não ordem:** entram no pedido à IA delimitadas, como critério.
 - **O obrigatório vale dentro do app.** Quem abre o PR por fora não é impedido; a fila mostra "sem pré-review".
 - **Ficou para depois:** sugestão de revisor pela carga, problemas que se repetem por repositório, regras no
-  `CLAUDE.md`/`AGENTS.md` por PR (hoje é copiar e colar), comentar em linha removida, avisos fora da tela e a fila no celular.
+  `CLAUDE.md`/`AGENTS.md` por PR (hoje é copiar e colar), comentar em linha removida e a fila no celular.
 
 ## Como ficou a etapa 3
 - **O pacote é conferido duas vezes** (`agent_skills/pack.rs`): ao publicar e de novo ao instalar, porque o servidor também
@@ -179,7 +180,7 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 - **Kit = skills com versão e regras.** Quem vê o projeto precisa ver a skill, então a de um time só entra em projeto que é
   só dele. O kit fica no banco; no repositório vai só o bloco de regras, com prévia e sem commit.
 - **Ficou para depois:** prompts de review e commit, snippets e runbooks, requisições HTTP, MCP e modelo do `.env` no kit;
-  arquivo do kit no repositório; assinatura de quem publica; avisos fora da tela.
+  arquivo do kit no repositório; assinatura de quem publica.
 
 ## Como ficou a etapa 4
 - **O roteiro é calculado, não gravado.** O app olha a pasta, o `.env`, o Docker e as skills a cada abertura. Só o que a pessoa
@@ -196,8 +197,25 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
   sai do banco na próxima escrita.
 - **O rascunho do daily não é o resumo pessoal:** usa só projetos que o time escolhido vê e deixa de fora horas, contagens, uso de
   IA e commits de outras pessoas.
-- **Ficou para depois:** avisos fora da tela, anexos e diff na passagem, exportar os dados da pessoa em um arquivo, resumo do dia do
+- **Ficou para depois:** anexos e diff na passagem, exportar os dados da pessoa em um arquivo, resumo do dia do
   lead e o roteiro para a organização inteira de uma vez.
+
+## Como ficaram os avisos
+- **Uma caixa em vez de uma lista de eventos.** "Para você" é calculada a cada leitura a partir do estado atual
+  (`org/inbox.rs`): o que foi resolvido some sozinho, e não há fila de eventos para sincronizar.
+- **Sem migração.** As respostas novas são lidas direto da tabela, com o RLS que já existia: só quem respondeu e quando, nunca o
+  texto. O banco continua na versão 4.
+- **O que foi avisado ou visto fica só no computador** (`org_alerts`), separado por servidor, organização e conta, e some ao sair
+  ou ser removido. A equipe não sabe quem viu o quê.
+- **Cada fonte tem a sua primeira leitura.** Um projeto novo, um login de Git recém-feito ou uma pasta recém-ligada não despejam
+  notificações.
+- **Poucas consultas:** a organização é relida por inteiro a cada 30 minutos e, no meio, só passagens, respostas e quem está
+  revisando. Nos PRs, primeiro a lista; o resto só do que mudou, com uma leitura completa por hora. Para em um quinto do limite.
+- **O silêncio adia, não descarta.** Um tipo desligado é descartado e não volta ao ser religado.
+- **Notificação pelo sistema, não pela janela** (`notice.rs`): a do WebKit no Linux depende de uma permissão que o app não pede.
+- **As 13 abas viraram 6 grupos,** com as mesmas telas dentro.
+- **Ficou para depois:** aviso no celular, daily novo, menção em comentário de PR, CI quebrado no próprio PR e mais de uma
+  organização ao mesmo tempo.
 
 ## Etapas
 | Etapa | Entrega | Por que nesta ordem |
@@ -207,6 +225,7 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 | 2 (feita) | Fila de revisão, pré-review, review na linha e checklist do dev | Maior dor e uso diário |
 | 3 (feita) | Biblioteca de skills, regras do time e kit do repositório | Reaproveita o gerenciador de skills |
 | 4 (feita) | Entrada de gente nova, passar o bastão e daily | Valor alto, depende do kit |
+| Avisos (feita) | Caixa "Para você" e notificações no computador | Sem aviso, o pedido espera até alguém abrir a tela |
 | 5 | Tarefas da equipe, colisões, entrega, incidentes e métricas | Só depois de o time usar o resto |
 
 Primeira versão para uso real: etapas 1 e 2 mais a biblioteca de skills, com as configurações acima no padrão.

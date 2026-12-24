@@ -34,7 +34,8 @@ Supabase está: em **supabase.com** (os passos abaixo) ou no **seu servidor**
    **sem fechar o SheepDesk**, crie a conta. O comando leva só o hash do código, vale por 1 dia e serve só nesse
    computador. Se fechar o app antes, copie e rode de novo.
 
-Depois, ative a verificação em duas etapas em **Você** e, se quiser, exija de todos em **Ajustes**.
+Depois, ative a verificação em duas etapas em **Você** e, se quiser, exija de todos em **Ajustes** (os dois ficam em **Você e
+ajustes**).
 
 ### Supabase no próprio servidor
 O Studio instalado (Coolify, Docker Compose) não tem as telas de Sign In / Providers nem de Hooks. Esses ajustes são
@@ -84,6 +85,31 @@ O projeto é o endereço do repositório: SSH e HTTPS, com ou sem `.git`, são o
 liga a própria pasta ou clona pelo app, e essa ligação fica só no computador dela. Para clonar, o app usa a conta do
 GitHub ou GitLab configurada nele; em outro servidor, vale o login que o Git da máquina já usa.
 
+## Para você
+É a tela inicial da organização. Junta o que espera uma ação sua, do mais urgente ao menos: revisão pedida a você ou ao time
+(conforme quem revisa em cada projeto), nova rodada em um PR que você já revisou, mudanças pedidas ou aprovação no seu PR,
+passagem de bastão, resposta em uma passagem, skill para aprovar, atualização de skill e o que falta do kit nos projetos cuja
+pasta você ligou. Um clique leva ao lugar certo, e o item some quando você o resolve. **Marcar como visto** o tira da
+contagem do menu.
+
+- PR sem revisor escolhido aparece para todos os que podem revisar, até alguém tocar em **Estou revisando** ou dar um veredito.
+- Nos projetos marcados com **Não trabalho neste**, só aparece o que pediram a você pelo nome.
+- Os passos novos do kit aparecem só para quem já marcou algum passo daquele projeto.
+
+### Avisos no computador
+Com uma conta conectada, o app verifica a cada 5 minutos e mostra uma notificação do sistema para o que é novo, mesmo com a
+janela fechada na bandeja. Por isso, com os avisos ligados, fechar a janela deixa o app na bandeja; para encerrar, use **Sair**
+no menu dela. Clicar na notificação abre a caixa.
+
+- A primeira leitura não avisa, o mesmo item não avisa duas vezes, e vários de uma vez viram uma notificação só.
+- A notificação mostra o tipo, o projeto e um título curto (do PR, da passagem ou da skill). Nunca o erro, o problema, a
+  resposta, a branch, o nome de uma pessoa ou de uma variável.
+- Em **Avisos ligados** você desliga tudo ou só alguns tipos e define um horário de silêncio. O que chega no silêncio vira um
+  aviso quando ele termina. Com tudo desligado, o app não verifica em segundo plano.
+- Se o GitHub ou o GitLab falha ou está perto do limite de consultas, o app espera mais. Sem login no serviço, os PRs daquele
+  projeto não aparecem na caixa, e ela diz por quê.
+- Ao sair da conta, trocar de organização ou ser removido, o que estava guardado neste computador sobre os avisos é apagado.
+
 ## Revisão de código
 O GitHub ou o GitLab continua sendo a verdade: o review enviado pelo app é um review comum, com o login da pessoa, e
 quem não usa o SheepDesk vê e responde normalmente. O app não aprova nem mescla sozinho.
@@ -91,7 +117,7 @@ quem não usa o SheepDesk vê e responde normalmente. O app não aprova nem mesc
 Cada pessoa usa o próprio login. Servidor próprio (GitHub Enterprise ou GitLab) precisa estar em **IA e integrações**: o
 app não manda token a um servidor que você não configurou, mesmo que ele esteja no cadastro de um projeto.
 
-- **Fila** (aba Revisão): os PRs e MRs abertos de todos os projetos, separados por quem tem a vez, com o que espera há
+- **Fila de PRs** (em Revisão): os PRs e MRs abertos de todos os projetos, separados por quem tem a vez, com o que espera há
   mais tempo primeiro. Mostra CI, rodadas, comentários abertos, pré-review e sinais como banco, login e falta de teste.
   Lê os 50 mais recentes por repositório (30 no GitLab).
 - **Revisar:** abra o PR, toque em **Estou revisando** (só a equipe vê, no SheepDesk) e comente tocando no número da
@@ -102,10 +128,10 @@ app não manda token a um servidor que você não configurou, mesmo que ele este
 - **O que foi pedido:** cada comentário em aberto vira um item. O autor abre o arquivo na linha, corrige com IA, responde
   e marca como resolvido.
 - **Pré-review:** ao criar um PR pelo app, a IA do autor revisa a branch antes. Ele corrige ou diz por que não se aplica.
-- **Regras** (aba Regras): textos curtos que a IA de todos usa. Um comentário vira regra em **Virar regra do time**.
+- **Regras** (em Revisão): textos curtos que a IA de todos usa. Um comentário vira regra em **Virar regra do time**.
 
 ### Configurar
-Na aba **Regras**, para toda a organização ou por projeto. Mudam: administradores, tech leads e, nos projetos só do seu
+Em **Revisão › Regras**, para toda a organização ou por projeto. Mudam: administradores, tech leads e, nos projetos só do seu
 time, quem o lidera.
 
 | Opção | Padrão | O que faz |
@@ -120,7 +146,7 @@ GitLab. No GitLab, o estado "mudanças pedidas" depende da versão, do plano e d
 for registrado, os comentários vão do mesmo jeito e o app avisa.
 
 ## Biblioteca de skills
-Na aba **Skills**. Uma skill orienta a IA e pode trazer programas que ela executa no computador de quem instala. Por isso
+Em **Projetos e skills › Skills**. Uma skill orienta a IA e pode trazer programas que ela executa no computador de quem instala. Por isso
 nada é instalado nem atualizado sozinho, e o app nunca executa o conteúdo.
 
 - **Publicar:** em **Skills › Publicar uma skill**, ou em **Central de IAs › Skills › Publicar na equipe**. Escolha o
@@ -153,7 +179,7 @@ os **primeiros passos**, um por linha. Valores não entram: o banco não tem cam
 senha. Essa busca não reconhece tudo, então não escreva senhas ali.
 
 ## Entrar no time
-Na aba **Entrar no time**, cada projeto que você vê vira uma lista do que falta neste computador. Dá para parar e voltar
+Em **Projetos e skills › Entrar no time**, cada projeto que você vê vira uma lista do que falta neste computador. Dá para parar e voltar
 depois. O progresso fica só aqui: a equipe não vê quem fez o quê. Cada ação depende de um clique seu.
 
 - **Código:** clone, depois de ver o endereço, ou ligue a pasta que já tem. São aceitos só endereços HTTPS e SSH, e o token
@@ -165,7 +191,7 @@ depois. O progresso fica só aqui: a equipe não vê quem fez o quê. Cada açã
 - **Skills da equipe** e **primeiros passos** vêm do kit.
 
 ## Passar o bastão e pedir ajuda
-Na aba **Bastão**, escolha projeto, quem recebe (uma pessoa, um time ou os líderes) e conte o problema, o erro e o que já
+Em **Colaboração › Bastão**, escolha projeto, quem recebe (uma pessoa, um time ou os líderes) e conte o problema, o erro e o que já
 tentou. Se quiser, a sua IA resume uma conversa da pasta do projeto, e você edita o resumo.
 
 - **Antes de enviar**, o app mostra exatamente o que sai e troca o que reconhece como senha ou token por uma marca. A busca
@@ -177,7 +203,7 @@ tentou. Se quiser, a sua IA resume uma conversa da pasta do projeto, e você edi
   de enviado.
 
 ## Daily do time
-Na aba **Daily**, cada pessoa publica o próprio texto para um time de que faz parte, com os bloqueios em um campo separado.
+Em **Colaboração › Daily**, cada pessoa publica o próprio texto para um time de que faz parte, com os bloqueios em um campo separado.
 **Montar rascunho** usa os seus commits, tarefas e PRs, só dos projetos que esse time vê. Nada é publicado sem o seu clique.
 
 O time, os administradores e os tech leads leem tudo em uma tela, com os bloqueios no alto. O daily não tem hora, tempo, uso
@@ -197,7 +223,8 @@ de IA nem contagem, e o app não mostra quem não publicou. Você edita e apaga 
   menos que ela tenha ido para os líderes.
 - **O time, administradores e tech leads:** os dailies do time.
 - **Dono do projeto Supabase:** o banco inteiro.
-- **Nunca enviado:** quanto tempo ou IA cada um usa, quais skills cada um instalou, o progresso em Entrar no time, pastas, código, valores do
+- **Nunca enviado:** quanto tempo ou IA cada um usa, quais skills cada um instalou, o progresso em Entrar no time, o que cada um viu ou
+  desligou nos avisos, pastas, código, valores do
   `.env`, conversas com a IA, terminais, bancos e servidores. Tarefas, commits e resumos de conversa só saem se a própria
   pessoa os puser em um daily ou em uma passagem de bastão.
 
@@ -254,13 +281,16 @@ dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o 
 ## Limites
 - Um computador se conecta a uma organização por vez. Várias organizações no mesmo projeto Supabase aparecem em um
   seletor.
-- O app não atualiza sozinho em segundo plano: lê ao abrir a tela e ao tocar em Atualizar.
+- Com os avisos desligados, o app só lê a organização ao abrir a tela e ao tocar em Atualizar.
+- Os avisos dependem do computador ligado e do app aberto ou na bandeja. A cada verificação, no máximo 12 projetos têm a fila
+  de PRs consultada; com mais que isso, eles se revezam.
 - A organização não aparece no celular.
 - As marcas nos arquivos de uma skill (executa, acessa a rede, cita credenciais) e a busca por senhas são pistas, não
   garantia. Leia antes de instalar.
 - Excluir um time ou projeto apaga as skills publicadas só para ele, as passagens de bastão e, no caso do time, os dailies.
   Quem sai da organização leva junto o que escreveu em passagens e dailies.
 - Por pessoa, até 100 passagens de bastão guardadas; por projeto, até 200 variáveis no modelo do `.env`.
-- O app não avisa sobre passagem ou daily novo: o número aparece na aba quando você abre a tela.
+- Daily novo não gera aviso.
+- No Linux, a notificação depende do ambiente gráfico. No Windows, só aparece no app instalado, não ao rodar do código-fonte.
 - Conferir o gancho faz dois pedidos de cadastro inválidos de propósito. Eles não criam conta, mas aparecem como erro
   no registro do Auth.

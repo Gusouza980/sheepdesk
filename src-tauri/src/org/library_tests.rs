@@ -286,3 +286,32 @@ pub fn round_trip(publish: &dyn Fn(Value) -> Result<Value, String>, files: &dyn 
     lab.put(&s, &v, &got, &item.places[0], false).unwrap();
     assert_eq!(lab.states(&[s]), [("h0:claude".into(), "installed", Some(1)), ("h0:agents".into(), "installed", Some(1))]);
 }
+
+#[test]
+fn o_que_a_caixa_mostra_da_biblioteca() {
+    let (a, b, c) = (pack("um"), pack("dois"), pack("três"));
+    let mut s = skill(&[&a, &b, &c]);
+    s.versions[0].status = "pending".into();
+    let here = |state: &'static str, project_id: Option<i64>, number: i64, pinned: bool| Here {
+        skill: "s1".into(), name: "revisar".into(), root_id: "r".into(), ai: "claude", place: String::new(), project_id, path: String::new(),
+        state, version: Some(format!("v{number}")), number: Some(number), pinned,
+    };
+    let kit = |version: &str| vec![Asked { project_id: "p".into(), skill_id: "s1".into(), version_id: version.into() }];
+    let folders = [("p".to_string(), 7)];
+    let updates = |s: &Skill, kit: &[Asked], h: Here| compare(std::slice::from_ref(s), kit, &[h], &folders).updates.into_iter().map(|(v, _)| v).collect::<Vec<_>>();
+    assert_eq!(updates(&s, &[], here("installed", None, 1, false)), ["v2"], "a pendente não conta");
+    assert!(updates(&s, &[], here("installed", None, 2, false)).is_empty());
+    assert!(updates(&s, &[], here("installed", None, 1, true)).is_empty(), "fixada");
+    assert!(updates(&s, &[], here("modified", None, 1, false)).is_empty(), "mudada pela pessoa");
+    assert!(updates(&s, &[], here("installed", None, 3, false)).is_empty(), "mais nova que a disponível");
+    // Dentro do projeto vale a versão do kit, até para voltar.
+    assert_eq!(updates(&s, &kit("v1"), here("installed", Some(7), 2, false)), ["v1"]);
+    assert_eq!(updates(&s, &kit("v1"), here("installed", Some(8), 1, false)), ["v2"]);
+
+    let missing = |s: &Skill, version: &str, h: &[Here]| compare(std::slice::from_ref(s), &kit(version), h, &folders).missing.contains_key("p");
+    assert!(missing(&s, "v2", &[]) && missing(&s, "v2", &[here("installed", Some(8), 2, false)]));
+    assert!(!missing(&s, "v2", &[here("installed", None, 2, false)]) && !missing(&s, "v2", &[here("modified", Some(7), 1, false)]));
+    assert!(!missing(&s, "v3", &[]), "ainda não aprovada");
+    s.archived = true;
+    assert!(!missing(&s, "v2", &[]) && updates(&s, &[], here("installed", None, 1, false)).is_empty());
+}

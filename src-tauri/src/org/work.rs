@@ -26,6 +26,7 @@ pub fn change(a: &App, name: &str, mut args: Value) -> Result<(Value, Status), S
     let _turn = a.org.gate.lock().unwrap_or_else(|e| e.into_inner());
     args["p_org"] = json!(a.org.org_id()?);
     let done = a.org.change(name, args)?;
+    alerts::changed(a);
     Ok((done, a.org.status()))
 }
 

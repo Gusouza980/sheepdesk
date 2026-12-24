@@ -17,6 +17,8 @@ type Props = OrgProps & {
   refresh: () => Promise<unknown>;
   startWithAi: (launch: InitialLaunch) => void;
   openSettings: () => void;
+  /** O PR a abrir ao entrar. */
+  start?: { project: string; number: number };
 };
 type Item = Entry & { project: string; forge: QueueProject["forge"] };
 type Filter = "all" | "asked" | "mine";
@@ -47,7 +49,7 @@ export default function TeamQueue(props: Props) {
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [only, setOnly] = useState("");
-  const [open, setOpen] = useState<{ project: string; number: number } | null>(null);
+  const [open, setOpen] = useState<{ project: string; number: number } | null>(props.start && view.projects.some((p) => p.id === props.start!.project) ? props.start : null);
 
   const load = useCallback(async () => {
     setLoading(true);

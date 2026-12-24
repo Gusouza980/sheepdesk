@@ -1,5 +1,5 @@
 // Aba "Skills" da organização: a biblioteca, o que está instalado aqui e o kit de cada projeto.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AI_NAME, agentSkills, type TrashItem } from "./agentSkills";
 import { IconAlert, IconCheck, IconChevronRight, IconDownload, IconPlus, IconRefresh } from "./Icons";
 import {
@@ -14,7 +14,7 @@ import ProjectStart from "./ProjectStart";
 import { canSetStandards } from "./team";
 import { tr } from "./i18n";
 
-type Props = OrgProps & { local: Local[]; setStatus: (s: OrgStatus) => void; onError: (text: string) => void };
+type Props = OrgProps & { local: Local[]; setStatus: (s: OrgStatus) => void; onError: (text: string) => void; /** A versão a conferir (ou a instalar) ao entrar. */ start?: { version: string; update: boolean } };
 type Opened =
   | { kind: "publish" }
   | { kind: "review"; skill: LibrarySkill; version: SkillVersion }
@@ -25,7 +25,10 @@ export default function Library(props: Props) {
   const { view, busy, onError } = props;
   const [mode, setMode] = useState<"library" | "kit">("library");
   const [here, setHere] = useState<LocalLibrary | null>(null);
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const [opened, setOpened] = useState<Opened | null>(() => {
+    const skill = props.start && !props.start.update ? view.skills?.skills.find((s) => s.versions.some((v) => v.id === props.start!.version)) : undefined;
+    return skill ? { kind: "review", skill, version: skill.versions.find((v) => v.id === props.start!.version)! } : null;
+  });
   const [removed, setRemoved] = useState<TrashItem | null>(null);
   const library = view.skills;
 
@@ -45,6 +48,15 @@ export default function Library(props: Props) {
     return out;
   }, [props.local]);
   const jobs = useMemo(() => (library && here ? updates(library, here.here, folders) : []), [library, here, folders]);
+
+  // Veio da caixa por uma atualização: abre a prévia dela, uma vez, quando a pasta tiver sido lida.
+  const wanted = useRef(props.start?.update ? props.start.version : null);
+  useEffect(() => {
+    const job = jobs.find((j) => j.version === wanted.current);
+    if (!job) return;
+    wanted.current = null;
+    setOpened({ kind: "install", jobs: [job], updating: true });
+  }, [jobs]);
 
   if (!library) return <div className="banner warning small"><span className="grow">{tr.library.needsUpdate}</span></div>;
 

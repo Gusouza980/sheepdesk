@@ -128,6 +128,8 @@ pub struct Entry {
     pub turn: Turn,
     /// O último veredito de cada pessoa.
     pub opinions: Vec<Opinion>,
+    /// O último veredito de quem usa o app.
+    pub yours: Option<Opinion>,
     /// Quantas vezes pediram mudanças.
     pub rounds: u64,
     pub open_threads: u64,
@@ -462,6 +464,7 @@ fn github_entry(v: &Value, me: &str, codeowners: Option<&str>, large: u64) -> En
         open_threads: nodes(&v["reviewThreads"]).filter(|t| t["isResolved"] == false).count() as u64,
         signals: signals(paths(), number("additions") + number("deletions"), large),
         owner: codeowners.and_then(|c| owns(c, paths(), me)),
+        yours: opinions.iter().find(|o| same(&o.author, me)).cloned(),
         opinions,
         author,
         head_sha,
@@ -742,14 +745,19 @@ impl GitLab {
     }
 
     pub fn queue(&self, owner: &str, repo: &str, by_owner: bool, large: u64) -> Result<Vec<Entry>, String> {
+        self.queue_from(owner, repo, by_owner, large, &self.open_pulls(owner, repo)?, &[])
+    }
+
+    /// A fila a partir da lista de MRs. Os que estão em `known` não são lidos de novo.
+    pub fn queue_from(&self, owner: &str, repo: &str, by_owner: bool, large: u64, list: &[Pull], known: &[Entry]) -> Result<Vec<Entry>, String> {
         let me = self.user()?;
         let proj = gitlab::project_id(owner, repo)?;
-        let list = self.open_pulls(owner, repo)?;
         let branch = list.first().map(|p| p.base.clone()).unwrap_or_default();
         let codeowners = if by_owner && !list.is_empty() { self.codeowners(&proj, &branch)? } else { None };
         let numbers: Vec<u64> = list.iter().take(GITLAB_QUEUE_MAX).map(|p| p.number).collect();
+        let mut out: Vec<Entry> = known.iter().filter(|e| numbers.contains(&e.number)).cloned().collect();
+        let numbers: Vec<u64> = numbers.into_iter().filter(|n| !known.iter().any(|e| e.number == *n)).collect();
         // Poucas de cada vez: instâncias próprias costumam ser pequenas.
-        let mut out = Vec::new();
         for group in numbers.chunks(6) {
             let done: Vec<Result<Entry, String>> = std::thread::scope(|s| {
                 let jobs: Vec<_> = group
@@ -795,6 +803,7 @@ impl GitLab {
             open_threads: talk.threads.iter().filter(|t| t.resolved == Some(false)).count() as u64,
             signals: signals(paths(), additions + deletions, large),
             owner: codeowners.and_then(|c| owns(c, paths(), me)),
+            yours: opinions.iter().find(|o| same(&o.author, me)).cloned(),
             opinions,
             title: m.pull.title,
             url: m.pull.url,

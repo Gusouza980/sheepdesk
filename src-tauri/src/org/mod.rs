@@ -2,13 +2,15 @@
 //! com login, sessão, segunda etapa e versão de banco próprios.
 //!
 //! Quem decide o que cada um vê e faz é o banco (supabase-org/migrations). Aqui só se pede e se
-//! mostra. Sem organização configurada, nada daqui vai à rede; com ela, só quando a tela é aberta,
-//! atualizada ou usada: não há laço em segundo plano. O último estado lido fica em disco para
-//! funcionar sem internet, e é apagado ao sair ou ao deixar de ser membro.
+//! mostra. Sem organização configurada, nada daqui vai à rede; com ela, quando a tela é aberta,
+//! atualizada ou usada e, com os avisos ligados, de tempos em tempos (`alerts`). O último estado lido
+//! fica em disco para funcionar sem internet, e é apagado ao sair ou ao deixar de ser membro.
 
+pub mod alerts;
 pub mod daily;
 mod envmodel;
 pub mod handoff;
+mod inbox;
 mod invite;
 pub mod library;
 mod links;
@@ -31,6 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
 
+pub use alerts::SCHEMA as ALERTS_SCHEMA;
 pub use library::SCHEMA as LIBRARY_SCHEMA;
 pub use links::SCHEMA as LINKS_SCHEMA;
 pub use onboard::SCHEMA as PROGRESS_SCHEMA;
@@ -134,6 +137,8 @@ pub struct Org {
     offline: Arc<Mutex<Option<String>>>,
     /// Uma operação de rede por vez: uma leitura lenta não grava por cima de uma saída da conta.
     gate: Arc<Mutex<()>>,
+    /// O que os avisos já leram nesta execução.
+    pub watch: alerts::Watch,
 }
 
 /// O que a tela mostra. Montado sem rede.
@@ -228,6 +233,7 @@ impl Org {
             schema: Default::default(),
             offline: Default::default(),
             gate: Default::default(),
+            watch: Default::default(),
         }
     }
 
@@ -340,15 +346,25 @@ impl Org {
     }
 
     fn rpc_within(&self, name: &str, args: Value, timeout: Duration) -> Result<Value, Fail> {
+        self.send(&format!("rpc/{name}"), Some(args), timeout)
+    }
+
+    /// Lê linhas de uma tabela. O banco devolve só as que esta conta pode ver.
+    fn rows(&self, path: &str) -> Result<Vec<Value>, Fail> {
+        Ok(self.send(path, None, TIMEOUT)?.as_array().cloned().unwrap_or_default())
+    }
+
+    /// Com corpo, chama uma função; sem, só lê.
+    fn send(&self, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, Fail> {
         let mut again = true;
         loop {
             let (server, token) = self.access()?;
-            let sent = crate::http::agent_with(Some(timeout))
-                .post(format!("{}/rest/v1/rpc/{name}", server.url))
-                .header("apikey", &server.key)
-                .header("authorization", format!("Bearer {token}"))
-                .header("content-type", "application/json")
-                .send(args.to_string());
+            let (agent, url) = (crate::http::agent_with(Some(timeout)), format!("{}/rest/v1/{path}", server.url));
+            let bearer = format!("Bearer {token}");
+            let sent = match &body {
+                Some(args) => agent.post(url).header("apikey", &server.key).header("authorization", bearer).header("content-type", "application/json").send(args.to_string()),
+                None => agent.get(url).header("apikey", &server.key).header("authorization", bearer).call(),
+            };
             let mut res = sent.map_err(|e| Fail::Offline(tr!("Sem conexão com o servidor: {e}", "No connection to the server: {e}")))?;
             let status = res.status().as_u16();
             let text = res.body_mut().read_to_string().map_err(|e| Fail::Offline(e.to_string()))?;
@@ -397,13 +413,7 @@ impl Org {
             server::Schema::AppTooOld(_) => return Err(Fail::Said(server::APP_TOO_OLD.into())),
             _ => {}
         }
-        let me = self.rpc("sheepdesk_org_me", json!({}))?;
-        if me["state"] == "needs_code" {
-            return Err(self.ended(&mut self.session.lock().unwrap(), Lost::TwoSteps));
-        }
-        // "forte" só com a segunda etapa cumprida: ativada em outro computador, aparece aqui também.
-        *self.mfa.lock().unwrap() = if me["state"] == "strong" { Mfa::On } else { Mfa::Off };
-        let orgs: Vec<Membership> = serde_json::from_value(me["orgs"].clone()).unwrap_or_default();
+        let orgs = self.memberships()?;
         let config = self.config();
         let chosen = orgs.iter().find(|o| o.id == config.org).or(orgs.first()).cloned();
         let id = chosen.as_ref().map(|o| o.id.clone()).unwrap_or_default();
@@ -421,7 +431,7 @@ impl Org {
                 snapshot["skills"] = self.rpc("sheepdesk_org_skills_state", json!({ "p_org": org.id }))?;
             }
             if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(..=3))) {
-                snapshot["work"] = self.rpc("sheepdesk_org_work_state", json!({ "p_org": org.id }))?;
+                snapshot["work"] = self.work(&org.id)?;
             }
             if org.role == "admin" {
                 view.admin = Some(self.rpc("sheepdesk_org_admin_info", json!({ "p_org": org.id }))?);
@@ -430,6 +440,67 @@ impl Org {
         let _ = write_private(&self.cache, &serde_json::to_string(&view).unwrap_or_default());
         *self.view.lock().unwrap() = view;
         Ok(())
+    }
+
+    /// As organizações desta conta, agora.
+    fn memberships(&self) -> Result<Vec<Membership>, Fail> {
+        let me = self.rpc("sheepdesk_org_me", json!({}))?;
+        if me["state"] == "needs_code" {
+            return Err(self.ended(&mut self.session.lock().unwrap(), Lost::TwoSteps));
+        }
+        // "forte" só com a segunda etapa cumprida: ativada em outro computador, aparece aqui também.
+        *self.mfa.lock().unwrap() = if me["state"] == "strong" { Mfa::On } else { Mfa::Off };
+        Ok(serde_json::from_value(me["orgs"].clone()).unwrap_or_default())
+    }
+
+    /// O kit e as passagens. `talk` diz quem respondeu cada passagem aberta e quando, sem o texto.
+    fn work(&self, org: &str) -> Result<Value, Fail> {
+        let mut work = self.rpc("sheepdesk_org_work_state", json!({ "p_org": org }))?;
+        let answered = work["handoffs"].as_array().into_iter().flatten().any(|h| h["closed_at"].is_null() && h["replies"].as_u64().unwrap_or(0) > 0);
+        if answered {
+            let rows = self.rows(&format!("org_handoff_replies?select=handoff_id,author_id,at&org_id=eq.{org}&order=at.desc&limit=1000"))?;
+            work["talk"] = inbox::talk(&work, &rows);
+        }
+        Ok(work)
+    }
+
+    /// A leitura dos avisos: só o que muda a toda hora, em duas a quatro consultas pequenas. `false`:
+    /// falta o resto ou mudou algo maior (organização, papel), e é preciso ler tudo.
+    fn read_light(&self) -> Result<bool, Fail> {
+        let schema = *self.schema.lock().unwrap();
+        let version = match schema {
+            server::Schema::Unknown | server::Schema::Missing | server::Schema::AppTooOld(_) => return Ok(false),
+            server::Schema::Outdated(v) => v,
+            _ => server::SCHEMA,
+        };
+        let known = self.view.lock().unwrap().clone();
+        let org = self.config().org;
+        if known.snapshot.is_none() || self.memberships()? != known.orgs {
+            return Ok(false);
+        }
+        let work = if version >= 4 { Some(self.work(&org)?) } else { None };
+        let claims = if version >= 2 { Some(self.rows(&format!("org_review_claims?select=project_id,number,user_id,since&org_id=eq.{org}&since=gte.{}", crate::team_review::iso(crate::now() - 14 * 86_400)))?) } else { None };
+        let mut view = self.view.lock().unwrap();
+        let Some(snapshot) = view.snapshot.as_mut() else { return Ok(false) };
+        if let Some(work) = work {
+            snapshot["work"] = work;
+        }
+        if let Some(claims) = claims {
+            snapshot["review"]["claims"] = json!(claims);
+        }
+        let _ = write_private(&self.cache, &serde_json::to_string(&*view).unwrap_or_default());
+        Ok(true)
+    }
+
+    /// Lê em segundo plano, sem mexer no que a tela diz quando falha. Devolve se leu tudo.
+    fn read_quietly(&self, full: bool) -> Result<bool, Fail> {
+        let _turn = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if !full && self.read_light()? {
+            return Ok(false);
+        }
+        self.read()?;
+        *self.offline.lock().unwrap() = None;
+        Ok(true)
     }
 
     /// Uma mudança no banco, seguida de uma leitura nova.
@@ -762,7 +833,10 @@ async fn with(app: State<'_, App>, f: impl FnOnce(&App) -> Result<(), String> + 
     blocking(app, move |a| {
         let gate = a.org.gate.clone();
         let _turn = gate.lock().unwrap_or_else(|e| e.into_inner());
-        f(&a)?;
+        let done = f(&a);
+        // Saiu, foi removida ou trocou de organização: os avisos esquecem o que era de lá.
+        alerts::tidy(&a);
+        done?;
         Ok(a.org.status())
     })
     .await
@@ -981,14 +1055,21 @@ pub async fn org_link(app: State<'_, App>, project: String, local: i64, force: b
     blocking(app, move |a| {
         let key = a.org.view.lock().unwrap().snapshot.as_ref().map(links::shared).unwrap_or_default().into_iter().find(|(id, _)| *id == project).map(|(_, key)| key);
         let key = key.ok_or_else(|| server::text_of("sheepdesk_org:not_found").unwrap_or_default())?;
-        links::link(&a, &project, &key, local, force)
+        links::link(&a, &project, &key, local, force)?;
+        alerts::changed(&a);
+        Ok(())
     })
     .await
 }
 
 #[tauri::command]
 pub async fn org_unlink(app: State<'_, App>, project: String) -> Result<(), String> {
-    blocking(app, move |a| links::unlink(&a.db.lock().unwrap(), &project)).await
+    blocking(app, move |a| {
+        links::unlink(&a.db.lock().unwrap(), &project)?;
+        alerts::changed(&a);
+        Ok(())
+    })
+    .await
 }
 
 /// O endereço do repositório de um projeto local, para cadastrá-lo na equipe.

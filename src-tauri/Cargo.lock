@@ -3823,7 +3823,9 @@ dependencies = [
  "tauri-plugin-updater",
  "toml_edit",
  "ureq",
+ "windows",
  "yaml-rust2",
+ "zbus",
 ]
 
 [[package]]

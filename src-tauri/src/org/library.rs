@@ -39,6 +39,14 @@ struct Skill {
     versions: Vec<Version>,
 }
 
+/// Uma skill que o kit de um projeto pede.
+#[derive(Clone, Debug, Deserialize)]
+struct Asked {
+    project_id: String,
+    skill_id: String,
+    version_id: String,
+}
+
 impl Skill {
     fn hashes(&self) -> Vec<String> {
         self.versions.iter().map(|v| v.hash.clone()).collect()
@@ -229,6 +237,54 @@ fn scope(a: &App) -> Result<(String, String), String> {
     Ok((a.org.server()?.url, a.org.org_id()?))
 }
 
+/// O que a caixa "Para você" mostra da biblioteca: (versão, nome da skill).
+#[derive(Debug, Default, PartialEq)]
+pub struct Needs {
+    pub updates: Vec<(String, String)>,
+    /// Do kit de cada projeto, o que não está em nenhum lugar que valha para ele.
+    pub missing: HashMap<String, Vec<(String, String)>>,
+}
+
+/// `folders`: a pasta deste computador de cada projeto da equipe.
+pub(super) fn needs(a: &App, folders: &[(String, i64)]) -> Result<Needs, String> {
+    let skills = library(a)?;
+    if skills.is_empty() {
+        return Ok(Needs::default());
+    }
+    let kit: Vec<Asked> = a.org.view.lock().unwrap().snapshot.as_ref().and_then(|s| serde_json::from_value(s["skills"]["kit"].clone()).ok()).unwrap_or_default();
+    let ((server, org), env) = (scope(a)?, env(a)?);
+    let here = look(&env, &a.db.lock().unwrap(), &server, &org, &skills)?.here;
+    Ok(compare(&skills, &kit, &here, folders))
+}
+
+/// O mesmo critério da tela (`updates` e `kitRows` em library.ts).
+fn compare(skills: &[Skill], kit: &[Asked], here: &[Here], folders: &[(String, i64)]) -> Needs {
+    let mut out = Needs::default();
+    let folder = |project: &str| folders.iter().find(|(p, _)| p == project).map(|(_, id)| *id);
+    for h in here.iter().filter(|h| h.state == "installed" && !h.pinned) {
+        let Some(s) = skills.iter().find(|s| s.id == h.skill && !s.archived) else { continue };
+        let asked = h.project_id.and_then(|id| kit.iter().find(|k| k.skill_id == s.id && folder(&k.project_id) == Some(id)));
+        let want = match asked {
+            Some(k) => s.versions.iter().find(|v| v.id == k.version_id && v.status == "approved"),
+            None => s.before(i64::MAX),
+        };
+        let now = s.versions.iter().find(|v| Some(&v.id) == h.version.as_ref());
+        let (Some(want), Some(now)) = (want, now) else { continue };
+        if want.hash != now.hash && (asked.is_some() || want.number > now.number) && !out.updates.iter().any(|(v, _)| *v == want.id) {
+            out.updates.push((want.id.clone(), s.name.clone()));
+        }
+    }
+    for k in kit {
+        let Some(s) = skills.iter().find(|s| s.id == k.skill_id && !s.archived) else { continue };
+        let Some(v) = s.versions.iter().find(|v| v.id == k.version_id && v.status == "approved") else { continue };
+        let place = |h: &&Here| h.skill == s.id && h.state != "gone" && (h.project_id.is_none() || h.project_id == folder(&k.project_id));
+        if !here.iter().any(|h| place(&h)) {
+            out.missing.entry(k.project_id.clone()).or_default().push((v.id.clone(), s.name.clone()));
+        }
+    }
+    out
+}
+
 /// Onde cada skill da biblioteca está instalada neste computador. Sem rede.
 #[tauri::command]
 pub async fn library_local(app: State<'_, App>) -> Result<LocalLibrary, String> {
@@ -251,7 +307,10 @@ pub async fn library_pin(app: State<'_, App>, skill: String, root_id: String, pi
         let roots = places::roots(&env);
         let dir = roots.iter().find(|r| r.id == root_id).ok_or_else(not_found)?.dir.join(&s.name);
         save_record(&db, &server, &org, &dir, &s.name, &Record { skill: s.id.clone(), version: v.id.clone(), number: v.number, hash: v.hash.clone(), pinned })?;
-        look(&env, &db, &server, &org, &skills)
+        let now = look(&env, &db, &server, &org, &skills)?;
+        drop(db);
+        alerts::changed(&a);
+        Ok(now)
     })
     .await
 }
@@ -515,7 +574,7 @@ pub async fn library_install(app: State<'_, App>, items: Vec<Chosen>) -> Result<
             a.org.refresh()?;
         }
         let (skills, (server, org), env) = (library(&a)?, scope(&a)?, env(&a)?);
-        Ok(items
+        let done = items
             .iter()
             .map(|c| {
                 let name = version_of(&skills, &c.version).map(|(s, _)| s.name.clone()).unwrap_or_default();
@@ -529,7 +588,9 @@ pub async fn library_install(app: State<'_, App>, items: Vec<Chosen>) -> Result<
                 };
                 Done { version: c.version.clone(), name, root_id: c.root_id.clone(), error, replaced }
             })
-            .collect())
+            .collect();
+        alerts::changed(&a);
+        Ok(done)
     })
     .await
 }

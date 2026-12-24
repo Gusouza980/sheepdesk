@@ -1178,6 +1178,18 @@ fn upgrade_and_work() {
         assert!(!p.values("org_handoff_replies", "handoff_id").contains(&to_bia));
     }
     said(reply(&bia, &to_bia, " \n"), "bad_handoff");
+    // A leitura dos avisos: quem respondeu por último, só para quem vê a passagem.
+    for (p, authors) in [(&bia, Some([fabi.id(), bia.id()])), (&fabi, Some([fabi.id(), bia.id()])), (&ana, None), (&davi, None), (&zeca, None)] {
+        p.org.refresh().unwrap();
+        ana.act(Action::ClaimReview { project: open.clone(), number: 77, take: true }).unwrap();
+        assert!(!p.org.read_quietly(false).unwrap(), "{}: só o que muda a toda hora", p.name);
+        let view = p.org.status().view.unwrap();
+        assert_eq!(view["work"]["talk"][&to_bia]["authors"], authors.map_or(Value::Null, |a| json!(a)), "{}", p.name);
+        assert!(!view.to_string().contains("Estou vendo"));
+        let claimed = view["review"]["claims"].as_array().unwrap().iter().any(|c| c["number"] == 77 && c["user_id"] == ana.id().as_str());
+        assert_eq!(claimed, p.name != "zeca", "{}", p.name);
+    }
+    ana.act(Action::ReleaseReview { project: open.clone(), number: 77 }).unwrap();
     close(&bia, &to_bia, true).unwrap();
     said(reply(&fabi, &to_bia, "x"), "handoff_closed");
     close(&fabi, &to_bia, false).unwrap();

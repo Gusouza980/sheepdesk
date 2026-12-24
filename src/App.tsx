@@ -101,6 +101,7 @@ import {
   IconZap,
   SheepLogo,
 } from "./Icons";
+import { useInboxCount } from "./inbox";
 import { decimal, isBackendMessage, language, tr } from "./i18n";
 
 const portUrl = (port: number, label?: PortLabel) => `http://localhost:${port}${label?.path ?? ""}`;
@@ -145,6 +146,12 @@ export default function App() {
   const snippetsScreen = screen === "snippets";
   const serversScreen = screen === "servers";
   const orgScreen = screen === "org";
+  /** Muda a cada clique numa notificação da equipe. */
+  const [orgHome, setOrgHome] = useState(0);
+  const orgCount = useInboxCount(useCallback(() => {
+    setScreen("org");
+    setOrgHome((n) => n + 1);
+  }, []));
   const [servers, setServers] = useState<Server[]>([]);
   const [serversBlocked, setServersBlocked] = useState(false);
   const reloadServers = useCallback(() => {
@@ -882,6 +889,7 @@ export default function App() {
           <button className={"nav" + (orgScreen ? " active" : "")} onClick={() => setScreen("org")}>
             <IconUsers size={16} />
             <span className="grow">{tr.org.title}</span>
+            {orgCount > 0 && <span className="nav-badge" title={tr.inbox.menuCount(orgCount)}>{orgCount}</span>}
           </button>
           <button className="nav" onClick={() => setRemoteOpen(true)}>
             <IconZap size={16} />
@@ -1258,6 +1266,7 @@ export default function App() {
           {data && orgScreen && (
             <Suspense fallback={null}>
               <OrgScreen
+                home={orgHome}
                 projects={data.projects}
                 openProject={(id) => {
                   setTab("containers");

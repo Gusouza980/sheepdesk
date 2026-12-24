@@ -3,7 +3,6 @@ import { messages, plural } from "../core";
 /** Revisão de código em equipe: fila, review, o que foi pedido, regras e pré-review. */
 export const team = messages(
   {
-    tabReview: "Revisão",
     tabRules: "Regras",
     // Fila
     queue: "Fila",
@@ -243,7 +242,6 @@ export const team = messages(
     aboutPre: (project: string, branch: string, when: string, open: number, dismissed: number) => `Pré-review de ${project}, branch ${branch} (${when}): ${open} em aberto, ${dismissed} que não se aplicam`,
   },
   {
-    tabReview: "Review",
     tabRules: "Rules",
     queue: "Queue",
     noProjects: "No projects to review",

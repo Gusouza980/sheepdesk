@@ -7,7 +7,7 @@
 
 use crate::assistant::{review_files, with_context, Forge, Progress};
 use crate::forge_review::{self, Entry, LineNote, Sent, Since, Talk, Verdict};
-use crate::github::{self, Pull, PullFile};
+use crate::github::{self, Pull, PullFile, RateLimit};
 use crate::org::{Policy, TeamProject};
 use crate::review::{self, Finding};
 use crate::{blocking, gitlab, App};
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS team_reviews (scope TEXT NOT NULL, item TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, item));";
@@ -178,10 +179,110 @@ fn queue_of(a: &App, project: &TeamProject) -> QueueProject {
         list.map_err(|e| with_context(e, &owner, &name, &source))
     });
     match done {
-        Ok(entries) => out.entries = entries,
+        Ok(entries) => {
+            a.org.watch.keep(&project.id, Read::complete(entries.clone(), project));
+            out.entries = entries;
+        }
         Err(e) => out.error = Some(e),
     }
     out
+}
+
+/// O que muda quando algo acontece em um PR aberto: número, data, commit e a quem foi pedida a revisão.
+type Stamp = (u64, String, String, Vec<String>);
+
+fn stamps(list: &[Pull]) -> Vec<Stamp> {
+    list.iter().map(|p| (p.number, p.updated_at.clone(), p.head_sha.clone(), p.requested_reviewers.clone())).collect()
+}
+
+fn rules_of(project: &TeamProject) -> (bool, u64) {
+    (project.policy.reviewers == "codeowners", project.policy.max_lines.map_or(forge_review::LARGE, u64::from))
+}
+
+/// A fila de um projeto guardada na memória para os avisos.
+#[derive(Clone)]
+pub struct Read {
+    pub entries: Vec<Entry>,
+    /// Vazio: veio da tela, que não consulta a lista.
+    stamps: Option<Vec<Stamp>>,
+    rules: (bool, u64),
+    /// Quando se confirmou que está em dia, e quando foi lida por inteiro.
+    pub at: Instant,
+    full_at: Instant,
+}
+
+impl Read {
+    fn complete(entries: Vec<Entry>, project: &TeamProject) -> Read {
+        Read { entries, stamps: None, rules: rules_of(project), at: Instant::now(), full_at: Instant::now() }
+    }
+}
+
+/// Aprovação e CI nem sempre mexem na data do PR: de tempos em tempos vale ler tudo.
+const FULL_READ: Duration = Duration::from_secs(3600);
+/// Uma leitura em segundo plano pode levar mais que uma da tela, mas não prende o laço.
+const BACKGROUND: Duration = Duration::from_secs(40);
+
+/// Por que uma leitura em segundo plano não aconteceu.
+#[derive(Debug, PartialEq)]
+pub struct Wait {
+    pub text: String,
+    /// O serviço pediu para esperar até aqui (epoch).
+    pub until: Option<i64>,
+}
+
+/// Um quinto do limite fica para o que a pessoa faz no app. `Some`: esperar até lá.
+fn tight(limit: Option<RateLimit>, now: i64) -> Option<i64> {
+    let l = limit?;
+    let reset = l.reset.filter(|r| *r > now)?;
+    (l.remaining? < l.limit? / 5).then_some(reset)
+}
+
+/// A fila de um projeto com o mínimo de consultas: primeiro só a lista (que, sem mudança, o GitHub não
+/// conta no limite) e o resto apenas se algo mudou.
+pub fn quick_queue(a: &App, project: &TeamProject, before: Option<&Read>) -> Result<Read, Wait> {
+    let plain = |text: String| Wait { text, until: None };
+    let (client, source, owner, name) = forge_at(a, project).map_err(plain)?;
+    let client = match client {
+        Forge::GitHub(c) => Forge::GitHub(c.with_timeout(BACKGROUND)),
+        Forge::GitLab(c) => Forge::GitLab(c.with_timeout(BACKGROUND)),
+    };
+    read_queue(&client, &owner, &name, rules_of(project), before).map_err(|w| Wait { text: with_context(w.text, &owner, &name, &source), ..w })
+}
+
+fn read_queue(client: &Forge, owner: &str, name: &str, rules: (bool, u64), before: Option<&Read>) -> Result<Read, Wait> {
+    let fail = |text: String| Wait { text, until: tight(client.rate_limit(), now()) };
+    // Sem login não há "para você", e o limite anônimo é pequeno demais.
+    if client.token().is_none() {
+        return Err(Wait { text: tr!("Conecte o {} em IA e integrações para ver os PRs deste projeto aqui.", "Connect {} in AI and integrations to see this project's PRs here.", client.label()), until: None });
+    }
+    if let Some(until) = tight(client.rate_limit(), now()) {
+        return Err(Wait { text: ts!("Perto do limite de consultas do serviço. O app espera renovar.", "Close to the service's request limit. The app is waiting for it to reset.").into(), until: Some(until) });
+    }
+    let list = client.open_pulls(owner, name).map_err(fail)?;
+    let seen = stamps(&list);
+    let before = before.filter(|b| b.rules == rules && b.full_at.elapsed() < FULL_READ);
+    if let Some(b) = before.filter(|b| b.stamps.as_ref() == Some(&seen)) {
+        return Ok(Read { at: Instant::now(), ..b.clone() });
+    }
+    let entries = match client {
+        Forge::GitHub(c) => c.queue(owner, name, rules.0, rules.1),
+        Forge::GitLab(c) => {
+            let old = before.and_then(|b| b.stamps.as_ref().map(|s| (s, &b.entries)));
+            let known: Vec<Entry> = old.map(|(s, entries)| entries.iter().filter(|e| s.iter().any(|x| x.0 == e.number && seen.contains(x))).cloned().collect()).unwrap_or_default();
+            c.queue_from(owner, name, rules.0, rules.1, &list, &known)
+        }
+    }
+    .map_err(fail)?;
+    let partial = matches!(client, Forge::GitLab(_)) && before.is_some_and(|b| b.stamps.is_some());
+    let full_at = before.filter(|_| partial).map_or_else(Instant::now, |b| b.full_at);
+    Ok(Read { entries, stamps: Some(seen), rules, at: Instant::now(), full_at })
+}
+
+/// O commit do último review que a pessoa enviou por aqui em cada PR do projeto.
+pub fn sent_reviews(db: &Connection, project: &str) -> Vec<(u64, String)> {
+    let Ok(mut q) = db.prepare("SELECT item, data FROM team_reviews WHERE scope = ?1 AND item LIKE '%:last'") else { return Vec::new() };
+    let rows = q.query_map([pr_scope(project)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
+    rows.into_iter().flatten().flatten().filter_map(|(item, data)| Some((item.strip_suffix(":last")?.parse().ok()?, serde_json::from_str::<Last>(&data).ok()?.sha))).collect()
 }
 
 #[tauri::command]
@@ -195,6 +296,7 @@ pub async fn team_queue(app: State<'_, App>) -> Result<Vec<QueueProject>, String
                 jobs.into_iter().filter_map(|j| j.join().ok()).collect::<Vec<_>>()
             }));
         }
+        crate::org::alerts::changed(&a);
         Ok(out)
     })
     .await
@@ -444,14 +546,19 @@ pub async fn team_send_review(app: State<'_, App>, project: String, number: u64,
         }
         // "Estou revisando" acabou. Sem conexão, some sozinho em alguns dias.
         let _ = crate::org::release_review(&a, &project.id, number);
+        a.org.watch.stale(&project.id);
+        crate::org::alerts::changed(&a);
         Ok(sent)
     })
     .await
 }
 
 fn chrono_now() -> String {
-    // O mesmo formato das datas dos serviços.
-    let t = now();
+    iso(now())
+}
+
+/// O mesmo formato das datas dos serviços.
+pub(crate) fn iso(t: i64) -> String {
     let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

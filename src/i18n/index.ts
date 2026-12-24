@@ -10,6 +10,7 @@ import { digest } from "./messages/digest";
 import { env } from "./messages/env";
 import { git } from "./messages/git";
 import { http } from "./messages/http";
+import { inbox } from "./messages/inbox";
 import { infra } from "./messages/infra";
 import { library } from "./messages/library";
 import { logs } from "./messages/logs";
@@ -46,6 +47,7 @@ export const tr = {
   env,
   git,
   http,
+  inbox,
   infra,
   library,
   logs,

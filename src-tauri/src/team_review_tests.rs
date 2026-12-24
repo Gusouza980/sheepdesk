@@ -144,3 +144,50 @@ fn data_no_formato_dos_servicos() {
     assert!(check_thread("PRRT_kw-A=").is_ok() && check_thread("a/../b").is_err());
     assert!(check_sha("abcdef1").is_ok() && check_sha("main").is_err());
 }
+
+#[test]
+fn a_fila_dos_avisos_so_e_relida_quando_algo_mudou() {
+    let list = |sha: &str| json!([{ "number": 5, "title": "t", "state": "open", "user": { "login": "ana" }, "head": { "ref": "f", "sha": sha }, "base": { "ref": "main" }, "updated_at": "2026-12-01T00:00:00Z", "requested_reviewers": [] }]).to_string();
+    let graph = json!({ "data": { "viewer": { "login": "eu" }, "repository": { "pullRequests": { "nodes": [] } } } }).to_string();
+    let server = |sha: &str| fake_server(vec![("GET /repos/o/r/pulls?", 200, list(sha)), ("POST /graphql", 200, graph.clone())]);
+    let count = |seen: &Arc<std::sync::Mutex<Vec<String>>>, what: &str| seen.lock().unwrap().iter().filter(|r| r.starts_with(what)).count();
+    let client = |base: &str| Forge::GitHub(GitHub::with_base(base, Some("t".into())));
+    let rules = (false, 600);
+    let (base, seen) = server("a");
+    let first = read_queue(&client(&base), "o", "r", rules, None).unwrap();
+    let again = read_queue(&client(&base), "o", "r", rules, Some(&first)).unwrap();
+    assert_eq!((count(&seen, "GET"), count(&seen, "POST")), (2, 1), "sem mudança, só a lista");
+    assert!(again.at >= first.at);
+    // Mudou quem revisa, ou o PR recebeu um commit: lê o resto.
+    read_queue(&client(&base), "o", "r", (true, 600), Some(&again)).unwrap();
+    assert_eq!(count(&seen, "POST"), 2);
+    let (base, seen) = server("b");
+    read_queue(&client(&base), "o", "r", rules, Some(&again)).unwrap();
+    assert_eq!(count(&seen, "POST"), 1);
+
+    // Sem login, nada vai à rede.
+    let (base, seen) = server("a");
+    let wait = read_queue(&Forge::GitHub(GitHub::with_base(&base, None)), "o", "r", rules, None).err().unwrap();
+    assert!(wait.text.contains("GitHub") && wait.until.is_none() && seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn perto_do_limite_do_servico_o_aviso_espera() {
+    let l = |remaining, limit, reset| Some(RateLimit { remaining: Some(remaining), limit: Some(limit), reset: Some(reset) });
+    assert_eq!(tight(l(999, 5000, 200), 100), Some(200));
+    assert_eq!(tight(l(1000, 5000, 200), 100), None);
+    assert_eq!(tight(l(0, 5000, 99), 100), None, "já renovou");
+    assert_eq!(tight(None, 100), None);
+}
+
+#[test]
+fn o_ultimo_review_enviado_por_projeto() {
+    let db = temp_db("enviados");
+    let db = db.lock().unwrap();
+    let last = |sha: &str| Last { sha: sha.into(), at: iso(0) };
+    store(&db, "pr:a", "5:last", &last("x")).unwrap();
+    store(&db, "pr:a", "5", &Draft::default()).unwrap();
+    store(&db, "pr:b", "6:last", &last("y")).unwrap();
+    assert_eq!(sent_reviews(&db, "a"), [(5, "x".to_string())]);
+    assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+}

@@ -33,6 +33,7 @@ mod investigate;
 mod logdirs;
 mod logs;
 mod migrations;
+mod notice;
 mod org;
 mod profiles;
 mod redis;
@@ -1350,17 +1351,18 @@ pub fn run() {
             };
             remote::start(state.clone());
             servers::start(&state);
+            org::alerts::start(state.clone());
             app.manage(state);
             create_tray(app)?;
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Com containers, terminais ou cronômetro ativos, fechar a janela só esconde o app.
+            // Com containers, terminais, cronômetro ou avisos da equipe ativos, fechar a janela só esconde o app.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1427,6 +1429,10 @@ pub fn run() {
             org::org_link,
             org::org_unlink,
             org::org_repo_of,
+            org::alerts::org_inbox,
+            org::alerts::org_inbox_check,
+            org::alerts::org_inbox_see,
+            org::alerts::org_inbox_prefs,
             org::library::library_local,
             org::library::library_publish_plan,
             org::library::library_publish,

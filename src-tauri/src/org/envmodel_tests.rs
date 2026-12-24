@@ -135,3 +135,16 @@ fn avisa_quando_o_git_guardaria_o_arquivo() {
     git(&["add", "-f", ".env"]);
     assert_eq!(git_state(&at, ".env"), "tracked", "no .gitignore, mas já guardado");
 }
+
+#[test]
+fn o_que_falta_do_modelo_sai_so_com_nomes() {
+    let dir = std::env::temp_dir().join(format!("sheepdesk-lacking-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(".env"), "A=1\nB=\n").unwrap();
+    let var = |file: &str, name: &str| Var { file: file.into(), name: name.into(), note: String::new() };
+    let model = [var(".env", "A"), var(".env", "B"), var(".env", "C"), var("api/.env", "D"), var("../.env", "E")];
+    let got = lacking(&dir, &model);
+    assert_eq!(got, [(".env".to_string(), "B".to_string()), (".env".into(), "C".into()), ("api/.env".into(), "D".into())]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -17,6 +17,8 @@ type Props = OrgProps & {
   openProject: (id: number) => void;
   startWithAi: (launch: InitialLaunch) => void;
   goJoin: () => void;
+  /** A passagem a abrir ao entrar. */
+  start?: string;
 };
 const folderOf = (local: Local[], project: string) => {
   const l = local.find((x) => x.project === project);
@@ -26,7 +28,7 @@ const kindName = (k: Handoff["kind"]) => (k === "help" ? tr.work.kindHelp : tr.w
 
 export default function OrgHandoffs(props: Props) {
   const { view, status } = props;
-  const [opened, setOpened] = useState<string | "new" | null>(null);
+  const [opened, setOpened] = useState<string | "new" | null>(props.start ?? null);
   if (!view.work) return <div className="banner warning small"><span className="grow">{tr.work.needsUpdate}</span></div>;
   const all = view.work.handoffs;
   const mine = waiting(view, status.user_id);

@@ -68,6 +68,22 @@ fn scope(a: &App) -> Result<(String, String), String> {
     Ok((a.org.server()?.url, a.org.org_id()?))
 }
 
+/// Os passos que faltam marcar, para quem usa a lista deste projeto (já marcou algum). `None`: a pessoa
+/// deixou o projeto de lado.
+pub(super) fn undone(a: &App, work: &Value, project: &str) -> Result<Option<Vec<String>>, String> {
+    let done = marks(&a.db.lock().unwrap(), &scope(a)?, project)?;
+    Ok(left(work, project, &done))
+}
+
+fn left(work: &Value, project: &str, done: &[String]) -> Option<Vec<String>> {
+    if done.iter().any(|d| d == "hidden") {
+        return None;
+    }
+    let body = work["steps"].as_array().into_iter().flatten().find(|s| s["project_id"] == project).and_then(|s| s["body"].as_str()).unwrap_or("");
+    let uses = done.iter().any(|d| d.starts_with("step:"));
+    Some(steps(body).into_iter().map(|s| s.id).filter(|id| uses && !done.contains(id)).collect())
+}
+
 fn entry(a: &App, project: &TeamProject, here: &links::Local, state: &Value, done: Vec<String>) -> Entry {
     let (address, problem) = match repo::parse(&project.clone_url, Some(&a.gitlab_base_url())) {
         Ok(r) => (r.url, String::new()),
@@ -114,7 +130,9 @@ pub async fn org_join_state(app: State<'_, App>) -> Result<Vec<Entry>, String> {
 pub async fn org_join_mark(app: State<'_, App>, project: String, step: String, done: bool) -> Result<(), String> {
     blocking(app, move |a| {
         let scope = scope(&a)?;
-        mark(&a.db.lock().unwrap(), &scope, &project, &step, done)
+        mark(&a.db.lock().unwrap(), &scope, &project, &step, done)?;
+        alerts::changed(&a);
+        Ok(())
     })
     .await
 }
@@ -143,6 +161,7 @@ pub async fn org_env_write(app: State<'_, App>, project: String, file: String, v
         let _ = db::set_env_dismissed(&a.db.lock().unwrap(), id, &file, false);
         // O compose lê o .env: o que estava em cache ficou velho.
         a.cache.lock().unwrap().remove(&id);
+        alerts::changed(&a);
         Ok(())
     })
     .await
@@ -257,5 +276,15 @@ mod tests {
         assert!(mark(&db, &one, "p", "outra coisa", true).is_err());
         assert_ne!(steps("Ler o README novo")[0].id, list[1].id, "passo reescrito volta a ficar por fazer");
         assert_eq!(steps("a\u{202e}b")[0].text, "a⟦U+202E⟧b");
+    }
+
+    #[test]
+    fn passo_novo_so_interessa_a_quem_usa_a_lista() {
+        let work = json!({ "steps": [{ "project_id": "p", "body": "um\ndois" }] });
+        let ids: Vec<String> = steps("um\ndois").into_iter().map(|s| s.id).collect();
+        assert_eq!(left(&work, "p", &[]), Some(vec![]));
+        assert_eq!(left(&work, "p", &["env".into(), ids[0].clone()]), Some(vec![ids[1].clone()]));
+        assert_eq!(left(&work, "p", &["hidden".into(), ids[0].clone()]), None);
+        assert_eq!(left(&work, "outro", &ids), Some(vec![]));
     }
 }

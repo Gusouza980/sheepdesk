@@ -153,6 +153,23 @@ pub fn files(location: &Location, model: &[Var]) -> Vec<FileState> {
     }).collect()
 }
 
+/// Os nomes do modelo que ainda não têm valor aqui: (arquivo, nome). Só lê.
+pub fn lacking(root: &Path, model: &[Var]) -> Vec<(String, String)> {
+    let mut read_files: Vec<(&str, Option<Vec<(String, String)>>)> = Vec::new();
+    let mut out = Vec::new();
+    for v in model.iter().filter(|v| safe_file(&v.file) && safe_name(&v.name)) {
+        if !read_files.iter().any(|(f, _)| *f == v.file) {
+            // Um arquivo que não dá para ler não vira aviso: a tela "Entrar no time" diz o motivo.
+            read_files.push((&v.file, read(root, &v.file).ok().map(|c| c.map(|(t, _)| envfile::parse_pairs(&t)).unwrap_or_default())));
+        }
+        let Some((_, Some(pairs))) = read_files.iter().find(|(f, _)| *f == v.file) else { continue };
+        if pairs.iter().find(|(k, _)| *k == v.name).is_none_or(|(_, value)| empty(value)) {
+            out.push((v.file.clone(), v.name.clone()));
+        }
+    }
+    out
+}
+
 fn unquote(value: &str) -> String {
     let v = value.trim();
     let inside = |q: char| v.len() >= 2 && v.starts_with(q) && v.ends_with(q);

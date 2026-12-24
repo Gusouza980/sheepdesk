@@ -116,7 +116,12 @@ fn fetch(a: &App, id: &str) -> Result<Value, String> {
 /// O conteúdo de uma passagem, lido agora. Não fica em disco.
 #[tauri::command]
 pub async fn org_handoff_read(app: State<'_, App>, id: String) -> Result<Value, String> {
-    blocking(app, move |a| fetch(&a, &id)).await
+    blocking(app, move |a| {
+        let found = fetch(&a, &id)?;
+        alerts::opened_handoff(&a, &id);
+        Ok(found)
+    })
+    .await
 }
 
 #[derive(Serialize)]
