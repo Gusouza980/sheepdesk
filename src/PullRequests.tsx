@@ -128,7 +128,7 @@ export default function PullRequests({ project, initialPull, onInitialOpened, op
         )}
         <button onClick={openSettings}>
           <IconSparkles size={14} />
-          {tr.common.aiIntegrations}
+          {tr.common.appSettings}
         </button>
         <button disabled={loading} onClick={() => reload(true)}>
           <IconRefresh size={14} />

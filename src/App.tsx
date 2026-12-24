@@ -10,6 +10,7 @@ import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, 
 import TerminalsTab, { GeneralTerminals, runSavedCommands, shellName } from "./TerminalsTab";
 import { DEFAULT_WORKSPACE, workspaceLabel } from "./workspace";
 import AppVersion from "./AppVersion";
+import { SideBrand, SideLink, SideSearch, SideTools, useRail, type SideItem } from "./Sidebar";
 import EditorButton from "./EditorButton";
 import HealthChecks from "./HealthChecks";
 import InfraTab, { useInfraOverview } from "./InfraTab";
@@ -65,6 +66,7 @@ import {
   IconCheck,
   IconChevronRight,
   IconClock,
+  IconCode,
   IconColumns,
   IconCommand,
   IconCpu,
@@ -79,6 +81,7 @@ import {
   IconLayers,
   IconLogs,
   IconServer,
+  IconSettings,
   IconOverview,
   IconPause,
   IconPlay,
@@ -181,6 +184,12 @@ export default function App() {
   const cloneJob = useCloneJob();
   const [explaining, setExplaining] = useState<ExplainRequest | null>(null);
   const [projectQuery, setProjectQuery] = useState("");
+  const [rail, setRail] = useRail();
+  const collapse = (value: boolean) => {
+    // O filtro some junto com o campo: senão, projetos ficariam escondidos sem explicação.
+    if (value) setProjectQuery("");
+    setRail(value);
+  };
   const [stoppingPorts, setStoppingPorts] = useState<Set<string>>(new Set());
   const [stats, setStats] = useState<Record<string, ServiceStat>>({});
   const [statsHistory, setStatsHistory] = useState<Record<string, { cpu: number[]; memPct: number[] }>>({});
@@ -648,7 +657,9 @@ export default function App() {
       { id: "nav:repos", group: tr.app.screen, label: tr.app.repositoriesGithubAndGitlab, icon: <IconGitHub size={15} />, run: () => setScreen("repos") },
       { id: "nav:terminals", group: tr.app.screen, label: tr.app.generalTerminals, icon: <IconTerminal size={15} />, run: () => setScreen("terminals") },
       { id: "nav:org", group: tr.app.screen, label: tr.org.title, icon: <IconUsers size={15} />, run: () => setScreen("org") },
-      { id: "nav:settings", group: tr.app.screen, label: tr.common.aiIntegrations, icon: <IconSparkles size={15} />, run: () => setScreen("settings") },
+      { id: "nav:settings", group: tr.app.screen, label: tr.common.appSettings, hint: tr.app.settingsHint, icon: <IconSettings size={15} />, run: () => setScreen("settings") },
+      { id: "nav:servers", group: tr.app.screen, label: tr.common.servers, icon: <IconServer size={15} />, run: () => setScreen("servers") },
+      { id: "nav:remote", group: tr.app.screen, label: tr.common.remoteAccess, icon: <IconZap size={15} />, run: () => setRemoteOpen(true) },
       { id: "nav:language", group: tr.app.system, label: tr.system.languageCommand, icon: <IconGlobe size={15} />, run: () => setScreen("settings") },
       { id: "act:compare", group: tr.app.tools, label: tr.app.compareSchemasDbEnv, icon: <IconColumns size={15} />, run: () => setCompareOpen(true) },
       { id: "act:timesheet", group: tr.app.productivity, label: tr.common.timesheetWeeklyReport, icon: <IconClock size={15} />, run: () => setTimesheetOpen(true) },
@@ -784,209 +795,198 @@ export default function App() {
     });
   }
 
+  const openGeneral = sessionsOf(GENERAL).some((s) => !s.exited);
+  const dayItems: SideItem[] = [
+    { id: "overview", label: tr.app.overview, icon: <IconOverview size={16} />, active: !project && !screen, open: () => openProject(null) },
+    {
+      id: "digest",
+      label: tr.common.dailyDigest,
+      icon: <IconSun size={16} />,
+      active: digestScreen,
+      open: () => setScreen("digest"),
+      badge: digestNeed > 0 ? { text: digestNeed, title: tr.app.itemsThatNeedYouAsOf } : undefined,
+    },
+    {
+      id: "tasks",
+      label: tr.app.tasks,
+      icon: <IconTasks size={16} />,
+      active: allTasks,
+      open: () => setScreen("tasks"),
+      badge: openTasksCount > 0 ? { text: openTasksCount, title: tr.app.openTasksCount(openTasksCount) } : undefined,
+    },
+    { id: "pr-inbox", label: tr.app.pullRequestsMenu, icon: <IconPullRequest size={16} />, active: prInbox, open: () => setScreen("pr-inbox") },
+    {
+      id: "org",
+      label: tr.org.title,
+      icon: <IconUsers size={16} />,
+      active: orgScreen,
+      open: () => setScreen("org"),
+      badge: orgCount > 0 ? { text: orgCount, title: tr.inbox.menuCount(orgCount) } : undefined,
+    },
+  ];
+  const toolItems: SideItem[] = [
+    {
+      id: "ai-hub",
+      label: tr.common.aiHub,
+      icon: <IconCpu size={16} />,
+      active: aiHub,
+      open: () => openAiHub("sessions"),
+      badge: waitingAiCount > 0 ? { text: waitingAiCount, title: tr.app.sessionsWaitingForInput(waitingAiCount), warn: true } : undefined,
+      live: activeAiList.length > 0 ? tr.app.activeAgents(activeAiList.length) : undefined,
+    },
+    {
+      id: "terminals",
+      label: tr.app.terminals,
+      icon: <IconTerminal size={16} />,
+      active: generalTerminals,
+      open: () => setScreen("terminals"),
+      live: openGeneral ? tr.app.openGeneralTerminals : undefined,
+    },
+    { id: "unified-logs", label: tr.app.unifiedLogs, icon: <IconLogs size={16} />, active: unifiedLogs, open: () => setScreen("unified-logs") },
+    {
+      id: "servers",
+      label: tr.common.servers,
+      icon: <IconServer size={16} />,
+      active: serversScreen,
+      open: () => setScreen("servers"),
+      badge: serversBlocked ? { text: tr.app.blocked, title: tr.app.connectionsBlockedDisconnectAll, warn: true } : undefined,
+    },
+    {
+      id: "repos",
+      label: tr.app.repositories,
+      icon: <IconGitHub size={16} />,
+      active: repos,
+      open: () => setScreen("repos"),
+      busy: cloneJob?.running ? tr.app.cloning : undefined,
+    },
+    { id: "snippets", label: tr.app.snippetsRunbooks, icon: <IconCode size={16} />, active: snippetsScreen, open: () => setScreen("snippets") },
+    { id: "compare", label: tr.app.compareDbEnv, icon: <IconColumns size={16} />, open: () => setCompareOpen(true) },
+    { id: "timesheet", label: "Timesheet", icon: <IconClock size={16} />, open: () => setTimesheetOpen(true) },
+  ];
+  const footItems: SideItem[] = [
+    { id: "remote", label: tr.common.remoteAccess, icon: <IconZap size={16} />, open: () => setRemoteOpen(true) },
+    { id: "settings", label: tr.common.appSettings, icon: <IconSettings size={16} />, active: settings, open: () => setScreen("settings") },
+  ];
+
   return (
-    <div className="layout">
-      <nav>
-        <div className="brand">
-          <SheepLogo size={32} />
-          <div className="brand-text">
-            <span className="brand-name">
-              Sheep<span className="brand-accent">Desk</span>
-            </span>
-            <span className="brand-sub">DEV COCKPIT</span>
-          </div>
+    <div className={"layout" + (rail ? " railed" : "")}>
+      <nav className={rail ? "rail" : undefined} aria-label={tr.app.mainMenu}>
+        <SideBrand rail={rail} setRail={collapse}>
           {data && dockerCount > 0 && (
             <span className="brand-pill" title={tr.app.of({ total, dockerCount, upLabel })}>
               {total}/{dockerCount}
             </span>
           )}
-        </div>
+        </SideBrand>
 
         <div className="nav-group">
-          <button className="nav" onClick={() => setPaletteOpen(true)} title={tr.app.shortcutCtrlK}>
-            <IconCommand size={16} />
-            <span className="grow">{tr.app.quickCommand}</span>
-            <span className="kbd-hint">Ctrl+K</span>
-          </button>
-          <button className="nav" onClick={() => setGlobalSearchOpen(true)} title={tr.app.shortcutCtrlShiftF}>
-            <IconSearch size={16} />
-            <span className="grow">{tr.app.globalSearch}</span>
-            <span className="kbd-hint">Ctrl+Shift+F</span>
-          </button>
-          <button className={"nav" + (!project && !screen ? " active" : "")} onClick={() => openProject(null)}>
-            <IconOverview size={16} />
-            <span className="grow">{tr.app.overview}</span>
-          </button>
-          <button className={"nav" + (digestScreen ? " active" : "")} onClick={() => setScreen("digest")}>
-            <IconSun size={16} />
-            <span className="grow">{tr.common.dailyDigest}</span>
-            {digestNeed > 0 && (
-              <span className="nav-badge" title={tr.app.itemsThatNeedYouAsOf}>
-                {digestNeed}
-              </span>
-            )}
-          </button>
-          <button className={"nav" + (allTasks ? " active" : "")} onClick={() => setScreen("tasks")}>
-            <IconTasks size={16} />
-            <span className="grow">{tr.app.allTasks}</span>
-            {openTasksCount > 0 && <span className="nav-badge">{openTasksCount}</span>}
-          </button>
-          <button className={"nav" + (prInbox ? " active" : "")} onClick={() => setScreen("pr-inbox")}>
-            <IconPullRequest size={16} />
-            <span className="grow">{tr.app.prInbox}</span>
-          </button>
-          <button className={"nav" + (unifiedLogs ? " active" : "")} onClick={() => setScreen("unified-logs")}>
-            <IconLogs size={16} />
-            <span className="grow">{tr.app.unifiedLogs}</span>
-          </button>
-          <button className={"nav" + (serversScreen ? " active" : "")} onClick={() => setScreen("servers")}>
-            <IconServer size={16} />
-            <span className="grow">{tr.common.servers}</span>
-            {serversBlocked ? (
-              <span className="nav-badge warn" title={tr.app.connectionsBlockedDisconnectAll}>
-                {tr.app.blocked}
-              </span>
-            ) : (
-              servers.length > 0 && <span className="nav-badge">{servers.length}</span>
-            )}
-          </button>
-          <button className={"nav" + (snippetsScreen ? " active" : "")} onClick={() => setScreen("snippets")}>
-            <IconCommand size={16} />
-            <span className="grow">{tr.app.snippetsRunbooks}</span>
-            {snippets.length > 0 && <span className="nav-badge">{snippets.length}</span>}
-          </button>
-          <button className={"nav" + (repos ? " active" : "")} onClick={() => setScreen("repos")}>
-            <IconGitHub size={16} />
-            <span className="grow">{tr.app.repositories}</span>
-            {cloneJob?.running && <span className="spinner" title={tr.app.cloning} />}
-          </button>
-          <button className={"nav" + (aiHub ? " active" : "")} onClick={() => openAiHub("sessions")}>
-            <IconCpu size={16} />
-            <span className="grow">{tr.common.aiHub}</span>
-            {waitingAiCount > 0 ? (
-              <span className="nav-badge warn" title={tr.app.sessionsWaitingForInput(waitingAiCount)}>
-                {waitingAiCount}
-              </span>
-            ) : activeAiList.length > 0 ? (
-              <span className="nav-badge" title={tr.app.activeAgents(activeAiList.length)}>
-                {activeAiList.length}
-              </span>
-            ) : null}
-          </button>
-          <button className={"nav" + (generalTerminals ? " active" : "")} onClick={() => setScreen("terminals")}>
-            <IconTerminal size={16} />
-            <span className="grow">{tr.app.terminals}</span>
-            {sessionsOf(GENERAL).some((s) => !s.exited) && (
-              <span className="nav-badge" title={tr.app.openGeneralTerminals}>
-                {sessionsOf(GENERAL).filter((s) => !s.exited).length}
-              </span>
-            )}
-          </button>
-          <button className={"nav" + (settings ? " active" : "")} onClick={() => setScreen("settings")}>
-            <IconSparkles size={16} />
-            <span className="grow">{tr.common.aiIntegrations}</span>
-          </button>
-          <button className={"nav" + (orgScreen ? " active" : "")} onClick={() => setScreen("org")}>
-            <IconUsers size={16} />
-            <span className="grow">{tr.org.title}</span>
-            {orgCount > 0 && <span className="nav-badge" title={tr.inbox.menuCount(orgCount)}>{orgCount}</span>}
-          </button>
-          <button className="nav" onClick={() => setRemoteOpen(true)}>
-            <IconZap size={16} />
-            <span className="grow">{tr.common.remoteAccess}</span>
-          </button>
-          <button className="nav" onClick={() => setCompareOpen(true)}>
-            <IconColumns size={16} />
-            <span className="grow">{tr.app.compareDbEnv}</span>
-          </button>
-          <button className="nav" onClick={() => setTimesheetOpen(true)}>
-            <IconClock size={16} />
-            <span className="grow">Timesheet</span>
-          </button>
-        </div>
-
-        <div className="side-head">
-          <span className="grow">{tr.app.projects}</span>
-          {data && <span className="count">{visibleProjects.length}</span>}
-          <button
-            className="ghost icon-btn"
-            title={tr.app.manageWorkspaces}
-            aria-label={tr.app.manageWorkspaces}
-            onClick={() => setWorkspaceModalOpen(true)}
-          >
-            <IconLayers size={14} />
-          </button>
-          <button
-            className="ghost icon-btn"
-            title={tr.app.addProject}
-            aria-label={tr.app.addProject}
-            onClick={() => setAdding(true)}
-          >
-            <IconPlus size={14} />
-          </button>
-        </div>
-
-        {workspaces.length > 0 && (
-          <div className="ws-bar" role="tablist" aria-label={tr.app.filterByWorkspace}>
-            <button
-              type="button"
-              className={"ws-chip" + (activeWorkspace === "all" ? " active" : "")}
-              onClick={() => setActiveWorkspace("all")}
-            >
-              {tr.common.all3}
-            </button>
-            {workspaces.map((ws) => (
-              <button
-                key={ws.name}
-                type="button"
-                className={"ws-chip" + (activeWorkspace === ws.name ? " active" : "")}
-                onClick={() => setActiveWorkspace(ws.name)}
-              >
-                <span className="ws-dot" style={{ background: ws.color }} />
-                {workspaceLabel(ws.name)}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {data && data.projects.length > 4 && (
-          <div className="side-search">
-            <IconSearch size={13} />
-            <input
-              aria-label={tr.app.filterProjects}
-              placeholder={tr.app.filterProjects2}
-              value={projectQuery}
-              onChange={(e) => setProjectQuery(e.target.value)}
-            />
-          </div>
-        )}
-
-        <div className="side-projects">
-          {filteredProjects?.map((p) => (
-            <button key={p.id} className={"nav" + (p.id === project?.id ? " active" : "")} onClick={() => openProject(p.id)}>
-              <span className={"dot " + dot(p)} title={usesDocker(p) ? undefined : tr.app.noDocker} />
-              <span className="grow ellipsis">{p.name}</span>
-              {updates[p.id] && (
-                <span className="update-mark" title={tr.app.thereArePendingUpdates}>
-                  ↻
-                </span>
-              )}
-              {sessionsOf(p.id).some((s) => !s.exited) && (
-                <span className="ok small mono" title={tr.app.openTerminals}>
-                  &gt;_
-                </span>
-              )}
-              <span className="muted small">{p.env}</span>
-            </button>
+          <SideSearch rail={rail} openPalette={() => setPaletteOpen(true)} openSearch={() => setGlobalSearchOpen(true)} />
+          {dayItems.map((i) => (
+            <SideLink key={i.id} item={i} rail={rail} />
           ))}
         </div>
 
-        <button className="dashed nav-add" onClick={() => setAdding(true)}>
-          <IconPlus size={15} />
-          {tr.app.addProject}
-        </button>
+        <div className="side-mid">
+          <div className="side-head">
+            {!rail && <span className="grow">{tr.app.projects}</span>}
+            {!rail && data && <span className="count">{visibleProjects.length}</span>}
+            {!rail && (
+              <button
+                className="ghost icon-btn"
+                title={tr.app.manageWorkspaces}
+                aria-label={tr.app.manageWorkspaces}
+                onClick={() => setWorkspaceModalOpen(true)}
+              >
+                <IconLayers size={14} />
+              </button>
+            )}
+            <button
+              className="ghost icon-btn"
+              title={tr.app.addProject}
+              aria-label={tr.app.addProject}
+              onClick={() => setAdding(true)}
+            >
+              <IconPlus size={14} />
+            </button>
+          </div>
 
-        <AppVersion openLanguage={() => setScreen("settings")} />
+          {!rail && workspaces.length > 0 && (
+            <div className="ws-bar" role="tablist" aria-label={tr.app.filterByWorkspace}>
+              <button
+                type="button"
+                className={"ws-chip" + (activeWorkspace === "all" ? " active" : "")}
+                onClick={() => setActiveWorkspace("all")}
+              >
+                {tr.common.all3}
+              </button>
+              {workspaces.map((ws) => (
+                <button
+                  key={ws.name}
+                  type="button"
+                  className={"ws-chip" + (activeWorkspace === ws.name ? " active" : "")}
+                  onClick={() => setActiveWorkspace(ws.name)}
+                >
+                  <span className="ws-dot" style={{ background: ws.color }} />
+                  {workspaceLabel(ws.name)}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!rail && data && data.projects.length > 4 && (
+            <div className="side-search">
+              <IconSearch size={13} />
+              <input
+                aria-label={tr.app.filterProjects}
+                placeholder={tr.app.filterProjects2}
+                value={projectQuery}
+                onChange={(e) => setProjectQuery(e.target.value)}
+              />
+            </div>
+          )}
+
+          <div className="side-projects" style={{ minHeight: Math.min(filteredProjects.length, 3) * 35 }}>
+            {filteredProjects.map((p) => (
+              <button
+                key={p.id}
+                className={"nav" + (p.id === project?.id ? " active" : "")}
+                aria-current={p.id === project?.id ? "page" : undefined}
+                aria-label={rail ? p.name : undefined}
+                title={rail ? `${p.name} · ${p.env}` : undefined}
+                onClick={() => openProject(p.id)}
+              >
+                <span className={"dot " + dot(p)} title={usesDocker(p) ? undefined : tr.app.noDocker} />
+                {rail ? (
+                  <span className="side-initials">{p.name.replace(/[^\p{L}\p{N}]/gu, "").slice(0, 2)}</span>
+                ) : (
+                  <>
+                    <span className="grow ellipsis">{p.name}</span>
+                    {updates[p.id] && (
+                      <span className="update-mark" title={tr.app.thereArePendingUpdates}>
+                        ↻
+                      </span>
+                    )}
+                    {sessionsOf(p.id).some((s) => !s.exited) && (
+                      <span className="ok small mono" title={tr.app.openTerminals}>
+                        &gt;_
+                      </span>
+                    )}
+                    <span className="muted small">{p.env}</span>
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <SideTools items={toolItems} rail={rail} />
+        </div>
+
+        <div className="side-foot">
+          {footItems.map((i) => (
+            <SideLink key={i.id} item={i} rail={rail} />
+          ))}
+          <AppVersion rail={rail} expand={() => collapse(false)} openLanguage={() => setScreen("settings")} />
+        </div>
       </nav>
 
       <main>
@@ -1001,7 +1001,7 @@ export default function App() {
                 : allTasks
                   ? tr.app.allTasks
                   : prInbox
-                    ? tr.app.globalPrInbox
+                    ? tr.app.pullRequestsMenu
                     : unifiedLogs
                       ? tr.app.unifiedLogs2
                       : serversScreen
@@ -1015,7 +1015,7 @@ export default function App() {
                           : generalTerminals
                             ? tr.app.terminals
                             : settings
-                              ? tr.common.aiIntegrations
+                              ? tr.common.appSettings
                               : repos
                                 ? tr.app.repositories
                                 : tr.app.overview}

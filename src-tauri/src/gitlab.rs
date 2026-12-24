@@ -803,7 +803,7 @@ impl GitLab {
 
         let detail = http::error_message(&text);
         Err(match status {
-            401 => ts!("O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em IA e integrações.", "GitLab refused the token. Check the credentials or the GitLab CLI (glab) in AI and integrations.").into(),
+            401 => ts!("O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em Configurações.", "GitLab refused the token. Check the credentials or the GitLab CLI (glab) in Settings.").into(),
             403 | 429 if exhausted || status == 429 => {
                 let wait = reset
                     .map(|r| {
@@ -816,11 +816,11 @@ impl GitLab {
                     .unwrap_or_default();
                 match self.token {
                     Some(_) => tr!("Limite de consultas do GitLab atingido{wait}. Tente mais tarde.", "GitLab request limit reached{wait}. Try again later."),
-                    None => tr!("Limite de consultas do GitLab sem login atingido{wait}. Conecte o GitLab em IA e integrações.", "GitLab request limit without a login reached{wait}. Connect GitLab in AI and integrations."),
+                    None => tr!("Limite de consultas do GitLab sem login atingido{wait}. Conecte o GitLab em Configurações.", "GitLab request limit without a login reached{wait}. Connect GitLab in Settings."),
                 }
             }
             403 => tr!("Permissão negada no GitLab ({detail}). Confira se o token ou o GitLab CLI (glab) possui os escopos api e read_api.", "Permission denied on GitLab ({detail}). Check that the token or the GitLab CLI (glab) has the api and read_api scopes."),
-            404 => ts!("Não encontrado no GitLab. Se o projeto é privado ou de grupo, confira as permissões (escopos api e read_api) do token ou do GitLab CLI (glab) em IA e integrações.", "Not found on GitLab. If the project is private or belongs to a group, check the permissions (api and read_api scopes) of the token or of the GitLab CLI (glab) in AI and integrations.").into(),
+            404 => ts!("Não encontrado no GitLab. Se o projeto é privado ou de grupo, confira as permissões (escopos api e read_api) do token ou do GitLab CLI (glab) em Configurações.", "Not found on GitLab. If the project is private or belongs to a group, check the permissions (api and read_api scopes) of the token or of the GitLab CLI (glab) in Settings.").into(),
             _ => tr!("O GitLab respondeu {status}: {detail}", "GitLab responded {status}: {detail}"),
         })
     }
@@ -852,7 +852,7 @@ impl GitLab {
         }
         let detail = http::error_message(&text);
         Err(match status {
-            401 => ts!("O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em IA e integrações.", "GitLab refused the token. Check the credentials or the GitLab CLI (glab) in AI and integrations.").into(),
+            401 => ts!("O GitLab recusou o token. Confira as credenciais ou o GitLab CLI (glab) em Configurações.", "GitLab refused the token. Check the credentials or the GitLab CLI (glab) in Settings.").into(),
             403 => tr!("Permissão negada no GitLab ({detail}). Confira se o token possui os escopos api e read_api.", "Permission denied on GitLab ({detail}). Check that the token has the api and read_api scopes."),
             404 | 410 => ts!("Log do job não encontrado ou expirado no GitLab.", "Job log not found or expired on GitLab.").into(),
             _ => tr!("O GitLab respondeu {status}: {detail}", "GitLab responded {status}: {detail}"),
@@ -1107,7 +1107,7 @@ impl GitLab {
     pub(crate) fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
-            None => Err(ts!("Para publicar no Merge Request, conecte o GitLab em IA e integrações.", "To publish to the Merge Request, connect GitLab in AI and integrations.").into()),
+            None => Err(ts!("Para publicar no Merge Request, conecte o GitLab em Configurações.", "To publish to the Merge Request, connect GitLab in Settings.").into()),
         }
     }
 }

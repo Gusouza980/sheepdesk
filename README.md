@@ -165,7 +165,7 @@ After that, the app itself offers new versions as they come out.
 
 1. Open SheepDesk and click **Add project**, then pick a folder with a `docker-compose.yml`. Or go to **Repositories** to clone from GitHub or GitLab.
 2. Click **Start environment**.
-3. To use AI, open **AI & integrations** and connect the provider you already use.
+3. To use AI, open **Settings** and connect the provider you already use.
 
 ## Remote access from your phone (optional)
 

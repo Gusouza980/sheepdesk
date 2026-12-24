@@ -357,8 +357,7 @@ nav {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: hidden;
 }
 
 .brand {
@@ -536,9 +535,206 @@ nav {
   gap: 2px;
 }
 
-.nav-add {
+
+/* Menu lateral: topo e rodapé parados; projetos e ferramentas rolam no meio. */
+nav > .nav-group,
+nav > .brand,
+.side-foot {
+  flex: none;
+}
+
+.brand .icon-btn {
+  margin-left: auto;
+  flex: none;
+}
+
+nav .nav {
+  min-height: 33px;
+}
+
+.side-run {
+  margin-bottom: 6px;
+  background: var(--bg);
+  border-color: var(--line2);
+}
+
+.side-run:hover:not(:disabled) {
+  border-color: var(--accent-border);
+}
+
+.nav-live {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.side-mid {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.side-mid > * {
+  flex: none;
+}
+
+.side-mid > .side-projects {
+  flex: 0 1 auto;
+  overflow-y: auto;
+}
+
+.side-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 6px;
+}
+
+.side-tool {
+  position: relative;
+}
+
+.side-tool .nav {
+  padding-right: 34px;
+}
+
+.side-pin {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  opacity: 0;
+}
+
+.side-pin.on {
+  color: var(--accent);
+}
+
+.side-tool:hover .side-pin,
+.side-pin:focus-visible {
+  opacity: 1;
+}
+
+.side-more {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.side-more .ico {
+  transition: transform 0.15s;
+}
+
+.side-more .ico.turned {
+  transform: rotate(-90deg);
+}
+
+.side-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* Janela baixa: sobra mais altura para projetos e ferramentas. */
+@media (max-height: 720px) {
+  .side-mid > .side-projects {
+    min-height: 35px !important;
+  }
+  .side-mid > .side-head,
+  .side-tools > .side-head {
+    padding-top: 8px;
+    padding-bottom: 2px;
+  }
+  nav:not(.rail) .side-foot {
+    flex-flow: row wrap;
+  }
+  nav:not(.rail) .side-foot > .nav {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 6px;
+    justify-content: center;
+    font-size: 12.5px;
+  }
+  nav:not(.rail) .side-foot > .nav .ico {
+    display: none;
+  }
+  /* O que precisa da pessoa sobe, para não ficar abaixo da dobra. */
+  .side-tools > .side-head {
+    order: -2;
+  }
+  .side-tool.needs {
+    order: -1;
+  }
+  nav:not(.rail) .version {
+    flex: 1 1 100%;
+  }
+}
+
+/* Menu reduzido a ícones. */
+.layout.railed {
+  grid-template-columns: 60px minmax(0, 1fr);
+}
+
+nav.rail {
+  padding-inline: 8px;
+}
+
+.rail .brand {
+  flex-direction: column;
+  padding-inline: 0;
+}
+
+.rail .brand .icon-btn {
+  margin: 0;
+}
+
+.rail .nav,
+.rail .side-tool .nav {
+  justify-content: center;
+  padding: 0;
+  gap: 4px;
+}
+
+.rail .nav-badge,
+.rail .nav-live,
+.rail .nav .spinner {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  margin: 0;
+}
+
+.rail .nav-badge {
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.rail .side-head {
+  justify-content: center;
+  padding: 10px 0 4px;
+}
+
+.rail .side-tools {
   margin-top: 8px;
-  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.side-initials {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.update-ready {
+  color: var(--accent);
 }
 
 /* Main workspace */
@@ -1718,12 +1914,22 @@ fieldset legend {
 
 /* AppVersion */
 .version {
-  margin-top: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  padding: 6px 6px 0;
+}
+
+.version-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.version-row .link {
+  flex-wrap: nowrap;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .version .link {

@@ -152,7 +152,7 @@ pub(crate) fn forge_at(a: &App, project: &TeamProject) -> Result<(Forge, String,
         }
         None => {}
     }
-    Err(tr!("O servidor {} não está configurado neste computador. Informe-o em IA e integrações, no GitLab ou no GitHub Enterprise.", "The server {} is not configured on this computer. Enter it in AI and integrations, under GitLab or GitHub Enterprise.", repo.host()))
+    Err(tr!("O servidor {} não está configurado neste computador. Informe-o em Configurações, no GitLab ou no GitHub Enterprise.", "The server {} is not configured on this computer. Enter it in Settings, under GitLab or GitHub Enterprise.", repo.host()))
 }
 
 // Fila --------------------------------------------------------------------------------------------
@@ -253,7 +253,7 @@ fn read_queue(client: &Forge, owner: &str, name: &str, rules: (bool, u64), befor
     let fail = |text: String| Wait { text, until: tight(client.rate_limit(), now()) };
     // Sem login não há "para você", e o limite anônimo é pequeno demais.
     if client.token().is_none() {
-        return Err(Wait { text: tr!("Conecte o {} em IA e integrações para ver os PRs deste projeto aqui.", "Connect {} in AI and integrations to see this project's PRs here.", client.label()), until: None });
+        return Err(Wait { text: tr!("Conecte o {} em Configurações para ver os PRs deste projeto aqui.", "Connect {} in Settings to see this project's PRs here.", client.label()), until: None });
     }
     if let Some(until) = tight(client.rate_limit(), now()) {
         return Err(Wait { text: ts!("Perto do limite de consultas do serviço. O app espera renovar.", "Close to the service's request limit. The app is waiting for it to reset.").into(), until: Some(until) });

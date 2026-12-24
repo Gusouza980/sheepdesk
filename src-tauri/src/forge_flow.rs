@@ -87,7 +87,7 @@ fn https(v: &Value) -> String {
 }
 
 fn no_login(name: &str) -> String {
-    tr!("Conecte o {name} em IA e integrações para mudar issues.", "Connect {name} in AI and integrations to change issues.")
+    tr!("Conecte o {name} em Configurações para mudar issues.", "Connect {name} in Settings to change issues.")
 }
 
 /// A linha principal: do commit mais novo para trás, sempre pelo primeiro pai. Os commits que vieram de

@@ -40,7 +40,7 @@ impl Site {
     pub fn roomy(a: &App, project: &TeamProject) -> Result<Site, String> {
         let site = Site::open(a, project)?;
         if site.client.token().is_none() {
-            return Err(tr!("Conecte o {} em IA e integrações para ler este projeto.", "Connect {} in AI and integrations to read this project.", site.client.label()));
+            return Err(tr!("Conecte o {} em Configurações para ler este projeto.", "Connect {} in Settings to read this project.", site.client.label()));
         }
         if let Some(until) = tight(site.client.rate_limit(), crate::now()) {
             let minutes = (until - crate::now()).max(60) / 60;

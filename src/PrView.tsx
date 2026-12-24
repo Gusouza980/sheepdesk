@@ -249,7 +249,7 @@ function JobBanner(props: { job: Job; using: string; cancel: () => void; dismiss
         <span className="grow wrap">
           <b>{tr.pulls.notCompleted(name)}</b> {job.error}
         </span>
-        <button onClick={props.openSettings}>{tr.common.aiIntegrations}</button>
+        <button onClick={props.openSettings}>{tr.common.appSettings}</button>
         <button onClick={props.dismiss}>{tr.common.close}</button>
       </div>
     );

@@ -115,7 +115,7 @@ no menu dela. Clicar na notificação abre a caixa.
 O GitHub ou o GitLab continua sendo a verdade: o review enviado pelo app é um review comum, com o login da pessoa, e
 quem não usa o SheepDesk vê e responde normalmente. O app não aprova nem mescla sozinho.
 
-Cada pessoa usa o próprio login. Servidor próprio (GitHub Enterprise ou GitLab) precisa estar em **IA e integrações**: o
+Cada pessoa usa o próprio login. Servidor próprio (GitHub Enterprise ou GitLab) precisa estar em **Configurações**: o
 app não manda token a um servidor que você não configurou, mesmo que ele esteja no cadastro de um projeto.
 
 - **Fila de PRs** (em Revisão): os PRs e MRs abertos de todos os projetos, separados por quem tem a vez, com o que espera há

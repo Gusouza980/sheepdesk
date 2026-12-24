@@ -11,7 +11,7 @@ import { language, tr } from "./i18n";
 const EVERY = 4 * 60 * 60 * 1000;
 
 /** Versão no rodapé da barra lateral e aviso de versão nova. */
-export default function AppVersion({ openLanguage }: { openLanguage: () => void }) {
+export default function AppVersion({ openLanguage, rail, expand }: { openLanguage: () => void; rail: boolean; expand: () => void }) {
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<Update | null>(null);
   const [status, setStatus] = useState("");
@@ -66,6 +66,17 @@ export default function AppVersion({ openLanguage }: { openLanguage: () => void 
     }
   }
 
+  // No menu reduzido só cabe o que importa: a versão nova.
+  if (rail) {
+    if (!update) return null;
+    const label = progress ?? tr.system.version(update.version);
+    return (
+      <button className="nav update-ready" title={label} aria-label={label} onClick={expand}>
+        <IconDownload size={16} />
+      </button>
+    );
+  }
+
   return (
     <div className="version">
       {update && (
@@ -81,15 +92,17 @@ export default function AppVersion({ openLanguage }: { openLanguage: () => void 
         </div>
       )}
       {status && <div className="muted small wrap">{status}</div>}
-      <button className="link small row" title={tr.system.checkForUpdates} onClick={() => look(true)}>
-        <IconRefresh size={12} />
-        <span className="mono">{version ? `v${version}` : "SheepDesk"}</span>
-        <span className="muted">{tr.system.check}</span>
-      </button>
-      <button className="link small row" title={tr.system.changeLanguage} onClick={openLanguage}>
-        <IconGlobe size={12} />
-        <span className="muted">{LANGUAGE_NAME[language()]}</span>
-      </button>
+      <div className="version-row">
+        <button className="link small row" title={tr.system.checkForUpdates} onClick={() => look(true)}>
+          <IconRefresh size={12} />
+          <span className="mono">{version ? `v${version}` : "SheepDesk"}</span>
+          <span className="muted">{tr.system.check}</span>
+        </button>
+        <button className="link small row" title={tr.system.changeLanguage} onClick={openLanguage}>
+          <IconGlobe size={12} />
+          <span className="muted">{LANGUAGE_NAME[language()]}</span>
+        </button>
+      </div>
     </div>
   );
 }

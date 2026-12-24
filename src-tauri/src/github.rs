@@ -590,7 +590,7 @@ impl GitHub {
         }
         let detail = http::error_message(&text);
         Err(match status {
-            401 => ts!("O GitHub recusou o token. Confira em IA e integrações.", "GitHub refused the token. Check it in AI and integrations.").into(),
+            401 => ts!("O GitHub recusou o token. Confira em Configurações.", "GitHub refused the token. Check it in Settings.").into(),
             403 | 429 if exhausted => {
                 let wait = reset
                     .map(|r| {
@@ -601,10 +601,10 @@ impl GitHub {
                     .unwrap_or_default();
                 match self.token {
                     Some(_) => tr!("Limite de consultas do GitHub atingido{wait}. Tente mais tarde.", "GitHub request limit reached{wait}. Try again later."),
-                    None => tr!("Limite de consultas sem login atingido (60/hora){wait}. Conecte o GitHub em IA e integrações.", "Request limit without a login reached (60/hour){wait}. Connect GitHub in AI and integrations."),
+                    None => tr!("Limite de consultas sem login atingido (60/hora){wait}. Conecte o GitHub em Configurações.", "Request limit without a login reached (60/hour){wait}. Connect GitHub in Settings."),
                 }
             }
-            404 => ts!("Não encontrado no GitHub. Se o repositório é privado ou de organização, confira as permissões do token ou do GitHub CLI (gh) em IA e integrações.", "Not found on GitHub. If the repository is private or belongs to an organization, check the permissions of the token or of the GitHub CLI (gh) in AI and integrations.").into(),
+            404 => ts!("Não encontrado no GitHub. Se o repositório é privado ou de organização, confira as permissões do token ou do GitHub CLI (gh) em Configurações.", "Not found on GitHub. If the repository is private or belongs to an organization, check the permissions of the token or of the GitHub CLI (gh) in Settings.").into(),
             _ => tr!("O GitHub respondeu {status}: {detail}", "GitHub responded {status}: {detail}"),
         })
     }
@@ -633,7 +633,7 @@ impl GitHub {
         }
         let detail = http::error_message(&text);
         Err(match status {
-            401 => ts!("O GitHub recusou o token. Confira em IA e integrações.", "GitHub refused the token. Check it in AI and integrations.").into(),
+            401 => ts!("O GitHub recusou o token. Confira em Configurações.", "GitHub refused the token. Check it in Settings.").into(),
             403 => tr!("Permissão negada no GitHub ({detail}). Confira se o token tem escopo para Actions.", "Permission denied on GitHub ({detail}). Check that the token has the Actions scope."),
             404 | 410 => ts!("Os logs deste job expiraram ou não estão disponíveis no GitHub.", "The logs of this job expired or are not available on GitHub.").into(),
             _ => tr!("O GitHub respondeu {status}: {detail}", "GitHub responded {status}: {detail}"),
@@ -870,7 +870,7 @@ impl GitHub {
     pub(crate) fn require_token(&self) -> Result<(), String> {
         match self.token {
             Some(_) => Ok(()),
-            None => Err(ts!("Para publicar no PR, conecte o GitHub em IA e integrações.", "To publish to the PR, connect GitHub in AI and integrations.").into()),
+            None => Err(ts!("Para publicar no PR, conecte o GitHub em Configurações.", "To publish to the PR, connect GitHub in Settings.").into()),
         }
     }
 }

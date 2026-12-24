@@ -69,7 +69,7 @@ export default function OrgInbox({ view, open, onError, openSettings }: Props) {
         <div className="banner warning small" title={data.problems.map((p) => p.text).join("\n")}>
           <IconAlert size={15} />
           <span className="grow wrap">{tr.inbox.notRead(list(names))} {data.problems[0].text}</span>
-          <button type="button" onClick={openSettings}>{tr.common.aiIntegrations}</button>
+          <button type="button" onClick={openSettings}>{tr.common.appSettings}</button>
         </div>
       )}
 

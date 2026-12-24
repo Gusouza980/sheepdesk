@@ -86,7 +86,7 @@ impl Context {
         if url.starts_with("http://") || url.starts_with("https://") {
             Ok(url)
         } else {
-            Err(ts!("Informe o endereço da API (https://...) em IA e integrações", "Enter the API address (https://...) in AI and integrations").into())
+            Err(ts!("Informe o endereço da API (https://...) em Configurações", "Enter the API address (https://...) in Settings").into())
         }
     }
 
@@ -95,7 +95,7 @@ impl Context {
             Some(key) => Ok(Some(key)),
             // Servidores locais (Ollama, LM Studio) não pedem chave.
             None if p.id == "compatible" => Ok(None),
-            None => Err(tr!("Falta a chave de API de {}. Cadastre em IA e integrações.", "The {} API key is missing. Add it in AI and integrations.", p.name)),
+            None => Err(tr!("Falta a chave de API de {}. Cadastre em Configurações.", "The {} API key is missing. Add it in Settings.", p.name)),
         }
     }
 }
@@ -313,7 +313,7 @@ fn run_cli(
     progress: &mut dyn FnMut(usize),
 ) -> Result<String, String> {
     let tool = find_tool(p.target).ok_or_else(|| {
-        tr!("O comando `{}` não foi encontrado. Instale a ferramenta e conecte a conta em IA e integrações.", "The command `{}` was not found. Install the tool and connect the account in AI and integrations.", p.target)
+        tr!("O comando `{}` não foi encontrado. Instale a ferramenta e conecte a conta em Configurações.", "The command `{}` was not found. Install the tool and connect the account in Settings.", p.target)
     })?;
     let _ = std::fs::create_dir_all(&context.sandbox);
     let args = cli_args(p.id, model, effort);
@@ -515,7 +515,7 @@ fn run_api(
     progress: &mut dyn FnMut(usize),
 ) -> Result<(String, Usage), String> {
     if model.is_empty() {
-        return Err(tr!("Escolha o modelo de {} em IA e integrações", "Choose the {} model in AI and integrations", p.name));
+        return Err(tr!("Escolha o modelo de {} em Configurações", "Choose the {} model in Settings", p.name));
     }
     let base = context.base(p)?;
     let key = context.key(p)?;

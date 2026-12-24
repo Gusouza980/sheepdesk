@@ -381,6 +381,23 @@ export function IconArrowLeft(p: IconProps) {
   );
 }
 
+export function IconPin(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M12 17v5M9 3h6l-1 7 3 3v2H7v-2l3-3-1-7Z" />
+    </Icon>
+  );
+}
+
+export function IconSidebar(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </Icon>
+  );
+}
+
 export function IconChevronRight(p: IconProps) {
   return (
     <Icon {...p}>

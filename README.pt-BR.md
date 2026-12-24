@@ -165,7 +165,7 @@ As próximas versões o próprio app oferece para instalar.
 
 1. Abra o SheepDesk e clique em **Adicionar projeto**, escolhendo uma pasta com `docker-compose.yml`. Ou vá em **Repositórios** para clonar do GitHub ou GitLab.
 2. Clique em **Iniciar ambiente**.
-3. Se for usar IA, abra **IA e integrações** e conecte o provedor que você já usa.
+3. Se for usar IA, abra **Configurações** e conecte o provedor que você já usa.
 
 ## Acesso remoto pelo celular (opcional)
 

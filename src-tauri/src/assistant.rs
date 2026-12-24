@@ -339,7 +339,7 @@ impl App {
             let (client, source) = self.gitlab_for(Some(repo.runner()), Some(target), Some(&owner))?;
             return Ok((Forge::GitLab(client), source, owner, name));
         }
-        Err(ts!("O remoto `origin` não é do GitHub nem do GitLab. Se é um servidor próprio (GitHub Enterprise ou GitLab), configure o endereço em IA e integrações.", "The `origin` remote is not on GitHub or GitLab. If it is your own server (GitHub Enterprise or GitLab), set its address in AI and integrations.").into())
+        Err(ts!("O remoto `origin` não é do GitHub nem do GitLab. Se é um servidor próprio (GitHub Enterprise ou GitLab), configure o endereço em Configurações.", "The `origin` remote is not on GitHub or GitLab. If it is your own server (GitHub Enterprise or GitLab), set its address in Settings.").into())
     }
 
     /// Abre um Pull Request / Merge Request para uma branch específica do projeto.
@@ -2846,7 +2846,7 @@ pub async fn github_issues(app: State<'_, App>, id: i64, only_mine: bool) -> Res
         let (client, source, owner, name) = a.forge_of(id)?;
         let assignee = if only_mine {
             if client.token().is_none() {
-                return Err(ts!("Conecte sua conta do GitHub ou GitLab em IA e integrações para filtrar suas issues.", "Connect your GitHub or GitLab account in AI and integrations to filter your issues.").into());
+                return Err(ts!("Conecte sua conta do GitHub ou GitLab em Configurações para filtrar suas issues.", "Connect your GitHub or GitLab account in Settings to filter your issues.").into());
             }
             Some(client.user().map_err(|e| with_context(e, &owner, &name, &source))?)
         } else {

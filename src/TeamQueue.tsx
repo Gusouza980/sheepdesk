@@ -125,7 +125,7 @@ export default function TeamQueue(props: Props) {
         <div key={q.project} className="banner warning small">
           <IconAlert size={15} />
           <span className="grow wrap"><b>{nameOf(q.project)}</b>: {q.error}</span>
-          <button type="button" onClick={props.openSettings}>{tr.common.aiIntegrations}</button>
+          <button type="button" onClick={props.openSettings}>{tr.common.appSettings}</button>
         </div>
       ))}
       {!data && !error && <p className="muted small org-p"><span className="spinner" /> {tr.team.readingQueue}</p>}

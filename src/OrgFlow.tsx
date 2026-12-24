@@ -16,7 +16,7 @@ export function NotRead({ name, text, openSettings }: { name: string; text: stri
     <div className="banner warning small">
       <IconAlert size={15} />
       <span className="grow wrap"><b>{name}</b>: {text}</span>
-      <button type="button" onClick={openSettings}>{tr.common.aiIntegrations}</button>
+      <button type="button" onClick={openSettings}>{tr.common.appSettings}</button>
     </div>
   );
 }

@@ -202,7 +202,7 @@ export default function TeamPull(props: Props) {
       {job && (job.error ? (
         <div role="alert" className="banner danger">
           <span className="grow wrap">{job.error}</span>
-          <button type="button" onClick={() => { close(); props.openSettings(); }}>{tr.common.aiIntegrations}</button>
+          <button type="button" onClick={() => { close(); props.openSettings(); }}>{tr.common.appSettings}</button>
           <button type="button" onClick={() => dismissJob(reviewKey(project.id, number))}>{tr.common.close}</button>
         </div>
       ) : (

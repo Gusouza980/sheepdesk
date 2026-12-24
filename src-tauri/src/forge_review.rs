@@ -520,7 +520,7 @@ impl GitHub {
             if !partial {
                 let detail: String = e["message"].as_str().unwrap_or("?").chars().take(300).collect();
                 return Err(match e["type"].as_str() {
-                    Some("NOT_FOUND") => ts!("Não encontrado no GitHub. Se o repositório é privado ou de organização, confira as permissões do token ou do GitHub CLI (gh) em IA e integrações.", "Not found on GitHub. If the repository is private or belongs to an organization, check the permissions of the token or of the GitHub CLI (gh) in AI and integrations.").into(),
+                    Some("NOT_FOUND") => ts!("Não encontrado no GitHub. Se o repositório é privado ou de organização, confira as permissões do token ou do GitHub CLI (gh) em Configurações.", "Not found on GitHub. If the repository is private or belongs to an organization, check the permissions of the token or of the GitHub CLI (gh) in Settings.").into(),
                     _ => tr!("O GitHub recusou: {detail}", "GitHub refused: {detail}"),
                 });
             }

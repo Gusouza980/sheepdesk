@@ -357,7 +357,7 @@ const CATALOG_PT = {
   "pr.filterLabel": "Filtrar PRs",
   "pr.searching": "Buscando os PRs no computador…",
   "pr.searchingOpen": "Buscando os PRs abertos no computador…",
-  "pr.noLogin": "O computador não sabe qual é a sua conta no GitHub/GitLab (conecte em IA e integrações). Por isso este filtro fica vazio.",
+  "pr.noLogin": "O computador não sabe qual é a sua conta no GitHub/GitLab (conecte no computador, em Configurações). Por isso este filtro fica vazio.",
   "pr.none": "Nenhum PR aberto neste projeto",
   "pr.noneText": "Quando alguém abrir um PR, ele aparece aqui. Toque em Atualizar para buscar de novo.",
   "pr.noneFilter": "Nenhum PR neste filtro",
