@@ -13,6 +13,10 @@ import {
 } from "./agentSkills";
 import AgentSkillDetail from "./AgentSkillDetail";
 import { NewSkillDialog, ShareDialog, TrashDialog } from "./AgentSkillDialogs";
+import { libraryApi, updates, type LocalLibrary } from "./library";
+import { InstallDialog, PublishDialog } from "./LibraryDialogs";
+import { orgApi, type OrgStatus } from "./org";
+import { invoke } from "@tauri-apps/api/core";
 import { IconAlert, IconChevronRight, IconLayers, IconPlus, IconRefresh, IconSearch, IconSparkles, IconTrash } from "./Icons";
 import { language, tr, useLanguage } from "./i18n";
 
@@ -88,6 +92,9 @@ export default function AgentSkillsTab() {
   const [removed, setRemoved] = useState<TrashItem | null>(null);
   const [stamp, setStamp] = useState(0);
   const dirty = useRef(false);
+  const [team, setTeam] = useState<{ status: OrgStatus; library: LocalLibrary; folders: Map<string, number> } | null>(null);
+  const [publishing, setPublishing] = useState<AgentSkill | null>(null);
+  const [updating, setUpdating] = useState(false);
   const search = useDeferredValue(query);
 
   const load = useCallback(async () => {
@@ -111,6 +118,20 @@ export default function AgentSkillsTab() {
     void load();
     loadUsage();
   }, [load, loadUsage]);
+
+  // Com organização, o último estado lido basta: daqui nada vai à rede.
+  const loadTeam = useCallback(async () => {
+    try {
+      const status = await invoke<OrgStatus>("org_status");
+      if (!status.view?.skills) return setTeam(null);
+      const [library, local] = await Promise.all([libraryApi.local(), orgApi.local()]);
+      setTeam({ status, library, folders: new Map(local.flatMap((l) => ((l.linked ?? l.matches[0]) === undefined ? [] : [[l.project, (l.linked ?? l.matches[0])!] as const]))) });
+    } catch {
+      setTeam(null);
+    }
+  }, []);
+  useEffect(() => void loadTeam(), [loadTeam, stamp]);
+  const teamUpdates = useMemo(() => (team ? updates(team.status.view!.skills!, team.library.here, team.folders) : []), [team]);
 
   const used = useMemo(() => new Set(usage?.map((u) => u.skill)), [usage]);
   const byId = useMemo(() => new Map(inventory?.skills.map((s) => [s.id, s])), [inventory]);
@@ -268,6 +289,12 @@ export default function AgentSkillsTab() {
           </button>
         </div>
       )}
+      {teamUpdates.length > 0 && (
+        <div className="banner info small">
+          <span className="grow">{tr.library.updatesAvailable(teamUpdates.length)}</span>
+          <button type="button" onClick={() => setUpdating(true)}>{tr.library.seeUpdates}</button>
+        </div>
+      )}
       {inventory?.notices.map((n) => (
         <div key={n} className="banner warning small">
           <IconAlert size={14} />
@@ -342,6 +369,7 @@ export default function AgentSkillsTab() {
               pick={pick}
               reload={load}
               share={() => setSharing(selected)}
+              publish={team ? () => setPublishing(selected) : undefined}
               onRemoved={(item) => {
                 setRemoved(item);
                 setSelectedId("");
@@ -365,6 +393,28 @@ export default function AgentSkillsTab() {
           done={(id) => {
             setDialog("");
             void goTo(id);
+          }}
+        />
+      )}
+      {publishing && team && (
+        <PublishDialog
+          status={team.status}
+          view={team.status.view!}
+          local={publishing}
+          close={() => {
+            setPublishing(null);
+            void loadTeam();
+          }}
+        />
+      )}
+      {updating && team && (
+        <InstallDialog
+          updating
+          jobs={teamUpdates}
+          targets={team.library.targets}
+          close={(changed) => {
+            setUpdating(false);
+            if (changed) void load();
           }}
         />
       )}

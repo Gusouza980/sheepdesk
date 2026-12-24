@@ -6,9 +6,11 @@
 mod config;
 mod files;
 mod frontmatter;
-mod inventory;
-mod ops;
-mod places;
+pub mod install;
+pub mod inventory;
+pub mod ops;
+pub mod pack;
+pub mod places;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -38,7 +40,7 @@ fn distro(path: &Path) -> Option<(String, String)> {
     runner::parse_unc(&places::plain(path))
 }
 
-fn env(a: &App) -> Result<Env, String> {
+pub fn env(a: &App) -> Result<Env, String> {
     let homes: Vec<Home> = homes()
         .into_iter()
         .map(|dir| {

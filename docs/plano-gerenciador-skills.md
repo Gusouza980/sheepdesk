@@ -1,6 +1,7 @@
 # Plano: gerenciador de skills das IAs
 
 Estado: etapas 1 e 2 implementadas (código em `src-tauri/src/agent_skills/` e `src/AgentSkill*.tsx`). Etapa 3 não iniciada.
+Publicar e instalar skills da equipe ficou no modo organização: [plano-organizacao.md](plano-organizacao.md).
 
 ## O que já existe
 A aba **Prompts do app** (antes **Skills**) da Central de IAs edita só as instruções que o próprio SheepDesk usa (review, resumo de PR,

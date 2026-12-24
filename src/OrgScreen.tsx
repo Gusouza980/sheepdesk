@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { InitialLaunch } from "./AiSessionsTab";
 import type { Project } from "./api";
 import { IconRefresh } from "./Icons";
+import Library from "./Library";
 import OrgEntry from "./OrgEntry";
 import { NameField } from "./OrgFields";
 import { InviteDialog, OrgInvites, OrgMembers, OrgTeams } from "./OrgPeople";
@@ -15,7 +16,7 @@ import RemoteMfa, { RemoteCode } from "./RemoteMfa";
 import { Action, Local, orgApi, OrgStatus, Run, roleName, when } from "./org";
 import { tr } from "./i18n";
 
-type Tab = "review" | "rules" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
+type Tab = "review" | "rules" | "skills" | "members" | "teams" | "projects" | "invites" | "activity" | "you" | "settings";
 type Props = {
   projects: Project[];
   openProject: (id: number) => void;
@@ -146,6 +147,7 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "review", label: tr.team.tabReview },
     { id: "rules", label: tr.team.tabRules, count: view.review?.rules.filter((r) => r.active).length },
+    { id: "skills", label: tr.library.tab, count: view.skills?.skills.filter((s) => !s.archived).length },
     { id: "members", label: tr.org.tabMembers, count: view.members.length },
     { id: "teams", label: tr.org.tabTeams, count: view.teams.length },
     { id: "projects", label: tr.org.tabProjects, count: view.projects.length },
@@ -200,6 +202,7 @@ export default function OrgScreen({ projects, openProject, changed, startWithAi,
       <div key={status.org} className="org-main">
         {shown === "review" && <TeamQueue {...props} projects={projects} local={local} refresh={() => run("org_refresh")} startWithAi={startWithAi} openSettings={openSettings} />}
         {shown === "rules" && <TeamRules {...props} />}
+        {shown === "skills" && <Library {...props} local={local} setStatus={setStatus} onError={setError} />}
         {shown === "members" && <OrgMembers {...props} invite={() => setInviting(true)} />}
         {shown === "teams" && <OrgTeams {...props} />}
         {shown === "projects" && <OrgProjects {...props} projects={projects} openProject={openProject} changed={changed} onError={setError} />}

@@ -7,6 +7,7 @@
 //! funcionar sem internet, e é apagado ao sair ou ao deixar de ser membro.
 
 mod invite;
+pub mod library;
 mod links;
 pub mod repo;
 mod server;
@@ -25,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
 
+pub use library::SCHEMA as LIBRARY_SCHEMA;
 pub use links::SCHEMA as LINKS_SCHEMA;
 pub use links::forget_project;
 pub use standards::{local_of, project_of, release_review, save_pre_review, team_projects, Policy, TeamProject};
@@ -328,10 +330,14 @@ impl Org {
 
     /// Chama uma função do banco com a conta conectada.
     fn rpc(&self, name: &str, args: Value) -> Result<Value, Fail> {
+        self.rpc_within(name, args, TIMEOUT)
+    }
+
+    fn rpc_within(&self, name: &str, args: Value, timeout: Duration) -> Result<Value, Fail> {
         let mut again = true;
         loop {
             let (server, token) = self.access()?;
-            let sent = crate::http::agent_with(Some(TIMEOUT))
+            let sent = crate::http::agent_with(Some(timeout))
                 .post(format!("{}/rest/v1/rpc/{name}", server.url))
                 .header("apikey", &server.key)
                 .header("authorization", format!("Bearer {token}"))
@@ -404,6 +410,9 @@ impl Org {
             // Banco ainda na versão 1: a revisão funciona só com o que o Git informa.
             if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(1))) {
                 snapshot["review"] = self.rpc("sheepdesk_org_review_state", json!({ "p_org": org.id }))?;
+            }
+            if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(..=2))) {
+                snapshot["skills"] = self.rpc("sheepdesk_org_skills_state", json!({ "p_org": org.id }))?;
             }
             if org.role == "admin" {
                 view.admin = Some(self.rpc("sheepdesk_org_admin_info", json!({ "p_org": org.id }))?);
@@ -689,6 +698,14 @@ pub enum Action {
     DeleteRule { rule: String },
     ClaimReview { project: String, number: u64, take: bool },
     ReleaseReview { project: String, number: u64 },
+    SaveSkillSettings { approval: String },
+    /// `hash`: o conteúdo que a pessoa leu antes de decidir.
+    DecideSkill { version: String, hash: String, approve: bool, reason: String },
+    WithdrawSkill { version: String, reason: String },
+    ArchiveSkill { skill: String, archived: bool },
+    DeleteSkill { skill: String },
+    /// Sem versão: tira do kit.
+    SetKitSkill { project: String, skill: String, version: Option<String> },
 }
 
 impl Action {
@@ -719,6 +736,12 @@ impl Action {
             Action::DeleteRule { rule } => ("sheepdesk_org_delete_rule", json!({ "p_org": org, "p_rule": rule })),
             Action::ClaimReview { project, number, take } => ("sheepdesk_org_claim_review", json!({ "p_org": org, "p_project": project, "p_number": number, "p_take": take })),
             Action::ReleaseReview { project, number } => ("sheepdesk_org_release_review", json!({ "p_org": org, "p_project": project, "p_number": number })),
+            Action::SaveSkillSettings { approval } => ("sheepdesk_org_save_skill_settings", json!({ "p_org": org, "p_approval": approval })),
+            Action::DecideSkill { version, hash, approve, reason } => ("sheepdesk_org_decide_skill", json!({ "p_org": org, "p_version": version, "p_hash": hash, "p_approve": approve, "p_reason": reason })),
+            Action::WithdrawSkill { version, reason } => ("sheepdesk_org_withdraw_skill", json!({ "p_org": org, "p_version": version, "p_reason": reason })),
+            Action::ArchiveSkill { skill, archived } => ("sheepdesk_org_archive_skill", json!({ "p_org": org, "p_skill": skill, "p_archived": archived })),
+            Action::DeleteSkill { skill } => ("sheepdesk_org_delete_skill", json!({ "p_org": org, "p_skill": skill })),
+            Action::SetKitSkill { project, skill, version } => ("sheepdesk_org_set_kit_skill", json!({ "p_org": org, "p_project": project, "p_skill": skill, "p_version": version })),
         })
     }
 }

@@ -18,15 +18,15 @@ static BUSY: Mutex<()> = Mutex::new(());
 
 const MAX_TEXT: usize = 512 * 1024;
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn lock() -> std::sync::MutexGuard<'static, ()> {
     BUSY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn backups(env: &Env) -> PathBuf {
+pub(super) fn backups(env: &Env) -> PathBuf {
     env.store.join("copias")
 }
 
-fn get(env: &Env, id: &str) -> Result<(Vec<Root>, Scanned), String> {
+pub(super) fn get(env: &Env, id: &str) -> Result<(Vec<Root>, Scanned), String> {
     let roots = places::roots(env);
     let (root, found) = places::locate(&roots, id)?;
     let known = places::known_dirs(&roots);
@@ -34,12 +34,18 @@ fn get(env: &Env, id: &str) -> Result<(Vec<Root>, Scanned), String> {
 }
 
 /// Pasta real, só quando o conteúdo pode ser aberto.
-fn content_dir(s: &Scanned) -> Result<PathBuf, String> {
+pub(super) fn content_dir(s: &Scanned) -> Result<PathBuf, String> {
     match &s.found.real {
         None => Err(ts!("Link quebrado: a pasta de destino não existe.", "Broken link: the target folder does not exist.").into()),
         Some(_) if s.outside => Err(ts!("É um link para fora das pastas de skills conhecidas; o app não abre o conteúdo.", "It is a link to outside the known skill folders; the app does not open the content.").into()),
         Some(dir) => Ok(dir.clone()),
     }
+}
+
+/// O nome e a pasta de uma skill desta máquina, para publicar.
+pub fn source(env: &Env, id: &str) -> Result<(String, PathBuf), String> {
+    let (_, s) = get(env, id)?;
+    Ok((s.folder.clone(), content_dir(&s)?))
 }
 
 // ---------------------------------------------------------------- ver
@@ -159,7 +165,7 @@ fn accept(text: &str, folder: &str) -> Result<(), String> {
 }
 
 /// Raiz onde o app pode escrever, conferida contra links que saem do projeto.
-fn writable_root<'a>(env: &Env, roots: &'a [Root], id: &str) -> Result<&'a Root, String> {
+pub(super) fn writable_root<'a>(env: &Env, roots: &'a [Root], id: &str) -> Result<&'a Root, String> {
     let root = roots.iter().find(|r| r.id == id && r.writable()).ok_or(ts!("Destino inválido.", "Invalid destination."))?;
     if let Some(project) = root.project.and_then(|p| env.projects.get(p)) {
         if !project.dir.is_dir() {
@@ -172,7 +178,7 @@ fn writable_root<'a>(env: &Env, roots: &'a [Root], id: &str) -> Result<&'a Root,
     Ok(root)
 }
 
-fn absent(path: &Path) -> bool {
+pub(super) fn absent(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err()
 }
 
@@ -425,7 +431,7 @@ fn trash_item(env: &Env, id: &str) -> Result<(PathBuf, TrashItem), String> {
 }
 
 /// Move uma skill (ou só o link) para a lixeira. O registro é gravado antes de mover.
-fn discard(env: &Env, root_id: &str, rel: &str, path: &Path, reason: &str) -> Result<String, String> {
+pub(super) fn discard(env: &Env, root_id: &str, rel: &str, path: &Path, reason: &str) -> Result<String, String> {
     let fail = |e: std::io::Error| tr!("Não foi possível usar a lixeira do app; nada foi removido: {e}", "Could not use the app's trash; nothing was removed: {e}");
     let is_link = fs::symlink_metadata(path).map_err(fail)?.is_symlink();
     let id = config::unique();
@@ -481,7 +487,7 @@ pub fn trash(env: &Env) -> Vec<TrashItem> {
     out
 }
 
-fn put_back(env: &Env, id: &str) -> Result<TrashItem, String> {
+pub(super) fn put_back(env: &Env, id: &str) -> Result<TrashItem, String> {
     let (dir, item) = trash_item(env, id)?;
     let roots = places::roots(env);
     let stored = dir.join("skill");

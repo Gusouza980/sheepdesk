@@ -84,6 +84,18 @@ export function OrgYou({ status, view, role, busy, act, run, onError }: OrgProps
                 </ul>
               </div>
             )}
+            {about.skills && (
+              <div className="org-wide">
+                <h3>{tr.library.about} <span className="muted">({tr.library.aboutWho})</span></h3>
+                {about.skills.length === 0 && <p className="muted small org-p">{tr.library.aboutEmpty}</p>}
+                <ul className="team-plain small">
+                  {about.skills.map((s) => (
+                    <li key={`${s.name}:${s.number}:${s.at}`}>{tr.library.aboutItem(s.name, s.number, when(s.at))}{s.status !== "approved" && ` (${tr.library[s.status]})`}</li>
+                  ))}
+                </ul>
+                <p className="muted small org-p">{tr.library.aboutInstalled}</p>
+              </div>
+            )}
             <div className="org-wide">
               <h3>{tr.org.aboutAudit} <span className="muted">({tr.org.aboutAuditWho})</span></h3>
               <AuditList audit={about.audit} empty={tr.org.aboutAuditEmpty} />

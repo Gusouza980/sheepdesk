@@ -1,8 +1,9 @@
 # Plano: modo organização
 
-Estado: etapas 0 (idiomas), 1 (base) e 2 (revisão de código) implementadas. A etapa 1 está em uso em um Supabase no
+Estado: etapas 0 (idiomas), 1 (base), 2 (revisão de código) e 3 (biblioteca de skills e kit) implementadas. A etapa 1 está em uso em um Supabase no
 próprio servidor (Coolify), e ainda não foi testada em um projeto hospedado. A etapa 2 foi testada com Postgres, Auth e
-PostgREST locais e com GitHub e GitLab simulados, ainda não com repositórios reais. Montagem: [organizacao.md](organizacao.md).
+PostgREST locais e com GitHub e GitLab simulados, ainda não com repositórios reais. A etapa 3 foi testada com Postgres, Auth e PostgREST locais.
+Montagem: [organizacao.md](organizacao.md).
 
 ## Decisões já tomadas
 - Público: **times em geral**, em um app distribuído publicamente. Nada pode presumir o jeito de trabalhar de um time
@@ -164,13 +165,28 @@ O que foi decidido ao implementar, e o que mudou em relação à proposta:
 - **Ficou para depois:** sugestão de revisor pela carga, problemas que se repetem por repositório, regras no
   `CLAUDE.md`/`AGENTS.md` por PR (hoje é copiar e colar), comentar em linha removida, avisos fora da tela e a fila no celular.
 
+## Como ficou a etapa 3
+- **O pacote é conferido duas vezes** (`agent_skills/pack.rs`): ao publicar e de novo ao instalar, porque o servidor também
+  não é confiável. Caminho fora da pasta, nome reservado do Windows, nomes que só diferem por maiúsculas, tamanho e hash
+  diferente do anunciado recusam a instalação. O banco repete as conferências de caminho e limites.
+- **Quem diz se executa código é o banco**, pelos arquivos e pelo `SKILL.md`, não o app de quem publica.
+- **Aprovação padrão: só as que executam código.** Texto também pode orientar mal a IA, por isso a versão nova da skill de
+  outra pessoa sempre espera, e quem instala vê tudo.
+- **O que está instalado fica no computador** (tabela `org_skill_installs`). A equipe não sabe quem instalou o quê, então o
+  app não mostra a ninguém quem está desatualizado.
+- **A skill instalada é uma pasta comum:** ligar, desligar, remover e desfazer são os do gerenciador.
+- **Kit = skills com versão e regras.** Quem vê o projeto precisa ver a skill, então a de um time só entra em projeto que é
+  só dele. O kit fica no banco; no repositório vai só o bloco de regras, com prévia e sem commit.
+- **Ficou para depois:** prompts de review e commit, snippets e runbooks, requisições HTTP, MCP e modelo do `.env` no kit;
+  arquivo do kit no repositório; assinatura de quem publica; avisos fora da tela.
+
 ## Etapas
 | Etapa | Entrega | Por que nesta ordem |
 |---|---|---|
 | 0 (feita) | Idiomas: separar os textos do app, do celular, dos avisos e das mensagens do Rust; detectar e escolher o idioma | Toda tela criada depois já nasce nos dois |
 | 1 (feita) | Base: organização, papéis, convite, times e projetos | Tudo depende disso |
 | 2 (feita) | Fila de revisão, pré-review, review na linha e checklist do dev | Maior dor e uso diário |
-| 3 | Biblioteca de skills, regras do time e kit do repositório | Reaproveita o gerenciador de skills |
+| 3 (feita) | Biblioteca de skills, regras do time e kit do repositório | Reaproveita o gerenciador de skills |
 | 4 | Entrada de gente nova, passar o bastão e daily | Valor alto, depende do kit |
 | 5 | Tarefas da equipe, colisões, entrega, incidentes e métricas | Só depois de o time usar o resto |
 

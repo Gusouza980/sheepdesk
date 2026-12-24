@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { language, locale, tr } from "./i18n";
 import type { Mfa } from "./RemoteMfa";
+import type { Approval, LibraryState, VersionStatus } from "./library";
 import type { Dismissed, Policy, ReviewState } from "./team";
 import type { Severity } from "./ai";
 
@@ -25,6 +26,8 @@ export type View = {
   audit: Audit[];
   /** Vazio enquanto o banco da organização está na versão 1. */
   review?: ReviewState | null;
+  /** Vazio até a versão 3. */
+  skills?: LibraryState | null;
 };
 
 export type Membership = { id: string; name: string; role: Role; mfa_required: boolean };
@@ -63,6 +66,7 @@ export type Local = { project: string; linked: number | null; differs: boolean; 
 export type AboutMe = { profile: Omit<Member, "user_id">; teams: { name: string; role: TeamRole }[]; audit: Audit[];
   claims?: { project: string; number: number; since: string }[];
   pre_reviews?: { project: string; branch: string; at: string; open_counts: Record<Severity, number>; dismissed: Dismissed[] }[];
+  skills?: { name: string; number: number; status: VersionStatus; at: string }[];
 };
 
 /** Executa um comando que devolve o estado novo; `false` se falhou (o erro já aparece na tela). */
@@ -86,7 +90,14 @@ export type Action =
   | { kind: "save_rule"; rule: string | null; project: string | null; body: string; source_url: string | null; active: boolean }
   | { kind: "delete_rule"; rule: string }
   | { kind: "claim_review"; project: string; number: number; take: boolean }
-  | { kind: "release_review"; project: string; number: number };
+  | { kind: "release_review"; project: string; number: number }
+  | { kind: "save_skill_settings"; approval: Approval }
+  | { kind: "decide_skill"; version: string; hash: string; approve: boolean; reason: string }
+  | { kind: "withdraw_skill"; version: string; reason: string }
+  | { kind: "archive_skill"; skill: string; archived: boolean }
+  | { kind: "delete_skill"; skill: string }
+  /** Sem versão: tira do kit. */
+  | { kind: "set_kit_skill"; project: string; skill: string; version: string | null };
 
 export const orgApi = {
   check: () => invoke<Checks>("org_check"),

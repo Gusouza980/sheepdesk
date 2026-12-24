@@ -8,6 +8,7 @@ use super::*;
 pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ("20261226000000_base", include_str!("../../../supabase-org/migrations/20261226000000_base.sql")),
     ("20261227000000_review", include_str!("../../../supabase-org/migrations/20261227000000_review.sql")),
+    ("20261228000000_skills", include_str!("../../../supabase-org/migrations/20261228000000_skills.sql")),
 ];
 
 /// A versão do banco da organização que este app conhece.
@@ -127,6 +128,20 @@ pub(super) fn text_of(message: &str) -> Option<String> {
             "too_many_rules" => ts!("A organização já tem 200 regras. Apague ou junte algumas: com regras demais, a IA segue pior todas elas.", "The organization already has 200 rules. Delete or merge some: with too many, the AI follows all of them worse."),
             "not_reviewer" => ts!("Neste projeto, só tech leads, administradores e quem lidera o time revisam.", "In this project, only tech leads, administrators, and whoever leads the team review."),
             "claimed" => ts!("Outra pessoa já está revisando este PR.", "Someone else is already reviewing this PR."),
+            "bad_approval" => ts!("O banco não aceitou essa forma de aprovação.", "The database did not accept this approval setting."),
+            "bad_package" => ts!("O banco não aceitou o pacote da skill. Atualize a tela e tente de novo.", "The database did not accept the skill package. Refresh the screen and try again."),
+            "bad_path" => ts!("O pacote tem um nome de arquivo que não é aceito.", "The package has a file name that is not accepted."),
+            "package_limits" => ts!("A skill passa do limite da biblioteca: 200 arquivos, 1 MB por arquivo e 4 MB no total.", "The skill exceeds the library limit: 200 files, 1 MB per file and 4 MB in total."),
+            "library_full" => ts!("A biblioteca da organização está cheia (300 skills ou 200 MB). Quem administra pode excluir skills arquivadas.", "The organization's library is full (300 skills or 200 MB). Whoever manages it can delete archived skills."),
+            "skill_exists" => ts!("Já existe uma skill com esse nome neste alcance. Atualize a tela e publique uma versão nova dela.", "There is already a skill with this name in this scope. Refresh the screen and publish a new version of it."),
+            "skill_archived" => ts!("Esta skill está arquivada. Reative-a antes de publicar.", "This skill is archived. Restore it before publishing."),
+            "same_version" => ts!("O conteúdo é igual ao da última versão publicada.", "The content is the same as the latest published version."),
+            "not_pending" => ts!("Esta versão não espera mais aprovação. Atualize a tela.", "This version is no longer waiting for approval. Refresh the screen."),
+            "not_available" => ts!("Esta versão não está disponível: foi retirada, recusada ou a skill está arquivada.", "This version is not available: it was withdrawn or rejected, or the skill is archived."),
+            "archive_first" => ts!("Arquive a skill antes de excluí-la.", "Archive the skill before deleting it."),
+            "kit_scope" => ts!("Nem todos que veem este projeto veem essa skill. Publique-a para o projeto ou para toda a organização.", "Not everyone who sees this project sees that skill. Publish it for the project or for the whole organization."),
+            "kit_full" => ts!("O kit já tem 50 skills.", "The kit already has 50 skills."),
+            "immutable" => ts!("Uma versão publicada não pode ser alterada. Publique outra.", "A published version cannot be changed. Publish another one."),
             "bad_pre_review" => ts!("O banco não aceitou o resultado do pré-review.", "The database did not accept the pre-review result."),
             "project_exists" => ts!("Este repositório já está cadastrado na organização. Se você não o vê, peça a um administrador para ligá-lo ao seu time.", "This repository is already registered in the organization. If you don't see it, ask an administrator to link it to your team."),
             _ => return Some(tr!("O banco da organização recusou ({code}).", "The organization's database refused ({code}).")),

@@ -49,7 +49,7 @@ pub fn is_secret(name: &str) -> bool {
 }
 
 /// Pastas de segredo. Mais estrito que os arquivos: `references/auth/` é documentação comum.
-fn is_secret_dir(name: &str) -> bool {
+pub fn is_secret_dir(name: &str) -> bool {
     [".ssh", ".aws", ".gnupg", ".kube", "secrets", ".secrets", "credentials"].contains(&name.to_ascii_lowercase().as_str())
 }
 

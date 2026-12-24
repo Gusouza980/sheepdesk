@@ -408,6 +408,16 @@ export function IconDownload(p: IconProps) {
   );
 }
 
+export function IconUpload(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M12 15V4" />
+      <path d="m7 9 5-5 5 5" />
+      <path d="M5 20h14" />
+    </Icon>
+  );
+}
+
 export function IconEdit(p: IconProps) {
   return (
     <Icon {...p}>

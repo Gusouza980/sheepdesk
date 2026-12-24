@@ -11,6 +11,7 @@ import { env } from "./messages/env";
 import { git } from "./messages/git";
 import { http } from "./messages/http";
 import { infra } from "./messages/infra";
+import { library } from "./messages/library";
 import { logs } from "./messages/logs";
 import { online } from "./messages/online";
 import { org } from "./messages/org";
@@ -45,6 +46,7 @@ export const tr = {
   git,
   http,
   infra,
+  library,
   logs,
   online,
   org,

@@ -121,6 +121,35 @@ These options cover what is done through SheepDesk. To really enforce them, use 
 GitLab, the "changes requested" state depends on the version, the plan, and the person being a reviewer of the MR; if it
 isn't registered, the comments still go and the app says so.
 
+## Skill library
+In the **Skills** tab. A skill guides the AI and may bring programs that it runs on the computer of whoever installs it.
+That is why nothing is installed or updated by itself, and the app never runs the content.
+
+- **Publishing:** in **Skills › Publish a skill**, or in **AI Hub › Skills › Publish to the team**. Choose the scope
+  (organization, team, or project) and write what changed. The app shows exactly what goes. Links and files named like
+  secrets (`.env`, keys) are left out. Lines that look like a password ask for your confirmation, and a private key blocks
+  publishing.
+- **Approving:** the default is to **approve the ones that run code**. You can also approve all or none. Administrators, tech
+  leads, and leaders (in what they lead) publish directly and decide on everyone else's. A new version of someone else's
+  skill always waits. The approval applies to that exact content (hash).
+- **Installing and updating:** the app shows every file, the difference from what is in the folder, and what can run. If you
+  changed your copy, or another skill already has the name, it is replaced only if you tick it, and what was there goes to
+  SheepDesk's trash. **Pin** keeps the version and stops the notices.
+- **Versions don't change.** To fix one, publish another. **Withdraw** prevents new installs and tells whoever has the
+  version; **Archive** does that for the whole skill. Neither deletes the copy of someone who already installed it.
+- **Published a secret?** Replace it in the service first. Then archive the skill and use **Delete for good**, which erases
+  the content from the database. Installed copies and Supabase backups still have it.
+
+Limits per skill: 200 files, 1 MB per file, and 4 MB in total, with file names without accents. Per organization: 300 skills
+and 200 MB.
+
+### Project kit
+In **Skills › Project kits**, whoever takes care of the project chooses the skills, each at one version. Each person sees
+what is missing or at another version on their own computer and installs everything at once, after seeing the files.
+
+The team rules can also go into the repository's `AGENTS.md` or `CLAUDE.md`, so the AI follows them when writing code. The
+app shows the difference, writes only its own block, and does not commit.
+
 ## Who sees what
 - **Every member:** each person's name, email, role, and join date.
 - **The team, administrators, and tech leads:** who is in the team and its projects.
@@ -128,8 +157,10 @@ isn't registered, the comments still go and the app says so.
 - **Whoever sees the project:** its rules, who is reviewing each PR (gone after 14 days), and the pre-review result: how many
   findings stayed open and the ones the author marked as not applicable, with title, file, line, and reason (gone after 90
   days). The app doesn't send the diff or the text of the findings. Don't write code in rules and reasons.
+- **Whoever sees the skill's scope:** its files, versions, who published them, and who approved them. A version that waits for
+  approval or was rejected: only its publisher and whoever decides.
 - **Supabase project owner:** the whole database.
-- **Never sent:** how much time or AI each person uses, folders, code, `.env`, tasks, time, AI conversations, terminals, databases, and servers.
+- **Never sent:** how much time or AI each person uses, which skills each person installed, folders, code, `.env`, tasks, time, AI conversations, terminals, databases, and servers.
 
 Anyone can check in **You › What the team sees about you**.
 
@@ -172,6 +203,8 @@ older apps keep working.
 **Version 2** adds code review. With the database on version 1, the queue and reviews already work; rules, settings, "I'm
 reviewing", and what the author shares from the pre-review wait for the update.
 
+**Version 3** adds the skill library and the kit. With the database on version 1 or 2, everything else works as before.
+
 On your own Supabase server, the SQL Editor may use a different role from the one that created the tables. The SQL switches
 to the owner by itself. If it can't, it says which role that is and changes nothing: run the same SQL in the database
 terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
@@ -181,5 +214,8 @@ terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
   selector.
 - The app does not refresh in the background: it reads when you open the screen and when you press Refresh.
 - The organization does not show up on the phone.
+- The marks on a skill's files (runs, uses the network, mentions credentials) and the search for passwords are hints, not
+  a guarantee. Read before installing.
+- Deleting a team or project deletes the skills published only for it.
 - Checking the hook sends two deliberately invalid sign-up requests. They don't create accounts, but they show up as
   errors in the Auth log.

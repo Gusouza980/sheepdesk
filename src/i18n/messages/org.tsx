@@ -153,7 +153,7 @@ export const org = messages(
     addPerson: "Incluir pessoa...",
     renameTeam: "Renomear time",
     deleteTeam: "Excluir time",
-    deleteTeamConfirm: (name: string) => `Excluir o time ${name}? As pessoas continuam na organização. Os projetos que eram só dele ficam visíveis apenas para administradores e tech leads.`,
+    deleteTeamConfirm: (name: string) => `Excluir o time ${name}? As pessoas continuam na organização. Os projetos que eram só dele ficam visíveis apenas para administradores e tech leads, e as skills publicadas para ele são apagadas da biblioteca.`,
     // Projetos
     addProject: "Cadastrar projeto",
     editProject: "Editar projeto",
@@ -185,7 +185,7 @@ export const org = messages(
     seesTeams: "Só estes times",
     seesTeamsHint: "Administradores e tech leads da organização sempre veem.",
     deleteProject: "Tirar da organização",
-    deleteProjectConfirm: (name: string) => `Tirar ${name} da organização? O repositório e as pastas de cada um não mudam.`,
+    deleteProjectConfirm: (name: string) => `Tirar ${name} da organização? O kit e as skills publicadas só para ele são apagados. O repositório e as pastas de cada um não mudam.`,
     // Você
     aboutTitle: "O que a equipe vê sobre você",
     aboutLoading: "Lendo do banco da organização...",
@@ -229,7 +229,7 @@ export const org = messages(
     activityEmpty: "Nada registrado ainda.",
     activityHelp: "As 200 ações administrativas mais recentes. O registro é feito pelo banco e ninguém o altera pelo app.",
     bySql: "SQL Editor",
-    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean }) => {
+    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean; version?: number; skill?: string; pending?: boolean; approval?: string }) => {
       const role = (r?: string) => (r === "admin" ? "administrador" : r === "lead" ? "tech lead" : r === "dev" ? "desenvolvedor" : (r ?? ""));
       switch (event) {
         case "org.created": return `${who} criou a organização ${target}`;
@@ -258,6 +258,16 @@ export const org = messages(
         case "rule.created": return `${who} criou a regra "${target}"`;
         case "rule.updated": return `${who} editou a regra "${target}"${d.active === false ? " (desligada)" : ""}`;
         case "rule.deleted": return `${who} excluiu a regra "${target}"`;
+        case "skill.settings": return `${who} mudou a aprovação de skills para "${d.approval === "never" ? "publicar já libera" : d.approval === "always" ? "aprovar todas" : "aprovar as que executam código"}"`;
+        case "skill.published": return `${who} publicou a skill ${target}, versão ${d.version}${d.pending ? " (esperando aprovação)" : ""}`;
+        case "skill.approved": return `${who} aprovou a skill ${target}, versão ${d.version}`;
+        case "skill.rejected": return `${who} recusou a skill ${target}, versão ${d.version}`;
+        case "skill.withdrawn": return `${who} retirou a skill ${target}, versão ${d.version}`;
+        case "skill.archived": return `${who} arquivou a skill ${target}`;
+        case "skill.restored": return `${who} reativou a skill ${target}`;
+        case "skill.deleted": return `${who} excluiu a skill ${target} com todas as versões`;
+        case "kit.skill": return `${who} pôs a skill ${d.skill}, versão ${d.version}, no kit do projeto ${target}`;
+        case "kit.removed": return `${who} tirou a skill ${d.skill} do kit do projeto ${target}`;
         default: return `${who}: ${event} ${target}`;
       }
     },
@@ -407,7 +417,7 @@ export const org = messages(
     addPerson: "Add person...",
     renameTeam: "Rename team",
     deleteTeam: "Delete team",
-    deleteTeamConfirm: (name) => `Delete the team ${name}? Its people stay in the organization. Projects that belonged only to it become visible only to administrators and tech leads.`,
+    deleteTeamConfirm: (name) => `Delete the team ${name}? Its people stay in the organization. Projects that belonged only to it become visible only to administrators and tech leads, and the skills published for it are deleted from the library.`,
     addProject: "Register project",
     editProject: "Edit project",
     projectsEmpty: "No projects registered.",
@@ -438,7 +448,7 @@ export const org = messages(
     seesTeams: "Only these teams",
     seesTeamsHint: "The organization's administrators and tech leads always see it.",
     deleteProject: "Remove from the organization",
-    deleteProjectConfirm: (name) => `Remove ${name} from the organization? The repository and each person's folders don't change.`,
+    deleteProjectConfirm: (name) => `Remove ${name} from the organization? Its kit and the skills published only for it are deleted. The repository and each person's folders don't change.`,
     aboutTitle: "What the team sees about you",
     aboutLoading: "Reading from the organization's database...",
     aboutText: "This is everything the organization's database holds about you, read just now.",
@@ -507,6 +517,16 @@ export const org = messages(
         case "rule.created": return `${who} created the rule "${target}"`;
         case "rule.updated": return `${who} edited the rule "${target}"${d.active === false ? " (off)" : ""}`;
         case "rule.deleted": return `${who} deleted the rule "${target}"`;
+        case "skill.settings": return `${who} changed skill approval to "${d.approval === "never" ? "publishing makes it available" : d.approval === "always" ? "approve all" : "approve the ones that run code"}"`;
+        case "skill.published": return `${who} published the skill ${target}, version ${d.version}${d.pending ? " (waiting for approval)" : ""}`;
+        case "skill.approved": return `${who} approved the skill ${target}, version ${d.version}`;
+        case "skill.rejected": return `${who} rejected the skill ${target}, version ${d.version}`;
+        case "skill.withdrawn": return `${who} withdrew the skill ${target}, version ${d.version}`;
+        case "skill.archived": return `${who} archived the skill ${target}`;
+        case "skill.restored": return `${who} restored the skill ${target}`;
+        case "skill.deleted": return `${who} deleted the skill ${target} with all its versions`;
+        case "kit.skill": return `${who} put the skill ${d.skill}, version ${d.version}, in the kit of the project ${target}`;
+        case "kit.removed": return `${who} removed the skill ${d.skill} from the kit of the project ${target}`;
         default: return `${who}: ${event} ${target}`;
       }
     },

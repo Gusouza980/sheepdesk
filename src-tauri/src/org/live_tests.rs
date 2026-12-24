@@ -27,9 +27,10 @@ fn psql_with(connection: &str, sql: &str) -> Result<String, String> {
 }
 
 const PASSWORD: &str = "Senha-de-teste-local-9!";
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 17] = [
     "organizations", "org_members", "org_teams", "org_team_members", "org_projects", "org_project_teams", "org_invites", "org_audit",
     "org_review_settings", "org_rules", "org_review_claims", "org_pre_reviews",
+    "org_skill_settings", "org_skills", "org_skill_versions", "org_skill_files", "org_kit_skills",
 ];
 
 /// Volta ao projeto vazio.
@@ -332,11 +333,11 @@ fn isolamento_completo() {
             assert_eq!(ana.raw("POST", &format!("rpc/{name}"), args).1["code"], "42501", "o gancho é só do Auth");
         }
     }
-    assert_eq!(seen, 25);
-    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash"] {
+    assert_eq!(seen, 34);
+    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version"] {
         assert_eq!(ana.raw("POST", &format!("rpc/{name}"), json!({})).0, 404, "{name}");
         let schema = psql(&format!("select bool_or(has_function_privilege('authenticated', p.oid, 'execute')) from pg_proc p where p.pronamespace = 'sheepdesk_org'::regnamespace and p.proname = '{name}'")).unwrap();
-        assert_eq!(schema == "t", name == "orgs", "{name}");
+        assert_eq!(schema == "t", ["orgs", "managed_skills"].contains(&name), "{name}");
     }
 
     // Papéis: ninguém se promove -----------------------------------------------------------------------
@@ -588,13 +589,13 @@ fn upgrade_and_review(owned_by_postgres: bool) {
     let sql = server::schema_sql();
     if owned_by_postgres {
         // O papel mais forte atualiza sem virar dono.
-        assert!(psql_with("PSQL_OTHER", &sql).unwrap().contains("\"version\": 2"));
+        assert!(psql_with("PSQL_OTHER", &sql).unwrap().contains(&format!("\"version\": {}", server::SCHEMA)));
     } else {
         // O papel sem poder para isso não muda nada, e o erro diz qual usar.
         let error = psql(&sql).unwrap_err();
         assert!(error.contains("supabase_admin") && error.contains("Nada foi alterado"), "{error}");
         assert_eq!(server::schema(&Person::server()).unwrap(), server::Schema::Outdated(1));
-        assert!(psql_with("PSQL_OTHER", &sql).unwrap().contains("\"version\": 2"));
+        assert!(psql_with("PSQL_OTHER", &sql).unwrap().contains(&format!("\"version\": {}", server::SCHEMA)));
     }
     let owners = psql("select string_agg(distinct tableowner, ',') from pg_tables where schemaname = 'public' and (tablename like 'org\\_%' or tablename = 'organizations')").unwrap();
     assert_eq!(owners, if owned_by_postgres { "postgres" } else { "supabase_admin" }, "um dono só");
@@ -603,7 +604,7 @@ fn upgrade_and_review(owned_by_postgres: bool) {
     assert_eq!(dump(), before, "nenhum dado mudou");
     // De novo, com qualquer papel: nada a fazer.
     for who in ["PSQL", "PSQL_OTHER"] {
-        assert!(psql_with(who, &sql).unwrap().contains("\"version\": 2"));
+        assert!(psql_with(who, &sql).unwrap().contains(&format!("\"version\": {}", server::SCHEMA)));
     }
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(psql("select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname like 'org%' and not c.relrowsecurity").unwrap(), "0", "RLS em todas");
@@ -755,4 +756,266 @@ fn upgrade_and_review(owned_by_postgres: bool) {
     let old = ana.org.rpc("sheepdesk_org_snapshot", json!({ "p_org": ana.org_id() })).unwrap();
     assert!(old["projects"].as_array().unwrap().len() == 2 && old["members"].as_array().unwrap().len() == 3);
     assert_eq!(raw(&server, None, "POST", "rpc/sheepdesk_org_schema", json!({})).1["min_app"], 1);
+}
+
+// Biblioteca de skills ---------------------------------------------------------------------------------
+
+fn upload(files: &[(&str, &str)]) -> (Value, String) {
+    let files: Vec<_> = files.iter().map(|(p, t)| crate::agent_skills::pack::Item { path: p.to_string(), bytes: t.as_bytes().to_vec() }).collect();
+    let sent = files.iter().map(|f| json!({ "path": f.path, "content": crate::httpclient::base64_encode(&f.bytes) })).collect();
+    (Value::Array(sent), crate::agent_skills::pack::Package::new(files).hash())
+}
+
+fn main_md(name: &str, body: &str) -> String {
+    format!("---\nname: {name}\ndescription: Uma skill\n---\n{body}\n")
+}
+
+/// Publica direto na API, como faria quem não usa o app.
+fn publish(p: &Person, name: &str, body: &str, extra: &[(&str, &str)], change: Value) -> Result<Value, String> {
+    let main = main_md(name, body);
+    let mut all = vec![("SKILL.md", main.as_str())];
+    all.extend(extra);
+    let (files, hash) = upload(&all);
+    let mut args = json!({ "p_org": p.org_id(), "p_skill": null, "p_team": null, "p_project": null, "p_name": name, "p_description": "Uma skill", "p_changelog": "mudou", "p_files": files, "p_hash": hash });
+    args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    p.org.rpc("sheepdesk_org_publish_skill", args).map_err(Fail::text)
+}
+
+/// Banco na versão 2, com dados: a atualização não perde nada, e a biblioteca respeita organização,
+/// time, papel e aprovação.
+#[test]
+#[ignore]
+fn biblioteca_de_skills_e_atualizacao_da_versao_2() {
+    for first in ["PSQL", "PSQL_OTHER"] {
+        wipe();
+        psql_with(first, &format!("begin;\n{}\n{}\ncommit;\nnotify pgrst, 'reload schema';", server::MIGRATIONS[0].1, server::MIGRATIONS[1].1)).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(server::schema(&Person::server()).unwrap(), server::Schema::Outdated(2));
+        upgrade_and_share();
+    }
+}
+
+fn upgrade_and_share() {
+    let created = |r: Result<Value, String>| r.unwrap().as_str().unwrap().to_string();
+    let team = |p: &Person, name: &str| created(p.act(Action::SaveTeam { team: None, name: name.into() }));
+    let (ana, zeca) = (Person::found("ana", "Equipe"), Person::found("zeca", "Outra"));
+    let (red, blue) = (team(&ana, "Vermelho"), team(&ana, "Azul"));
+    let (bia, davi) = (ana.bring("bia", "dev", Some(&red), "lead"), ana.bring("davi", "dev", Some(&blue), "dev"));
+    let (edu, fabi) = (ana.bring("edu", "lead", None, "dev"), ana.bring("fabi", "dev", Some(&red), "dev"));
+    let open = created(ana.act(project("Geral", "https://github.com/time/geral", true, &[])));
+    let api = created(ana.act(project("Api", "https://github.com/time/api", false, &[&red])));
+    let web = created(ana.act(project("Web", "https://github.com/time/web", false, &[&blue])));
+    ana.act(Action::SaveRule { rule: None, project: None, body: "Regra antiga.".into(), source_url: None, active: true }).unwrap();
+
+    // App novo, banco na versão 2: a revisão segue, e a biblioteca explica o que falta.
+    let view = ana.org.status().view.unwrap();
+    assert!(view["skills"].is_null() && view["review"]["rules"].as_array().unwrap().len() == 1);
+    assert!(publish(&ana, "x", "x", &[], json!({})).unwrap_err().contains("desatualizado"));
+    let old = ["organizations", "org_members", "org_teams", "org_team_members", "org_projects", "org_project_teams", "org_rules", "org_audit"];
+    let dump = || old.map(|t| psql_with("PSQL_OTHER", &format!("select jsonb_agg(to_jsonb(t) order by t::text) from public.{t} t")).unwrap());
+    let before = dump();
+    assert!(psql_with("PSQL_OTHER", &server::schema_sql()).unwrap().contains(&format!("\"version\": {}", server::SCHEMA)));
+    assert_eq!(dump(), before, "nenhum dado mudou");
+    let owners = psql("select count(distinct o) from (select tableowner o from pg_tables where schemaname = 'public' and (tablename like 'org\\_%' or tablename = 'organizations') union select pg_get_userbyid(proowner) from pg_proc where proname like 'sheepdesk_org%' or pronamespace = 'sheepdesk_org'::regnamespace) x").unwrap();
+    assert_eq!(owners, "1", "um dono só");
+    std::thread::sleep(Duration::from_secs(2));
+    for p in [&ana, &bia, &davi, &edu, &fabi, &zeca] {
+        p.org.refresh().unwrap();
+        assert_eq!(p.org.status().view.unwrap()["skills"], json!({ "approval": "scripts", "skills": [], "kit": [] }), "{}", p.name);
+    }
+
+    // Banco e app conferem igual ------------------------------------------------------------------------
+    let ask = |function: &str, text: &str| psql_with("PSQL_OTHER", &format!("select sheepdesk_org.{function}(convert_from(decode('{}', 'hex'), 'UTF8'))", text.bytes().map(|b| format!("{b:02x}")).collect::<String>())).unwrap() == "t";
+    for path in ["SKILL.md", "a/b.sh", "", "../x", "a/../b", "/x", "a//b", "a/", "con.txt", "a/COM1", "aux .txt", "lpt9.md", "com10.md", "x.", "x ", " x", "-rf", "a\\b", "a:b", "ação.md", ".git/x", ".github/x.yml", ".env", ".env.local", ".env.example", ".ENV.Example", "id_rsa", "id_rsa.pub", "a.PEM", ".ssh/x", "secrets/x", "x.pyc", "a/b/c/d/e/f/g/h", "a/b/c/d/e/f/g/h/i", "a\nb", "a b (1).txt", "node_modules/x", ".DS_Store", &"a".repeat(100), &"a".repeat(101)] {
+        assert_eq!(ask("safe_path", path), crate::agent_skills::pack::safe_path(path), "{path:?}");
+    }
+    for path in ["a.md", "a.sh", "Makefile", "LICENSE", "x/package.json", "x/dados.json", ".mcp.json", "mcp.json", "settings.local.json", "a.PNG", "a.svg", "a.html", "sem", ".bashrc", "a.tar.gz", "hooks.JSON"] {
+        for text in ["x", "#!x"] {
+            assert_eq!(psql_with("PSQL_OTHER", &format!("select sheepdesk_org.runs_code('{path}', '{text}')")).unwrap() == "t", crate::agent_skills::pack::runs_code(path, text.as_bytes()), "{path} {text}");
+        }
+    }
+    for text in ["---\nname: a\n---\nhooks", "---\nname: a\nhooks: 1\n---\n", "---\r\nname: a\r\n---\r\nx", "---\nname: a\nAllowed-Tools: x\n---\n", "---\n\"\\x68ooks\": 1\n---\n", "nada", "\u{feff}---\nname: a\n---\n", "---\na: b\n---\n!`id`", "---\na: b\n---\n > ```!\nid", "---\na: b\n---\n```sh\nid", "---\na: b\n---\nx\n---\nhooks\n---\n", "---\n---\nx"] {
+        assert_eq!(ask("skill_commands", text), crate::agent_skills::pack::skill_commands(text), "{text:?}");
+    }
+
+    // Publicar: o alcance e a aprovação -------------------------------------------------------------------
+    let ids = |v: Value| (v["skill"].as_str().unwrap().to_string(), v["version"].as_str().unwrap().to_string(), v["pending"] == true);
+    let script = [("scripts/x.sh", "#!/bin/sh\necho oi\n")];
+    let (general, general_1, pending) = ids(publish(&fabi, "revisar", "um", &[], json!({})).unwrap());
+    assert!(!pending, "só texto: sai na hora no padrão");
+    let (risky, risky_1, pending) = ids(publish(&fabi, "limpar", "um", &script, json!({})).unwrap());
+    assert!(pending, "com script, espera");
+    assert!(ids(publish(&fabi, "carregar", "!`id`", &[], json!({})).unwrap()).2, "comando ao carregar também espera");
+    let (of_red, red_1, pending) = ids(publish(&bia, "do-time", "um", &script, json!({ "p_team": red })).unwrap());
+    assert!(!pending, "quem lidera o time publica direto");
+    let (of_api, api_1, _) = ids(publish(&fabi, "da-api", "um", &[], json!({ "p_project": api })).unwrap());
+    let (of_web, web_1, _) = ids(publish(&davi, "da-api", "um", &[], json!({ "p_project": web })).unwrap());
+    let (theirs, theirs_1, _) = ids(publish(&zeca, "revisar", "deles", &[], json!({})).unwrap());
+    said(publish(&fabi, "x", "x", &[], json!({ "p_team": blue })), "not_found");
+    said(publish(&fabi, "x", "x", &[], json!({ "p_project": web })), "not_found");
+    said(publish(&zeca, "x", "x", &[], json!({ "p_project": api })), "not_found");
+    said(publish(&zeca, "x", "x", &[], json!({ "p_team": red })), "not_found");
+    said(publish(&zeca, "x", "x", &[], json!({ "p_org": ana.org_id() })), "not_member");
+    said(publish(&zeca, "revisar", "x", &[], json!({ "p_skill": general })), "not_found");
+    said(publish(&ana, "x", "x", &[], json!({ "p_project": api, "p_team": red })), "bad_package");
+    said(publish(&davi, "revisar", "outra", &[], json!({})), "skill_exists");
+    said(publish(&fabi, "outro-nome", "x", &[], json!({ "p_skill": general })), "bad_package");
+    said(publish(&fabi, "revisar", "um", &[], json!({ "p_skill": general })), "same_version");
+    // Nome repetido em outro alcance não é erro: dizer contaria o que o outro time tem.
+    ids(publish(&bia, "revisar", "do time", &[], json!({ "p_team": red })).unwrap());
+
+    // O banco recusa pacote ruim mesmo sem o app no meio.
+    for bad in ["../fora", "/etc/x", "a\\b", "CON", "a/.env", "chave.pem", "skill.md", "x/../../y", ".git/hooks/pre-commit", "ação"] {
+        said(publish(&fabi, "ruim", "x", &[(bad, "x")], json!({})), "bad_path");
+    }
+    for clash in [[("A.md", "x"), ("a.md", "y")], [("docs", "x"), ("docs/a.md", "y")], [("Docs/a.md", "x"), ("docs/b.md", "y")], [("a.md", "x"), ("a.md", "y")]] {
+        said(publish(&fabi, "ruim", "x", &clash, json!({})), "bad_path");
+    }
+    said(publish(&fabi, "ruim", "x", &[], json!({ "p_hash": "0".repeat(64) })), "bad_package");
+    said(publish(&fabi, "ruim", "x", &[], json!({ "p_files": [{ "path": "SKILL.md", "content": "%%%" }] })), "bad_package");
+    said(publish(&fabi, "ruim", "x", &[], json!({ "p_files": [{ "path": "SKILL.md" }] })), "bad_package");
+    said(publish(&fabi, "ruim", "x", &[], json!({ "p_files": [7] })), "bad_path");
+    said(publish(&fabi, "ruim", "x", &[], json!({ "p_files": {} })), "package_limits");
+    for name in ["Ruim", "../x", "", "a--b"] {
+        said(publish(&fabi, name, "x", &[], json!({})), "bad_package");
+    }
+    let (alone, hash) = upload(&[("LEIA.md", "x")]);
+    said(publish(&fabi, "ruim", "x", &[], json!({ "p_files": alone, "p_hash": hash })), "bad_package");
+    let big = "x".repeat(1024 * 1024 + 1);
+    said(publish(&fabi, "ruim", "x", &[("a.txt", &big)], json!({})), "package_limits");
+    assert_eq!(psql("select count(*) from public.org_skills where name = 'ruim'").unwrap(), "0", "nada fica pela metade");
+    // No limite, cabe, com folga de tempo.
+    let full: Vec<String> = (0..4).map(|i| char::from(b'a' + i).to_string().repeat(1024 * 1024 - 100)).collect();
+    let started = std::time::Instant::now();
+    let args = [("1.txt", full[0].as_str()), ("2.txt", &full[1]), ("3.txt", &full[2]), ("4.txt", &full[3])];
+    let (_, whole, _) = ids(publish(&ana, "grande", "x", &args, json!({})).unwrap());
+    println!("publicar 4 MB: {:?}", started.elapsed());
+    let got = ana.org.rpc("sheepdesk_org_skill_files", json!({ "p_org": ana.org_id(), "p_version": whole })).unwrap();
+    assert_eq!(got.as_array().unwrap().len(), 5);
+
+    // Quem vê o quê ------------------------------------------------------------------------------------------
+    let content = |p: &Person, version: &str| p.org.rpc("sheepdesk_org_skill_files", json!({ "p_org": p.org_id(), "p_version": version })).unwrap().as_array().unwrap().len();
+    for (version, who) in [
+        (&general_1, vec!["ana", "edu", "bia", "davi", "fabi"]),
+        (&risky_1, vec!["ana", "edu", "fabi"]),
+        (&red_1, vec!["ana", "edu", "bia", "fabi"]),
+        (&api_1, vec!["ana", "edu", "bia", "fabi"]),
+        (&web_1, vec!["ana", "edu", "davi"]),
+        (&theirs_1, vec!["zeca"]),
+    ] {
+        for p in [&ana, &edu, &bia, &davi, &fabi, &zeca] {
+            let sees = who.contains(&p.name.as_str());
+            assert_eq!(content(p, version) > 0, sees, "{} {version}", p.name);
+            assert_eq!(p.values("org_skill_versions", "id").contains(version), sees, "{} {version}", p.name);
+            assert_eq!(p.values("org_skill_files", "version_id").contains(version), sees, "{} {version}", p.name);
+        }
+    }
+    assert!(!davi.values("org_skills", "id").contains(&of_red) && !davi.values("org_skills", "id").contains(&of_api) && !fabi.values("org_skills", "id").contains(&of_web));
+    assert_eq!(zeca.values("org_skills", "id"), set(&[&theirs]));
+    assert_eq!(zeca.org.rpc("sheepdesk_org_skills_state", json!({ "p_org": ana.org_id() })).unwrap()["skills"], json!([]));
+    assert_eq!(zeca.org.rpc("sheepdesk_org_skill_files", json!({ "p_org": ana.org_id(), "p_version": general_1 })).unwrap(), json!([]));
+
+    // Aprovar --------------------------------------------------------------------------------------------------
+    let hash_of = |version: &str| psql(&format!("select hash from public.org_skill_versions where id = '{version}'")).unwrap();
+    let decide = |version: &str, hash: &str, approve: bool| Action::DecideSkill { version: version.into(), hash: hash.into(), approve, reason: "li".into() };
+    for p in [&fabi, &bia, &davi] {
+        said(p.act(decide(&risky_1, &hash_of(&risky_1), true)), "forbidden");
+    }
+    said(zeca.act(decide(&risky_1, &hash_of(&risky_1), true)), "not_found");
+    said(edu.act(decide(&risky_1, &"0".repeat(64), true)), "bad_package");
+    said(edu.act(decide(&general_1, &hash_of(&general_1), true)), "not_pending");
+    edu.act(decide(&risky_1, &hash_of(&risky_1), true)).unwrap();
+    said(edu.act(decide(&risky_1, &hash_of(&risky_1), false)), "not_pending");
+    assert!(content(&davi, &risky_1) > 0, "aprovada, aparece para todos");
+    // Versão nova da skill de outra pessoa sempre espera, mesmo só com texto.
+    let (_, davi_2, pending) = ids(publish(&davi, "revisar", "dois", &[], json!({ "p_skill": general })).unwrap());
+    assert!(pending && content(&fabi, &davi_2) == 0, "nem quem criou a skill vê antes de quem decide");
+    ana.act(decide(&davi_2, &hash_of(&davi_2), false)).unwrap();
+    assert!(content(&davi, &davi_2) > 0 && content(&bia, &davi_2) == 0, "recusada, só quem publicou e quem decide");
+    // Quem lidera o time decide no time e no projeto só dele, e em mais nada.
+    let (_, api_2, pending) = ids(publish(&fabi, "da-api", "dois", &script, json!({ "p_skill": of_api })).unwrap());
+    assert!(pending);
+    bia.act(decide(&api_2, &hash_of(&api_2), true)).unwrap();
+    // As outras formas de aprovação.
+    for p in [&bia, &fabi] {
+        said(p.act(Action::SaveSkillSettings { approval: "never".into() }), "forbidden");
+    }
+    said(ana.act(Action::SaveSkillSettings { approval: "talvez".into() }), "bad_approval");
+    edu.act(Action::SaveSkillSettings { approval: "always".into() }).unwrap();
+    assert!(ids(publish(&fabi, "so-texto", "x", &[], json!({})).unwrap()).2);
+    ana.act(Action::SaveSkillSettings { approval: "never".into() }).unwrap();
+    assert!(!ids(publish(&fabi, "com-script", "x", &script, json!({})).unwrap()).2);
+
+    // Imutável, até para o dono do banco ------------------------------------------------------------------------
+    for sql in [
+        format!("update public.org_skill_versions set hash = '{}' where id = '{general_1}'", "0".repeat(64)),
+        format!("update public.org_skill_versions set runs_code = false, description = 'x' where id = '{risky_1}'"),
+        format!("update public.org_skill_versions set status = 'approved' where id = '{davi_2}'"),
+        format!("update public.org_skill_files set content = 'x' where version_id = '{general_1}'"),
+    ] {
+        assert!(psql_with("PSQL_OTHER", &sql).unwrap_err().contains("sheepdesk_org:immutable"), "{sql}");
+    }
+
+    // Kit --------------------------------------------------------------------------------------------------------
+    let kit = |project: &str, skill: &str, version: Option<&str>| Action::SetKitSkill { project: project.into(), skill: skill.into(), version: version.map(str::to_string) };
+    bia.act(kit(&api, &general, Some(&general_1))).unwrap();
+    bia.act(kit(&api, &of_red, Some(&red_1))).unwrap();
+    bia.act(kit(&api, &of_api, Some(&api_1))).unwrap();
+    bia.act(kit(&api, &of_api, Some(&api_2))).unwrap();
+    edu.act(kit(&open, &risky, Some(&risky_1))).unwrap();
+    said(fabi.act(kit(&api, &general, Some(&general_1))), "forbidden");
+    said(bia.act(kit(&open, &general, Some(&general_1))), "forbidden");
+    said(bia.act(kit(&web, &general, Some(&general_1))), "not_found");
+    said(zeca.act(kit(&api, &theirs, Some(&theirs_1))), "not_found");
+    said(bia.act(kit(&api, &of_web, Some(&web_1))), "not_found");
+    said(bia.act(kit(&api, &theirs, Some(&theirs_1))), "not_found");
+    said(ana.act(kit(&open, &of_red, Some(&red_1))), "kit_scope");
+    said(ana.act(kit(&api, &of_web, Some(&web_1))), "kit_scope");
+    said(ana.act(kit(&api, &general, Some(&davi_2))), "not_available");
+    said(ana.act(kit(&api, &general, Some(&risky_1))), "not_available");
+    assert_eq!((fabi.rows("org_kit_skills").len(), davi.rows("org_kit_skills").len(), zeca.rows("org_kit_skills").len()), (4, 1, 0));
+    bia.act(kit(&api, &of_red, None)).unwrap();
+
+    // Retirar, arquivar e excluir -----------------------------------------------------------------------------------
+    let withdraw = |version: &str| Action::WithdrawSkill { version: version.into(), reason: "vazou".into() };
+    let archive = |skill: &str, archived: bool| Action::ArchiveSkill { skill: skill.into(), archived };
+    said(davi.act(withdraw(&general_1)), "forbidden");
+    said(zeca.act(withdraw(&general_1)), "not_found");
+    fabi.act(withdraw(&general_1)).unwrap();
+    said(ana.act(withdraw(&general_1)), "not_available");
+    assert!(content(&davi, &general_1) == 0 && davi.values("org_skill_versions", "id").contains(&general_1), "retirada: o aviso fica, o conteúdo não");
+    said(ana.act(kit(&open, &general, Some(&general_1))), "not_available");
+    said(davi.act(archive(&general, true)), "forbidden");
+    said(ana.act(Action::DeleteSkill { skill: general.clone() }), "archive_first");
+    fabi.act(archive(&general, true)).unwrap();
+    said(publish(&fabi, "revisar", "tres", &[], json!({ "p_skill": general })), "skill_archived");
+    said(fabi.act(Action::DeleteSkill { skill: general.clone() }), "forbidden");
+    said(zeca.act(Action::DeleteSkill { skill: general.clone() }), "not_found");
+    ana.act(archive(&general, false)).unwrap();
+    ana.act(archive(&general, true)).unwrap();
+    ana.act(Action::DeleteSkill { skill: general.clone() }).unwrap();
+    assert_eq!(psql(&format!("select count(*) from public.org_skill_files where version_id in ('{general_1}', '{davi_2}')")).unwrap(), "0", "o conteúdo sai do banco");
+
+    // Quem sai deixa de ver na hora, a skill fica, e o time apagado leva as dele.
+    let about = fabi.org.rpc("sheepdesk_org_about_me", json!({ "p_org": fabi.org_id() })).unwrap();
+    assert!(about["skills"].as_array().unwrap().iter().any(|s| s["name"] == "limpar"));
+    ana.act(Action::RemoveMember { user: fabi.id() }).unwrap();
+    for table in &TABLES[12..] {
+        assert!(fabi.rows(table).is_empty(), "removida lê {table}");
+    }
+    assert!(content(&fabi, &risky_1) == 0 && content(&ana, &risky_1) > 0);
+    ana.act(Action::DeleteTeam { team: red.clone() }).unwrap();
+    assert!(!ana.values("org_skills", "id").contains(&of_red));
+    let events = ana.values("org_audit", "event");
+    for e in ["skill.published", "skill.approved", "skill.rejected", "skill.withdrawn", "skill.archived", "skill.restored", "skill.deleted", "skill.settings", "kit.skill", "kit.removed"] {
+        assert!(events.contains(e), "{e}: {events:?}");
+    }
+
+    // Um limite por organização, sem atingir a outra.
+    psql_with("PSQL_OTHER", &format!("insert into public.org_skills (org_id, name, created_by) select '{}', 'n' || n, '{}' from generate_series(1, 300) n", zeca.org_id(), zeca.id())).unwrap();
+    said(publish(&zeca, "a-mais", "x", &[], json!({})), "library_full");
+    publish(&ana, "a-mais", "x", &[], json!({})).unwrap();
+
+    // Do servidor ao disco, com a conferência do app no caminho --------------------------------------------------------
+    super::library::tests::round_trip(&|args| { let mut a = args; a["p_org"] = json!(ana.org_id()); ana.org.rpc("sheepdesk_org_publish_skill", a).map_err(Fail::text) }, &|version| ana.org.rpc("sheepdesk_org_skill_files", json!({ "p_org": ana.org_id(), "p_version": version })).unwrap());
 }

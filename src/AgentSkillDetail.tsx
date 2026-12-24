@@ -15,7 +15,7 @@ import {
   type TrashItem,
   type Usage,
 } from "./agentSkills";
-import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconEdit, IconLock, IconTrash } from "./Icons";
+import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconEdit, IconLock, IconTrash, IconUpload } from "./Icons";
 import Markdown from "./Markdown";
 import { notify } from "./notifications";
 import { tr } from "./i18n";
@@ -31,6 +31,8 @@ type Props = {
   pick: (id: string) => void;
   reload: () => Promise<void>;
   share: () => void;
+  /** Só com uma organização que já tem a biblioteca. */
+  publish?: () => void;
   onRemoved: (item: TrashItem) => void;
 };
 
@@ -44,7 +46,7 @@ function lastUse(state: AiState, skill: AgentSkill, usage: Usage[] | null) {
   return RECORDS_USE[state.ai] ? tr.agentSkills.noUsageRecorded : tr.agentSkills.thisAiDoesNotRecordUsage;
 }
 
-export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, back, pick, reload, share, onRemoved }: Props) {
+export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, back, pick, reload, share, publish, onRemoved }: Props) {
   const [detail, setDetail] = useState<SkillDetail | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
@@ -190,6 +192,12 @@ export default function AgentSkillDetail({ skill, stamp, usage, byId, dirty, bac
             <IconCopy size={14} />
             {tr.agentSkills.useInAnotherAi}
           </button>
+          {publish && (skill.origin === "user" || skill.origin === "project") && (
+            <button type="button" disabled={!detail || editing} onClick={publish}>
+              <IconUpload size={14} />
+              {tr.library.publishShort}
+            </button>
+          )}
           {skill.removable && !editing && (
             <button type="button" className="ghost sk-remove" onClick={() => setRemoving(true)}>
               <IconTrash size={14} />

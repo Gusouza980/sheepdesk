@@ -623,6 +623,31 @@ pub fn editable(s: &Scanned, roots: &[Root]) -> Result<(), String> {
     Ok(())
 }
 
+/// Onde uma skill nova pode ficar: a pasta oficial de cada IA, em cada lugar.
+pub fn targets(env: &Env, roots: &[Root]) -> Vec<Target> {
+    let mut targets = Vec::new();
+    for root in roots.iter().filter(|r| r.writable()) {
+        let Some(ai) = AIS.into_iter().find(|ai| places::home_of(ai) == Some(root.tool)) else { continue };
+        if ai == "gemini" && !present(env, root.home, ai) {
+            continue;
+        }
+        let project = root.project.and_then(|p| env.projects.get(p));
+        targets.push(Target {
+            root_id: root.id.clone(),
+            ai,
+            path: places::shown(env, &root.dir),
+            project_id: project.map(|p| p.id),
+            place: match project {
+                Some(p) => p.name.clone(),
+                None if env.homes[root.home].label.is_empty() => "Global".into(),
+                None => format!("Global · {}", env.homes[root.home].label),
+            },
+            seen_by: AIS.into_iter().filter(|a| places::sees(a, root, "x", 1) && (*a != "gemini" || present(env, root.home, a))).collect(),
+        });
+    }
+    targets
+}
+
 pub fn build(env: &Env) -> Inventory {
     let roots = places::roots(env);
     let configs = load_configs(env);
@@ -747,26 +772,7 @@ pub fn build(env: &Env) -> Inventory {
         });
     }
 
-    let mut targets = Vec::new();
-    for root in roots.iter().filter(|r| r.writable()) {
-        let Some(ai) = AIS.into_iter().find(|ai| places::home_of(ai) == Some(root.tool)) else { continue };
-        if ai == "gemini" && !present(env, root.home, ai) {
-            continue;
-        }
-        let project = root.project.and_then(|p| env.projects.get(p));
-        targets.push(Target {
-            root_id: root.id.clone(),
-            ai,
-            path: places::shown(env, &root.dir),
-            project_id: project.map(|p| p.id),
-            place: match project {
-                Some(p) => p.name.clone(),
-                None if env.homes[root.home].label.is_empty() => "Global".into(),
-                None => format!("Global · {}", env.homes[root.home].label),
-            },
-            seen_by: AIS.into_iter().filter(|a| places::sees(a, root, "x", 1) && (*a != "gemini" || present(env, root.home, a))).collect(),
-        });
-    }
+    let targets = targets(env, &roots);
 
     let ais = AIS
         .into_iter()

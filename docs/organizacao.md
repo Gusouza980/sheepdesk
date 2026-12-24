@@ -119,6 +119,35 @@ Estas opções valem para o que é feito pelo SheepDesk. Para impedir de verdade
 GitLab. No GitLab, o estado "mudanças pedidas" depende da versão, do plano e de a pessoa ser revisora do MR; se ele não
 for registrado, os comentários vão do mesmo jeito e o app avisa.
 
+## Biblioteca de skills
+Na aba **Skills**. Uma skill orienta a IA e pode trazer programas que ela executa no computador de quem instala. Por isso
+nada é instalado nem atualizado sozinho, e o app nunca executa o conteúdo.
+
+- **Publicar:** em **Skills › Publicar uma skill**, ou em **Central de IAs › Skills › Publicar na equipe**. Escolha o
+  alcance (organização, time ou projeto) e escreva o que mudou. O app mostra exatamente o que vai. Links e arquivos com
+  nome de segredo (`.env`, chaves) ficam de fora. Linhas com cara de senha pedem a sua confirmação, e uma chave privada
+  impede a publicação.
+- **Aprovar:** o padrão é **aprovar as que executam código**. Também dá para aprovar todas ou nenhuma. Quem administra, os
+  tech leads e os líderes, no que lideram, publicam direto e decidem as dos outros. Uma versão nova da skill de outra
+  pessoa sempre espera. A aprovação vale para aquele conteúdo exato (hash).
+- **Instalar e atualizar:** o app mostra todos os arquivos, a diferença para o que está na pasta e o que pode executar.
+  Se você mudou a sua cópia, ou se já existe outra skill com o nome, ele só troca se você marcar, e o que estava lá vai
+  para a lixeira do SheepDesk. **Fixar** mantém a versão e para os avisos.
+- **Versões não mudam.** Para corrigir, publique outra. **Retirar** impede novas instalações e avisa quem tem a versão;
+  **Arquivar** faz isso com a skill inteira. Nenhum dos dois apaga a cópia de quem já instalou.
+- **Publicou um segredo?** Troque-o no serviço primeiro. Depois arquive a skill e use **Excluir de vez**, que apaga o
+  conteúdo do banco. As cópias já instaladas e os backups do Supabase continuam com ele.
+
+Limites por skill: 200 arquivos, 1 MB por arquivo e 4 MB no total, com nomes de arquivo sem acento. Por organização: 300
+skills e 200 MB.
+
+### Kit do projeto
+Em **Skills › Kit dos projetos**, quem cuida do projeto escolhe as skills, cada uma em uma versão. Cada pessoa vê o que
+falta ou está em outra versão no próprio computador e instala tudo de uma vez, depois de ver os arquivos.
+
+As regras da equipe também podem ir para o `AGENTS.md` ou o `CLAUDE.md` do repositório, para a IA segui-las ao escrever
+código. O app mostra a diferença, grava só o próprio bloco e não faz commit.
+
 ## Quem vê o quê
 - **Todos os membros:** nome, e-mail, papel e data de entrada de cada um.
 - **Do time, administradores e tech leads:** quem está no time e os projetos dele.
@@ -126,8 +155,10 @@ for registrado, os comentários vão do mesmo jeito e o app avisa.
 - **Quem vê o projeto:** as regras dele, quem está revisando cada PR (some em 14 dias) e o resultado do pré-review: quantos
   apontamentos ficaram abertos e os que o autor marcou como não se aplica, com título, arquivo, linha e motivo (some em
   90 dias). O app não envia o diff nem o texto dos apontamentos. Não escreva código nas regras e nos motivos.
+- **Quem vê o alcance da skill:** os arquivos, as versões, quem publicou e quem aprovou. Versão que espera aprovação ou foi
+  recusada: só quem a publicou e quem decide.
 - **Dono do projeto Supabase:** o banco inteiro.
-- **Nunca enviado:** quanto tempo ou IA cada um usa, pastas, código, `.env`, tarefas, tempo, conversas com a IA, terminais, bancos e servidores.
+- **Nunca enviado:** quanto tempo ou IA cada um usa, quais skills cada um instalou, pastas, código, `.env`, tarefas, tempo, conversas com a IA, terminais, bancos e servidores.
 
 Cada um confere em **Você › O que a equipe vê sobre você**.
 
@@ -170,6 +201,8 @@ continuam funcionando.
 A **versão 2** acrescenta a revisão de código. Com o banco na versão 1, a fila e os reviews já funcionam; regras,
 configuração, "Estou revisando" e o que o autor compartilha do pré-review esperam a atualização.
 
+A **versão 3** acrescenta a biblioteca de skills e o kit. Com o banco na versão 1 ou 2, o resto funciona como antes.
+
 No Supabase do próprio servidor, o SQL Editor pode usar um papel diferente do que criou as tabelas. O SQL troca para o
 dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o mesmo SQL no terminal do banco
 (`supabase-db`), com `psql -U PAPEL -d postgres`.
@@ -179,5 +212,8 @@ dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o 
   seletor.
 - O app não atualiza sozinho em segundo plano: lê ao abrir a tela e ao tocar em Atualizar.
 - A organização não aparece no celular.
+- As marcas nos arquivos de uma skill (executa, acessa a rede, cita credenciais) e a busca por senhas são pistas, não
+  garantia. Leia antes de instalar.
+- Excluir um time ou projeto apaga as skills publicadas só para ele.
 - Conferir o gancho faz dois pedidos de cadastro inválidos de propósito. Eles não criam conta, mas aparecem como erro
   no registro do Auth.
