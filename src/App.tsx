@@ -2315,7 +2315,7 @@ function ProjectPage(props: {
 
         {tab === "tests" && <TestRunnerTab project={p} openSettings={props.openSettings} />}
 
-        {tab === "plan" && <PlanningTab key={p.id} project={p.id} goTerminals={() => props.setTab("terminals")} />}
+        {tab === "plan" && <PlanningTab key={p.id} project={p.id} goTerminals={() => props.setTab("terminals")} goGit={() => props.setTab("git")} />}
 
         {tab === "prs" && (
           <PullRequests

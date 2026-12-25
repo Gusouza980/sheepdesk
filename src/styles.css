@@ -7769,3 +7769,30 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
   .hn-chat { border-right: 0; border-bottom: 1px solid var(--line); height: max(460px, 70vh); }
   .hn-side { height: 60vh; }
 }
+.hn-number.is-bad { color: var(--warn); border-color: var(--warn-border); }
+.hn-number.is-running { color: var(--accent); border-color: var(--accent-border); }
+.hn-number .spinner, .hn-tasks .spinner { width: 11px; height: 11px; }
+.hn-run-done, .hn-run-running, .hn-phase-done, .hn-phase-running, .hn-gates .is-pass { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.hn-run-failed, .hn-run-interrupted, .hn-phase-failed, .hn-gates .is-fail { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
+.hn-going { border-color: var(--accent-border); }
+.hn-going.is-waiting { border-color: var(--warn-border); }
+.hn-form { gap: 12px; }
+.hn-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.hn-begin + .hn-none { padding-top: 16px; }
+.hn-grid select, .hn-form input[type="text"] { width: 100%; min-width: 0; }
+.hn-begin label.check { flex-direction: row; align-items: flex-start; gap: 8px; font-weight: 400; }
+.hn-begin label.check input { flex: none; margin-top: 2px; }
+.hn-files, .hn-commits, .hn-tasks { list-style: none; margin: 0; padding: 0; user-select: text; }
+.hn-files { margin-top: 6px; max-height: 180px; overflow: auto; }
+.hn-files li, .hn-commits li { overflow-wrap: anywhere; padding: 2px 0; }
+.hn-commits { padding: 0 16px 14px; }
+.hn-reason { margin: 0 16px 16px; padding: 10px 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; border-radius: 8px; background: var(--deep); user-select: text; }
+.hn-phase { align-items: flex-start; }
+.hn-phase summary, .hn-log summary { cursor: pointer; }
+.hn-tasks li { display: flex; align-items: flex-start; gap: 8px; padding: 3px 0; overflow-wrap: anywhere; }
+.hn-task-icon { flex: none; width: 14px; height: 18px; display: grid; place-items: center; }
+.hn-tasks .is-done .hn-task-icon { color: var(--accent); }
+.hn-tasks .is-incomplete .hn-task-icon { color: var(--warn); }
+.hn-gates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.hn-log summary { padding: 12px 16px; font-weight: 500; }
+.hn-log pre { margin: 0; padding: 12px 16px; max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; border-top: 1px solid var(--line); background: var(--deep); user-select: text; }

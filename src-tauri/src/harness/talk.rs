@@ -30,7 +30,7 @@ const LEAVE: Duration = Duration::from_secs(10);
 /// Só estas ficam de fora: publicam ou agendam coisas, e planejar não precisa disso.
 const NO_TOOLS: &str = "Artifact,ArtifactComments,ArtifactData,CronCreate,CronDelete";
 /// O app pode ter sido aberto de dentro de uma sessão do Claude Code.
-const INHERITED: &str = "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_MESSAGING_SOCKET; ";
+pub const INHERITED: &str = "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_MESSAGING_SOCKET; ";
 const SANDBOX: &str = r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"failIfUnavailable":true}}"#;
 
 fn err(e: rusqlite::Error) -> String {

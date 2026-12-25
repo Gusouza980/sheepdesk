@@ -12,6 +12,7 @@ import { env } from "./messages/env";
 import { flow } from "./messages/flow";
 import { git } from "./messages/git";
 import { harness } from "./messages/harness";
+import { harnessRun } from "./messages/harnessRun";
 import { http } from "./messages/http";
 import { inbox } from "./messages/inbox";
 import { infra } from "./messages/infra";
@@ -55,6 +56,7 @@ export const tr = {
   flow,
   git,
   harness,
+  harnessRun,
   http,
   inbox,
   infra,

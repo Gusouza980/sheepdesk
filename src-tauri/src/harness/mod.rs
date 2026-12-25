@@ -4,22 +4,43 @@
 mod docs;
 mod history;
 mod kit;
+mod run;
 mod talk;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+#[cfg(all(test, target_os = "linux"))]
+mod run_tests;
 
-pub use talk::{forget_project, prepare, Talks};
+pub use run::Runs;
+pub use talk::Talks;
 
 use crate::ai;
 use crate::doctor::{self, Check, State};
 use crate::runner::Location;
 use crate::{blocking, App};
+use crate::git::{self, Repo};
 use docs::{Content, Feature, Step, StepDoc};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use run::{Options, Run};
 use talk::{Activity, Launch, Talk};
 use tauri::{Emitter, State as Managed};
+
+pub fn prepare(db: &Connection) -> Result<(), String> {
+    talk::prepare(db)?;
+    run::prepare(db)
+}
+
+pub fn forget_project(db: &Connection, project: i64) -> Result<(), String> {
+    talk::forget_project(db, project)?;
+    run::forget_project(db, project)
+}
+
+fn running() -> String {
+    ts!("O ralph está rodando neste projeto. Espere ou pare a execução.", "ralph is running in this project. Wait or stop the run.").into()
+}
 
 fn supported() -> Result<(), String> {
     if cfg!(target_os = "linux") {
@@ -62,16 +83,23 @@ pub struct Overview {
     talks: Vec<Talk>,
     /// O ralph já concluiu fases: mudar o arquivo de fases zera isso.
     progress: bool,
+    /// A última execução de cada arquivo de fases.
+    runs: Vec<Run>,
 }
 
 #[tauri::command]
 pub async fn harness_overview(app: Managed<'_, App>, project: i64) -> Result<Overview, String> {
     blocking(app, move |a| {
         if let Err(why) = supported() {
-            return Ok(Overview { unsupported: Some(why), ready: false, version: kit::VERSION, project: vec![], features: vec![], talks: vec![], progress: false });
+            return Ok(Overview { unsupported: Some(why), ready: false, version: kit::VERSION, project: vec![], features: vec![], talks: vec![], progress: false, runs: vec![] });
         }
         let root = root(&a, project)?;
-        let talks = talk::list(&a.db.lock().unwrap(), project)?;
+        let (talks, mut runs) = {
+            let db = a.db.lock().unwrap();
+            (talk::list(&db, project)?, run::list(&db, project)?)
+        };
+        let mut seen = std::collections::HashSet::new();
+        runs.retain(|r| seen.insert(r.path.clone()));
         Ok(Overview {
             unsupported: None,
             ready: kit::verified(&a.data_dir).is_ok(),
@@ -80,6 +108,7 @@ pub async fn harness_overview(app: Managed<'_, App>, project: i64) -> Result<Ove
             features: docs::features(&root),
             talks,
             progress: docs::has_progress(&root),
+            runs,
         })
     })
     .await
@@ -152,6 +181,9 @@ pub async fn harness_setup(app: Managed<'_, App>, project: i64) -> Result<Vec<Se
 pub async fn harness_install(app: Managed<'_, App>) -> Result<(), String> {
     blocking(app, |a| {
         supported()?;
+        if a.harness_runs.any() {
+            return Err(ts!("Espere a execução em andamento terminar.", "Wait for the run in progress to finish.").into());
+        }
         if a.harness.any() {
             return Err(ts!("Espere a conversa em andamento terminar.", "Wait for the ongoing conversation to finish.").into());
         }
@@ -171,6 +203,9 @@ pub async fn harness_doc_save(app: Managed<'_, App>, project: i64, path: String,
         if a.harness.busy(project) {
             return Err(ts!("O Claude está mexendo nos documentos agora. Salve quando ele terminar: o que você escreveu continua aqui.", "Claude is working on the documents now. Save when it finishes: what you wrote stays here.").into());
         }
+        if a.harness_runs.busy(project) {
+            return Err(running());
+        }
         docs::save(&root(&a, project)?, &path, &text, &hash)
     })
     .await
@@ -185,6 +220,9 @@ struct Changed {
 }
 
 fn say(a: &App, project: i64, id: i64, message: String) -> Result<(), String> {
+    if a.harness_runs.busy(project) {
+        return Err(running());
+    }
     let launch = launch(a, project)?;
     let handle = a.handle.clone();
     a.harness.say(
@@ -204,6 +242,9 @@ pub async fn harness_talk_start(app: Managed<'_, App>, project: i64, step: Step,
     blocking(app, move |a| {
         // Tudo que pode recusar vem antes de criar arquivo ou conversa.
         launch(&a, project)?;
+        if a.harness_runs.busy(project) {
+            return Err(running());
+        }
         if a.harness.busy(project) {
             return Err(ts!("O Claude ainda está respondendo neste projeto. Espere ou cancele.", "Claude is still answering in this project. Wait or cancel.").into());
         }
@@ -303,6 +344,160 @@ pub async fn harness_talk_terminal(app: Managed<'_, App>, id: i64, on: bool) -> 
         }
         talk::set_terminal(&a.db.lock().unwrap(), id, true)?;
         Ok(format!("{} --plugin-dir {} --resume {}", quoted(&launch.claude.path), quoted(&launch.plugin.to_string_lossy()), talk.session))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- a execução das fases
+
+fn repo(location: &Location) -> Result<Repo, String> {
+    git::locate(location)?.at_root()?.ok_or_else(|| ts!("O projeto não usa Git. O ralph guarda cada fase em um commit.", "The project does not use Git. ralph saves each phase in a commit.").into())
+}
+
+fn locked(a: &App, project: i64) -> Result<Vec<String>, String> {
+    crate::db::locked_branches(&a.db.lock().unwrap(), project)
+}
+
+fn logs(a: &App) -> PathBuf {
+    a.data_dir.join("harness-runs")
+}
+
+#[derive(Serialize)]
+pub struct Before {
+    branch: String,
+    /// A branch atual não serve: precisa de outra.
+    needs_branch: bool,
+    /// A sugestão, e se ela já existe.
+    suggested: String,
+    exists: bool,
+    plan_files: Vec<String>,
+    other_files: Vec<String>,
+    test_cmd: String,
+    sail: bool,
+    engines: Vec<&'static str>,
+    phases: Vec<run::Phase>,
+    outside: bool,
+}
+
+#[tauri::command]
+pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: String) -> Result<Before, String> {
+    blocking(app, move |a| {
+        let location = place(&a, project)?;
+        let root = PathBuf::from(&location.host_dir);
+        let repo = repo(&location)?;
+        let text = docs::read(&root, &path)?.text;
+        let runs = run::list(&a.db.lock().unwrap(), project)?;
+        let branch = repo.head()?.branch;
+        let slug = path.strip_prefix(".spec/features/").and_then(|p| p.split('/').next()).unwrap_or(ts!("fases", "phases"));
+        // Continua onde as fases anteriores deste plano estão.
+        let last = runs.iter().find(|r| r.path == path).map(|r| r.branch.clone()).filter(|b| matches!(repo.branch_sha(b), Ok(Some(_))));
+        let suggested = last.unwrap_or_else(|| format!("feat/{slug}"));
+        let (plan_files, other_files) = run::pending(&repo)?;
+        Ok(Before {
+            needs_branch: run::protected(&repo, &locked(&a, project)?, &branch),
+            exists: matches!(repo.branch_sha(&suggested), Ok(Some(_))),
+            suggested,
+            branch,
+            plan_files,
+            other_files,
+            test_cmd: run::test_command(&root),
+            sail: run::sail(&root),
+            engines: ["claude", "codex"].into_iter().filter(|e| ai::find_tool(e).is_some()).collect(),
+            phases: run::phases(&text, &run::done(&root, &path, &text, &runs)),
+            outside: run::outside(&root),
+        })
+    })
+    .await
+}
+
+#[derive(Clone, Serialize)]
+struct RunChanged {
+    project: i64,
+    path: String,
+    /// running, waiting, phase, done, failed, stopped ou interrupted.
+    status: String,
+}
+
+#[tauri::command]
+pub async fn harness_run_start(app: Managed<'_, App>, project: i64, path: String, options: Options) -> Result<i64, String> {
+    blocking(app, move |a| {
+        let location = place(&a, project)?;
+        let ralph = kit::verified(&a.data_dir)?.join("scripts/ralph.sh");
+        let tool = ai::find_tool(&options.engine).ok_or(ts!("A IA escolhida não foi encontrada. Abra Preparar.", "The chosen AI was not found. Open Set up."))?;
+        let root = PathBuf::from(&location.host_dir);
+        let launch = run::Launch { ralph, tools: Path::new(&tool.path).parent().map(Path::to_path_buf).unwrap_or_default(), logs: logs(&a), root: root.clone() };
+        let handle = a.handle.clone();
+        let notify: run::Notify = Arc::new(move |r: &Run, status: &str| {
+            let _ = handle.emit("harness-run", RunChanged { project: r.project_id, path: r.path.clone(), status: status.into() });
+        });
+        a.harness_runs.start(&a.db, project, launch, notify, || {
+            // Depois da reserva: uma conversa que começar agora já é recusada.
+            if a.harness.busy(project) {
+                return Err(ts!("O Claude ainda está respondendo neste projeto. Espere ou cancele.", "Claude is still answering in this project. Wait or cancel.").into());
+            }
+            run::ready(&root, &repo(&location)?, &locked(&a, project)?, &path, &options)
+        })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct RunView {
+    run: Run,
+    phases: Vec<run::Phase>,
+    live: Option<run::Live>,
+    log: String,
+    commits: Vec<git::Commit>,
+    /// O que ficou sem commit, só da última execução do projeto.
+    left: Vec<String>,
+    history: Vec<Run>,
+}
+
+/// A execução `id`, ou a última deste arquivo de fases.
+#[tauri::command]
+pub async fn harness_run(app: Managed<'_, App>, project: i64, path: String, id: Option<i64>) -> Result<Option<RunView>, String> {
+    blocking(app, move |a| {
+        let location = place(&a, project)?;
+        let root = PathBuf::from(&location.host_dir);
+        let all = run::list(&a.db.lock().unwrap(), project)?;
+        let Some(run) = all.iter().find(|r| r.path == path && id.is_none_or(|id| r.id == id)).cloned() else { return Ok(None) };
+        let text = docs::read(&root, &path).map(|c| c.text).unwrap_or_default();
+        let mut phases = run::phases(&text, &run.done);
+        let live = a.harness_runs.pid(project, run.id).map(|pid| run::state_of(&root, pid, &mut phases));
+        let (mut commits, mut left) = (vec![], vec![]);
+        if let Ok(repo) = repo(&location) {
+            let end = if run.end_commit.is_empty() { repo.head_sha().unwrap_or_default() } else { run.end_commit.clone() };
+            commits = repo.only_in(&end, &[&run.start_commit]).unwrap_or_default();
+            if live.is_none() && all.first().is_some_and(|r| r.id == run.id) && run.status != "done" && repo.head().is_ok_and(|h| h.branch == run.branch) {
+                let (a, b) = run::pending(&repo)?;
+                left = a.into_iter().chain(b).collect();
+                left.sort();
+            }
+        }
+        Ok(Some(RunView { log: run::log(&logs(&a), run.id), history: all.into_iter().filter(|r| r.path == path).collect(), run, phases, live, commits, left }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn harness_run_stop(app: Managed<'_, App>, project: i64) -> Result<(), String> {
+    blocking(app, move |a| {
+        a.harness_runs.stop(project);
+        Ok(())
+    })
+    .await
+}
+
+/// O que sobrou na pasta: vai para um commit (`keep`) ou para o stash.
+#[tauri::command]
+pub async fn harness_run_left(app: Managed<'_, App>, id: i64, keep: bool, files: Vec<String>) -> Result<(), String> {
+    blocking(app, move |a| {
+        let run = run::get(&a.db.lock().unwrap(), id)?;
+        if a.harness_runs.busy(run.project_id) {
+            return Err(running());
+        }
+        let repo = repo(&place(&a, run.project_id)?)?;
+        if keep { run::keep(&repo, &run, &files) } else { run::shelve(&repo, &run, &files) }
     })
     .await
 }

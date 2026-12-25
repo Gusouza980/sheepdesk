@@ -1,8 +1,8 @@
 # Planejamento e execução com o bc-harness
 
 Uma interface para o plugin [bc-harness](https://github.com/beerandcodeteam/beer-and-code-harness) e o ralph: instalar,
-planejar, executar fase por fase e entregar como PR, sem decorar comandos. Estado: etapas 0 e 1 feitas
-(preparar e planejar). A execução com o ralph ainda não existe no app.
+planejar, executar fase por fase e entregar como PR, sem decorar comandos. Estado: etapas 0, 1 e 2 feitas
+(preparar, planejar e executar). Falta ligar a execução a tarefas, revisão e PR.
 
 Base do estudo: versão 0.3.2, commit `2d4db21`. "Testado" quer dizer rodado no Linux com uma IA falsa no lugar do Claude,
 sem gastar tokens. O que rodou com IA de verdade está em "Resultado da etapa 0". Nada foi testado no WSL.
@@ -77,7 +77,7 @@ lado. Codex é opcional e serve só para executar; planejar exige o Claude Code.
 tempo, atividade atual e log. Depois: resultado, motivo da falha e a próxima ação.
 - **Só a próxima fase** é o padrão (`--to N`). "Todas as que faltam" é a outra opção.
 - **Parar** avisa que o trabalho da fase atual fica sem commit. Em seguida oferece ver o diff, guardar em commit ou descartar.
-  Descartar lista os arquivos e pede confirmação.
+  Descartar lista os arquivos, pede confirmação e os guarda no stash do Git, em vez de apagar.
 
 ## Onde rodar
 
@@ -175,7 +175,7 @@ de perguntas no terminal, reprovação e ciclo de correção, espera por limite 
   próprio Claude Code, sem cópia no banco.
 - `harness_runs`: projeto, trabalho, arquivo de fases e seu hash, IA, fases pedidas, comando de teste, branch, commit inicial e
   final, início, fim, resultado e motivo.
-- A execução cria um trabalho em `ai_agent_sessions`. Na branch da pasta do projeto, `worktree_path` é a própria pasta, então
+- Na etapa 3, a execução cria um trabalho em `ai_agent_sessions`. Na branch da pasta do projeto, `worktree_path` é a própria pasta, então
   a limpeza **nunca** pode oferecer remover essa pasta. Isso é conferido no Rust.
 - O painel lê `run.tsv` e `live.tsv` a cada segundo. Na fase atual, `live.tsv` vale mais. Com Codex não há progresso por task
   antes do G3, e a tela diz isso.
@@ -188,7 +188,7 @@ retomar. Medir tempo e consumo. Confirmar também os itens de "A confirmar". Sem
 **1. Preparar e planejar (feita).** Instalação, checagens, lista de planos, estado dos documentos, leitura, edição e a conversa.
 Pronta quando dá para sair de uma ideia até o `PHASES.md` sem digitar comando nem abrir o terminal, inclusive fechando o app no meio.
 
-**2. Executar.** Checagens, aceite, painel, parar, retomar, histórico e aviso ao terminar, falhar ou esperar o limite. Pronta
+**2. Executar (feita).** Checagens, aceite, painel, parar, retomar, histórico e aviso ao terminar, falhar ou esperar o limite. Pronta
 quando uma execução interrompida de qualquer jeito é retomada sem perder commit nem arquivo.
 
 **3. Ligar ao resto.** Trabalho, revisão e PR; começar por tarefa ou issue; consumo por execução. Texto de issue é conteúdo de
@@ -221,7 +221,7 @@ Todos com uma IA falsa, como na suíte do ralph.
   que chama a CLI com o login da própria pessoa, que é o que já fazemos hoje.
 - **Projeto Laravel sem Docker.** Basta existir `vendor/bin/sail` para o ralph e o hook do plugin exigirem o Sail. Há um
   [PR aberto](https://github.com/beerandcodeteam/beer-and-code-harness/pull/9). Até lá, o app avisa. Informar o comando de teste
-  libera a verificação dos testes, mas o hook continua bloqueando `php` e `composer` no computador. O aviso entra na etapa 2.
+  libera a verificação dos testes, mas o hook continua bloqueando `php` e `composer` no computador. A tela avisa que o projeto usa Sail.
 
 ## Como a etapa 1 ficou
 
@@ -242,6 +242,25 @@ O código está em `src-tauri/src/harness/` (`kit` a cópia do plugin, `docs` os
   no terminal só volta quando ele fecha.
 - **No banco:** além do vínculo, fica a última mensagem ainda sem resposta, para o "Tentar de novo".
 - **Pedido da melhoria:** vira um arquivo em `.spec/requests/`.
+
+## Como a etapa 2 ficou
+
+O código está em `src-tauri/src/harness/run.rs` e `src/HarnessRun.tsx`, com os textos em `harnessRun.tsx`.
+
+- **Se o app cair:** ele segura uma ponta da entrada do processo. Quando ela fecha, uma vigia encerra o ralph, a IA e o que ela abriu.
+- **Parar:** pede ao grupo inteiro para sair e só força depois de 6 segundos.
+- **Progresso:** o ralph esquece o que fez ao rodar outro plano. O app guarda as fases prontas de cada execução e retoma com `--from`. Tarefa
+  marcada no próprio arquivo não conta como plano novo.
+- **Refazer a fase 1:** `--from 1` não limpa o progresso do ralph, e ele a pularia. O app remove `.phases/.progress` nesse caso.
+- **Branch:** recusa a principal e as protegidas no app. Sugere a da última execução do plano, ou `feat/<melhoria>`.
+- **Primeiro commit:** projeto sem nenhum commit é recusado, porque não há de onde criar a branch.
+- **Pasta do projeto:** precisa ser a raiz do repositório, porque o ralph commita tudo a partir dela.
+- **Enquanto roda:** conversas e edição de documentos daquele projeto ficam bloqueadas, porque entrariam no commit da fase.
+- **Registros:** ficam em `harness-runs/<id>` na pasta de dados do app, sem os segredos reconhecidos.
+- **Teste com o ralph verdadeiro e uma IA falsa,** sem gastar cota:
+  `SHEEPDESK_RALPH=<cópia>/scripts/ralph.sh cargo test ralph_de_verdade -- --ignored`
+
+**Ainda não provado:** Codex, projeto com Sail e espera real pelo limite de uso (só com o ralph falso).
 
 ## Fora desta versão
 

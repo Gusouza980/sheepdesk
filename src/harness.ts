@@ -34,6 +34,8 @@ export type Overview = {
   features: Feature[];
   talks: Talk[];
   progress: boolean;
+  /** A última execução de cada arquivo de fases. */
+  runs: Run[];
 };
 export type SetupItem = { id: string; name: string; check: Check };
 export type DocContent = { path: string; text: string; hash: string };
@@ -43,6 +45,49 @@ export type TalkView = {
   history: boolean;
   activity: { text: string; tool: string; target: string; started_at: number } | null;
 };
+export type RunStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
+export type Run = {
+  id: number;
+  path: string;
+  engine: string;
+  model: string;
+  first: number;
+  /** 0: até o fim. */
+  last: number;
+  test_cmd: string;
+  branch: string;
+  status: RunStatus;
+  reason: string;
+  started_at: number;
+  ended_at: number | null;
+};
+export type RunPhase = { num: number; title: string; status: string; gates: string[]; tasks: { title: string; status: string }[] };
+export type RunLive = { status: string; phase: number; cycle: number; cycles: number; activity: string; last_error: string };
+export type RunView = {
+  run: Run;
+  phases: RunPhase[];
+  live: RunLive | null;
+  log: string;
+  commits: { hash: string; subject: string }[];
+  /** O que ficou sem commit. */
+  left: string[];
+  history: Run[];
+};
+export type RunBefore = {
+  branch: string;
+  needs_branch: boolean;
+  suggested: string;
+  exists: boolean;
+  plan_files: string[];
+  other_files: string[];
+  test_cmd: string;
+  sail: boolean;
+  engines: string[];
+  phases: RunPhase[];
+  outside: boolean;
+};
+export type RunOptions = { engine: string; model: string; first: number; all: boolean; test_cmd: string; branch: string; commit_plan: boolean; accepted: boolean };
+type RunChanged = { project: number; path: string; status: RunStatus | "waiting" | "phase" };
 type Changed = { project: number; talk: number; step: Step; status: TalkStatus };
 
 export const harnessApi = {
@@ -57,6 +102,11 @@ export const harnessApi = {
   retry: (id: number) => invoke<void>("harness_talk_retry", { id }),
   cancel: (id: number) => invoke<void>("harness_talk_cancel", { id }),
   remove: (id: number) => invoke<void>("harness_talk_remove", { id }),
+  run: (project: number, path: string, id: number | null) => invoke<RunView | null>("harness_run", { project, path, id }),
+  runBefore: (project: number, path: string) => invoke<RunBefore>("harness_run_before", { project, path }),
+  runStart: (project: number, path: string, options: RunOptions) => invoke<number>("harness_run_start", { project, path, options }),
+  runStop: (project: number) => invoke<void>("harness_run_stop", { project }),
+  runLeft: (id: number, keep: boolean, files: string[]) => invoke<void>("harness_run_left", { id, keep, files }),
 };
 
 /** Avisa quando uma resposta termina, mesmo em outra tela ou com o app na bandeja. */
@@ -66,12 +116,22 @@ export function useHarnessNotices(name: (project: number) => string) {
       if (c.status === "waiting") notifyAway(tr.harness.answered, `${name(c.project)}: ${tr.harness.stepName(c.step)}`, "info");
       if (c.status === "failed") notifyAway(tr.harness.answerFailed, `${name(c.project)}: ${tr.harness.stepName(c.step)}`, "warn");
     }).catch(() => () => {});
-    return () => void off.then((f) => f());
+    const runs = listen<RunChanged>("harness-run", ({ payload: r }) => {
+      if (r.status === "done") notifyAway(tr.harnessRun.noticeDone, name(r.project), "info");
+      if (r.status === "failed") notifyAway(tr.harnessRun.noticeFailed, name(r.project), "warn");
+      if (r.status === "waiting") notifyAway(tr.harnessRun.noticeWaiting, name(r.project), "warn");
+    }).catch(() => () => {});
+    return () => void [off, runs].forEach((o) => o.then((f) => f()));
   }, [name]);
 }
 
 export function onHarnessChanged(project: number, changed: () => void) {
   const off = listen<Changed>("harness-changed", ({ payload }) => payload.project === project && changed()).catch(() => () => {});
+  return () => void off.then((f) => f());
+}
+
+export function onRunChanged(project: number, changed: () => void) {
+  const off = listen<RunChanged>("harness-run", ({ payload }) => payload.project === project && changed()).catch(() => () => {});
   return () => void off.then((f) => f());
 }
 

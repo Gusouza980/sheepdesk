@@ -235,7 +235,7 @@ fn count(text: &str, test: impl Fn(&str) -> bool) -> usize {
     text.lines().filter(|l| test(l)).count()
 }
 
-fn phase(line: &str) -> bool {
+pub fn phase(line: &str) -> bool {
     numbered(line, "## Phase ").is_some_and(|r| r.starts_with(": "))
 }
 

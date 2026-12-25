@@ -10,20 +10,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 
 impl Temp {
-    fn new() -> Temp {
+    pub(super) fn new() -> Temp {
         let dir = std::env::temp_dir().join(format!("sheepdesk-harness-{}", crate::investigate::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         Temp(dir.canonicalize().unwrap())
     }
-    fn put(&self, rel: &str, text: &str) {
+    pub(super) fn put(&self, rel: &str, text: &str) {
         let path = self.0.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    fn read(&self, rel: &str) -> String {
+    pub(super) fn read(&self, rel: &str) -> String {
         std::fs::read_to_string(self.0.join(rel)).unwrap_or_default()
     }
 }
@@ -116,7 +116,7 @@ impl Lab {
     }
 }
 
-fn until(what: &str, test: impl Fn() -> bool) {
+pub(super) fn until(what: &str, test: impl Fn() -> bool) {
     let started = Instant::now();
     while !test() {
         assert!(started.elapsed() < Duration::from_secs(30), "demorou demais: {what}");

@@ -509,6 +509,28 @@ impl Repo {
         self.git(&["switch", "--no-track", "-c", name, base]).map(|_| ())
     }
 
+    pub fn switch_to(&self, name: &str) -> Result<(), String> {
+        self.check_name(name)?;
+        self.git(&["switch", "--no-guess", name]).map(|_| ())
+    }
+
+    /// A pasta do Git que todas as worktrees dividem.
+    pub fn common_dir(&self) -> Result<std::path::PathBuf, String> {
+        self.git(&["rev-parse", "--git-common-dir"]).map(|d| Path::new(&self.dir).join(d.trim_end_matches(['\r', '\n'])))
+    }
+
+    /// Commita só estes caminhos, mesmo que haja mais coisa na pasta.
+    pub fn commit_only(&self, message: &str, paths: &[String]) -> Result<(), String> {
+        // `:(literal)`: um nome com `*` não pode levar outros arquivos.
+        let paths: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
+        let with = |start: &[&'static str]| start.iter().copied().map(String::from).chain(paths.clone()).collect::<Vec<_>>();
+        for args in [with(&["add", "-A", "--"]), with(&["commit", "-m", "\0", "--"])] {
+            let args: Vec<&str> = args.iter().map(|a| if a == "\0" { message } else { a.as_str() }).collect();
+            self.git(&args)?;
+        }
+        Ok(())
+    }
+
     pub fn delete_branch(&self, name: &str, remote: bool, force: bool) -> Result<(), String> {
         if !remote {
             self.check_name(name)?;

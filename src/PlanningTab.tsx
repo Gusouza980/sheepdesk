@@ -3,19 +3,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Command, type Check } from "./Doctor";
 import { DocTag } from "./HarnessDocs";
 import DocPane from "./HarnessDocs";
+import HarnessRun from "./HarnessRun";
 import HarnessTalk from "./HarnessTalk";
 import Empty from "./Empty";
 import { IconAlert, IconArrowLeft, IconCheck, IconChevronRight, IconDownload, IconPlus, IconRefresh, IconTasks, IconTerminal } from "./Icons";
-import { draftOf, harnessApi, keepDocDraft, keepDraft, onHarnessChanged, requestName, type HarnessDoc, type Overview, type SetupItem, type Step, type Talk } from "./harness";
+import { draftOf, harnessApi, keepDocDraft, keepDraft, onHarnessChanged, onRunChanged, requestName, type HarnessDoc, type Overview, type SetupItem, type Step, type Talk } from "./harness";
 import { openTerminal } from "./terminals";
 import { tr } from "./i18n";
 
-type Place = { at: "plans" } | { at: "setup" } | { at: "talk"; id: number } | { at: "doc"; docs: HarnessDoc[]; path: string; title: string };
+type Place = { at: "plans" } | { at: "setup" } | { at: "talk"; id: number } | { at: "run"; path: string; title: string } | { at: "doc"; docs: HarnessDoc[]; path: string; title: string };
 
 /** Onde cada projeto parou: trocar de aba não perde a conversa aberta. */
 const places = new Map<number, Place>();
 
-export default function PlanningTab({ project, goTerminals }: { project: number; goTerminals: () => void }) {
+export default function PlanningTab({ project, goTerminals, goGit }: { project: number; goTerminals: () => void; goGit: () => void }) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [place, setPlace] = useState<Place>(() => places.get(project) ?? { at: "plans" });
   const [error, setError] = useState("");
@@ -35,7 +36,8 @@ export default function PlanningTab({ project, goTerminals }: { project: number;
   }, [project]);
   useEffect(() => {
     refresh();
-    return onHarnessChanged(project, refresh);
+    const offs = [onHarnessChanged(project, refresh), onRunChanged(project, refresh)];
+    return () => offs.forEach((off) => off());
   }, [project, refresh]);
 
   const jump = (next: Place) => {
@@ -82,6 +84,9 @@ export default function PlanningTab({ project, goTerminals }: { project: number;
       {place.at === "talk" && (
         <HarnessTalk key={place.id} id={place.id} project={project} overview={overview} refresh={refresh} back={() => go({ at: "plans" })} goTerminals={goTerminals} next={ask} dirtyChanged={setDirty} />
       )}
+      {place.at === "run" && (
+        <HarnessRun key={place.path} project={project} path={place.path} title={place.title} ready={overview.ready} back={() => go({ at: "plans" })} changed={refresh} goGit={goGit} goSetup={() => go({ at: "setup" })} />
+      )}
       {place.at === "doc" && (
         <>
           <div className="hn-talk-head">
@@ -97,7 +102,7 @@ export default function PlanningTab({ project, goTerminals }: { project: number;
             docs={place.docs.map((d) => [...overview.project.map((p) => p.doc), ...overview.features.flatMap((f) => f.docs)].find((x) => x.path === d.path) ?? d)}
             initial={place.path}
             progress={overview.progress}
-            locked={overview.talks.some((t) => t.status === "running")}
+            locked={overview.talks.some((t) => t.status === "running") || overview.runs.some((r) => r.status === "running")}
             version={overview}
             saved={refresh}
             dirtyChanged={setDirty}
@@ -118,6 +123,23 @@ function TalkTag({ talk }: { talk: Talk }) {
   );
 }
 
+/** Um plano desatualizado ainda pode ser executado: é o mesmo que o ralph aceita. */
+function RunButton({ doc, overview, open }: { doc: HarnessDoc; overview: Overview; open: (path: string) => void }) {
+  const last = overview.runs.find((r) => r.path === doc.path);
+  if (!last && (doc.state === "missing" || doc.state === "invalid")) return null;
+  return (
+    <>
+      {last && (
+        <span className={`tag hn-run-${last.status}`}>
+          {last.status === "running" && <span className="spinner" />}
+          {tr.harnessRun.status(last.status)}
+        </span>
+      )}
+      <button type="button" onClick={() => open(doc.path)}>{last ? tr.harnessRun.open : tr.harnessRun.run}</button>
+    </>
+  );
+}
+
 function Plans({ project, overview, starting, setStarting, go, refresh }: {
   project: number;
   overview: Overview;
@@ -133,7 +155,9 @@ function Plans({ project, overview, starting, setStarting, go, refresh }: {
   // Vêm da mais nova para a mais antiga.
   const talkOf = (step: Step) => talks.find((t) => t.step === step);
   const loose = talks.filter((t) => t.step === "plan" && !features.some((f) => f.slug === t.feature));
-  const busy = talks.some((t) => t.status === "running");
+  const running = overview.runs.find((r) => r.status === "running");
+  const busy = !!running || talks.some((t) => t.status === "running");
+  const why = running ? tr.harness.whileRunning : tr.harness.oneAtATime;
   const begun = docs.some((d) => d.state !== "missing") || talks.some((t) => t.step !== "plan");
   const nextStep = overview.project.find((p) => p.doc.state !== "ready");
   const started = (id: number) => go({ at: "talk", id });
@@ -156,7 +180,7 @@ function Plans({ project, overview, starting, setStarting, go, refresh }: {
             <p className="small muted">{tr.harness.improvementsText}</p>
           </div>
           {starting !== "plan" && (
-            <button type="button" className={begun && nextStep ? "" : "primary"} disabled={!overview.ready || busy} title={busy ? tr.harness.oneAtATime : undefined} onClick={() => setStarting("plan")}>
+            <button type="button" className={begun && nextStep ? "" : "primary"} disabled={!overview.ready || busy} title={busy ? why : undefined} onClick={() => setStarting("plan")}>
               <IconPlus size={14} />
               {tr.harness.newImprovement}
             </button>
@@ -200,6 +224,7 @@ function Plans({ project, overview, starting, setStarting, go, refresh }: {
               {talk && talk.status !== "waiting" && <TalkTag talk={talk} />}
               {first && <button type="button" onClick={() => go({ at: "doc", docs: f.docs, path: f.docs[f.docs.length - 1].state === "missing" ? first.path : f.docs[f.docs.length - 1].path, title: f.title })}>{tr.harness.read}</button>}
               {talk && <button type="button" onClick={() => started(talk.id)}>{tr.harness.continueTalk}</button>}
+              <RunButton doc={f.docs[f.docs.length - 1]} overview={overview} open={(path) => go({ at: "run", path, title: f.title })} />
             </div>
           );
         })}
@@ -230,13 +255,14 @@ function Plans({ project, overview, starting, setStarting, go, refresh }: {
                 {doc.state !== "missing" && <DocTag doc={doc} />}
                 {talk && talk.status !== "waiting" && <TalkTag talk={talk} />}
                 {doc.state !== "missing" && <button type="button" onClick={() => go({ at: "doc", docs, path: doc.path, title: tr.harness.projectPlan })}>{tr.harness.read}</button>}
+                {step === "phases" && <RunButton doc={doc} overview={overview} open={(path) => go({ at: "run", path, title: tr.harness.projectPlan })} />}
                 {talk && <button type="button" className={open && isNext ? "primary" : ""} onClick={() => started(talk.id)}>{tr.harness.continueTalk}</button>}
                 {starting !== step && (
                   <button
                     type="button"
                     className={isNext && !open ? "primary" : talk || doc.state === "ready" ? "ghost" : ""}
                     disabled={!overview.ready || busy || !!before}
-                    title={before ? tr.harness.needsBefore(tr.harness.stepName(before.step)) : busy ? tr.harness.oneAtATime : undefined}
+                    title={before ? tr.harness.needsBefore(tr.harness.stepName(before.step)) : busy ? why : undefined}
                     onClick={() => setStarting(step)}
                   >
                     {doc.state === "stale" ? tr.harness.update : doc.state === "missing" && !talk ? tr.harness.start : tr.harness.redo}
