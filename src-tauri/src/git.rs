@@ -44,7 +44,7 @@ pub struct Branch {
     pub remote: bool,
 }
 
-#[derive(Debug, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct Commit {
     pub hash: String,
     pub author: String,
@@ -594,6 +594,70 @@ impl Repo {
     /// Quantos commits da branch não estão em nenhuma branch remota conhecida.
     pub fn unpublished(&self, branch: &str) -> Result<u32, String> {
         self.git(&["rev-list", "--count", &format!("refs/heads/{branch}"), "--not", "--remotes"])?.trim().parse().map_err(|_| ts!("Resposta inesperada do git", "Unexpected response from git").to_string())
+    }
+
+    /// Tudo o que está sem commit, arquivo por arquivo (também os novos dentro de pastas novas).
+    pub fn changes(&self) -> Result<Head, String> {
+        self.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).map(|raw| parse_status(&raw))
+    }
+
+    /// Commit atual desta pasta.
+    pub fn head_sha(&self) -> Result<String, String> {
+        self.git(&["rev-parse", "--verify", "HEAD^{commit}"]).map(|t| t.trim().to_string())
+    }
+
+    /// Commit de uma branch local. `None`: ela não existe.
+    pub fn branch_sha(&self, branch: &str) -> Result<Option<String>, String> {
+        self.check_name(branch)?;
+        let all = self.git(&["for-each-ref", "--format=%(refname) %(objectname)", &format!("refs/heads/{branch}")])?;
+        let wanted = format!("refs/heads/{branch} ");
+        Ok(all.lines().find_map(|l| l.strip_prefix(&wanted)).map(str::to_string))
+    }
+
+    /// Há este commit aqui, e ele já contém `inner`?
+    pub fn contains(&self, outer: &str, inner: &str) -> bool {
+        check_hash(outer).is_ok() && check_hash(inner).is_ok() && self.git(&["merge-base", "--is-ancestor", inner, outer]).is_ok()
+    }
+
+    /// Os commits de `from` (commit completo) que não estão em nenhuma das referências de `except`.
+    /// As que não existem são ignoradas; `--remotes` e `--branches` valem por todas.
+    pub fn only_in(&self, from: &str, except: &[&str]) -> Result<Vec<Commit>, String> {
+        check_hash(from)?;
+        let mut args = vec!["log", short_date(), "--format=%h%x09%an%x09%ad%x09%s", from, "--not"];
+        for e in except {
+            let known = e.starts_with("--") || self.git(&["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{e}^{{commit}}")]).is_ok();
+            if known {
+                args.push(e);
+            }
+        }
+        args.push("--");
+        self.git(&args).map(|t| parse_log(&t))
+    }
+
+    /// O remoto usado para enviar: `origin`, ou o primeiro.
+    pub fn remote_name(&self) -> Result<String, String> {
+        let all = self.git(&["remote"])?;
+        let all: Vec<&str> = all.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+        let found = all.iter().find(|r| **r == "origin").or(all.first());
+        found.map(|r| r.to_string()).ok_or_else(|| ts!("O repositório não tem remoto configurado", "The repository has no remote configured").into())
+    }
+
+    /// Envia uma branch para a de mesmo nome no remoto, seja qual for o upstream. Nunca força.
+    pub fn push_branch(&self, remote: &str, branch: &str) -> Result<String, String> {
+        self.check_name(branch)?;
+        if remote.is_empty() || remote.starts_with('-') {
+            return Err(tr!("Remoto inválido: {remote}", "Invalid remote: {remote}"));
+        }
+        self.talk(&["push", "-u", remote, &format!("refs/heads/{branch}:refs/heads/{branch}")])
+    }
+
+    /// Faz commit de tudo o que está na pasta.
+    pub fn commit_all(&self, message: &str) -> Result<(), String> {
+        if message.trim().is_empty() {
+            return self.commit(message);
+        }
+        self.git(&["add", "-A", "--", "."])?;
+        self.commit(message)
     }
 
     pub fn has_remote(&self) -> bool {

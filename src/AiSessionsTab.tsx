@@ -1,7 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import OtherWorktrees from "./OtherWorktrees";
-import PreReview from "./PreReview";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { SEVERITY_NAMES, type SettingsView, type Severity } from "./ai";
 import type { SkillView } from "./AiSkillsTab";
@@ -17,30 +15,41 @@ import {
   IconCode,
   IconCopy,
   IconCpu,
-  IconExternalLink,
-  IconFolder,
   IconGitBranch,
   IconPlay,
   IconPlus,
-  IconPullRequest,
   IconRefresh,
   IconSearch,
   IconShield,
   IconSparkles,
   IconTerminal,
-  IconTrash,
   IconX,
   IconZap,
 } from "./Icons";
 import { notify } from "./notifications";
+import ArenaCompare from "./ArenaCompare";
+import CleanupSession from "./CleanupSession";
+import LaunchSession from "./LaunchSession";
+import SendBackDialog from "./SendBackDialog";
+import { AGENTS, agentLabel, formatTimestamp, PERMISSION_MODES } from "./sessionInfo";
+import ShipDialog from "./ShipDialog";
+import { type FixSource, type IssueRef, live, needsYou, refreshPulls, stageOf, type WorkView } from "./job";
+import WorkDetail from "./WorkDetail";
+import WorkSteps from "./WorkSteps";
 import { aiSessionById, closeSession, focusAiSession, getVersion, openTerminal, subscribe } from "./terminals";
-import { decimal, locale, tr } from "./i18n";
+import { decimal, tr } from "./i18n";
 
 export type InitialLaunch = {
   projectId: number;
   branch?: string;
+  base?: string;
   prompt?: string;
   taskId?: number;
+  issue?: IssueRef;
+  /** A tarefa ou a issue de onde vem o pedido; o texto é montado ao abrir a janela. */
+  about?: { title: string; body: string };
+  /** Em vez de começar, abre este trabalho. */
+  open?: string;
 };
 
 export type AiCliInfo = {
@@ -72,6 +81,7 @@ export type AiSessionView = {
   worktree_exists: boolean;
   ahead_commits: number;
   arena_id?: string | null;
+  work: WorkView;
 };
 
 export type ArenaLaunchResult = {
@@ -164,13 +174,6 @@ export type TestRunOutput = {
   changed_only: boolean;
 };
 
-export type CreatedPull = {
-  number: number;
-  title: string;
-  url: string;
-  draft: boolean;
-};
-
 export type WorktreeCrossReviewFinding = {
   severity: Severity | string;
   file: string;
@@ -194,7 +197,7 @@ export type WorktreeCrossReview = {
 };
 
 type SessionStatusFilter = "all" | "active" | "ready" | "done";
-type ReviewModalTab = "diff" | "tests" | "cross-review" | "pr";
+type ReviewModalTab = "diff" | "tests" | "cross-review";
 type TestCaseStatusFilter = "all" | "passed" | "failed" | "skipped";
 
 type Props = {
@@ -204,74 +207,8 @@ type Props = {
   onConsumeInitialLaunch?: () => void;
   onFocusTerminal: (projectId: number, sessionKey: number) => void;
   onOpenHandoff?: (session: AiSessionView) => void;
+  onOpenTask: (projectId: number, taskId: number) => void;
 };
-
-const AGENTS: { id: string; label: string }[] = [
-  { id: "claude", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-  { id: "cursor", label: "Cursor" },
-  { id: "gemini", label: "Gemini" },
-];
-
-const PERMISSION_MODES: { id: "plan" | "default" | "auto"; label: string; badge: string; hint: string }[] = [
-  {
-    id: "plan",
-    get label() { return tr.aiSessions.readOnlyPlan; },
-    get badge() { return tr.aiSessions.readOnly; },
-    get hint() { return tr.aiSessions.analyzesAndProposesChangesWithoutAutomatically; },
-  },
-  {
-    id: "default",
-    get label() { return tr.aiSessions.defaultWithConfirmations; },
-    get badge() { return tr.common.default2; },
-    get hint() { return tr.aiSessions.asksForApprovalBeforeRunningCommands; },
-  },
-  {
-    id: "auto",
-    get label() { return tr.aiSessions.autonomousInIsolatedWorktree; },
-    get badge() { return tr.aiSessions.autonomous; },
-    get hint() { return tr.aiSessions.runsWithFullAutonomyInsideIsolated; },
-  },
-];
-
-function agentLabel(agent: string): string {
-  const found = AGENTS.find((a) => a.id === agent);
-  return found ? found.label : agent;
-}
-
-function permissionInfo(mode: string) {
-  const found = PERMISSION_MODES.find((m) => m.id === mode);
-  if (found) return found;
-  return { id: mode, label: mode, badge: mode, hint: "" };
-}
-
-function slugify(raw: string): string {
-  return raw
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/, "");
-}
-
-function suggestBranchName(prompt?: string): string {
-  const slug = prompt ? slugify(prompt) : "";
-  if (slug) return `ai/feat-${slug}`;
-  const stamp = new Date().toISOString().slice(11, 16).replace(":", "");
-  return `ai/feat-${stamp}`;
-}
-
-function formatTimestamp(ts: number): string {
-  if (!ts) return tr.common.now;
-  const ms = ts < 1_000_000_000_000 ? ts * 1000 : ts;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return tr.common.now;
-  if (diffSec < 3600) return tr.common.minAgo(Math.floor(diffSec / 60));
-  if (diffSec < 86400) return tr.common.hAgo(Math.floor(diffSec / 3600));
-  return new Date(ms).toLocaleDateString(locale());
-}
 
 function splitGitDiffByFile(rawDiff: string): { path: string; text: string }[] {
   const trimmed = rawDiff.trim();
@@ -299,14 +236,6 @@ function isSessionActive(s: AiSessionView): boolean {
   return Boolean(pty && !pty.exited);
 }
 
-function isSessionReadyForReview(s: AiSessionView): boolean {
-  return s.worktree_exists && s.status !== "merged" && (s.changed_files > 0 || s.ahead_commits > 0);
-}
-
-function isSessionDone(s: AiSessionView): boolean {
-  return s.status === "done" || s.status === "merged";
-}
-
 function formatDurationMs(ms: number | null): string {
   if (ms === null || Number.isNaN(ms)) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
@@ -331,31 +260,6 @@ function testStatusLabel(status: string): string {
   return tr.common.skipped;
 }
 
-function derivePrTitle(session: AiSessionView): string {
-  const firstLine = session.prompt
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (firstLine) {
-    return firstLine.length > 100 ? `${firstLine.slice(0, 97)}...` : firstLine;
-  }
-  return session.branch;
-}
-
-function buildPrBody(session: AiSessionView, commits: WorktreeReview["commits"]): string {
-  const parts: string[] = [];
-  if (session.prompt.trim()) {
-    parts.push(tr.aiSessions.summaryHeading, session.prompt.trim());
-  }
-  if (commits.length > 0) {
-    parts.push(
-      "## Commits",
-      commits.map((c) => `- \`${c.hash.slice(0, 7)}\` ${c.subject}`).join("\n"),
-    );
-  }
-  return parts.join("\n\n");
-}
-
 export default function AiSessionsTab({
   projects,
   addProject,
@@ -363,6 +267,7 @@ export default function AiSessionsTab({
   onConsumeInitialLaunch,
   onFocusTerminal,
   onOpenHandoff,
+  onOpenTask,
 }: Props) {
   const termVersion = useSyncExternalStore(subscribe, getVersion);
 
@@ -373,8 +278,12 @@ export default function AiSessionsTab({
   const [error, setError] = useState("");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>("all");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [shipping, setShipping] = useState<string | null>(null);
+  const [fixing, setFixing] = useState<{ id: string; source: FixSource } | null>(null);
+  const [reading, setReading] = useState(false);
+  const [pullErrors, setPullErrors] = useState<Record<string, string>>({});
   const [launchDraft, setLaunchDraft] = useState<InitialLaunch | null>(null);
   const [arenaOpen, setArenaOpen] = useState(false);
   const [arenaCompare, setArenaCompare] = useState<[AiSessionView, AiSessionView] | null>(null);
@@ -384,7 +293,6 @@ export default function AiSessionsTab({
   const [reviewState, setReviewState] = useState<{ session: AiSessionView; initialTab: ReviewModalTab } | null>(null);
   const [cleanupSession, setCleanupSession] = useState<AiSessionView | null>(null);
 
-  const copyTimer = useRef<number | null>(null);
   const prevAliveRef = useRef<Set<string>>(new Set());
   const playbookAutoRanRef = useRef<Set<string>>(new Set());
 
@@ -411,15 +319,58 @@ export default function AiSessionsTab({
 
   useEffect(() => {
     if (!initialLaunch) return;
-    setLaunchDraft(initialLaunch);
+    if (initialLaunch.open) {
+      setLaunchDraft(null);
+      setOpenId(initialLaunch.open);
+    } else setLaunchDraft(initialLaunch);
     onConsumeInitialLaunch?.();
   }, [initialLaunch, onConsumeInitialLaunch]);
 
+  /** Lê os PRs no GitHub ou no GitLab; `maxAge` zero lê mesmo o que acabou de ser lido. */
+  const readPulls = useCallback(async (ids: string[], maxAge: number) => {
+    setReading(true);
+    try {
+      const out = await refreshPulls(ids, maxAge);
+      setPullErrors((old) => ({ ...old, ...Object.fromEntries(ids.map((id) => [id, ""])), ...Object.fromEntries(out.errors) }));
+      if (out.changed) await loadAll();
+    } catch (e) {
+      setPullErrors((old) => ({ ...old, ...Object.fromEntries(ids.map((id) => [id, String(e)])) }));
+    } finally {
+      setReading(false);
+    }
+  }, [loadAll]);
+
+  // Ao abrir a tela e, com ela visível, a cada cinco minutos.
+  const known = useRef<AiSessionView[]>([]);
+  known.current = sessions;
+  const some = sessions.length > 0;
   useEffect(() => {
-    return () => {
-      if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
+    if (!some) return;
+    const read = () => {
+      if (document.visibilityState === "visible") void readPulls(known.current.map((s) => s.id), 290);
     };
-  }, []);
+    read();
+    const timer = window.setInterval(read, 300_000);
+    return () => window.clearInterval(timer);
+  }, [some, readPulls]);
+  useEffect(() => {
+    if (openId) void readPulls([openId], 60);
+  }, [openId, readPulls]);
+
+  // Quando a IA para, ou a pessoa volta de outra janela, a pasta pode ter mudado.
+  const lives = sessions.map(live).join();
+  const lastLives = useRef(lives);
+  useEffect(() => {
+    // Uma lista de outro tamanho acabou de ser lida.
+    const same = lastLives.current.split(",").length === lives.split(",").length;
+    if (same && lastLives.current !== lives && known.current.length) void loadAll();
+    lastLives.current = lives;
+  }, [lives, loadAll]);
+  useEffect(() => {
+    const read = () => void loadAll();
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
+  }, [loadAll]);
 
   const runPlaybookForSession = useCallback(async (s: AiSessionView, showModal = true) => {
     if (!s.worktree_exists) return;
@@ -438,8 +389,9 @@ export default function AiSessionsTab({
       notify(tr.aiSessions.errorRunningThePlaybook, String(e), "danger");
     } finally {
       setPlaybookRunningId((cur) => (cur === s.id ? null : cur));
+      void loadAll();
     }
-  }, []);
+  }, [loadAll]);
 
   useEffect(() => {
     void termVersion;
@@ -480,8 +432,8 @@ export default function AiSessionsTab({
     let done = 0;
     for (const s of projectSessions) {
       if (isSessionActive(s)) active++;
-      if (isSessionReadyForReview(s)) ready++;
-      if (isSessionDone(s)) done++;
+      if (needsYou(s)) ready++;
+      if (stageOf(s).step === "done") done++;
     }
     return {
       all: projectSessions.length,
@@ -495,17 +447,9 @@ export default function AiSessionsTab({
     void termVersion;
     if (statusFilter === "all") return projectSessions;
     if (statusFilter === "active") return projectSessions.filter(isSessionActive);
-    if (statusFilter === "ready") return projectSessions.filter(isSessionReadyForReview);
-    return projectSessions.filter(isSessionDone);
+    if (statusFilter === "ready") return projectSessions.filter(needsYou);
+    return projectSessions.filter((s) => stageOf(s).step === "done");
   }, [projectSessions, statusFilter, termVersion]);
-
-  function copyPath(id: string, path: string) {
-    navigator.clipboard.writeText(path).then(() => {
-      setCopiedId(id);
-      if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopiedId(null), 1800);
-    });
-  }
 
   function handleFocusLiveTerminal(s: AiSessionView) {
     const pty = focusAiSession(s.id);
@@ -529,36 +473,37 @@ export default function AiSessionsTab({
     onFocusTerminal(s.project_id, pty.key);
   }
 
-  async function handleSendFixToSession(s: AiSessionView, fixPrompt: string) {
-    if (!fixPrompt.trim()) return;
-    const livePty = aiSessionById(s.id);
-    if (livePty && !livePty.exited && livePty.backend != null) {
-      try {
-        await invoke("term_write", { term: livePty.backend, data: `${fixPrompt}\n` });
-        setReviewState(null);
-        handleFocusLiveTerminal(s);
-        notify(tr.aiSessions.fixesSent, tr.aiSessions.crossReviewFeedbackSentToTerminal(agentLabel(s.agent)), "success");
-        return;
-      } catch {
-        // fallback abaixo
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(fixPrompt);
-    } catch {
-      // ignora erro de clipboard
-    }
-    if (s.worktree_exists) {
-      setReviewState(null);
-      handleReopenTerminal(s);
-      notify(tr.aiSessions.promptCopiedAndTerminalReopened, tr.aiSessions.pastePromptCtrlShiftVIn, "info");
-    } else {
-      notify(tr.aiSessions.fixPromptCopied, tr.aiSessions.crossReviewFeedbackWasCopiedTo, "info");
-    }
-  }
+  const openTerminalOf = (s: AiSessionView) => (isSessionActive(s) ? handleFocusLiveTerminal(s) : handleReopenTerminal(s));
+  const byId = (id: string | null) => sessions.find((s) => s.id === id);
+  const opened = byId(openId);
+  const toShip = byId(shipping);
+  const toFix = byId(fixing?.id ?? null);
 
   return (
     <section className="section-block ai-sessions-tab">
+      {opened ? (
+        <WorkDetail
+          key={opened.id}
+          session={opened}
+          close={() => setOpenId(null)}
+          refreshing={reading || loading}
+          running={playbookRunningId === opened.id}
+          error={pullErrors[opened.id] ?? ""}
+          act={{
+            terminal: () => openTerminalOf(opened),
+            look: (initialTab) => setReviewState({ session: opened, initialTab }),
+            playbook: () => void runPlaybookForSession(opened, true),
+            ship: () => setShipping(opened.id),
+            fix: (source) => setFixing({ id: opened.id, source }),
+            clean: () => setCleanupSession(opened),
+            handoff: onOpenHandoff && (() => onOpenHandoff(opened)),
+            openTask: opened.work.task_title === null ? undefined : () => onOpenTask(opened.project_id, opened.task_id!),
+            refresh: () => void loadAll().then(() => readPulls([opened.id], 0)),
+            reload: () => void loadAll(),
+          }}
+        />
+      ) : (
+        <>
       <div className="toolbar-card">
         <div className="ai-cli-bar row grow">
           <span className="muted small row">
@@ -680,7 +625,7 @@ export default function AiSessionsTab({
             onClick={() => setStatusFilter("ready")}
           >
             {filterCounts.ready > 0 && <span className="dot on" />}
-            {tr.aiSessions.readyForReview}
+            {tr.job.needsYou}
             <span className={filterCounts.ready > 0 ? "pill ok-pill" : "tab-count"}>
               {filterCounts.ready}
             </span>
@@ -754,213 +699,35 @@ export default function AiSessionsTab({
       ) : (
         <div className="ai-sessions-grid">
           {visibleSessions.map((s) => {
-            const pty = aiSessionById(s.id);
-            const ptyAlive = Boolean(pty && !pty.exited);
-            const perm = permissionInfo(s.permission_mode);
-            const readyForReview = isSessionReadyForReview(s);
-            const canOpenPr = s.worktree_exists && (s.ahead_commits > 0 || s.changed_files > 0);
-
-            let stateLabel = tr.aiSessions.idle;
-            let stateClass = "pill";
-            if (ptyAlive && pty?.waitingInput) {
-              stateLabel = tr.aiSessions.waitingForInput;
-              stateClass = "pill badge-warn";
-            } else if (ptyAlive) {
-              stateLabel = tr.aiSessions.working;
-              stateClass = "pill ok-pill";
-            } else if (s.status === "merged") {
-              stateLabel = tr.aiSessions.merged;
-              stateClass = "pill ok-pill";
-            } else if (s.status === "done") {
-              stateLabel = tr.aiSessions.finished;
-              stateClass = "pill";
-            }
-
+            const stage = stageOf(s);
+            const state = live(s);
+            const pair = s.arena_id && sessions.find((other) => other.id !== s.id && other.arena_id === s.arena_id);
             return (
-              <article
-                key={s.id}
-                className={
-                  "card ai-session-card" +
-                  (ptyAlive && pty?.waitingInput ? " partial" : ptyAlive ? " running" : "") +
-                  (readyForReview ? " ai-session-ready" : "")
-                }
-              >
-                <div className="row">
-                  <div className="row grow" style={{ minWidth: 0 }}>
-                    <IconSparkles size={16} />
-                    <strong className="card-title ellipsis">{agentLabel(s.agent)}</strong>
-                    {s.model && <span className="chip mono small">{s.model}</span>}
-                    {s.arena_id && <span className="pill badge-warn">Arena</span>}
-                  </div>
-                  <span className={stateClass}>
-                    {ptyAlive && <span className={"dot " + (pty?.waitingInput ? "partial" : "on")} />}
-                    {stateLabel}
-                  </span>
+              <article key={s.id} className={"card ai-session-card" + (needsYou(s) ? " ai-session-ready" : "")}>
+                <div className="row job-card-head">
+                  <button type="button" className="job-title grow" title={s.work.title} onClick={() => setOpenId(s.id)}>{s.work.title}</button>
+                  {state !== "off" && <span className={"pill " + (state === "waiting" ? "badge-warn" : "ok-pill")}><span className={"dot " + (state === "waiting" ? "partial" : "on")} />{state === "waiting" ? tr.aiSessions.waitingForInput : tr.aiSessions.working}</span>}
                 </div>
-
-                <div className="row chips">
-                  <span className="tag">
-                    <IconFolder size={12} />
-                    {s.project_name}
-                  </span>
-                  <span className={"tag ai-perm-badge perm-" + perm.id} title={perm.hint}>
-                    <IconShield size={12} />
-                    {perm.badge}
-                  </span>
-                  {readyForReview && (
-                    <span className="pill ok-pill ai-ready-pill" title={tr.aiSessions.thereAreChangesOrCommitsReady}>
-                      <span className="dot on" />
-                      {tr.aiSessions.readyForReview2}
-                    </span>
-                  )}
-                  <span className="muted small row" style={{ marginLeft: "auto" }}>
-                    <IconClock size={12} />
-                    {formatTimestamp(s.updated_at || s.created_at)}
-                  </span>
+                <div className="muted small ellipsis" title={`${s.base_branch} → ${s.branch}`}>
+                  {s.project_name} · {agentLabel(s.agent)} · {formatTimestamp(s.updated_at || s.created_at)} · <span className="mono">{s.branch}</span>
                 </div>
-
-                <div className="row small mono" title={`${s.base_branch} → ${s.branch}`}>
-                  <IconGitBranch size={13} className="muted" />
-                  <span className="muted">{s.base_branch}</span>
-                  <span className="muted">→</span>
-                  <span className="ellipsis">{s.branch}</span>
-                </div>
-
-                <div className="row small" title={s.worktree_path}>
-                  <span className="mono muted ellipsis grow">{s.worktree_path}</span>
-                  {!s.worktree_exists && <span className="pill badge-warn">{tr.aiSessions.worktreeMissing}</span>}
-                  <button
-                    type="button"
-                    className="ghost"
-                    title={tr.common.copyWorktreePath}
-                    onClick={() => copyPath(s.id, s.worktree_path)}
-                  >
-                    {copiedId === s.id ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                  </button>
-                </div>
-
-                {s.prompt && (
-                  <p className="muted small ai-session-prompt" title={s.prompt}>
-                    {s.prompt}
-                  </p>
-                )}
-
-                <div className="ai-session-metrics row mono small">
-                  <span className="chip">{s.changed_files} {s.changed_files === 1 ? tr.aiSessions.file : tr.aiSessions.files}</span>
-                  <span className="chip ai-metric-add">+{s.insertions}</span>
-                  <span className="chip ai-metric-del">-{s.deletions}</span>
-                  <span className="chip">
-                    {s.ahead_commits} {s.ahead_commits === 1 ? "commit" : "commits"}
-                  </span>
-                </div>
-
+                <WorkSteps stage={stage} />
+                <div className="small grow">{tr.job.why[stage.why]}</div>
                 <div className="card-foot">
-                  {ptyAlive ? (
-                    <button type="button" className="start" onClick={() => handleFocusLiveTerminal(s)}>
-                      <IconTerminal size={14} />
-                      {tr.aiSessions.goToTerminal}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="ghost"
-                      disabled={!s.worktree_exists}
-                      title={!s.worktree_exists ? tr.aiSessions.worktreeDirectoryNoLongerExists : tr.aiSessions.openNewTerminalInWorktreeFolder}
-                      onClick={() => handleReopenTerminal(s)}
-                    >
-                      <IconTerminal size={14} />
-                      {tr.aiSessions.reopenTerminalInWorktree}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className={readyForReview ? "start" : "ghost"}
-                    onClick={() => setReviewState({ session: s, initialTab: "diff" })}
-                  >
-                    <IconCode size={14} />
-                    {tr.aiSessions.reviewDiffMerge}
+                  <button type="button" className={needsYou(s) ? "start" : ""} onClick={() => setOpenId(s.id)}>
+                    {tr.job.open}
+                    <IconChevronRight size={14} />
                   </button>
-
-                  {s.worktree_exists && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      onClick={() => setReviewState({ session: s, initialTab: "tests" })}
-                    >
-                      <IconPlay size={14} />
-                      {tr.common.tests}
-                    </button>
-                  )}
-
-                  {s.worktree_exists && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      disabled={playbookRunningId === s.id}
-                      title={tr.aiSessions.runPostSessionPlaybookTestsConfigured}
-                      onClick={() => void runPlaybookForSession(s, true)}
-                    >
-                      {playbookRunningId === s.id ? <span className="spinner" /> : <IconShield size={14} />}
-                      Playbook
-                    </button>
-                  )}
-
-                  {s.arena_id && (() => {
-                    const pair = sessions.find((other) => other.id !== s.id && other.arena_id === s.arena_id);
-                    if (!pair) return null;
-                    return (
-                      <button
-                        type="button"
-                        className="start"
-                        title={tr.aiSessions.compareThisArenasTwoAgentsSide}
-                        onClick={() => setArenaCompare([s, pair])}
-                      >
-                        <IconZap size={14} />
-                        {tr.aiSessions.compareArena}
-                      </button>
-                    );
-                  })()}
-
-                  {s.worktree_exists && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      title={tr.aiSessions.reviewThisWorktreesChangesWithAnother}
-                      onClick={() => setReviewState({ session: s, initialTab: "cross-review" })}
-                    >
-                      <IconSparkles size={14} />
-                      Cross-Review
-                    </button>
-                  )}
-
-                  {canOpenPr && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      onClick={() => setReviewState({ session: s, initialTab: "pr" })}
-                    >
-                      <IconPullRequest size={14} />
-                      {tr.aiSessions.openPr}
-                    </button>
-                  )}
-
-                  {onOpenHandoff && (
-                    <button type="button" className="ghost" onClick={() => onOpenHandoff(s)}>
-                      <IconSparkles size={14} />
-                      Handoff
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className="stop"
-                    style={{ marginLeft: "auto" }}
-                    onClick={() => setCleanupSession(s)}
-                  >
-                    <IconTrash size={14} />
-                    {tr.aiSessions.cleanUpEnd}
+                  <button type="button" className="ghost" disabled={state === "off" && !s.worktree_exists} onClick={() => openTerminalOf(s)}>
+                    <IconTerminal size={14} />
+                    Terminal
                   </button>
+                  {pair && (
+                    <button type="button" className="ghost" title={tr.aiSessions.compareThisArenasTwoAgentsSide} onClick={() => setArenaCompare([s, pair])}>
+                      <IconZap size={14} />
+                      {tr.aiSessions.compareArena}
+                    </button>
+                  )}
                 </div>
               </article>
             );
@@ -969,13 +736,48 @@ export default function AiSessionsTab({
       )}
 
       <OtherWorktrees projectFilter={projectFilter} refreshKey={refreshKey} onFocusTerminal={onFocusTerminal} />
+        </>
+      )}
+
+      {toShip && (
+        <ShipDialog
+          session={toShip}
+          close={() => {
+            setShipping(null);
+            void loadAll();
+          }}
+          changed={() => void loadAll()}
+          sent={() => {
+            setShipping(null);
+            void loadAll().then(() => readPulls([toShip.id], 0));
+          }}
+        />
+      )}
+
+      {toFix && fixing && (
+        <SendBackDialog
+          session={toFix}
+          source={fixing.source}
+          close={() => setFixing(null)}
+          sent={() => {
+            setFixing(null);
+            void loadAll();
+            handleFocusLiveTerminal(toFix);
+          }}
+        />
+      )}
 
       {launchDraft && (
-        <LaunchSessionModal
+        <LaunchSession
           projects={projects}
           cliTools={cliTools}
           initial={launchDraft}
           close={() => setLaunchDraft(null)}
+          openWork={(id) => {
+            setLaunchDraft(null);
+            setOpenId(id);
+            void loadAll();
+          }}
           onLaunched={(ptyKey, projectId) => {
             setLaunchDraft(null);
             loadAll();
@@ -988,8 +790,15 @@ export default function AiSessionsTab({
         <ReviewWorktreeModal
           session={reviewState.session}
           initialTab={reviewState.initialTab}
-          close={() => setReviewState(null)}
-          onSendFix={(fixPrompt) => void handleSendFixToSession(reviewState.session, fixPrompt)}
+          close={() => {
+            setReviewState(null);
+            void loadAll();
+          }}
+          onSendFix={(source) => {
+            setReviewState(null);
+            void loadAll();
+            setFixing({ id: reviewState.session.id, source });
+          }}
           onMerged={() => {
             const openPty = aiSessionById(reviewState.session.id);
             if (openPty) closeSession(openPty);
@@ -1000,11 +809,12 @@ export default function AiSessionsTab({
       )}
 
       {cleanupSession && (
-        <CleanupSessionModal
+        <CleanupSession
           session={cleanupSession}
           close={() => setCleanupSession(null)}
           onCleaned={() => {
             setCleanupSession(null);
+            setOpenId(null);
             loadAll();
           }}
         />
@@ -1025,7 +835,7 @@ export default function AiSessionsTab({
       )}
 
       {arenaCompare && (
-        <ArenaCompareModal
+        <ArenaCompare
           pair={arenaCompare}
           close={() => setArenaCompare(null)}
           onPickedWinner={() => {
@@ -1071,237 +881,6 @@ export default function AiSessionsTab({
   );
 }
 
-function LaunchSessionModal({
-  projects,
-  cliTools,
-  initial,
-  close,
-  onLaunched,
-}: {
-  projects: Project[];
-  cliTools: AiCliInfo[];
-  initial: InitialLaunch;
-  close: () => void;
-  onLaunched: (ptyKey: number, projectId: number) => void;
-}) {
-  const initialProject = projects.find((p) => p.id === initial.projectId) ?? projects[0];
-  const defaultAgent = cliTools.find((c) => c.available)?.id ?? "claude";
-
-  const [projectId, setProjectId] = useState<number>(initialProject?.id ?? 0);
-  const [agent, setAgent] = useState<string>(defaultAgent);
-  const [model, setModel] = useState("");
-  const [baseBranch, setBaseBranch] = useState(initialProject?.branch || "main");
-  const [branch, setBranch] = useState(() => initial.branch || suggestBranchName(initial.prompt));
-  const [branchEdited, setBranchEdited] = useState(Boolean(initial.branch));
-  const [permissionMode, setPermissionMode] = useState<"plan" | "default" | "auto">("default");
-  const [prompt, setPrompt] = useState(initial.prompt ?? "");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) {
-        e.preventDefault();
-        close();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, close]);
-
-  function handleProjectChange(nextId: number) {
-    setProjectId(nextId);
-    const nextProj = projects.find((p) => p.id === nextId);
-    if (nextProj?.branch) setBaseBranch(nextProj.branch);
-  }
-
-  function handlePromptChange(value: string) {
-    setPrompt(value);
-    if (!branchEdited) {
-      setBranch(suggestBranchName(value));
-    }
-  }
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!projectId) {
-      setError(tr.aiSessions.selectAProject);
-      return;
-    }
-    if (!branch.trim() || !baseBranch.trim()) {
-      setError(tr.aiSessions.enterBaseBranchAndNameOf);
-      return;
-    }
-    setBusy(true);
-    setError("");
-    try {
-      const res = await invoke<LaunchSessionResult>("ai_worktree_create_session", {
-        projectId,
-        agent,
-        model: model.trim(),
-        branch: branch.trim(),
-        baseBranch: baseBranch.trim(),
-        prompt: prompt.trim(),
-        permissionMode,
-        taskId: initial.taskId ?? null,
-      });
-
-      const pty = openTerminal({
-        projectId: res.session.project_id,
-        title: `${agentLabel(res.session.agent)} · ${res.session.branch}`,
-        shell: "default",
-        cwd: res.session.worktree_path,
-        command: res.launch_command || undefined,
-        aiSessionId: res.session.id,
-        agent: res.session.agent,
-      });
-
-      notify(tr.aiSessions.aiSessionStarted, tr.aiSessions.agentOnBranch(agentLabel(res.session.agent), res.session.branch), "success");
-      onLaunched(pty.key, res.session.project_id);
-    } catch (err) {
-      setError(String(err));
-      setBusy(false);
-    }
-  }
-
-  const selectedPerm = permissionInfo(permissionMode);
-
-  return (
-    <div className="overlay" onClick={() => !busy && close()}>
-      <form
-        className="modal wide"
-        role="dialog"
-        aria-label={tr.aiSessions.newAiSessionInWorktree}
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={submit}
-      >
-        <div className="row">
-          <IconSparkles size={18} />
-          <h2 className="grow">{tr.aiSessions.newIsolatedWorktreeSession}</h2>
-          <button type="button" className="ghost" disabled={busy} aria-label={tr.common.close} onClick={close}>
-            <IconX size={16} />
-          </button>
-        </div>
-
-        {error && (
-          <div className="banner danger">
-            <IconAlert size={15} />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <div className="row" style={{ alignItems: "stretch" }}>
-          <label className="grow">
-            {tr.common.project}
-            <select value={projectId} disabled={busy} onChange={(e) => handleProjectChange(Number(e.target.value))}>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="grow">
-            {tr.aiSessions.agent}
-            <select value={agent} disabled={busy} onChange={(e) => setAgent(e.target.value)}>
-              {AGENTS.map((a) => {
-                const info = cliTools.find((c) => c.id === a.id);
-                const suffix = info ? (info.available ? ` (${info.version || tr.aiSessions.available})` : tr.aiSessions.notFound) : "";
-                return (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                    {suffix}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
-        </div>
-
-        <div className="row" style={{ alignItems: "stretch" }}>
-          <label className="grow">
-            {tr.common.baseBranch}
-            <input
-              type="text"
-              className="mono"
-              value={baseBranch}
-              disabled={busy}
-              onChange={(e) => setBaseBranch(e.target.value)}
-              placeholder="main"
-            />
-          </label>
-
-          <label className="grow">
-            {tr.common.newBranch}
-            <input
-              type="text"
-              className="mono"
-              value={branch}
-              disabled={busy}
-              onChange={(e) => {
-                setBranchEdited(true);
-                setBranch(e.target.value);
-              }}
-              placeholder={tr.aiSessions.aiFeatMyTask}
-            />
-          </label>
-
-          <label className="grow">
-            {tr.aiSessions.modelOptional}
-            <input
-              type="text"
-              value={model}
-              disabled={busy}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder={tr.aiSessions.cliDefault}
-            />
-          </label>
-        </div>
-
-        <label>
-          {tr.aiSessions.permissionMode}
-          <div className="row">
-            {PERMISSION_MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                disabled={busy}
-                className={"pick" + (permissionMode === m.id ? " active" : "")}
-                onClick={() => setPermissionMode(m.id)}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-          {selectedPerm.hint && <span className="muted small">{selectedPerm.hint}</span>}
-        </label>
-
-        <label>
-          {tr.aiSessions.taskInitialPrompt}
-          <textarea
-            rows={4}
-            value={prompt}
-            disabled={busy}
-            onChange={(e) => handlePromptChange(e.target.value)}
-            placeholder={tr.aiSessions.describeWhatAgentShouldBuildOr}
-          />
-        </label>
-
-        <div className="row" style={{ justifyContent: "flex-end" }}>
-          <button type="button" className="ghost" disabled={busy} onClick={close}>
-            {tr.common.cancel}
-          </button>
-          <button type="submit" className="primary" disabled={busy}>
-            {busy ? <span className="spinner" /> : <IconTerminal size={14} />}
-            {busy ? tr.aiSessions.creatingWorktree : tr.aiSessions.createWorktreeAndStart}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
 function pickDifferentProvider(agent: string, providers: SettingsView["providers"]): string {
   const origin = agent.toLowerCase();
   const preferred =
@@ -1328,7 +907,7 @@ function ReviewWorktreeModal({
   session: AiSessionView;
   initialTab: ReviewModalTab;
   close: () => void;
-  onSendFix: (fixPrompt: string) => void;
+  onSendFix: (source: FixSource) => void;
   onMerged: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<ReviewModalTab>(initialTab);
@@ -1367,17 +946,7 @@ function ReviewWorktreeModal({
   const [crError, setCrError] = useState("");
   const [crResult, setCrResult] = useState<WorktreeCrossReview | null>(null);
 
-  // Aba 4: Abrir PR / MR
-  const [prTitle, setPrTitle] = useState(() => derivePrTitle(session));
-  const [prBody, setPrBody] = useState(() => buildPrBody(session, []));
-  const [prBodyEdited, setPrBodyEdited] = useState(false);
-  const [pushFirst, setPushFirst] = useState(true);
-  const [prDraft, setPrDraft] = useState(false);
-  const [creatingPr, setCreatingPr] = useState(false);
-  const [prError, setPrError] = useState("");
-  const [createdPr, setCreatedPr] = useState<CreatedPull | null>(null);
-
-  const modalBusy = merging || runningTests || creatingPr || crRunning;
+  const modalBusy = merging || runningTests || crRunning;
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -1399,12 +968,6 @@ function ReviewWorktreeModal({
   useEffect(() => {
     void loadDiff();
   }, [loadDiff]);
-
-  useEffect(() => {
-    if (review && !prBodyEdited) {
-      setPrBody(buildPrBody(session, review.commits));
-    }
-  }, [review, session, prBodyEdited]);
 
   const loadFrameworks = useCallback(async () => {
     if (!session.worktree_exists) {
@@ -1592,29 +1155,6 @@ function ReviewWorktreeModal({
     });
   }
 
-  const [prBlocked, setPrBlocked] = useState(false);
-  async function handleCreatePr(e: React.FormEvent) {
-    e.preventDefault();
-    if (!prTitle.trim() || creatingPr) return;
-    setCreatingPr(true);
-    setPrError("");
-    try {
-      const pr = await invoke<CreatedPull>("ai_session_create_pr", {
-        id: session.id,
-        title: prTitle.trim(),
-        body: prBody,
-        draft: prDraft,
-        pushFirst,
-      });
-      setCreatedPr(pr);
-      notify(tr.aiSessions.prCreated(pr.number), pr.title, "success");
-    } catch (err) {
-      setPrError(String(err));
-    } finally {
-      setCreatingPr(false);
-    }
-  }
-
   const baseBranch = review?.base_branch ?? session.base_branch;
 
   return (
@@ -1701,16 +1241,6 @@ function ReviewWorktreeModal({
                 {crResult.review.findings.length}
               </span>
             )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "pr"}
-            className={activeTab === "pr" ? "active" : ""}
-            onClick={() => setActiveTab("pr")}
-          >
-            <IconPullRequest size={14} />
-            {tr.aiSessions.openPrMr}
           </button>
         </div>
 
@@ -2336,7 +1866,7 @@ function ReviewWorktreeModal({
                   type="button"
                   className="start"
                   disabled={modalBusy}
-                  onClick={() => onSendFix(crResult.fix_prompt)}
+                  onClick={() => onSendFix("review")}
                 >
                   <IconTerminal size={14} />
                   {tr.aiSessions.sendFixesToAgentsTerminal}
@@ -2349,232 +1879,6 @@ function ReviewWorktreeModal({
           </>
         )}
 
-        {activeTab === "pr" && (
-          <form className="ai-review-body ai-pr-form" onSubmit={handleCreatePr}>
-            <div className="toolbar-card">
-              <IconGitBranch size={15} className="ok" />
-              <span className="small muted">{tr.aiSessions.sourceAndTarget}</span>
-              <span className="chip mono">{session.branch}</span>
-              <span className="muted">→</span>
-              <span className="chip mono">{baseBranch}</span>
-              <span className="grow" />
-              {review && (
-                <span className="small muted mono">
-                  {review.commits.length} {review.commits.length === 1 ? "commit" : "commits"} ·{" "}
-                  {review.files.length} {review.files.length === 1 ? tr.aiSessions.file : tr.aiSessions.files}
-                </span>
-              )}
-            </div>
-
-            {!session.worktree_exists && pushFirst && (
-              <div className="banner warning">
-                <IconAlert size={15} />
-                <span className="small">
-                  {tr.aiSessions.worktreeDoesNotExistOnDisk}
-                </span>
-              </div>
-            )}
-
-            {prError && (
-              <div className="banner danger" role="alert">
-                <IconAlert size={15} />
-                <pre className="grow">{prError}</pre>
-              </div>
-            )}
-
-            {createdPr && (
-              <div className="banner success" role="status">
-                <IconCheck size={16} />
-                <div className="grow">
-                  <div>
-                    <strong>
-                      #{createdPr.number} · {createdPr.title}
-                    </strong>{" "}
-                    {createdPr.draft && <span className="pill">{tr.common.draft}</span>}
-                  </div>
-                  <div className="small mono muted">{createdPr.url}</div>
-                </div>
-                <button
-                  type="button"
-                  className="start"
-                  onClick={() => void openUrl(createdPr.url)}
-                >
-                  <IconExternalLink size={14} />
-                  {tr.aiSessions.openInBrowser}
-                </button>
-              </div>
-            )}
-
-            <label>
-              {tr.aiSessions.pullRequestMrTitle}
-              <input
-                type="text"
-                value={prTitle}
-                disabled={creatingPr}
-                required
-                onChange={(e) => setPrTitle(e.target.value)}
-                placeholder={tr.aiSessions.conciseSummaryOfChanges}
-              />
-            </label>
-
-            <label>
-              {tr.common.descriptionMarkdown}
-              <textarea
-                rows={8}
-                value={prBody}
-                disabled={creatingPr}
-                onChange={(e) => {
-                  setPrBodyEdited(true);
-                  setPrBody(e.target.value);
-                }}
-                placeholder={tr.aiSessions.describeChangesContextAndHowTo}
-              />
-            </label>
-
-            {!createdPr && <PreReview projectId={session.project_id} branch={session.branch} base={baseBranch} onBlock={setPrBlocked} />}
-
-            <div className="row wrap" style={{ gap: 16 }}>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={pushFirst}
-                  disabled={creatingPr}
-                  onChange={(e) => setPushFirst(e.target.checked)}
-                />
-                {tr.aiSessions.pushBranchBeforeCreating}
-              </label>
-
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={prDraft}
-                  disabled={creatingPr}
-                  onChange={(e) => setPrDraft(e.target.checked)}
-                />
-                {tr.aiSessions.createAsDraft}
-              </label>
-            </div>
-
-            <div className="row end" style={{ marginTop: "auto" }}>
-              <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
-                {tr.common.close}
-              </button>
-              <button
-                type="submit"
-                className="primary"
-                disabled={creatingPr || (prBlocked && !prDraft) || !prTitle.trim() || session.branch === baseBranch}
-              >
-                {creatingPr ? <span className="spinner" /> : <IconPullRequest size={14} />}
-                {creatingPr ? tr.aiSessions.creatingPrMr : tr.aiSessions.createPullRequestMr}
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function CleanupSessionModal({
-  session,
-  close,
-  onCleaned,
-}: {
-  session: AiSessionView;
-  close: () => void;
-  onCleaned: () => void;
-}) {
-  const [removeWorktree, setRemoveWorktree] = useState(session.worktree_exists);
-  const [deleteBranch, setDeleteBranch] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) {
-        e.preventDefault();
-        close();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, close]);
-
-  async function confirm() {
-    setBusy(true);
-    setError("");
-    try {
-      const pty = aiSessionById(session.id);
-      if (pty) closeSession(pty);
-      await invoke("ai_session_cleanup", {
-        id: session.id,
-        removeWorktree,
-        deleteBranch,
-      });
-      notify(tr.aiSessions.sessionEnded, `${agentLabel(session.agent)} (${session.branch})`, "info");
-      onCleaned();
-    } catch (e) {
-      setError(String(e));
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="overlay" onClick={() => !busy && close()}>
-      <div
-        className="modal"
-        role="alertdialog"
-        aria-label={tr.aiSessions.cleanUpOrEndAiSession}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="row">
-          <IconTrash size={18} />
-          <h2 className="grow">{tr.aiSessions.cleanUpEndSession}</h2>
-          <button type="button" className="ghost" disabled={busy} aria-label={tr.common.close} onClick={close}>
-            <IconX size={16} />
-          </button>
-        </div>
-
-        <p className="muted small" style={{ margin: 0 }}>
-          {tr.aiSessions.endsSessionOnBranchAndCloses(agentLabel(session.agent), session.branch)}
-        </p>
-
-        {error && (
-          <div className="banner danger">
-            <IconAlert size={15} />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={removeWorktree}
-            disabled={busy || !session.worktree_exists}
-            onChange={(e) => setRemoveWorktree(e.target.checked)}
-          />
-          {tr.aiSessions.removeWorktree}{session.worktree_exists ? tr.aiSessions.isolatedFolderOnDisk : tr.aiSessions.alreadyMissing})
-        </label>
-
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={deleteBranch}
-            disabled={busy}
-            onChange={(e) => setDeleteBranch(e.target.checked)}
-          />
-          {tr.aiSessions.deleteBranch(session.branch)}
-        </label>
-
-        <div className="row" style={{ justifyContent: "flex-end" }}>
-          <button type="button" className="ghost" disabled={busy} onClick={close}>
-            {tr.common.cancel}
-          </button>
-          <button type="button" className="stop" disabled={busy} onClick={confirm}>
-            {busy ? <span className="spinner" /> : <IconTrash size={14} />}
-            {busy ? tr.common.cleaningUp : tr.aiSessions.confirmCleanup}
-          </button>
-        </div>
       </div>
     </div>
   );
@@ -2757,128 +2061,6 @@ function LaunchArenaModal({
           </button>
         </div>
       </form>
-    </div>
-  );
-}
-
-function ArenaCompareModal({
-  pair,
-  close,
-  onPickedWinner,
-}: {
-  pair: [AiSessionView, AiSessionView];
-  close: () => void;
-  onPickedWinner: () => void;
-}) {
-  const [a, b] = pair;
-  const [diffA, setDiffA] = useState<WorktreeReview | null>(null);
-  const [diffB, setDiffB] = useState<WorktreeReview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [picking, setPicking] = useState<string | null>(null);
-  const [deleteLoserBranch, setDeleteLoserBranch] = useState(true);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    setLoading(true);
-    Promise.all([
-      invoke<WorktreeReview>("ai_session_diff", { id: a.id }).catch(() => null),
-      invoke<WorktreeReview>("ai_session_diff", { id: b.id }).catch(() => null),
-    ]).then(([da, db]) => {
-      setDiffA(da);
-      setDiffB(db);
-      setLoading(false);
-    });
-  }, [a.id, b.id]);
-
-  async function pick(winner: AiSessionView, loser: AiSessionView) {
-    setPicking(winner.id);
-    setError("");
-    try {
-      await invoke<string>("ai_arena_pick_winner", {
-        winnerId: winner.id,
-        loserId: loser.id,
-        deleteLoserBranch,
-      });
-      const p1 = aiSessionById(winner.id);
-      const p2 = aiSessionById(loser.id);
-      if (p1) closeSession(p1);
-      if (p2) closeSession(p2);
-      notify(tr.aiSessions.winnerMerged, tr.aiSessions.mergedInto2({ agentLabel: agentLabel(winner.agent), branch: winner.branch, base_branch: winner.base_branch }), "success");
-      onPickedWinner();
-    } catch (e) {
-      setError(String(e));
-      setPicking(null);
-    }
-  }
-
-  return (
-    <div className="overlay" onClick={() => !picking && close()}>
-      <div className="modal wide" role="dialog" aria-label={tr.aiSessions.compareArena} onClick={(e) => e.stopPropagation()}>
-        <div className="row">
-          <IconZap size={18} className="ok" />
-          <div className="grow">
-            <h2 style={{ margin: 0 }}>{tr.aiSessions.sideBySideComparisonArena}</h2>
-            <div className="muted small">{a.project_name} · Base: {a.base_branch}</div>
-          </div>
-          <button type="button" className="ghost" disabled={Boolean(picking)} onClick={close}>
-            <IconX size={16} />
-          </button>
-        </div>
-
-        {error && (
-          <div className="banner danger">
-            <IconAlert size={15} />
-            <pre className="grow">{error}</pre>
-          </div>
-        )}
-
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={deleteLoserBranch}
-            disabled={Boolean(picking)}
-            onChange={(e) => setDeleteLoserBranch(e.target.checked)}
-          />
-          {tr.aiSessions.alsoDeleteDiscardedCompetitorsBranch}
-        </label>
-
-        {loading ? (
-          <div className="empty">
-            <span className="spinner" />
-            <span className="muted">{tr.aiSessions.loadingDiffsForBothWorktrees}</span>
-          </div>
-        ) : (
-          <div className="arena-compare-grid">
-            {[
-              { s: a, other: b, d: diffA },
-              { s: b, other: a, d: diffB },
-            ].map(({ s, other, d }) => (
-              <div key={s.id} className="panel stack" style={{ padding: 12 }}>
-                <div className="row wrap">
-                  <strong className="grow">{agentLabel(s.agent)} {s.model ? `(${s.model})` : ""}</strong>
-                  <span className="chip mono small">{tr.aiSessions.files2({ changed_files: s.changed_files, insertions: s.insertions, deletions: s.deletions })}</span>
-                </div>
-                <div className="mono small muted">{s.branch}</div>
-                <div className="muted small">
-                  {tr.aiSessions.commitsFiles(d?.commits.length ?? s.ahead_commits, d?.files.map((f) => f.path).join(", ") || "—")}
-                </div>
-                <pre className="ci-log-pre mono small" style={{ maxHeight: 280 }}>
-                  {d?.diff?.trim() || tr.aiSessions.noCommittedOrLocalChangesYet}
-                </pre>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={Boolean(picking) || !s.worktree_exists}
-                  onClick={() => void pick(s, other)}
-                >
-                  {picking === s.id ? <span className="spinner" /> : <IconCheck size={14} />}
-                  {picking === s.id ? tr.aiSessions.merging : tr.aiSessions.pickAndDiscard(agentLabel(s.agent), agentLabel(other.agent))}
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
     </div>
   );
 }

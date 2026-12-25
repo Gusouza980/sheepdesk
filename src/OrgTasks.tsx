@@ -2,7 +2,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState } from "react";
 import { flowApi, type Board, projectName, type Start, type Task, type TaskMode, type TaskPreview, useLoad, useWork } from "./flow";
-import { IconAlert, IconCheck, IconExternalLink, IconGitBranch, IconPlus, IconPullRequest, IconSettings, IconTasks } from "./Icons";
+import { IconAlert, IconCheck, IconExternalLink, IconGitBranch, IconPlus, IconPullRequest, IconSettings, IconSparkles, IconTasks } from "./Icons";
+import type { InitialLaunch } from "./AiSessionsTab";
 import { Dialog } from "./LibraryDialogs";
 import { notify } from "./notifications";
 import { Failed, NeedsUpdate, NotRead, ProjectPick, Reload } from "./OrgFlow";
@@ -11,7 +12,7 @@ import { ago } from "./PullRequests";
 import { canSetStandards } from "./team";
 import { tr } from "./i18n";
 
-type Props = OrgProps & { openProject: (id: number) => void; goJoin: () => void; openSettings: () => void };
+type Props = OrgProps & { openProject: (id: number) => void; goJoin: () => void; openSettings: () => void; startWithAi: (launch: InitialLaunch) => void };
 type Filter = "all" | "mine" | "free";
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const SHOWN = 50;
@@ -226,7 +227,7 @@ function Compose({ view, boards, project: first, close }: Props & { boards: Boar
   );
 }
 
-function Detail({ view, task: t, board, close, replace, openProject, goJoin }: Props & { task: Task; board: Board; close: () => void; replace: (t: Task | null) => void }) {
+function Detail({ view, task: t, board, close, replace, openProject, goJoin, startWithAi }: Props & { task: Task; board: Board; close: () => void; replace: (t: Task | null) => void }) {
   const [to, setTo] = useState("");
   const [ending, setEnding] = useState(false);
   const { busy, error, run } = useWork();
@@ -247,7 +248,7 @@ function Detail({ view, task: t, board, close, replace, openProject, goJoin }: P
           {p.url && <button type="button" className="ghost" onClick={() => void openUrl(p.url)}><IconExternalLink size={13} />{tr.flow.openPull}</button>}
         </div>
       ))}
-      <Begin project={board.project} task={t} openProject={openProject} goJoin={goJoin} />
+      <Begin project={board.project} task={t} openProject={openProject} goJoin={goJoin} startWithAi={startWithAi} />
       <section className="stack flow-part">
         <strong className="small">{tr.flow.owner}</strong>
         <div className="row flow-filters">
@@ -289,7 +290,7 @@ function Detail({ view, task: t, board, close, replace, openProject, goJoin }: P
 }
 
 /** Começar: uma branch local a partir da principal. Nunca troca de branch por cima de trabalho sem commit. */
-function Begin({ project, task, openProject, goJoin }: { project: string; task: Task; openProject: (id: number) => void; goJoin: () => void }) {
+function Begin({ project, task, openProject, goJoin, startWithAi }: { project: string; task: Task } & Pick<Props, "openProject" | "goJoin" | "startWithAi">) {
   const [at, setAt] = useState<Start | null>(null);
   const [branch, setBranch] = useState("");
   const [done, setDone] = useState(false);
@@ -321,6 +322,14 @@ function Begin({ project, task, openProject, goJoin }: { project: string; task: 
           <p className="muted small org-p">{tr.flow.startHint(at.name, at.current, at.base)}{stuck && <span className="lib-warn"> {stuck}</span>}</p>
         </>
       ))}
+      {at && (
+        <div>
+          {/* Em outra pasta: a branch em que a pasta principal está não pode ser usada de novo. */}
+          <button type="button" onClick={() => startWithAi({ projectId: at.local!, base: at.base || undefined, branch: at.current === branch ? undefined : branch.trim() || undefined, issue: { number: task.number, title: task.title, url: task.url }, about: { title: task.title, body: task.body } })}>
+            <IconSparkles size={13} />{tr.job.startWithAi}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

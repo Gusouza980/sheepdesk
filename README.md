@@ -95,6 +95,7 @@ It runs on your machine, uses the Docker and Git you already have, and doesn't r
 - **Subscription limits** for Claude Code, Codex, and Cursor: how much you've used and when it resets
 - **Usage and costs** by project, model, provider, and source, with budgets
 - **Worktree sessions**: run an agent on an isolated branch, see the diff, run the tests, then merge or open the PR
+- **From task to PR**: start from a task or issue and follow each piece of work through checks, your review, the PR and the merge. You confirm what is sent, and cleaning up never throws away unsent work without asking
 - Your agents' **instructions and MCP** in one place
 - **Skills** for Claude Code, Codex, and Cursor: see which ones each AI can find, how much room they take, and which are duplicated; turn them on or off, create, edit, copy them from one AI to another, and undo a removal
 - **App prompts**: the instructions SheepDesk itself uses for reviews, PR summaries, and commits

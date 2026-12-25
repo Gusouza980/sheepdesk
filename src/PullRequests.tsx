@@ -228,6 +228,7 @@ export default function PullRequests({ project, initialPull, onInitialOpened, op
             projectName={project.name}
             provider={provider}
             close={() => setIssuesOpen(false)}
+            startWithAi={onFixCiWithAi}
             openSettings={openSettings}
             onImported={(createdBranch) => {
               tasksChanged();

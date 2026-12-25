@@ -254,7 +254,7 @@ fn merged_pull(v: &Value) -> Option<MergedPull> {
 
 /// Quem pediu mudanças e ainda não voltou atrás: vale o último veredito de cada pessoa. Quem já
 /// foi chamado para revisar de novo (`asked_again`) não conta, porque a vez é dela.
-fn changes_pending(reviews: &Value, asked_again: &[String]) -> bool {
+pub(crate) fn changes_pending(reviews: &Value, asked_again: &[String]) -> bool {
     let mut last: std::collections::HashMap<String, bool> = Default::default();
     for r in reviews.as_array().into_iter().flatten() {
         let user = r.pointer("/user/login").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
@@ -296,7 +296,7 @@ pub fn parse_iso_epoch_secs(iso: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
 }
 
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -384,7 +384,7 @@ fn parse_workflow_jobs(value: &Value) -> Vec<WorkflowJob> {
         .unwrap_or_default()
 }
 
-fn pull(v: &Value) -> Pull {
+pub(crate) fn pull(v: &Value) -> Pull {
     let text = |path: &str| v.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
     let number = |key: &str| v.get(key).and_then(Value::as_u64);
     let requested_reviewers = v

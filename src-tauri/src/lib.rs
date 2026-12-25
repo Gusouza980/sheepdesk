@@ -61,6 +61,9 @@ mod tunnels;
 mod updates;
 mod webhooks;
 mod webpush;
+mod work;
+mod work_clean;
+mod work_ship;
 
 use awake::Awake;
 use docker::{Config, Conflict, Container};
@@ -1738,10 +1741,20 @@ pub fn run() {
             ai_sessions::ai_session_update_status,
             ai_sessions::ai_session_diff,
             ai_sessions::ai_session_merge,
-            ai_sessions::ai_session_cleanup,
+            work::ai_session_commit,
+            work::ai_work_prompt,
+            work::ai_work_find,
+            work::ai_work_tasks,
+            work::ai_session_fix_text,
+            work::ai_session_resume,
+            work::ai_session_open_editor,
+            work_clean::ai_session_loss,
+            work_clean::ai_session_cleanup,
+            work_ship::ai_work_refresh,
+            work_ship::ai_session_ship_plan,
+            work_ship::ai_session_ship,
             ai_sessions::ai_session_test_frameworks,
             ai_sessions::ai_session_run_tests,
-            ai_sessions::ai_session_create_pr,
             ai_sessions::ai_session_cross_review,
             ai_sessions::ai_session_cross_review_get,
             ai_sessions::ai_arena_launch,

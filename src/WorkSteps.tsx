@@ -1,0 +1,38 @@
+// A linha de etapas de um trabalho e a etiqueta curta que o quadro e os cartões usam.
+import { stageOf, type Stage, type Step } from "./job";
+import type { AiSessionView } from "./AiSessionsTab";
+import { IconCheck, IconSparkles } from "./Icons";
+import { tr } from "./i18n";
+
+const STEPS: Step[] = ["working", "check", "you", "pull", "done"];
+const BAD = ["tests_failed", "review_findings", "ci_failed", "changes_asked", "pull_closed", "folder_gone"];
+
+/** Etapas em que só resta esperar. */
+const QUIET = ["ai_working", "no_changes", "ci_running", "in_review", "draft"];
+
+export const tone = (s: Stage) => (BAD.includes(s.why) ? "bad" : s.step === "done" ? "ok" : QUIET.includes(s.why) ? "" : "now");
+
+export default function WorkSteps({ stage }: { stage: Stage }) {
+  const at = STEPS.indexOf(stage.step);
+  return (
+    <ol className="job-steps" aria-label={tr.job.steps}>
+      {STEPS.map((step, i) => (
+        <li key={step} className={i < at || stage.step === "done" ? "past" : i === at ? "at " + tone(stage) : ""} aria-current={i === at ? "step" : undefined}>
+          <span className="job-dot">{(i < at || stage.step === "done") && <IconCheck size={10} />}</span>
+          <span className="job-step-name">{tr.job.step[step]}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** A tarefa no quadro: em que etapa está o trabalho dela. Leva até ele. */
+export function WorkChip({ work, open }: { work: AiSessionView; open: () => void }) {
+  const stage = stageOf(work);
+  return (
+    <button type="button" className={"job-chip " + tone(stage)} title={tr.job.open} onClick={open}>
+      <IconSparkles size={12} />
+      <span><strong>{tr.job.step[stage.step]}:</strong> {tr.job.why[stage.why]}</span>
+    </button>
+  );
+}

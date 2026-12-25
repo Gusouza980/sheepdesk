@@ -10,9 +10,11 @@ import {
   IconGitLab,
   IconRefresh,
   IconSearch,
+  IconSparkles,
   IconTasks,
   IconX,
 } from "./Icons";
+import type { InitialLaunch } from "./AiSessionsTab";
 import { language, locale, tr } from "./i18n";
 
 export type GitHubIssue = {
@@ -37,6 +39,7 @@ type Props = {
   close: () => void;
   openSettings: () => void;
   onImported: (createdBranch: boolean) => void;
+  startWithAi?: (launch: InitialLaunch) => void;
 };
 
 function formatAgo(iso: string): string {
@@ -71,6 +74,7 @@ export default function IssuesModal({
   close,
   openSettings,
   onImported,
+  startWithAi,
 }: Props) {
   const isGitLab = provider === "gitlab";
   const isGitHub = provider === "github";
@@ -331,6 +335,19 @@ export default function IssuesModal({
                   {preview && <div className="muted small ellipsis">{preview}</div>}
 
                   <div className="row end">
+                    {startWithAi && (
+                      <button
+                        type="button"
+                        disabled={!!importing}
+                        onClick={() => {
+                          close();
+                          startWithAi({ projectId, base: base || undefined, taskId: info?.taskId, issue: { number: issue.number, title: issue.title, url: issue.url }, about: { title: issue.title, body: issue.body } });
+                        }}
+                      >
+                        <IconSparkles size={14} />
+                        {tr.job.startWithAi}
+                      </button>
+                    )}
                     <button type="button" disabled={!!importing} onClick={() => handleImport(issue, false)}>
                       <IconTasks size={14} />
                       {isImportingTask ? tr.common.importing : tr.pulls.importTask}

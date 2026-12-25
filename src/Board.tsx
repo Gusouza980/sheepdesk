@@ -4,7 +4,10 @@ import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
 import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconSparkles, IconTasks, IconTrash } from "./Icons";
 import Empty from "./Empty";
+import type { InitialLaunch } from "./AiSessionsTab";
 import IssuesModal from "./IssuesModal";
+import { taskLaunch, useTaskWorks } from "./job";
+import { WorkChip } from "./WorkSteps";
 import { isoDate, locale, tr } from "./i18n";
 
 const columns = () => [tr.tasks.toDo, tr.common.inProgress, tr.common.inReview, tr.tasks.done];
@@ -94,7 +97,7 @@ type Props = {
   onGit: () => void;
   addProject?: () => void;
   openSettings?: () => void;
-  onStartWithAi?: (task: Task) => void;
+  onStartWithAi?: (launch: InitialLaunch) => void;
 };
 
 export default function Board({ projects, project, initialTask, onInitialOpened, store, onGit, addProject, openSettings, onStartWithAi }: Props) {
@@ -110,6 +113,8 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
     if (initialTask) onInitialOpened?.();
   }, []);
   const [dragging, setDragging] = useState<number | null>(null);
+
+  const works = useTaskWorks();
 
   const scope = project?.id ?? filter;
   const shown = store.tasks.filter((t) => !scope || t.project_id === scope);
@@ -297,6 +302,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                         </button>
                       )
                     )}
+                    {onStartWithAi && works.has(t.id) && <WorkChip work={works.get(t.id)!} open={() => onStartWithAi({ projectId: t.project_id, open: works.get(t.id)!.id })} />}
                     <div className="row actions">
                       {t.running_since ? (
                         <button className="pause grow" onClick={() => store.change(api.stopTimer)}>
@@ -324,7 +330,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                               title={tr.tasks.startTaskWithAiAgentIn}
                               onClick={() => {
                                 if (!t.running_since) void store.change(() => api.startTimer(t.id));
-                                onStartWithAi(t);
+                                onStartWithAi(taskLaunch(t));
                               }}
                             >
                               <IconSparkles size={13} />
@@ -371,6 +377,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
           projectId={destination}
           projectName={nameOf(destination)}
           close={() => setIssuesOpen(false)}
+          startWithAi={onStartWithAi}
           openSettings={openSettings ?? (() => {})}
           onImported={(createdBranch) => {
             store.reload();

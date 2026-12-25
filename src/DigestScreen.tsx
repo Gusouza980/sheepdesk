@@ -33,7 +33,8 @@ type Kind =
   | "behind";
 
 export type DigestTarget =
-  | { type: "project" | "git" | "session" }
+  | { type: "project" | "git" }
+  | { type: "session"; id?: string }
   | { type: "pull"; number: number }
   | { type: "task"; id: number; column: number };
 

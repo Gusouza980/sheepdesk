@@ -179,6 +179,8 @@ export function openTerminal(options: {
     }
   };
 
+  // Quem responde pela sessão de IA é este terminal, e não um anterior que já fechou.
+  if (options.aiSessionId) for (const s of sessions) if (s.exited && s.aiSessionId === options.aiSessionId) s.aiSessionId = undefined;
   sessions = [...sessions, session];
   select(session);
 

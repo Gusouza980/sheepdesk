@@ -24,6 +24,7 @@ type Props = {
   onConsumeInitialLaunch?: () => void;
   onFocusTerminal: (projectId: number, sessionKey: number) => void;
   onOpenSettings: () => void;
+  onOpenTask: (projectId: number, taskId: number) => void;
 };
 
 export default function AiHub({
@@ -34,6 +35,7 @@ export default function AiHub({
   onConsumeInitialLaunch,
   onFocusTerminal,
   onOpenSettings,
+  onOpenTask,
 }: Props) {
   useSyncExternalStore(subscribe, getVersion);
 
@@ -186,6 +188,7 @@ export default function AiHub({
             projects={projects}
             addProject={addProject}
             initialLaunch={initialLaunch}
+            onOpenTask={onOpenTask}
             onConsumeInitialLaunch={onConsumeInitialLaunch}
             onFocusTerminal={onFocusTerminal}
             onOpenHandoff={handleOpenHandoff}

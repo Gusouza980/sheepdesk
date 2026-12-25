@@ -283,7 +283,7 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
         {shown === "review" && <TeamQueue {...props} start={start && { project: start.project, number: Number(start.target) }} projects={projects} local={local} refresh={() => run("org_refresh")} startWithAi={startWithAi} openSettings={openSettings} />}
         {shown === "collisions" && <OrgCollisions {...props} start={start?.project} openPull={(project, number) => go("review", { kind: "review", project, target: String(number) })} openSettings={openSettings} />}
         {shown === "metrics" && <OrgMetrics {...props} openSettings={openSettings} />}
-        {shown === "tasks" && <OrgTasks {...props} openProject={openProject} goJoin={() => go("join")} openSettings={openSettings} />}
+        {shown === "tasks" && <OrgTasks {...props} openProject={openProject} goJoin={() => go("join")} openSettings={openSettings} startWithAi={startWithAi} />}
         {shown === "incidents" && <OrgIncidents {...props} local={local} setStatus={setStatus} />}
         {shown === "deploys" && <OrgDeploys {...props} />}
         {shown === "servers" && <OrgServers {...props} local={local} openServers={openServers} />}

@@ -95,6 +95,7 @@ Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mu
 - **Limites das assinaturas** de Claude Code, Codex e Cursor: quanto já usou e quando reinicia
 - **Consumo e custos** por projeto, modelo, provedor e origem, com orçamentos
 - **Sessões em worktrees**: rode um agente numa branch isolada, veja o diff, rode os testes e então faça o merge ou abra o PR
+- **Da tarefa ao PR**: comece por uma tarefa ou issue e acompanhe cada trabalho pelas verificações, a sua revisão, o PR e o merge. Você confirma o que é enviado, e limpar nunca joga fora trabalho não enviado sem perguntar
 - **Instruções e MCP** dos seus agentes em um lugar
 - **Skills** do Claude Code, Codex e Cursor: veja quais cada IA enxerga, quanto ocupam e quais estão repetidas; ligue, desligue, crie, edite, copie de uma IA para outra e desfaça uma remoção
 - **Prompts do app**: as instruções que o próprio SheepDesk usa em review, resumo de PR e commit

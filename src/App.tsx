@@ -5,7 +5,7 @@ import ComposeProgress from "./ComposeProgress";
 import RemoteModal from "./RemoteModal";
 import FullAccessBar from "./FullAccessBar";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, usesDocker, Workspace } from "./api";
+import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Update, usesDocker, Workspace } from "./api";
 import TerminalsTab, { GeneralTerminals, runSavedCommands, shellName } from "./TerminalsTab";
 import { DEFAULT_WORKSPACE, workspaceLabel } from "./workspace";
 import AddProject from "./AddProject";
@@ -29,7 +29,8 @@ import OverviewCockpit from "./OverviewCockpit";
 import Sparkline from "./Sparkline";
 import type { DigestItem } from "./DigestScreen";
 import type { AiHubTab } from "./AiHub";
-import type { InitialLaunch } from "./AiSessionsTab";
+import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
+import { needsAnswer, stageOf } from "./job";
 import type { SnippetItem } from "./SnippetsModal";
 import type { ActiveTunnel } from "./TunnelModal";
 import { dismissToast, notify, notifyAway, useToasts } from "./notifications";
@@ -618,24 +619,33 @@ export default function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [hasProjects]);
 
+  // Trabalhos de IA que esperam a pessoa. Ficam só nesta tela: não vão ao celular nem à nuvem.
+  const [yourTurn, setYourTurn] = useState<AiSessionView[]>([]);
+  useEffect(() => {
+    if (digestScreen) invoke<AiSessionView[]>("ai_sessions_list").then((list) => setYourTurn(list.filter(needsAnswer)), () => {});
+  }, [digestScreen]);
+  const sessionItem = (projectId: number, title: string, detail: string, id?: string): DigestItem => ({
+    kind: "approval",
+    project: projectId,
+    name: data?.projects.find((p) => p.id === projectId)?.name ?? tr.app.terminals,
+    title,
+    detail,
+    lines: [],
+    at: null,
+    target: { type: "session", id },
+  });
   const waitingItems: DigestItem[] = digestScreen
-    ? activeAiList
-        .filter((s) => s.waitingInput)
-        .map((s) => ({
-          kind: "approval",
-          project: s.projectId,
-          name: data?.projects.find((p) => p.id === s.projectId)?.name ?? tr.app.terminals,
-          title: tr.app.aiIsWaitingForYourReply(s.title),
-          detail: tr.app.sessionOpenOnThisComputer,
-          lines: [],
-          at: null,
-          target: { type: "session" },
-        }))
+    ? [
+        ...activeAiList.filter((s) => s.waitingInput).map((s) => sessionItem(s.projectId, tr.app.aiIsWaitingForYourReply(s.title), tr.app.sessionOpenOnThisComputer, s.aiSessionId)),
+        ...yourTurn
+          .filter((s) => !activeAiList.some((t) => t.aiSessionId === s.id && t.waitingInput))
+          .map((s) => sessionItem(s.project_id, tr.job.waitingTitle(s.work.title), tr.job.why[stageOf(s).why], s.id)),
+      ]
     : [];
 
   function openDigestItem(item: DigestItem) {
     const target = item.target;
-    if (target.type === "session") return openAiHub("sessions");
+    if (target.type === "session") return openAiHub("sessions", target.id ? { projectId: item.project ?? 0, open: target.id } : null);
     if (!data?.projects.some((p) => p.id === item.project)) return notify(tr.app.projectNotFound, item.name, "warn");
     setJump(target.type === "pull" ? { project: item.project, pull: target.number } : target.type === "task" ? { project: item.project, task: target.id } : null);
     setTab(target.type === "pull" ? "prs" : target.type === "task" ? "tasks" : target.type === "git" ? "git" : "containers");
@@ -1244,14 +1254,7 @@ export default function App() {
               onGit={() => reload(true)}
               addProject={() => setAdding(true)}
               openSettings={() => setScreen("settings")}
-              onStartWithAi={(t) =>
-                openAiHub("sessions", {
-                  projectId: t.project_id,
-                  branch: t.branch ?? undefined,
-                  prompt: t.notes?.trim() ? `${t.title}\n\n${t.notes}` : t.title,
-                  taskId: t.id,
-                })
-              }
+              onStartWithAi={(launch) => openAiHub("sessions", launch)}
             />
           )}
 
@@ -1271,6 +1274,11 @@ export default function App() {
                   }
                 }}
                 onOpenSettings={() => setScreen("settings")}
+                onOpenTask={(project, task) => {
+                  setJump({ project, task });
+                  setTab("tasks");
+                  openProject(project);
+                }}
               />
             )}
 
@@ -1460,14 +1468,7 @@ export default function App() {
               setTab={setTab}
               openSettings={() => setScreen("settings")}
               onFixCiWithAi={(launch) => openAiHub("sessions", launch)}
-              onStartWithAi={(t) =>
-                openAiHub("sessions", {
-                  projectId: t.project_id,
-                  branch: t.branch ?? undefined,
-                  prompt: t.notes?.trim() ? `${t.title}\n\n${t.notes}` : t.title,
-                  taskId: t.id,
-                })
-              }
+              onStartWithAi={(launch) => openAiHub("sessions", launch)}
               projects={data!.projects}
               servers={servers.filter((s) => s.project_ids.includes(project.id))}
               serversBlocked={serversBlocked}
@@ -2012,7 +2013,7 @@ function ProjectPage(props: {
   setTab: (tab: Tab) => void;
   openSettings: () => void;
   onFixCiWithAi: (launch: InitialLaunch) => void;
-  onStartWithAi: (task: Task) => void;
+  onStartWithAi: (launch: InitialLaunch) => void;
   projects: Project[];
   /** Servidores associados a este projeto (aba Online). */
   servers: Server[];

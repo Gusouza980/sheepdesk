@@ -1278,7 +1278,7 @@ pub struct GlobalPullsReport {
     errors: Vec<String>,
 }
 
-fn is_ci_failure(conclusion: Option<&str>) -> bool {
+pub(crate) fn is_ci_failure(conclusion: Option<&str>) -> bool {
     matches!(
         conclusion.map(str::to_ascii_lowercase).as_deref(),
         Some("failure" | "failed" | "timed_out" | "startup_failure" | "action_required")
@@ -2000,8 +2000,41 @@ fn https(url: &str) -> Option<&str> {
     Some(url).filter(|u| u.starts_with("https://") && !u.chars().any(|c| c.is_whitespace() || c.is_control()))
 }
 
+/// O fim do log dos jobs que falharam no CI de um PR, sem segredos. `None`: nada está falhando.
+pub(crate) fn failed_jobs_log(client: &Forge, owner: &str, name: &str, pull: &Pull) -> Result<Option<String>, String> {
+    let runs = match client {
+        Forge::GitHub(c) => c.workflow_runs(owner, name, Some(&pull.head))?,
+        // Os pipelines "de merge request" não aparecem pela branch.
+        Forge::GitLab(c) => c.pull_pipelines(owner, name, pull.number)?.into_iter().take(1).collect(),
+    };
+    let mut parts = Vec::new();
+    let mut jobs_left = 3;
+    for run in crate::work_ship::failed_runs(&runs) {
+        let jobs = client.run_jobs(owner, name, run.id).unwrap_or_default();
+        for job in jobs.iter().filter(|j| is_ci_failure(j.conclusion.as_deref())) {
+            if jobs_left == 0 {
+                break;
+            }
+            jobs_left -= 1;
+            // Esconde antes de cortar, para não sobrar um pedaço de chave.
+            let text = client.job_log(owner, name, job.id).map(|raw| tail_ci_log(&crate::remote::hide_secrets(&strip_ansi(&raw)), 150, 6000).0).unwrap_or_else(|_| ts!("(log indisponível)", "(log unavailable)").into());
+            parts.push(tr!(
+                "Workflow: {}\nJob: {}\nPassos que falharam: {}\n--- fim do log ---\n{}", "Workflow: {}\nJob: {}\nFailed steps: {}\n--- end of the log ---\n{}",
+                cut(&run.name, 120),
+                cut(&job.name, 120),
+                if job.failed_steps.is_empty() { "-".to_string() } else { cut(&job.failed_steps.join(", "), 300) },
+                text
+            ));
+        }
+        if parts.is_empty() {
+            parts.push(tr!("Workflow: {} (falhou; não consegui ler os jobs)", "Workflow: {} (failed; could not read the jobs)", cut(&run.name, 120)));
+        }
+    }
+    Ok((!parts.is_empty()).then(|| cut(&parts.join("\n\n"), 16_000)))
+}
+
 /// Estado do CI em uma palavra: "success", "failure", "running" ou "neutral".
-fn ci_word(status: &str, conclusion: Option<&str>) -> &'static str {
+pub(crate) fn ci_word(status: &str, conclusion: Option<&str>) -> &'static str {
     if is_ci_failure(conclusion) {
         return "failure";
     }
@@ -2321,35 +2354,7 @@ impl App {
             let (client, source, owner, name) = self.forge_of(id)?;
             let ctx = |e: String| with_context(e, &owner, &name, &source);
             let pull = client.pull(&owner, &name, number).map_err(ctx)?;
-            let runs = client.workflow_runs(&owner, &name, Some(&pull.head)).map_err(|e| with_context(e, &owner, &name, &source))?;
-            // O último resultado de cada workflow; só os que falharam.
-            let mut seen = std::collections::HashSet::new();
-            let failed: Vec<&github::WorkflowRun> = runs.iter().filter(|r| seen.insert(r.name.clone())).filter(|r| is_ci_failure(r.conclusion.as_deref())).take(2).collect();
-            let mut parts = Vec::new();
-            let mut jobs_left = 3;
-            for run in failed {
-                let jobs = client.run_jobs(&owner, &name, run.id).unwrap_or_default();
-                for job in jobs.iter().filter(|j| is_ci_failure(j.conclusion.as_deref())) {
-                    if jobs_left == 0 {
-                        break;
-                    }
-                    jobs_left -= 1;
-                    let text = client.job_log(&owner, &name, job.id).map(|raw| tail_ci_log(&raw, 150, 6000).0).unwrap_or_else(|_| ts!("(log indisponível)", "(log unavailable)").into());
-                    parts.push(tr!(
-                        "Workflow: {}\nJob: {}\nPassos que falharam: {}\n--- fim do log ---\n{}", "Workflow: {}\nJob: {}\nFailed steps: {}\n--- end of the log ---\n{}",
-                        cut(&run.name, 120),
-                        cut(&job.name, 120),
-                        if job.failed_steps.is_empty() { "-".to_string() } else { cut(&job.failed_steps.join(", "), 300) },
-                        text
-                    ));
-                }
-                if parts.is_empty() {
-                    parts.push(tr!("Workflow: {} (falhou; não consegui ler os jobs)", "Workflow: {} (failed; could not read the jobs)", cut(&run.name, 120)));
-                }
-            }
-            if !parts.is_empty() {
-                log = Some(cut(&parts.join("\n\n"), 16_000));
-            }
+            log = failed_jobs_log(&client, &owner, &name, &pull).map_err(ctx)?;
         }
         Ok(serde_json::json!({ "ci": log, "findings": chosen }))
     }
@@ -2628,7 +2633,7 @@ fn strip_ansi(input: &str) -> String {
 }
 
 /// Mantém as últimas linhas do log de CI respeitando limite de linhas e bytes UTF-8.
-fn tail_ci_log(raw: &str, max_lines: usize, max_bytes: usize) -> (String, usize, bool) {
+pub(crate) fn tail_ci_log(raw: &str, max_lines: usize, max_bytes: usize) -> (String, usize, bool) {
     let cleaned = strip_ansi(raw);
     let lines: Vec<&str> = cleaned.lines().collect();
     let total_lines = lines.len();
