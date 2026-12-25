@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 
 export type ToastKind = "info" | "success" | "warn" | "danger";
@@ -16,21 +17,21 @@ export function dismissToast(id: number) {
   emit();
 }
 
+/** Um aviso no canto da janela. */
 export function notify(title: string, body?: string, kind: ToastKind = "info") {
   const id = ++nextId;
   items = [...items.slice(-4), { id, title, body, kind }];
   emit();
   window.setTimeout(() => dismissToast(id), kind === "danger" ? 8000 : 5000);
+}
 
-  if (document.hidden && "Notification" in window) {
-    if (Notification.permission === "granted") {
-      new Notification(title, { body });
-    } else if (Notification.permission === "default") {
-      Notification.requestPermission().then((perm) => {
-        if (perm === "granted") new Notification(title, { body });
-      });
-    }
-  }
+/**
+ * Para o que não pode esperar a pessoa voltar (a IA terminou, um container caiu): com a janela na
+ * bandeja ou minimizada, sai também pelo sistema. O clique abre o app.
+ */
+export function notifyAway(title: string, body: string, kind: ToastKind) {
+  notify(title, body, kind);
+  invoke("notify_away", { title, body }).catch(() => {});
 }
 
 export function useToasts() {

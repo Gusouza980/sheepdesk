@@ -459,7 +459,7 @@ pub fn mask_value(value: &str, emails: bool) -> String {
     text
 }
 
-fn mask_emails(text: &str) -> String {
+pub(crate) fn mask_emails(text: &str) -> String {
     let b: Vec<char> = text.chars().collect();
     let local = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
     let domain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);

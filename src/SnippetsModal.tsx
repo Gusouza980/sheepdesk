@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Project } from "./api";
+import Empty from "./Empty";
 import {
   IconCheck,
   IconCommand,
@@ -379,13 +380,6 @@ export default function SnippetsScreen({
           ))}
         </select>
 
-        {snippets.length === 0 && (
-          <button type="button" className="start" disabled={seeding} onClick={() => void seedStarters()}>
-            <IconSparkles size={14} />
-            {seeding ? tr.workspace.inserting : tr.workspace.insertExamples}
-          </button>
-        )}
-
         <button type="button" className="ghost" disabled={loading} onClick={() => void load()}>
           <IconRefresh size={14} />
           {tr.common.refresh}
@@ -400,13 +394,20 @@ export default function SnippetsScreen({
 
       <div className="snippets-grid">
         <div className="stack">
-          {filtered.length === 0 && !loading ? (
+          {snippets.length === 0 && !loading ? (
+            !error && (
+              <Empty icon={<IconTerminal size={30} />} title={tr.workspace.noSavedSnippetsYet} text={<>{tr.workspace.createReusableCommandsWithVariablesSuch}.</>}>
+                <button type="button" className="primary" disabled={seeding} onClick={() => void seedStarters()}>
+                  <IconSparkles size={14} />
+                  {seeding ? tr.workspace.inserting : tr.workspace.insertExamples}
+                </button>
+              </Empty>
+            )
+          ) : filtered.length === 0 && !loading ? (
             <div className="empty">
-              <IconTerminal size={24} className="muted" />
-              <strong>{tr.workspace.noSavedSnippetsYet}</strong>
-              <p className="muted small">
-                {tr.workspace.createReusableCommandsWithVariablesSuch}.
-              </p>
+              <IconSearch size={24} className="muted" />
+              <strong>{tr.start.snippetFilter}</strong>
+              <p className="muted small">{tr.start.snippetFilterText}</p>
             </div>
           ) : (
             <div className="card-stack">

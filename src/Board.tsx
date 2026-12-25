@@ -2,7 +2,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
-import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconSparkles, IconTrash } from "./Icons";
+import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconSparkles, IconTasks, IconTrash } from "./Icons";
+import Empty from "./Empty";
 import IssuesModal from "./IssuesModal";
 import { isoDate, locale, tr } from "./i18n";
 
@@ -36,12 +37,14 @@ function dueState(dueDate: string, status: number): { cls: string; label: string
 /** Tarefas de todos os projetos; redesenha a cada segundo enquanto há cronômetro. */
 export function useTasks(onError: (message: string) => void) {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [, setTick] = useState(0);
   const running = tasks.find((t) => t.running_since);
 
   const reload = useCallback(async () => {
     try {
       setTasks(await api.listTasks());
+      setLoaded(true);
     } catch (e) {
       onError(String(e));
     }
@@ -76,7 +79,7 @@ export function useTasks(onError: (message: string) => void) {
     [reload, onError],
   );
 
-  return { tasks, running, reload, change };
+  return { tasks, loaded, running, reload, change };
 }
 
 type Props = {
@@ -89,11 +92,12 @@ type Props = {
   store: ReturnType<typeof useTasks>;
   /** Chamado quando o quadro cria ou troca de branch. */
   onGit: () => void;
+  addProject?: () => void;
   openSettings?: () => void;
   onStartWithAi?: (task: Task) => void;
 };
 
-export default function Board({ projects, project, initialTask, onInitialOpened, store, onGit, openSettings, onStartWithAi }: Props) {
+export default function Board({ projects, project, initialTask, onInitialOpened, store, onGit, addProject, openSettings, onStartWithAi }: Props) {
   const [branching, setBranching] = useState<number | null>(null);
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -126,7 +130,19 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
     setDragging(null);
   }
 
-  if (!projects.length) return <div className="empty muted">{tr.tasks.addProjectToCreateTasks}</div>;
+  if (!projects.length)
+    return (
+      <Empty icon={<IconTasks size={30} />} title={tr.start.tasksTitle} text={tr.start.needProject}>
+        {addProject && (
+          <button className="primary" onClick={addProject}>
+            <IconPlus size={14} />
+            {tr.app.addProject}
+          </button>
+        )}
+      </Empty>
+    );
+  // Sem nenhuma tarefa (e não só escondida pelo filtro), colunas vazias não dizem nada.
+  const none = store.loaded && !(project ? shown : store.tasks).length;
 
   return (
     <>
@@ -204,7 +220,15 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
         </span>
       </form>
 
-      <div className="board">
+      {none && (
+        <Empty icon={<IconTasks size={30} />} title={tr.start.tasksTitle} text={tr.start.tasksText}>
+          <button className="primary" onClick={() => setCreating(true)}>
+            <IconPlus size={14} />
+            {tr.start.createTask}
+          </button>
+        </Empty>
+      )}
+      <div className="board" hidden={none}>
         {columns().map((column, status) => {
           const list = shown.filter((t) => t.status === status);
           return (

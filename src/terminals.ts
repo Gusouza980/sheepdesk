@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { notify } from "./notifications";
+import { notifyAway } from "./notifications";
 import { tr } from "./i18n";
 
 export type Shell = "default" | "wsl" | "container";
@@ -167,7 +167,7 @@ export function openTerminal(options: {
       changed();
       if (session.aiSessionId) {
         invoke("ai_session_update_status", { id: session.aiSessionId, status: "done" }).catch(() => {});
-        notify(tr.terminals.aiSessionFinished, session.title, "info");
+        notifyAway(tr.terminals.aiSessionFinished, session.title, "info");
       }
     } else {
       session.lastOutputAt = Date.now();
@@ -223,7 +223,7 @@ setInterval(() => {
       if (now - s.lastOutputAt >= 12000) {
         s.waitingInput = true;
         anyChanged = true;
-        notify(tr.terminals.aiWaitingForReply, s.title, "warn");
+        notifyAway(tr.terminals.aiWaitingForReply, s.title, "warn");
       }
     }
   }

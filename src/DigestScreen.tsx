@@ -6,13 +6,16 @@ import {
   IconChevronRight,
   IconEdit,
   IconGitBranch,
+  IconPlus,
   IconPullRequest,
   IconRefresh,
   IconSettings,
   IconSparkles,
+  IconSun,
   IconTasks,
   IconUsers,
 } from "./Icons";
+import Empty from "./Empty";
 import { locale, tr } from "./i18n";
 
 type Kind =
@@ -114,6 +117,7 @@ function moment(secs: number) {
 type Props = {
   /** Sessões da IA abertas aqui, esperando uma resposta. */
   waiting: DigestItem[];
+  addProject: () => void;
   onOpen: (item: DigestItem) => void;
   onNeed: (count: number) => void;
   onOpenStandup: () => void;
@@ -121,7 +125,7 @@ type Props = {
   onOpenSettings: () => void;
 };
 
-export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, onOpenRemote, onOpenSettings }: Props) {
+export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOpenStandup, onOpenRemote, onOpenSettings }: Props) {
   const [digest, setDigest] = useState<Digest | null>(last);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -198,6 +202,20 @@ export default function DigestScreen({ waiting, onOpen, onNeed, onOpenStandup, o
       ].filter(Boolean)
     : [];
   const fetches = new Map(digest?.fetched.map((f) => [f.project, f.at]) ?? []);
+
+  // Sem projeto não há o que resumir. Uma IA esperando num terminal geral ainda aparece.
+  if (digest?.projects === 0 && !needed.total)
+    return (
+      <>
+        {error && <div role="alert" className="banner danger">{error}</div>}
+        <Empty icon={<IconSun size={30} />} title={tr.start.digestTitle} text={tr.start.digestText}>
+          <button type="button" className="primary" onClick={addProject}>
+            <IconPlus size={14} />
+            {tr.app.addProject}
+          </button>
+        </Empty>
+      </>
+    );
 
   return (
     <div className="dg">

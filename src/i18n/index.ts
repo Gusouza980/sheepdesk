@@ -22,6 +22,7 @@ import { quality } from "./messages/quality";
 import { remote } from "./messages/remote";
 import { selfHosted } from "./messages/selfHosted";
 import { servers } from "./messages/servers";
+import { start } from "./messages/start";
 import { system } from "./messages/system";
 import { tasks } from "./messages/tasks";
 import { team } from "./messages/team";
@@ -60,6 +61,7 @@ export const tr = {
   remote,
   selfHosted,
   servers,
+  start,
   system,
   tasks,
   team,

@@ -1,8 +1,9 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import LanguageSettings from "./LanguageSettings";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { Action, ai, AiKind, CliStatus, GitHubStatus, Provider, Settings, SettingsView } from "./ai";
+import { Action, AI_INSTALL, ai, AiKind, CliStatus, GitHubStatus, Provider, Settings, SettingsView } from "./ai";
 import ConfigBackup from "./ConfigBackup";
+import Doctor from "./Doctor";
 import { IconCheck, IconCode, IconExternalLink, IconGitHub, IconGitLab, IconRefresh, IconSparkles, IconTerminal, IconX } from "./Icons";
 import { closeSession, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 import { Screen } from "./TerminalsTab";
@@ -10,12 +11,6 @@ import { language, tr } from "./i18n";
 
 /** Os terminais de login não pertencem a nenhum projeto. */
 const LOGIN = 0;
-
-const INSTALL: Record<string, { windows: string; linux: string }> = {
-  "claude-cli": { windows: "irm https://claude.ai/install.ps1 | iex", linux: "curl -fsSL https://claude.ai/install.sh | bash" },
-  "cursor-cli": { windows: "irm 'https://cursor.com/install?win32=true' | iex", linux: "curl https://cursor.com/install -fsS | bash" },
-  "codex-cli": { windows: "npm install -g @openai/codex", linux: "curl -fsSL https://chatgpt.com/codex/install.sh | sh" },
-};
 
 const ACTIONS: { kind: AiKind | "explain" | "commit"; title: string; hint: string }[] = [
   { kind: "review", get title() { return tr.common.codeReview; }, get hint() { return tr.aiSettings.findsProblemsInPrAndRanks; } },
@@ -28,7 +23,15 @@ const ACTIONS: { kind: AiKind | "explain" | "commit"; title: string; hint: strin
 type SkillKind = AiKind | "commit";
 const SKILLS = ACTIONS.filter((a): a is { kind: SkillKind; title: string; hint: string } => a.kind === "review" || a.kind === "summary" || a.kind === "commit");
 
-export default function AiSettings({ onImported }: { onImported?: () => void }) {
+type Props = {
+  onImported?: () => void;
+  /** A parte a mostrar ao abrir: o `id` de uma seção daqui. */
+  section?: string | null;
+  sectionShown?: () => void;
+  openWelcome: () => void;
+};
+
+export default function AiSettings({ onImported, section, sectionShown, openWelcome }: Props) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
@@ -37,6 +40,22 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
   useEffect(() => {
     reload();
   }, [reload]);
+
+  const [target, setTarget] = useState<string | null>(null);
+  useEffect(() => {
+    if (!section) return;
+    setTarget(section);
+    sectionShown?.();
+  }, [section, sectionShown]);
+  const ready = !!view;
+  useEffect(() => {
+    if (!ready || !target) return;
+    const el = document.getElementById(target);
+    el?.scrollIntoView({ block: "start" });
+    // Quem usa teclado ou leitor de tela continua dali.
+    el?.focus({ preventScroll: true });
+    setTarget(null);
+  }, [ready, target]);
 
   async function save(patch: Partial<Settings>, message = tr.aiSettings.saved) {
     if (!view) return;
@@ -83,6 +102,8 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         }}
       />
 
+      <Doctor asked={target === "doctor"} goTo={setTarget} openWelcome={openWelcome} />
+
       <section className="settings-section">
         <div className="section-head">
           <div className="section-title">
@@ -104,7 +125,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         </div>
       </section>
 
-      <section className="settings-section">
+      <section className="settings-section" id="ai-accounts" tabIndex={-1}>
         <div className="section-head">
           <div className="section-title">
             <IconTerminal size={17} />
@@ -146,7 +167,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         </div>
       </section>
 
-      <section className="settings-section">
+      <section className="settings-section" id="github" tabIndex={-1}>
         <div className="section-head">
           <div className="section-title">
             <IconGitHub size={17} />
@@ -162,7 +183,7 @@ export default function AiSettings({ onImported }: { onImported?: () => void }) 
         <EnterpriseCard key={view.settings.github_enterprise} view={view} setHost={(github_enterprise) => save({ github_enterprise }, tr.aiSettings.addressSaved)} changed={reload} />
       </section>
 
-      <section className="settings-section">
+      <section className="settings-section" id="gitlab" tabIndex={-1}>
         <div className="section-head">
           <div className="section-title">
             <IconGitLab size={17} />
@@ -407,7 +428,7 @@ function CliCard({ provider }: { provider: Provider }) {
   }, [provider.id, language()]);
   useEffect(check, [check]);
 
-  const install = INSTALL[provider.id];
+  const install = AI_INSTALL[provider.id];
   const windows = navigator.userAgent.includes("Windows");
   const state = !status ? "wait" : !status.installed ? "off" : status.logged_in ? "on" : "partial";
 

@@ -253,3 +253,11 @@ export function useJobs() {
   );
   return (id: number, number: number, kind: AiKind) => jobs.get(keyOf(id, number, kind));
 }
+
+/** Como instalar cada ferramenta de IA. O app só mostra: quem roda é a pessoa. */
+export const AI_INSTALL: Record<string, { windows: string; linux: string }> = {
+  "claude-cli": { windows: "irm https://claude.ai/install.ps1 | iex", linux: "curl -fsSL https://claude.ai/install.sh | bash" },
+  "cursor-cli": { windows: "irm 'https://cursor.com/install?win32=true' | iex", linux: "curl https://cursor.com/install -fsS | bash" },
+  "codex-cli": { windows: "npm install -g @openai/codex", linux: "curl -fsSL https://chatgpt.com/codex/install.sh | sh" },
+  "gemini-cli": { windows: "npm install -g @google/gemini-cli", linux: "npm install -g @google/gemini-cli" },
+};

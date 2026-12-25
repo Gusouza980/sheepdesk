@@ -213,7 +213,7 @@ pub(crate) fn kill(child: &mut std::process::Child) {
 }
 
 /// Roda a ferramenta com o pedido na entrada padrão, acompanhando a saída.
-fn execute(
+pub(crate) fn execute(
     mut command: std::process::Command,
     input: &str,
     limit: Duration,

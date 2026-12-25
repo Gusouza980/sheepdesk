@@ -122,6 +122,7 @@ For code reviews, PR summaries, error explanations, and commit messages, you cho
 - Command palette with `Ctrl+K`
 - AI chat with your project as context
 - Dependency audits
+- Environment check: shows what is missing in Git, Docker, accounts and AIs, and how to fix it
 - Export and import your settings
 - Tray icon and automatic app updates
 
@@ -163,9 +164,11 @@ After that, the app itself offers new versions as they come out.
 
 ## Getting started
 
-1. Open SheepDesk and click **Add project**, then pick a folder with a `docker-compose.yml`. Or go to **Repositories** to clone from GitHub or GitLab.
-2. Click **Start environment**.
+1. Open SheepDesk. The welcome steps help you add a project, from a folder or by cloning it, and connect your accounts. You can skip any of them.
+2. If the project has a compose file, click **Start environment**. Docker is optional.
 3. To use AI, open **Settings** and connect the provider you already use.
+
+Something not working? Open **Settings > Environment check**. **Copy report** gives you a text to paste in an issue, without tokens, emails or project names.
 
 ## Remote access from your phone (optional)
 

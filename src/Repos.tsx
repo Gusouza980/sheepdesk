@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { api, Profile, Project } from "./api";
 import { IconAlert, IconCheck, IconDownload, IconExternalLink, IconFolder, IconGitHub, IconGitLab, IconRefresh, IconX } from "./Icons";
+import Empty from "./Empty";
 import { locale, tr } from "./i18n";
 
 type Repo = {
@@ -199,7 +200,12 @@ export default function Repos(props: Props) {
         </div>
       )}
       {loading && !listing && <div className="muted">{tr.workspace.fetchingYourRepositoriesOn(label)}</div>}
-      {listing && (
+      {listing && !repos.length && (
+        <Empty icon={provider === "gitlab" ? <IconGitLab size={30} /> : <IconGitHub size={30} />} title={tr.start.reposTitle} text={tr.start.reposText}>
+          <button className="primary" onClick={props.openSettings}>{tr.start.reviewLogin}</button>
+        </Empty>
+      )}
+      {listing && repos.length > 0 && (
         <>
           <div className="muted small">
             {tr.workspace.ofRepositoriesMissingOneRestrictedToken(found.length, repos.length)}

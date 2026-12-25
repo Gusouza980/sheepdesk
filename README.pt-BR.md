@@ -122,6 +122,7 @@ Para code review, resumo de PR, explicação de erros e mensagem de commit você
 - Paleta de comandos com `Ctrl+K`
 - Chat com IA no contexto do projeto
 - Auditoria de dependências
+- Diagnóstico do ambiente: mostra o que falta em Git, Docker, contas e IAs, e como resolver
 - Exportar e importar as suas configurações
 - Ícone na bandeja e atualização automática do app
 
@@ -163,9 +164,11 @@ As próximas versões o próprio app oferece para instalar.
 
 ## Primeiros passos
 
-1. Abra o SheepDesk e clique em **Adicionar projeto**, escolhendo uma pasta com `docker-compose.yml`. Ou vá em **Repositórios** para clonar do GitHub ou GitLab.
-2. Clique em **Iniciar ambiente**.
+1. Abra o SheepDesk. As boas-vindas ajudam a adicionar um projeto, de uma pasta ou clonando, e a conectar as suas contas. Dá para pular qualquer passo.
+2. Se o projeto tiver um arquivo compose, clique em **Iniciar ambiente**. O Docker é opcional.
 3. Se for usar IA, abra **Configurações** e conecte o provedor que você já usa.
+
+Algo não funciona? Abra **Configurações > Diagnóstico do ambiente**. **Copiar diagnóstico** gera um texto para colar em uma issue, sem tokens, e-mails nem nomes de projetos.
 
 ## Acesso remoto pelo celular (opcional)
 

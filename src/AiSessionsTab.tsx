@@ -199,6 +199,7 @@ type TestCaseStatusFilter = "all" | "passed" | "failed" | "skipped";
 
 type Props = {
   projects: Project[];
+  addProject: () => void;
   initialLaunch?: InitialLaunch | null;
   onConsumeInitialLaunch?: () => void;
   onFocusTerminal: (projectId: number, sessionKey: number) => void;
@@ -357,6 +358,7 @@ function buildPrBody(session: AiSessionView, commits: WorktreeReview["commits"])
 
 export default function AiSessionsTab({
   projects,
+  addProject,
   initialLaunch,
   onConsumeInitialLaunch,
   onFocusTerminal,
@@ -721,13 +723,19 @@ export default function AiSessionsTab({
             {projectSessions.length > 0
               ? tr.aiSessions.changeStatusFilterOrSelectAnother
               : tr.aiSessions.startAiAgentOnIsolatedBranch}
+            {projects.length === 0 && <> {tr.start.sessionsNoProject}</>}
           </p>
           {projectSessions.length > 0 && statusFilter !== "all" ? (
             <button type="button" className="ghost" onClick={() => setStatusFilter("all")}>
               {tr.aiSessions.showAll(filterCounts.all)}
             </button>
           ) : (
-            projects.length > 0 && (
+            projects.length === 0 ? (
+              <button type="button" className="primary" onClick={addProject}>
+                <IconPlus size={14} />
+                {tr.app.addProject}
+              </button>
+            ) : (
               <button
                 type="button"
                 className="primary"

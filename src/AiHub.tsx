@@ -18,6 +18,7 @@ export type AiHubTab = "sessions" | "usage" | "history" | "rules" | "skills" | "
 
 type Props = {
   projects: Project[];
+  addProject: () => void;
   initialTab?: AiHubTab;
   initialLaunch?: InitialLaunch | null;
   onConsumeInitialLaunch?: () => void;
@@ -27,6 +28,7 @@ type Props = {
 
 export default function AiHub({
   projects,
+  addProject,
   initialTab,
   initialLaunch,
   onConsumeInitialLaunch,
@@ -182,6 +184,7 @@ export default function AiHub({
         {tab === "sessions" && (
           <AiSessionsTab
             projects={projects}
+            addProject={addProject}
             initialLaunch={initialLaunch}
             onConsumeInitialLaunch={onConsumeInitialLaunch}
             onFocusTerminal={onFocusTerminal}

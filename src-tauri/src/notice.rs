@@ -3,6 +3,8 @@
 //! Usa o que o Tauri já traz: D-Bus no Linux e a API de avisos do Windows. Sem servidor de
 //! notificações, ou com elas desligadas no sistema, não acontece nada.
 
+use tauri::{AppHandle, Manager};
+
 type Click = Box<dyn Fn() + Send + Sync>;
 
 pub fn show(title: &str, body: &str, click: impl Fn() + Send + Sync + 'static) {
@@ -15,6 +17,24 @@ pub fn show(title: &str, body: &str, click: impl Fn() + Send + Sync + 'static) {
     });
 }
 
+/// A janela está na bandeja ou minimizada.
+fn away(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("main") else { return true };
+    // O Wayland não conta ao app que a janela foi minimizada: sem foco, vale como escondida.
+    let minimized = if std::env::var_os("WAYLAND_DISPLAY").is_some() { !window.is_focused().unwrap_or(true) } else { window.is_minimized().unwrap_or(false) };
+    minimized || !window.is_visible().unwrap_or(true)
+}
+
+/// Um aviso da tela que também importa a quem não está vendo o app. Com a janela à vista, basta o
+/// que já aparece no canto dela.
+#[tauri::command]
+pub fn notify_away(app: AppHandle, title: String, body: String) {
+    if away(&app) {
+        let handle = app.clone();
+        show(&title, &body, move || crate::show_window(&handle));
+    }
+}
+
 /// O corpo aceita marcação nos dois sistemas; o texto vem de outras pessoas.
 #[cfg(any(windows, target_os = "linux", test))]
 fn escape(text: &str) -> String {
@@ -24,7 +44,7 @@ fn escape(text: &str) -> String {
 #[cfg(target_os = "linux")]
 mod system {
     use super::Click;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::sync::Mutex;
     use zbus::blocking::{Connection, Proxy};
     use zbus::zvariant::Value;
@@ -35,8 +55,8 @@ mod system {
     /// Uma conexão só, que fica aberta para ouvir o clique, e as notificações ainda na tela.
     struct Open {
         bus: Connection,
-        ids: HashSet<u32>,
-        click: Click,
+        /// Cada uma com o seu clique: a da equipe abre a organização, as outras só o app.
+        clicks: HashMap<u32, Click>,
     }
     static OPEN: Mutex<Option<Open>> = Mutex::new(None);
 
@@ -54,7 +74,7 @@ mod system {
                 // O barramento caiu: a próxima notificação abre outra conexão.
                 *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
             });
-            *open = Some(Open { bus, ids: HashSet::new(), click: Box::new(|| {}) });
+            *open = Some(Open { bus, clicks: HashMap::new() });
         }
         let Some(open) = open.as_mut() else { return Ok(()) };
         let proxy = Proxy::new(&open.bus, NAME, PATH, NAME)?;
@@ -63,8 +83,7 @@ mod system {
         let actions: Vec<&str> = if can.iter().any(|c| c == "actions") { vec!["default", ts!("Abrir", "Open")] } else { Vec::new() };
         let hints: HashMap<&str, Value> = HashMap::from([("desktop-entry", Value::from("SheepDesk"))]);
         let id: u32 = proxy.call("Notify", &("SheepDesk", 0u32, "sheepdesk", title, body.as_str(), actions, hints, -1i32))?;
-        open.ids.insert(id);
-        open.click = click;
+        open.clicks.insert(id, click);
         Ok(())
     }
 
@@ -78,8 +97,8 @@ mod system {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         // As notificações dos outros programas também passam por aqui.
         if let (Ok(id), Some(open)) = (id, open.as_mut()) {
-            if open.ids.remove(&id) && clicked {
-                (open.click)();
+            if let Some(click) = open.clicks.remove(&id).filter(|_| clicked) {
+                click();
             }
         }
     }
@@ -162,7 +181,7 @@ mod tests {
         for n in 1..=2 {
             let clicks = clicks.clone();
             super::show("PR para revisar", "API: <b>x</b>", move || {
-                clicks.fetch_add(1, Ordering::SeqCst);
+                clicks.fetch_add(if n == 1 { 10 } else { 1 }, Ordering::SeqCst);
             });
             for _ in 0..100 {
                 if sent.lock().unwrap().len() == n {
@@ -177,11 +196,12 @@ mod tests {
             "ActionInvoked" => bus.emit_signal(None::<&str>, PATH, "org.freedesktop.Notifications", name, &(id, "default")).unwrap(),
             _ => bus.emit_signal(None::<&str>, PATH, "org.freedesktop.Notifications", name, &(id, 2u32)).unwrap(),
         };
-        // De outro programa, fechada sem clique, clicada, e o fim da que foi clicada.
-        for (name, id) in [("ActionInvoked", 77), ("NotificationClosed", 1), ("ActionInvoked", 1), ("ActionInvoked", 2), ("NotificationClosed", 2), ("ActionInvoked", 2)] {
+        // De outro programa, a primeira clicada (e o fim dela), e a segunda fechada sem clique.
+        for (name, id) in [("ActionInvoked", 77), ("ActionInvoked", 1), ("NotificationClosed", 1), ("ActionInvoked", 1), ("NotificationClosed", 2), ("ActionInvoked", 2)] {
             signal(name, id);
         }
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(clicks.load(Ordering::SeqCst), 1);
+        // O clique da primeira, mesmo com outra enviada depois.
+        assert_eq!(clicks.load(Ordering::SeqCst), 10);
     }
 }

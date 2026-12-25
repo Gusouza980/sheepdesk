@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Empty from "./Empty";
 import type { InitialLaunch } from "./AiSessionsTab";
 import type { Badge, Pull, Severity } from "./ai";
 import { SEVERITIES, SEVERITY_NAMES } from "./ai";
@@ -13,6 +14,7 @@ import {
   IconGitBranch,
   IconGitHub,
   IconGitLab,
+  IconPlus,
   IconPullRequest,
   IconRefresh,
   IconSearch,
@@ -39,12 +41,16 @@ export type GlobalPullsReport = {
   items: GlobalPullItem[];
   current_users: Record<string, string>;
   checked_projects: number;
+  signed_in: boolean;
   errors: string[];
 };
 
 type InboxFilter = "all" | "review" | "mine" | "ci-fail" | "draft";
 
 type Props = {
+  hasProjects: boolean;
+  addProject: () => void;
+  openRepos: () => void;
   /** Projetos com serviço rodando, na ordem da barra lateral. */
   activeProjectIds: number[];
   onOpenProjectPrs: (projectId: number) => void;
@@ -72,7 +78,7 @@ function ciBadge(status: string | null, conclusion: string | null) {
   return null;
 }
 
-export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWithAi, onOpenSettings }: Props) {
+export default function PrInbox({ hasProjects, addProject, openRepos, activeProjectIds, onOpenProjectPrs, onStartWithAi, onOpenSettings }: Props) {
   const [report, setReport] = useState<GlobalPullsReport | null>(() => cachedReport?.data ?? null);
   const [loading, setLoading] = useState(!cachedReport);
   const [error, setError] = useState("");
@@ -153,6 +159,16 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
       );
     });
   }, [items, filter, projectFilter, query]);
+
+  if (!hasProjects)
+    return (
+      <Empty icon={<IconPullRequest size={30} />} title={tr.start.pullsTitle} text={tr.start.pullsNoProject}>
+        <button type="button" className="primary" onClick={addProject}>
+          <IconPlus size={14} />
+          {tr.app.addProject}
+        </button>
+      </Empty>
+    );
 
   return (
     <div className="section-block pr-inbox">
@@ -240,16 +256,26 @@ export default function PrInbox({ activeProjectIds, onOpenProjectPrs, onStartWit
           <span className="spinner" />
           <div className="muted">{tr.pulls.fetchingPrsAndPipelinesFromAll}</div>
         </div>
+      ) : report && items.length === 0 ? (
+        report.checked_projects === 0 ? (
+          <Empty icon={<IconPullRequest size={30} />} title={tr.start.pullsTitle} text={tr.start.pullsNoRemote}>
+            <button type="button" className="primary" onClick={openRepos}>{tr.start.clone}</button>
+          </Empty>
+        ) : !report.signed_in ? (
+          <Empty icon={<IconPullRequest size={30} />} title={tr.start.pullsNoAccount} text={tr.start.pullsNoAccountText}>
+            <button type="button" className="primary" onClick={onOpenSettings}>{tr.start.connectAccount}</button>
+          </Empty>
+        ) : report.errors.length === 0 ? (
+          <Empty icon={<IconCheck size={30} />} title={tr.start.pullsNone} text={tr.start.pullsNoneText(report.checked_projects)} />
+        ) : null
       ) : filtered.length === 0 ? (
-        <div className="empty">
-          <IconPullRequest size={26} className="muted" />
-          <strong>{tr.pulls.noPrsMrsMatchThisFilter}</strong>
-          <p className="muted small">
-            {items.length === 0
-              ? tr.pulls.noOpenPullRequestsOrMerge
-              : tr.pulls.tryClearingProjectOrTextFilter}
-          </p>
-        </div>
+        report && (
+          <div className="empty">
+            <IconPullRequest size={26} className="muted" />
+            <strong>{tr.pulls.noPrsMrsMatchThisFilter}</strong>
+            <p className="muted small">{tr.pulls.tryClearingProjectOrTextFilter}</p>
+          </div>
+        )
       ) : (
         <div className="card-stack">
           {filtered.map((item) => {

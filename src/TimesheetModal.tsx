@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { Project } from "./api";
 import { IconAlert, IconCheck, IconClock, IconCopy, IconDownload, IconRefresh, IconX } from "./Icons";
+import Empty from "./Empty";
 import { tr } from "./i18n";
 
 type TimesheetTask = {
@@ -39,6 +40,7 @@ type TimesheetReport = {
 type Props = {
   projects: Project[];
   currentProjectId: number | null;
+  openTasks: () => void;
   onClose: () => void;
 };
 
@@ -61,7 +63,7 @@ function downloadText(filename: string, content: string, mime: string) {
   URL.revokeObjectURL(url);
 }
 
-export default function TimesheetModal({ projects, currentProjectId, onClose }: Props) {
+export default function TimesheetModal({ projects, currentProjectId, openTasks, onClose }: Props) {
   const [days, setDays] = useState(7);
   const [projectId, setProjectId] = useState<number | null>(currentProjectId);
   const [busy, setBusy] = useState(false);
@@ -189,7 +191,9 @@ export default function TimesheetModal({ projects, currentProjectId, onClose }: 
               </div>
 
               {activeProjects.length === 0 ? (
-                <p className="muted small">{tr.tasks.noActivityRecordedInThisPeriod}</p>
+                <Empty icon={<IconClock size={30} />} title={tr.tasks.noActivityRecordedInThisPeriod} text={tr.start.timesheetText}>
+                  <button type="button" className="primary" onClick={openTasks}>{tr.start.openTasks}</button>
+                </Empty>
               ) : (
                 <div className="stack">
                   {activeProjects.map((p) => (

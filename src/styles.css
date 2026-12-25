@@ -7567,3 +7567,48 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .flow-table thead th { font-size: 12px; color: var(--muted); }
 .flow-table tbody tr:last-child > * { border-bottom: 0; }
 @media (max-width: 960px) { .tabs.org-tabs button { padding-inline: 8px; } }
+
+/* Telas vazias */
+.empty > p { max-width: 58ch; }
+.empty-icon { display: inline-flex; color: var(--accent); }
+.board[hidden] { display: none; }
+
+/* Boas-vindas */
+.welcome { position: fixed; inset: 0; z-index: 29; display: grid; place-items: center; padding: 20px; background: var(--bg); overflow: auto; }
+.welcome-box { width: min(620px, 100%); display: flex; flex-direction: column; gap: 18px; }
+.welcome-bar { height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.welcome-bar span { display: block; height: 100%; background: var(--accent); transition: width var(--ease); }
+.welcome-body { display: flex; flex-direction: column; gap: 12px; min-height: 380px; }
+.welcome h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.02em; outline: none; }
+.welcome p { margin: 0; }
+.welcome-body > div:first-child { margin-bottom: 8px; }
+.welcome-next { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.welcome-accounts { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.welcome-account { display: flex; align-items: center; gap: 14px; min-height: 62px; padding: 10px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); }
+.welcome-account .grow { min-width: 0; overflow-wrap: anywhere; }
+.welcome-account > svg { flex: none; }
+
+/* Diagnóstico do ambiente */
+#doctor, #github, #gitlab, #ai-accounts { outline: none; scroll-margin-top: 90px; }
+.doctor-head > .grow { min-width: 240px; }
+.doctor-group { border-top: 1px solid var(--line); padding-top: 12px; }
+.doctor-group h3 { margin: 0 0 4px; font-size: 12.5px; color: var(--muted); }
+.doctor-group ul { list-style: none; margin: 0; padding: 0; }
+.doctor-row { display: flex; gap: 10px; padding: 8px 0; }
+.doctor-icon { flex: none; width: 18px; height: 20px; display: grid; place-items: center; }
+.doctor-row.is-ok .doctor-icon { color: var(--accent); }
+.doctor-row.is-attention .doctor-icon, .doctor-row.is-attention .doctor-state { color: var(--warn); }
+.doctor-what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.doctor-what p { margin: 0; color: var(--text-2); }
+.doctor-what details[open] { display: flex; flex-direction: column; gap: 6px; }
+.doctor-what details > :not(summary) { margin-top: 6px; }
+.doctor-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.doctor-state { margin-left: auto; color: var(--muted); }
+.doctor-command { display: flex; align-items: flex-start; gap: 6px; }
+.doctor-command .command { flex: 1; min-width: 0; margin-top: 0; white-space: pre-wrap; }
+.doctor-detail { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; user-select: text; }
+
+/* Em janela estreita, o título passa para a linha de cima em vez de quebrar letra a letra. */
+@media (max-width: 1100px) {
+  .toolbar-card > .row.grow:first-child { flex-basis: 100%; }
+}

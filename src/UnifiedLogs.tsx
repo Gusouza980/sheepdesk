@@ -1,7 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "./api";
-import { IconAlert, IconCheck, IconCopy, IconLogs, IconPause, IconPlay, IconRefresh, IconSearch, IconSparkles, IconStop, IconTrash } from "./Icons";
+import { IconAlert, IconCheck, IconCopy, IconLogs, IconPause, IconPlay, IconPlus, IconRefresh, IconSearch, IconSparkles, IconStop, IconTrash } from "./Icons";
+import Empty from "./Empty";
 import Markdown from "./Markdown";
 import { locale, tr } from "./i18n";
 
@@ -73,10 +74,11 @@ function parseTimelineLine(
 }
 
 type Props = {
+  addProject: () => void;
   projects: Project[];
 };
 
-export default function UnifiedLogs({ projects }: Props) {
+export default function UnifiedLogs({ projects, addProject }: Props) {
   const [selectedSources, setSelectedSources] = useState<string[]>(() => {
     const running: string[] = [];
     for (const p of projects) {
@@ -271,6 +273,16 @@ export default function UnifiedLogs({ projects }: Props) {
   }
 
   const totalServices = projects.reduce((sum, p) => sum + p.services.length, 0);
+  // Com compose e sem serviços, algo falhou na leitura: a tela normal continua.
+  if (!totalServices && !projects.some((p) => p.has_compose))
+    return (
+      <Empty icon={<IconLogs size={30} />} title={tr.start.logsTitle} text={projects.length ? tr.start.logsNoDocker : tr.start.logsNoProject}>
+        <button type="button" className="primary" onClick={addProject}>
+          <IconPlus size={14} />
+          {tr.app.addProject}
+        </button>
+      </Empty>
+    );
 
   return (
     <div className="section-block unified-logs">

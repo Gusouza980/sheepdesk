@@ -17,6 +17,7 @@ mod database;
 mod db;
 mod digest;
 mod docker;
+mod doctor;
 mod docker_ext;
 mod editor;
 mod envfile;
@@ -1667,6 +1668,10 @@ pub fn run() {
             envfile::env_delete_preset,
             envfile::env_apply_preset,
             envfile::env_diff_projects,
+            doctor::doctor_items,
+            doctor::doctor_check,
+            doctor::doctor_report,
+            notice::notify_away,
             assistant::ai_settings,
             assistant::ai_save_settings,
             assistant::ai_set_key,

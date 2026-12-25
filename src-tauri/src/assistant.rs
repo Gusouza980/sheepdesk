@@ -1180,62 +1180,58 @@ pub async fn ai_login(
 
 #[derive(Serialize)]
 pub struct GitHubStatus {
-    source: String,
-    login: Option<String>,
-    error: Option<String>,
-    rate_limit: Option<github::RateLimit>,
+    pub(crate) source: String,
+    pub(crate) login: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) rate_limit: Option<github::RateLimit>,
+}
+
+fn signed_in(source: String, user: impl FnOnce() -> Result<String, String>) -> GitHubStatus {
+    let (login, error) = match source.as_str() {
+        "anonimo" => (None, None),
+        _ => match user() {
+            Ok(login) => (Some(login), None),
+            Err(e) => (None, Some(e)),
+        },
+    };
+    GitHubStatus { source, login, error, rate_limit: None }
+}
+
+impl App {
+    pub(crate) fn github_account(&self) -> Result<GitHubStatus, String> {
+        let (client, source) = self.github(None)?;
+        let status = signed_in(source, || client.user());
+        Ok(GitHubStatus { rate_limit: client.rate_limit(), ..status })
+    }
+
+    /// `None`: nenhum servidor configurado.
+    pub(crate) fn enterprise_account(&self) -> Result<Option<GitHubStatus>, String> {
+        let Some(host) = self.enterprise_host() else { return Ok(None) };
+        let (client, source) = self.enterprise(None, &host)?;
+        Ok(Some(signed_in(source, || client.user())))
+    }
+
+    pub(crate) fn gitlab_account(&self) -> Result<GitHubStatus, String> {
+        let (client, source) = self.gitlab(None)?;
+        let status = signed_in(source, || client.user());
+        Ok(GitHubStatus { rate_limit: client.rate_limit(), ..status })
+    }
 }
 
 #[tauri::command]
 pub async fn github_status(app: State<'_, App>) -> Result<GitHubStatus, String> {
-    blocking(app, |a| {
-        let (client, source) = a.github(None)?;
-        let (login, error) = match source.as_str() {
-            "anonimo" => (None, None),
-            _ => match client.user() {
-                Ok(login) => (Some(login), None),
-                Err(e) => (None, Some(e)),
-            },
-        };
-        let rate_limit = client.rate_limit();
-        Ok(GitHubStatus { source, login, error, rate_limit })
-    })
-    .await
+    blocking(app, |a| a.github_account()).await
 }
 
 /// O login no GitHub Enterprise. `None`: nenhum servidor configurado.
 #[tauri::command]
 pub async fn github_enterprise_status(app: State<'_, App>) -> Result<Option<GitHubStatus>, String> {
-    blocking(app, |a| {
-        let Some(host) = a.enterprise_host() else { return Ok(None) };
-        let (client, source) = a.enterprise(None, &host)?;
-        let (login, error) = match source.as_str() {
-            "anonimo" => (None, None),
-            _ => match client.user() {
-                Ok(login) => (Some(login), None),
-                Err(e) => (None, Some(e)),
-            },
-        };
-        Ok(Some(GitHubStatus { source, login, error, rate_limit: None }))
-    })
-    .await
+    blocking(app, |a| a.enterprise_account()).await
 }
 
 #[tauri::command]
 pub async fn gitlab_status(app: State<'_, App>) -> Result<GitHubStatus, String> {
-    blocking(app, |a| {
-        let (client, source) = a.gitlab(None)?;
-        let (login, error) = match source.as_str() {
-            "anonimo" => (None, None),
-            _ => match client.user() {
-                Ok(login) => (Some(login), None),
-                Err(e) => (None, Some(e)),
-            },
-        };
-        let rate_limit = client.rate_limit();
-        Ok(GitHubStatus { source, login, error, rate_limit })
-    })
-    .await
+    blocking(app, |a| a.gitlab_account()).await
 }
 
 // ---------------------------------------------------------------- pull requests
@@ -1277,6 +1273,8 @@ pub struct GlobalPullsReport {
     items: Vec<GlobalPullItem>,
     current_users: HashMap<String, String>,
     checked_projects: usize,
+    /// Alguma conta conectada nos repositórios consultados.
+    signed_in: bool,
     errors: Vec<String>,
 }
 
@@ -1298,6 +1296,7 @@ pub async fn global_pulls_inbox(app: State<'_, App>) -> Result<GlobalPullsReport
         let mut current_users: HashMap<String, String> = HashMap::new();
         let mut user_checked: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut checked_projects = 0usize;
+        let mut signed_in = false;
         let mut errors = Vec::new();
 
         for proj in projects {
@@ -1305,6 +1304,7 @@ pub async fn global_pulls_inbox(app: State<'_, App>) -> Result<GlobalPullsReport
                 continue;
             };
             checked_projects += 1;
+            signed_in |= client.token().is_some();
             let provider = client.provider_id().to_string();
             let repository = format!("{owner}/{name}");
             let user_key = format!("{provider}:{source}");
@@ -1385,6 +1385,7 @@ pub async fn global_pulls_inbox(app: State<'_, App>) -> Result<GlobalPullsReport
             items,
             current_users,
             checked_projects,
+            signed_in,
             errors,
         })
     })

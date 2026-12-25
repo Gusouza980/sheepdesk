@@ -4,12 +4,14 @@ import { listen } from "@tauri-apps/api/event";
 import ComposeProgress from "./ComposeProgress";
 import RemoteModal from "./RemoteModal";
 import FullAccessBar from "./FullAccessBar";
-import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Conflict, HealthCheck, HealthResult, PortLabel, PortRow, Profile, Project, ServiceStat, Snapshot, Task, Update, usesDocker, Workspace } from "./api";
 import TerminalsTab, { GeneralTerminals, runSavedCommands, shellName } from "./TerminalsTab";
 import { DEFAULT_WORKSPACE, workspaceLabel } from "./workspace";
+import AddProject from "./AddProject";
 import AppVersion from "./AppVersion";
+import Empty from "./Empty";
+import Welcome, { useWelcome, type WelcomePlace } from "./Welcome";
 import { SideBrand, SideLink, SideSearch, SideTools, useRail, type SideItem } from "./Sidebar";
 import EditorButton from "./EditorButton";
 import HealthChecks from "./HealthChecks";
@@ -30,7 +32,7 @@ import type { AiHubTab } from "./AiHub";
 import type { InitialLaunch } from "./AiSessionsTab";
 import type { SnippetItem } from "./SnippetsModal";
 import type { ActiveTunnel } from "./TunnelModal";
-import { dismissToast, notify, useToasts } from "./notifications";
+import { dismissToast, notify, notifyAway, useToasts } from "./notifications";
 import { serversApi, type Server } from "./servers";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
@@ -128,6 +130,7 @@ export default function App() {
   const [failure, setFailure] = useState<{ text: string; project: number | null }>({ text: "", project: null });
   const error = failure.text;
   const setError = useCallback((text: string) => setFailure({ text, project: null }), []);
+  const welcome = useWelcome(data?.projects);
   const [pending, setPending] = useState<Pending | null>(null);
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>("containers");
@@ -135,6 +138,12 @@ export default function App() {
   const [screen, setScreen] = useState<
     "digest" | "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | "servers" | "org" | null
   >(null);
+  /** A parte de Configurações a mostrar ao abrir. */
+  const [settingsAt, setSettingsAt] = useState<string | null>(null);
+  const openSettingsAt = (section: string) => {
+    setSettingsAt(section);
+    setScreen("settings");
+  };
   const digestScreen = screen === "digest";
   const [digestNeed, setDigestNeed] = useState(0);
   /** O PR ou a tarefa que um atalho do resumo pediu para abrir. */
@@ -149,6 +158,7 @@ export default function App() {
   const snippetsScreen = screen === "snippets";
   const serversScreen = screen === "servers";
   const orgScreen = screen === "org";
+  const sectionShown = useCallback(() => setSettingsAt(null), []);
   /** Muda a cada clique numa notificação da equipe. */
   const [orgHome, setOrgHome] = useState(0);
   const orgCount = useInboxCount(useCallback(() => {
@@ -233,13 +243,13 @@ export default function App() {
           const key = `${p.id}:${s.name}`;
           const prev = prevStates.current.get(key);
           if (prev === "running" && (s.state === "exited" || s.state === "dead" || s.state === "restarting") && !busy.has(p.id)) {
-            notify(tr.app.containerWentDown(s.name), tr.app.project(p.name, s.state), "danger");
+            notifyAway(tr.app.containerWentDown(s.name), tr.app.project(p.name, s.state), "danger");
           }
           if (s.oom_killed) {
             const oomKey = `${p.id}:${s.name}:oom`;
             if (!alertedHealth.current.has(oomKey)) {
               alertedHealth.current.add(oomKey);
-              notify(tr.app.oomkilledIn(s.name), tr.app.projectHitItsMemoryLimit(p.name), "danger");
+              notifyAway(tr.app.oomkilledIn(s.name), tr.app.projectHitItsMemoryLimit(p.name), "danger");
             }
           }
           const restarts = s.restarts ?? 0;
@@ -247,7 +257,7 @@ export default function App() {
             const crashKey = `${p.id}:${s.name}:restart:${restarts}`;
             if (!alertedHealth.current.has(crashKey)) {
               alertedHealth.current.add(crashKey);
-              notify(tr.app.restartsDetectedIn(s.name), tr.app.restarts(p.name, restarts), "warn");
+              notifyAway(tr.app.restartsDetectedIn(s.name), tr.app.restarts(p.name, restarts), "warn");
             }
           }
           nextMap.set(key, s.state);
@@ -262,10 +272,16 @@ export default function App() {
     }
   }, [busy, setError]);
 
+  const upNow = useRef(false);
+  upNow.current = !!data?.projects.some((p) => running(p) > 0);
   useEffect(() => {
     reload(true);
+    let last = Date.now();
     const timer = setInterval(() => {
-      if (!document.hidden) reload();
+      // Com a janela na bandeja, uma vez por minuto basta para avisar que um container caiu.
+      if (document.hidden && (!upNow.current || Date.now() - last < 60_000)) return;
+      last = Date.now();
+      reload();
     }, 4000);
     return () => clearInterval(timer);
   }, [reload]);
@@ -275,7 +291,7 @@ export default function App() {
   }, []);
   useEffect(reloadWorkspaces, [reloadWorkspaces]);
 
-  const anyRunning = !!data?.projects.some((p) => running(p) > 0);
+  const anyRunning = upNow.current;
   useEffect(() => {
     if (!anyRunning) {
       setStats({});
@@ -294,7 +310,7 @@ export default function App() {
               const memPct = parseFloat(stat.mem_percent) || 0;
               if (memPct >= 90 && !alertedHealth.current.has(`${key}:mem90`)) {
                 alertedHealth.current.add(`${key}:mem90`);
-                notify(tr.app.highMemoryUsage, tr.app.usingMemory(key, stat.mem_percent), "warn");
+                notifyAway(tr.app.highMemoryUsage, tr.app.usingMemory(key, stat.mem_percent), "warn");
               }
               const cur = next[key] ?? { cpu: [], memPct: [] };
               next[key] = {
@@ -502,7 +518,7 @@ export default function App() {
           if (profile.wait_health) {
             const ready = await api.waitProjectReady(p.id, profile.boot_timeout_secs ?? 45).catch(() => false);
             if (!ready) {
-              notify(tr.app.timeoutIn(p.name), tr.app.containersOrHealthChecksWereNot, "warn");
+              notifyAway(tr.app.timeoutIn(p.name), tr.app.containersOrHealthChecksWereNot, "warn");
             }
           }
         }
@@ -584,7 +600,8 @@ export default function App() {
   // para ele noutro dia. Nunca por cima do que o usuário está fazendo (tenta no próximo foco).
   const hasProjects = (data?.projects.length ?? 0) > 0;
   const onDigest = useRef(false);
-  onDigest.current = digestScreen;
+  // Nas boas-vindas o resumo também espera: a pessoa está no meio dos passos.
+  onDigest.current = digestScreen || !!welcome.state;
   useEffect(() => {
     if (!hasProjects) return;
     const busy = () =>
@@ -625,6 +642,14 @@ export default function App() {
     openProject(item.project);
   }
 
+  function goFromWelcome(to: WelcomePlace) {
+    if (typeof to === "object") openProject(to.project);
+    else if (to === "palette") setPaletteOpen(true);
+    else if (to === "ai-hub") openAiHub("sessions");
+    else if (to === "repos") setScreen("repos");
+    else openSettingsAt(to);
+  }
+
   const total = data?.projects.filter((p) => level(p) !== "off").length ?? 0;
   /** Projetos que usam Docker: só eles contam em "no ar". */
   const dockerCount = data?.projects.filter(usesDocker).length ?? 0;
@@ -661,6 +686,8 @@ export default function App() {
       { id: "nav:servers", group: tr.app.screen, label: tr.common.servers, icon: <IconServer size={15} />, run: () => setScreen("servers") },
       { id: "nav:remote", group: tr.app.screen, label: tr.common.remoteAccess, icon: <IconZap size={15} />, run: () => setRemoteOpen(true) },
       { id: "nav:language", group: tr.app.system, label: tr.system.languageCommand, icon: <IconGlobe size={15} />, run: () => setScreen("settings") },
+      { id: "nav:doctor", group: tr.app.system, label: tr.start.doctor, hint: tr.start.doctorHint, icon: <IconShield size={15} />, run: () => openSettingsAt("doctor") },
+      { id: "nav:welcome", group: tr.app.system, label: tr.start.reviewWelcome, icon: <IconSun size={15} />, run: welcome.review },
       { id: "act:compare", group: tr.app.tools, label: tr.app.compareSchemasDbEnv, icon: <IconColumns size={15} />, run: () => setCompareOpen(true) },
       { id: "act:timesheet", group: tr.app.productivity, label: tr.common.timesheetWeeklyReport, icon: <IconClock size={15} />, run: () => setTimesheetOpen(true) },
       { id: "act:workspaces", group: tr.app.organization, label: tr.app.manageWorkspaces, icon: <IconLayers size={15} />, run: () => setWorkspaceModalOpen(true) },
@@ -869,7 +896,24 @@ export default function App() {
   ];
 
   return (
-    <div className={"layout" + (rail ? " railed" : "")}>
+    <>
+    {data && welcome.state === "open" && (
+      <Welcome
+        step={welcome.step}
+        setStep={welcome.setStep}
+        projects={data.projects}
+        reload={() => reload(true)}
+        leave={(to) => {
+          welcome.pause();
+          goFromWelcome(to);
+        }}
+        finish={(to) => {
+          welcome.finish();
+          if (to) goFromWelcome(to);
+        }}
+      />
+    )}
+    <div className={"layout" + (rail ? " railed" : "")} inert={welcome.state === "open"}>
       <nav className={rail ? "rail" : undefined} aria-label={tr.app.mainMenu}>
         <SideBrand rail={rail} setRail={collapse}>
           {data && dockerCount > 0 && (
@@ -1133,6 +1177,14 @@ export default function App() {
         </header>
 
         <div className="content">
+          {welcome.state === "paused" && (
+            <div className="banner info" role="status">
+              <IconSun size={17} />
+              <span className="grow">{tr.start.paused}</span>
+              <button className="primary" onClick={welcome.resume}>{tr.start.resume}</button>
+              <button className="ghost" onClick={welcome.finish}>{tr.start.stop}</button>
+            </div>
+          )}
           {error && (
             <div role="alert" className="banner danger">
               <IconAlert size={17} />
@@ -1190,6 +1242,7 @@ export default function App() {
               projects={data.projects}
               store={store}
               onGit={() => reload(true)}
+              addProject={() => setAdding(true)}
               openSettings={() => setScreen("settings")}
               onStartWithAi={(t) =>
                 openAiHub("sessions", {
@@ -1206,6 +1259,7 @@ export default function App() {
             {data && aiHub && (
               <AiHub
                 projects={data.projects}
+                addProject={() => setAdding(true)}
                 initialTab={aiHubTab}
                 initialLaunch={aiLaunch}
                 onConsumeInitialLaunch={() => setAiLaunch(null)}
@@ -1223,6 +1277,7 @@ export default function App() {
             {data && digestScreen && (
               <DigestScreen
                 waiting={waitingItems}
+                addProject={() => setAdding(true)}
                 onOpen={openDigestItem}
                 onNeed={setDigestNeed}
                 onOpenStandup={() => setStandupOpen(true)}
@@ -1233,17 +1288,20 @@ export default function App() {
 
             {data && prInbox && (
               <PrInbox
+                hasProjects={data.projects.length > 0}
+                addProject={() => setAdding(true)}
+                openRepos={() => setScreen("repos")}
                 activeProjectIds={visibleProjects.filter((p) => running(p) > 0).map((p) => p.id)}
                 onOpenProjectPrs={(pid) => {
                   openProject(pid);
                   setTab("prs");
                 }}
                 onStartWithAi={(launch) => openAiHub("sessions", launch)}
-                onOpenSettings={() => setScreen("settings")}
+                onOpenSettings={() => openSettingsAt("github")}
               />
             )}
 
-            {data && unifiedLogs && <UnifiedLogs projects={data.projects} />}
+            {data && unifiedLogs && <UnifiedLogs projects={data.projects} addProject={() => setAdding(true)} />}
 
             {data && serversScreen && (
               <ServersScreen projects={data.projects} servers={servers} blocked={serversBlocked} changed={reloadServers} />
@@ -1260,7 +1318,14 @@ export default function App() {
 
             {generalTerminals && <GeneralTerminals />}
 
-            {settings && <AiSettings onImported={() => { reload(true); store.reload(); }} />}
+            {settings && (
+              <AiSettings
+                onImported={() => { reload(true); store.reload(); }}
+                section={settingsAt}
+                sectionShown={sectionShown}
+                openWelcome={welcome.review}
+              />
+            )}
           </Suspense>
 
           {data && orgScreen && (
@@ -1293,21 +1358,17 @@ export default function App() {
           )}
 
           {data && !screen && data.projects.length === 0 && (
-            <div className="empty">
-              <SheepLogo size={48} />
-              <h2>{tr.common.noProjectsAdded}</h2>
-              <p className="muted">{tr.app.addProjectFolderWithOrWithout}</p>
-              <div className="row center">
-                <button className="primary" onClick={() => setAdding(true)}>
-                  <IconPlus size={15} />
-                  {tr.app.addTheFirstProject}
-                </button>
-                <button onClick={() => setScreen("repos")}>
-                  <IconGitHub size={15} />
-                  {tr.app.cloneFromGithub}
-                </button>
-              </div>
-            </div>
+            <Empty icon={<SheepLogo size={48} />} title={tr.common.noProjectsAdded} text={tr.app.addProjectFolderWithOrWithout}>
+              <button className="primary" onClick={() => setAdding(true)}>
+                <IconPlus size={15} />
+                {tr.app.addTheFirstProject}
+              </button>
+              <button onClick={() => setScreen("repos")}>
+                <IconGitHub size={15} />
+                {tr.app.cloneFromGithub}
+              </button>
+              <button className="ghost" onClick={welcome.review}>{tr.start.reviewWelcome}</button>
+            </Empty>
           )}
 
           {visibleSnapshot && !screen && !project && data && data.projects.length > 0 && (
@@ -1499,6 +1560,10 @@ export default function App() {
           <TimesheetModal
             projects={data?.projects ?? []}
             currentProjectId={project?.id ?? null}
+            openTasks={() => {
+              setTimesheetOpen(false);
+              setScreen("tasks");
+            }}
             onClose={() => setTimesheetOpen(false)}
           />
         )}
@@ -1574,6 +1639,7 @@ export default function App() {
 
       <ToastStack />
     </div>
+    </>
   );
 }
 
@@ -2389,78 +2455,6 @@ function ProjectPage(props: {
         )}
       </div>
     </>
-  );
-}
-
-function AddProject({ close, added }: { close: () => void; added: (id: number) => void }) {
-  const [name, setName] = useState("");
-  const [path, setPath] = useState("");
-  /** `project`: de quem é o erro; sem ele não dá para pedir explicação. */
-  const [failure, setFailure] = useState<{ text: string; project: number | null }>({ text: "", project: null });
-  const error = failure.text;
-  const setError = useCallback((text: string) => setFailure({ text, project: null }), []);
-  const [saving, setSaving] = useState(false);
-
-  async function pick() {
-    const dir = await open({ directory: true });
-    if (!dir) return;
-    setPath(dir);
-    setName((n) => n || dir.split(/[\\/]/).filter(Boolean).pop() || "");
-  }
-
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      added(await api.addProject(name, path));
-    } catch (err) {
-      setError(String(err));
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="overlay">
-      <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close()}>
-        <div className="row">
-          <IconFolder size={18} className="ok" />
-          <h2 className="grow">{tr.app.addProject}</h2>
-        </div>
-        <div className="muted small">
-          {tr.app.selectProjectsRootFolderItCan}
-        </div>
-        <label>
-          {tr.app.projectFolder}
-          <div className="row">
-            <input
-              className="grow mono"
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
-              placeholder={navigator.userAgent.includes("Windows") ? tr.app.cProjectsAppOrProjectsApp : tr.app.projectsApp}
-              autoFocus
-            />
-            <button type="button" onClick={pick}>
-              <IconFolder size={14} />
-              {tr.common.choose}
-            </button>
-          </div>
-        </label>
-        <label>
-          {tr.common.name}
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={tr.app.myProject} />
-        </label>
-        {error && <div className="error small">{error}</div>}
-        <div className="row end">
-          <button type="button" onClick={close}>
-            {tr.common.cancel}
-          </button>
-          <button className="primary" disabled={saving}>
-            <IconPlus size={14} />
-            {tr.common.add}
-          </button>
-        </div>
-      </form>
-    </div>
   );
 }
 

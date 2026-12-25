@@ -497,7 +497,7 @@ pub fn safe_worktree_path(repo_dir: &str, branch: &str) -> Result<String, String
     Ok(full)
 }
 
-fn probe_cli_version(tool: &ai::Tool) -> String {
+pub(crate) fn probe_cli_version(tool: &ai::Tool) -> String {
     let mut cmd = if cfg!(windows) && tool.runner == Runner::Native {
         tool.runner.build(None, &tool.path, &["--version"])
     } else {
