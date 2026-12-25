@@ -901,15 +901,20 @@ pub fn allowed_tools() -> String {
     TOOL_NAMES.iter().map(|t| format!("mcp__sheepdesk__{t}")).collect::<Vec<_>>().join(",")
 }
 
-/// A CLI trancada: só leitura do código local e as ferramentas do SheepDesk.
-pub fn claude_args(mcp_config: &str, rules: &str, resume: Option<&str>) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "-p", "--safe-mode", "--strict-mcp-config", "--mcp-config", mcp_config, "--setting-sources", "", "--tools", "Read,Glob,Grep", "--allowedTools",
-        &allowed_tools(), "--permission-mode", "default", "--permission-prompts", "none", "--max-turns", "60", "--output-format", "stream-json",
-        "--verbose", "--append-system-prompt", rules,
+/// A CLI trancada: só lê a pasta de trabalho. Sem terminal, escrita, web, MCP ou as configurações da pessoa.
+pub fn locked_args(rules: &str) -> Vec<String> {
+    [
+        "-p", "--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--tools", "Read,Glob,Grep", "--permission-mode", "default",
+        "--permission-prompts", "none", "--max-turns", "60", "--output-format", "stream-json", "--verbose", "--append-system-prompt", rules,
     ]
     .map(String::from)
-    .to_vec();
+    .to_vec()
+}
+
+/// O mesmo, com as ferramentas do SheepDesk.
+pub fn claude_args(mcp_config: &str, rules: &str, resume: Option<&str>) -> Vec<String> {
+    let mut a = locked_args(rules);
+    a.extend(["--mcp-config", mcp_config, "--allowedTools", &allowed_tools()].map(String::from));
     if let Some(r) = resume {
         a.extend(["--resume".to_string(), r.to_string()]);
     }
@@ -945,7 +950,7 @@ pub enum Event {
     Init { session: Option<String>, mcp_ok: Option<bool> },
     Text(String),
     Local { tool: String, target: String },
-    Done { ok: bool, text: String, session: Option<String> },
+    Done { ok: bool, text: String, session: Option<String>, usage: crate::ai::Usage },
 }
 
 pub fn parse_event(line: &str, root: &str) -> Vec<Event> {
@@ -981,6 +986,15 @@ pub fn parse_event(line: &str, root: &str) -> Vec<Event> {
             ok: e["is_error"] != true && e["subtype"] == "success",
             text: e["result"].as_str().unwrap_or("").to_string(),
             session: e["session_id"].as_str().map(str::to_string),
+            usage: {
+                let n = |key: &str| e["usage"][key].as_u64().unwrap_or(0);
+                crate::ai::Usage {
+                    input_tokens: n("input_tokens"),
+                    output_tokens: n("output_tokens"),
+                    cache_read_tokens: n("cache_read_input_tokens"),
+                    cache_write_tokens: n("cache_creation_input_tokens"),
+                }
+            },
         }],
         _ => vec![],
     }
@@ -993,7 +1007,7 @@ pub struct Launch {
     pub jail: Option<(String, String)>,
 }
 
-fn build_command(launch: &Launch, home: &str, session_home: &str, code: &str, args: Vec<String>) -> Command {
+pub(crate) fn build_command(launch: &Launch, home: &str, session_home: &str, code: &str, args: Vec<String>) -> Command {
     let mut cmd = match &launch.jail {
         Some((bwrap, login)) => {
             let mut c = Command::new(bwrap);
@@ -1056,7 +1070,7 @@ pub fn run_turn(s: &Arc<Session>, launch: &Launch, home: &str, code: &str, rules
                             push_message(&s, "ia", &crate::remote::redact(&shown));
                         }
                         Event::Local { tool, target } => s.shared.note_local(&tool, &target),
-                        Event::Done { ok, text, session } => {
+                        Event::Done { ok, text, session, .. } => {
                             if let Some(id) = session {
                                 *s.claude_session.lock().unwrap() = Some(id);
                             }
@@ -1171,7 +1185,7 @@ pub fn snapshot_code(project_dir: &str, dest: &Path) -> Result<String, String> {
         let _ = tar.kill();
         let _ = git.wait();
         let _ = tar.wait();
-        return Err(ts!("O projeto é grande demais para a cópia da investigação (mais de 500 MB no Git).", "The project is too large for the investigation copy (more than 500 MB in Git).").into());
+        return Err(ts!("O projeto é grande demais para a cópia que a IA lê (mais de 500 MB no Git).", "The project is too large for the copy the AI reads (more than 500 MB in Git).").into());
     }
     let _ = git.wait();
     if !tar.wait().map(|s| s.success()).unwrap_or(false) {
@@ -1200,7 +1214,7 @@ fn remove_secrets(base: &Path, dir: &Path) {
     }
 }
 
-fn private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn private_dir(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -1342,7 +1356,7 @@ pub fn history(db: &rusqlite::Connection, server_id: i64, project_id: Option<i64
 // ---------------------------------------------------------------------------------------
 // Comandos do Tauri.
 
-fn support() -> Result<Launch, String> {
+pub(crate) fn support() -> Result<Launch, String> {
     if !cfg!(target_os = "linux") {
         return Err(ts!("Por enquanto a investigação por IA só funciona no Linux (a IA roda numa jaula do bubblewrap).", "For now the AI investigation only works on Linux (the AI runs in a bubblewrap sandbox).").into());
     }

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   IconAlert,
+  IconCalendar,
   IconCheck,
   IconChevronRight,
   IconEdit,
@@ -17,6 +18,7 @@ import {
 } from "./Icons";
 import type { ErrorCounts } from "./errors";
 import Empty from "./Empty";
+import { statusText, type RoutineRun } from "./routines";
 import { locale, tr } from "./i18n";
 
 type Kind =
@@ -68,6 +70,8 @@ export type Digest = {
   projects: number;
   /** Só existe aqui: o resumo do celular não leva isto. */
   errors: ErrorCounts;
+  /** Também só aqui: o que as rotinas rodaram desde o último resumo. */
+  routines: RoutineRun[];
 };
 
 type Prefs = { auto_open: boolean; push: boolean; push_at: number; ai: boolean };
@@ -128,9 +132,11 @@ type Props = {
   onOpenRemote: () => void;
   onOpenSettings: () => void;
   onOpenErrors: () => void;
+  /** Sem execução: a lista de rotinas. */
+  onOpenRoutine: (run?: number) => void;
 };
 
-export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOpenStandup, onOpenRemote, onOpenSettings, onOpenErrors }: Props) {
+export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOpenStandup, onOpenRemote, onOpenSettings, onOpenErrors, onOpenRoutine }: Props) {
   const [digest, setDigest] = useState<Digest | null>(last);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -235,7 +241,9 @@ export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOp
                 ? tr.digest.you(plural(needed.total, tr.digest.itemNeeds, tr.digest.itemsNeed))
                 : digest.errors.new + digest.errors.back > 0
                   ? tr.errors.digestLook
-                  : tr.digest.nothingNeedsYouRightNow}
+                  : digest.routines.some((r) => r.attention || r.status === "failed")
+                    ? tr.routines.digestLook
+                    : tr.digest.nothingNeedsYouRightNow}
           </p>
           <p className="muted">
             {digest
@@ -321,6 +329,7 @@ export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOp
         <div className="dg-grid">
           <div className="dg-col">
             <Block title={tr.digest.needsYou} data={needed} none={tr.digest.noReviewsBlockedPrsTasksDue} fetches={fetches} onOpen={onOpen} />
+            {digest.routines.length > 0 && <Routines runs={digest.routines} onOpen={onOpenRoutine} />}
             <Yesterday data={digest.yesterday} onOpenStandup={onOpenStandup} />
           </div>
           <div className="dg-col">
@@ -348,6 +357,37 @@ export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOp
         </div>
       )}
     </div>
+  );
+}
+
+/** O que as rotinas rodaram desde o último resumo. Uma falha aparece como falha. */
+function Routines({ runs, onOpen }: { runs: RoutineRun[]; onOpen: (run?: number) => void }) {
+  return (
+    <section className="dg-block">
+      <h2 title={tr.routines.digestText}>
+        {tr.routines.digestTitle} <span className="muted">{runs.length}</span>
+      </h2>
+      <div className="dg-list">
+        {runs.slice(0, SHORT).map((r) => {
+          const tone = r.status === "failed" ? "danger" : r.attention || r.status === "blocked" || r.status === "interrupted" ? "warn" : "";
+          return (
+            <button type="button" key={r.id} className="dg-item" onClick={() => onOpen(r.id)}>
+              <span className={`dg-ic ${tone}`}><IconCalendar size={15} /></span>
+              <span className="dg-text">
+                <span className="dg-kind">
+                  <b className={tone}>{statusText(r)}</b>
+                  <span className="ellipsis">{r.project}</span>
+                </span>
+                <span className="dg-title">{r.routine}</span>
+                {r.summary && <span className="dg-detail">{r.summary}</span>}
+              </span>
+              <IconChevronRight size={15} className="dg-go" />
+            </button>
+          );
+        })}
+        {runs.length > SHORT && <button type="button" className="dg-more" onClick={() => onOpen()}>{tr.routines.digestAll}</button>}
+      </div>
+    </section>
   );
 }
 

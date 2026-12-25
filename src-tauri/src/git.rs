@@ -757,6 +757,35 @@ impl Repo {
         Ok(all)
     }
 
+    /// O commit da branch principal como este computador a conhece: a remota do último fetch ou, sem ela,
+    /// a local. Não fala com a rede.
+    pub fn main_commit(&self) -> Option<(String, String)> {
+        let names = self.main_ref().into_iter().chain(["main", "master"].map(String::from));
+        names.into_iter().find_map(|n| {
+            let full = if n.starts_with("origin/") { format!("refs/remotes/{n}") } else { format!("refs/heads/{n}") };
+            let sha = self.git(&["rev-parse", "--verify", "--quiet", &format!("{full}^{{commit}}")]).ok()?.trim().to_string();
+            (!sha.is_empty()).then_some((n, sha))
+        })
+    }
+
+    /// O último commit de `sha` até a data; sem nenhum, o primeiro da história.
+    pub fn commit_before(&self, sha: &str, at: i64) -> Result<String, String> {
+        check_hash(sha)?;
+        let old = self.git(&["rev-list", "-1", &format!("--before=@{at}"), sha, "--"])?.trim().to_string();
+        if !old.is_empty() {
+            return Ok(old);
+        }
+        let roots = self.git(&["rev-list", "--max-parents=0", sha, "--"])?;
+        roots.lines().last().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).ok_or_else(|| ts!("O projeto não tem commits", "The project has no commits").into())
+    }
+
+    /// O que `to` tem a mais que `from`. Só lê o que já está neste computador, sem programas externos.
+    pub fn diff_commits(&self, from: &str, to: &str) -> Result<String, String> {
+        check_hash(from)?;
+        check_hash(to)?;
+        self.git(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", &format!("{from}...{to}"), "--"])
+    }
+
     pub fn list_tags(&self) -> Result<Vec<String>, String> {
         let raw = self.git(&["tag", "--sort=-creatordate"])?;
         Ok(raw

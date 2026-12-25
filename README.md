@@ -59,6 +59,7 @@ It runs on your machine, uses the Docker and Git you already have, and doesn't r
 
 - **Logs**: live, with per-service filters, search, and highlighted errors
 - **Error center**: watches the logs you choose (containers, log folders, and servers you are already connected to), groups repeats, tells you when a new error shows up or a resolved one comes back, and takes it to an AI fix. It never opens a server connection on its own
+- **Scheduled routines**: on the days and times you choose, check dependencies for vulnerabilities, gather the week's errors, summarize the week, review what came into the main branch, or answer a request of your own. A routine only reads, the AI is only called when there is something new, and a daily cap and your budget are checked before each call. They run while the app is open or in the tray
 - **Database** (MySQL, MariaDB, PostgreSQL): console, explorer, migrations, backup, and restore
 - **Infra**: Redis, development mailbox, and queues
 - **.env**: creates it from `.env.example`, points out missing variables, and keeps presets
@@ -86,7 +87,7 @@ It runs on your machine, uses the Docker and Git you already have, and doesn't r
 - A timer per task that keeps running while the app is in the tray
 - Priorities, due dates, and issue import
 - Start a task by creating its branch, and keep track of the commits made on it
-- **Daily digest**: what needs you right now across all your projects (reviews, blocked PRs, tasks due, AI approvals), what changed since yesterday, and what was left uncommitted or unpushed, plus a count of new errors in the watched logs
+- **Daily digest**: what needs you right now across all your projects (reviews, blocked PRs, tasks due, AI approvals), what changed since yesterday, and what was left uncommitted or unpushed, plus a count of new errors in the watched logs and what your routines ran since the last digest
 - **Daily / Standup with AI**, based on what you worked on
 
 ### 🤖 AI Hub

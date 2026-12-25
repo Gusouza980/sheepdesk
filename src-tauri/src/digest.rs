@@ -248,7 +248,7 @@ pub(crate) trait Reader: Clone + Send + 'static {
     fn pulls(&self, project: &db::Project, since: i64) -> Result<Option<PullScan>, String>;
 }
 
-fn open_repo(project: &db::Project) -> Result<Option<crate::git::Repo>, String> {
+pub(crate) fn open_repo(project: &db::Project) -> Result<Option<crate::git::Repo>, String> {
     let location = crate::runner::resolve(&project.path)?;
     if !std::path::Path::new(&location.host_dir).is_dir() {
         return Err(ts!("A pasta do projeto não existe", "The project folder does not exist").into());
@@ -468,7 +468,7 @@ fn mine(a: &Activity, git: &GitScan, login: Option<&str>) -> bool {
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// "2026-12-23" -> "23/12" ("Dec 23" em inglês).
-fn short_day(day: &str) -> String {
+pub(crate) fn short_day(day: &str) -> String {
     match day.splitn(3, '-').collect::<Vec<_>>()[..] {
         [_, m, d] if lang() == Lang::Pt => format!("{d}/{m}"),
         [_, m, d] => match m.parse::<usize>().ok().and_then(|m| MONTHS.get(m.wrapping_sub(1))) {
@@ -871,16 +871,17 @@ pub(crate) fn intro(a: &App, digest: &Digest, audience: &str, key: &str, force: 
 
 #[tauri::command]
 pub(crate) async fn digest_get(app: Managed<'_, App>, force: bool) -> Result<OnScreen, String> {
-    blocking(app, move |a| Ok(OnScreen { digest: collect(&a, force)?, errors: crate::errors::counts(&a) })).await
+    blocking(app, move |a| Ok(OnScreen { digest: collect(&a, force)?, errors: crate::errors::counts(&a), routines: crate::routines::digest_block(&a) })).await
 }
 
-/// O resumo desta tela. A central de erros entra só aqui, por fora do `Digest`, que também vai ao
+/// O resumo desta tela. A central de erros e as rotinas entram só aqui, por fora do `Digest`, que também vai ao
 /// celular e à IA.
 #[derive(Serialize)]
 pub(crate) struct OnScreen {
     #[serde(flatten)]
     digest: Digest,
     errors: crate::errors::Counts,
+    routines: Vec<crate::routines::Run>,
 }
 
 #[tauri::command]
@@ -926,7 +927,14 @@ pub(crate) async fn digest_should_open(app: Managed<'_, App>) -> Result<bool, St
 
 #[tauri::command]
 pub(crate) async fn digest_opened(app: Managed<'_, App>) -> Result<(), String> {
-    blocking(app, move |a| store_key(&a.db.lock().unwrap(), OPENED, &Clock::now()?.day)).await
+    blocking(app, move |a| {
+        let clock = Clock::now()?;
+        let db = a.db.lock().unwrap();
+        // O bloco das rotinas é um extra: não impede o resumo de contar como aberto.
+        let _ = crate::routines::digest_seen(&db, &clock);
+        store_key(&db, OPENED, &clock.day)
+    })
+    .await
 }
 
 #[cfg(test)]

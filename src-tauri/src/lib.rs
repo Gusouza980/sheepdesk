@@ -42,6 +42,7 @@ mod profiles;
 mod redis;
 mod remote;
 mod review;
+mod routines;
 mod runner;
 mod sail;
 mod scripts;
@@ -114,6 +115,7 @@ struct App {
     org: org::Org,
     digest: digest::State,
     errors: errors::Watch,
+    routines: routines::Watch,
 }
 
 #[derive(Serialize)]
@@ -489,7 +491,10 @@ async fn remove_project(app: State<'_, App>, id: i64) -> Result<(), String> {
     blocking(app, move |a| {
         a.cache.lock().unwrap().remove(&id);
         a.remote.digest_forget_project(id);
-        db::remove(&a.db.lock().unwrap(), id)
+        let db = a.db.lock().unwrap();
+        db::remove(&db, id)?;
+        a.routines.drop_stale(&db);
+        Ok(())
     })
     .await
 }
@@ -1360,22 +1365,24 @@ pub fn run() {
                 handle: app.handle().clone(),
                 digest: Default::default(),
                 errors: Default::default(),
+                routines: Default::default(),
             };
             remote::start(state.clone());
             servers::start(&state);
             org::alerts::start(state.clone());
             errors::start(state.clone());
+            routines::start(state.clone());
             app.manage(state);
             create_tray(app)?;
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Com containers, terminais, cronômetro, avisos da equipe ou vigia de erros ativos, fechar a janela só esconde o app.
+            // Com containers, terminais, cronômetro, avisos da equipe, vigia de erros ou rotinas ativos, fechar a janela só esconde o app.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1399,6 +1406,20 @@ pub fn run() {
             errors::errors_watch_server,
             errors::errors_notices,
             errors::errors_check,
+            routines::routines_list,
+            routines::routines_count,
+            routines::routines_save,
+            routines::routines_toggle,
+            routines::routines_delete,
+            routines::routines_run,
+            routines::routines_cancel,
+            routines::routines_limits,
+            routines::routines_history,
+            routines::routines_result,
+            routines::routines_dismiss,
+            routines::routines_task,
+            routines::routines_fix_prompt,
+            routines::routines_free_support,
             i18n::language_get,
             i18n::language_set,
             remote::remote_status,
@@ -1835,6 +1856,7 @@ pub fn run() {
                 let state = app.state::<App>();
                 // Tempo com o app fechado não é contado.
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
+                routines::shutdown(&state);
                 state.terminals.close_all();
                 logs::shutdown();
                 investigate::shutdown();

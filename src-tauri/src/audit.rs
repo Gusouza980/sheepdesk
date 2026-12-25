@@ -5,6 +5,7 @@ use crate::{blocking, sail, App};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
+use std::process::Command;
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -38,8 +39,21 @@ fn decode_output(bytes: &[u8]) -> String {
     }
 }
 
+/// O que um comando de auditoria devolveu.
+pub(crate) struct Ran {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub code: Option<i32>,
+}
+
+pub(crate) type Exec<'a> = &'a dyn Fn(Command) -> Result<Ran, String>;
+
+fn direct(mut command: Command) -> Result<Ran, String> {
+    command.output().map(|o| Ran { stdout: o.stdout, stderr: o.stderr, code: o.status.code() }).map_err(|e| e.to_string())
+}
+
 /// Executa um comando de auditoria aceitando saída JSON mesmo quando o exit code é != 0.
-fn run_capture(runner: &Runner, exec_dir: &str, program: &str, args: &[&str]) -> Result<String, String> {
+fn run_capture(exec: Exec, runner: &Runner, exec_dir: &str, program: &str, args: &[&str]) -> Result<String, String> {
     let resolved = if cfg!(windows) && matches!(runner, Runner::Native) {
         match program {
             "npm" => "npm.cmd",
@@ -50,9 +64,7 @@ fn run_capture(runner: &Runner, exec_dir: &str, program: &str, args: &[&str]) ->
     } else {
         program
     };
-    let out = runner
-        .build(Some(exec_dir), resolved, args)
-        .output()
+    let out = exec(runner.build(Some(exec_dir), resolved, args))
         .map_err(|e| tr!("Não foi possível executar {resolved}: {e}", "Could not run {resolved}: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let trimmed = stdout.trim();
@@ -67,7 +79,7 @@ fn run_capture(runner: &Runner, exec_dir: &str, program: &str, args: &[&str]) ->
     if !plain_out.is_empty() {
         return Err(plain_out);
     }
-    Err(match out.status.code() {
+    Err(match out.code {
         Some(code) => tr!("{program} falhou (código {code})", "{program} failed (code {code})"),
         None => tr!("{program} terminou inesperadamente", "{program} ended unexpectedly"),
     })
@@ -381,66 +393,72 @@ pub fn parse_composer_audit(json: &str) -> Result<AuditReport, String> {
     })
 }
 
+/// Roda as auditorias que valem para o projeto. Só as consultas: nada é instalado nem corrigido.
+/// `exec` é quem executa cada comando (a rotina agendada põe prazo e cancelamento).
+pub(crate) fn audit(loaded: &crate::Loaded, exec: Exec) -> Vec<AuditReport> {
+    let host_dir = loaded.location.host_dir.clone();
+    let host = Path::new(&host_dir);
+    let mut reports = Vec::new();
+
+    let js_spec = if host.join("package-lock.json").is_file() {
+        Some(("npm", "npm", &["audit", "--json"][..], Some("npm audit fix".to_string())))
+    } else if host.join("pnpm-lock.yaml").is_file() {
+        Some(("pnpm", "pnpm", &["audit", "--json"][..], Some("pnpm audit --fix".to_string())))
+    } else if host.join("package.json").is_file() {
+        Some(("npm", "npm", &["audit", "--json"][..], Some("npm audit fix".to_string())))
+    } else {
+        None
+    };
+
+    if let Some((ecosystem, program, args, fix_command)) = js_spec {
+        let parsed = run_capture(exec, &loaded.location.runner, &loaded.location.exec_dir, program, args)
+            .and_then(|json| match ecosystem {
+                "pnpm" => parse_pnpm_audit(&json),
+                _ => parse_npm_audit(&json),
+            });
+        reports.push(match parsed {
+            Ok(r) => r,
+            Err(e) => empty_report(ecosystem, fix_command, Some(e)),
+        });
+    }
+
+    if host.join("composer.json").is_file() {
+        let services: Vec<String> = loaded
+            .config
+            .as_ref()
+            .map(|c| c.services.keys().cloned().collect())
+            .unwrap_or_default();
+        let sail_service = sail::app_service(&host_dir, &services);
+        let captured = match sail_service {
+            Some(svc) => {
+                let env = sail::env(&loaded.location);
+                let dc_args = ["compose", "exec", "-T", svc.as_str(), "composer", "audit", "--format=json"];
+                let (bin, full_args) = sail::docker(&env, &dc_args);
+                let refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
+                run_capture(exec, &loaded.location.runner, &loaded.location.exec_dir, bin, &refs)
+            }
+            None => run_capture(
+                exec,
+                &loaded.location.runner,
+                &loaded.location.exec_dir,
+                "composer",
+                &["audit", "--format=json"],
+            ),
+        };
+        reports.push(match captured.and_then(|json| parse_composer_audit(&json)) {
+            Ok(r) => r,
+            Err(e) => empty_report("composer", None, Some(e)),
+        });
+    }
+    reports
+}
+
 #[tauri::command]
 pub async fn audit_dependencies(app: State<'_, App>, id: i64) -> Result<Vec<AuditReport>, String> {
     blocking(app, move |a| {
         let project = a.project(id)?;
         let loaded = a.load(&project, false)?;
-        let host_dir = loaded.location.host_dir.clone();
-        let host = Path::new(&host_dir);
-        let mut reports = Vec::new();
-
-        let js_spec = if host.join("package-lock.json").is_file() {
-            Some(("npm", "npm", &["audit", "--json"][..], Some("npm audit fix".to_string())))
-        } else if host.join("pnpm-lock.yaml").is_file() {
-            Some(("pnpm", "pnpm", &["audit", "--json"][..], Some("pnpm audit --fix".to_string())))
-        } else if host.join("package.json").is_file() {
-            Some(("npm", "npm", &["audit", "--json"][..], Some("npm audit fix".to_string())))
-        } else {
-            None
-        };
-
-        if let Some((ecosystem, program, args, fix_command)) = js_spec {
-            let parsed = run_capture(&loaded.location.runner, &loaded.location.exec_dir, program, args)
-                .and_then(|json| match ecosystem {
-                    "pnpm" => parse_pnpm_audit(&json),
-                    _ => parse_npm_audit(&json),
-                });
-            reports.push(match parsed {
-                Ok(r) => r,
-                Err(e) => empty_report(ecosystem, fix_command, Some(e)),
-            });
-        }
-
-        if host.join("composer.json").is_file() {
-            let services: Vec<String> = loaded
-                .config
-                .as_ref()
-                .map(|c| c.services.keys().cloned().collect())
-                .unwrap_or_default();
-            let sail_service = sail::app_service(&host_dir, &services);
-            let captured = match sail_service {
-                Some(svc) => {
-                    let env = sail::env(&loaded.location);
-                    let dc_args = ["compose", "exec", "-T", svc.as_str(), "composer", "audit", "--format=json"];
-                    let (bin, full_args) = sail::docker(&env, &dc_args);
-                    let refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
-                    run_capture(&loaded.location.runner, &loaded.location.exec_dir, bin, &refs)
-                }
-                None => run_capture(
-                    &loaded.location.runner,
-                    &loaded.location.exec_dir,
-                    "composer",
-                    &["audit", "--format=json"],
-                ),
-            };
-            reports.push(match captured.and_then(|json| parse_composer_audit(&json)) {
-                Ok(r) => r,
-                Err(e) => empty_report("composer", None, Some(e)),
-            });
-        }
-
-        Ok(reports)
+        Ok(audit(&loaded, &direct))
     })
     .await
 }

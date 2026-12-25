@@ -22,6 +22,7 @@ import { org } from "./messages/org";
 import { pulls } from "./messages/pulls";
 import { quality } from "./messages/quality";
 import { remote } from "./messages/remote";
+import { routines } from "./messages/routines";
 import { selfHosted } from "./messages/selfHosted";
 import { servers } from "./messages/servers";
 import { start } from "./messages/start";
@@ -63,6 +64,7 @@ export const tr = {
   pulls,
   quality,
   remote,
+  routines,
   selfHosted,
   servers,
   start,

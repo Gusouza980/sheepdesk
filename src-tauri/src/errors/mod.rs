@@ -419,15 +419,21 @@ struct Told<'a> {
 }
 
 fn tell(a: &App, title: &str, body: &str) {
+    crate::errors::tell_on(a, "errors", title, body);
+}
+
+/// Com a janela na frente, um aviso dentro dela (`<area>-notice`); senão, o do sistema, que abre a
+/// tela (`<area>-open`).
+pub(crate) fn tell_on(a: &App, area: &'static str, title: &str, body: &str) {
     let looking = a.handle.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
     if looking {
-        let _ = a.handle.emit("errors-notice", Told { title, body });
+        let _ = a.handle.emit(&format!("{area}-notice"), Told { title, body });
         return;
     }
     let handle = a.handle.clone();
     crate::notice::show(title, body, move || {
         crate::show_window(&handle);
-        let _ = handle.emit("errors-open", ());
+        let _ = handle.emit(&format!("{area}-open"), ());
     });
 }
 

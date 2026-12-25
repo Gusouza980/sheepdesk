@@ -31,6 +31,7 @@ import type { DigestItem } from "./DigestScreen";
 import type { AiHubTab } from "./AiHub";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
 import { useErrorCount } from "./errors";
+import { useRoutineCount } from "./routines";
 import { needsAnswer, stageOf } from "./job";
 import type { SnippetItem } from "./SnippetsModal";
 import type { ActiveTunnel } from "./TunnelModal";
@@ -55,6 +56,7 @@ const TestRunnerTab = lazy(() => import("./TestRunnerTab"));
 const TunnelModal = lazy(() => import("./TunnelModal"));
 const PrInbox = lazy(() => import("./PrInbox"));
 const ErrorsScreen = lazy(() => import("./ErrorsScreen"));
+const RoutinesScreen = lazy(() => import("./RoutinesScreen"));
 const UnifiedLogs = lazy(() => import("./UnifiedLogs"));
 const SnippetsScreen = lazy(() => import("./SnippetsModal"));
 const RunSnippetModal = lazy(() => import("./SnippetsModal").then((m) => ({ default: m.RunSnippetModal })));
@@ -65,6 +67,7 @@ const OrgScreen = lazy(() => import("./OrgScreen"));
 const OnlinePanel = lazy(() => import("./OnlinePanel"));
 import {
   IconAlert,
+  IconCalendar,
   IconArchive,
   IconBell,
   IconBox,
@@ -139,7 +142,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
   const [screen, setScreen] = useState<
-    "digest" | "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "errors" | "snippets" | "servers" | "org" | null
+    "digest" | "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "errors" | "routines" | "snippets" | "servers" | "org" | null
   >(null);
   /** A parte de Configurações a mostrar ao abrir. */
   const [settingsAt, setSettingsAt] = useState<string | null>(null);
@@ -159,6 +162,7 @@ export default function App() {
   const prInbox = screen === "pr-inbox";
   const unifiedLogs = screen === "unified-logs";
   const errorsScreen = screen === "errors";
+  const routinesScreen = screen === "routines";
   const snippetsScreen = screen === "snippets";
   const serversScreen = screen === "servers";
   const orgScreen = screen === "org";
@@ -175,6 +179,13 @@ export default function App() {
     setScreen("errors");
     setErrorsHome((n) => n + 1);
   }, []));
+  /** Muda a cada clique no aviso ou num resultado do resumo. `run`: o resultado a abrir. */
+  const [routinesHome, setRoutinesHome] = useState<{ n: number; run?: number }>({ n: 0 });
+  const openRoutines = useCallback((run?: number) => {
+    setScreen("routines");
+    setRoutinesHome((h) => ({ n: h.n + 1, run }));
+  }, []);
+  const routineCount = useRoutineCount(useCallback(() => openRoutines(), [openRoutines]));
   /** O servidor que a central de erros pediu para abrir. */
   const [serverAt, setServerAt] = useState<number | null>(null);
   const serverOpened = useCallback(() => setServerAt(null), []);
@@ -699,6 +710,7 @@ export default function App() {
       { id: "nav:pr-inbox", group: tr.app.screen, label: tr.app.globalPrMrInbox, icon: <IconPullRequest size={15} />, run: () => setScreen("pr-inbox") },
       { id: "nav:unified-logs", group: tr.app.screen, label: tr.app.unifiedMultiServiceLogs, icon: <IconLogs size={15} />, run: () => setScreen("unified-logs") },
       { id: "nav:errors", group: tr.app.screen, label: tr.errors.title, hint: tr.errors.watchTab, icon: <IconAlert size={15} />, run: () => setScreen("errors") },
+      { id: "nav:routines", group: tr.app.screen, label: tr.routines.title, hint: tr.routines.subtitle, icon: <IconCalendar size={15} />, run: () => openRoutines() },
       { id: "nav:snippets", group: tr.app.screen, label: tr.app.parameterizedSnippetsRunbooks, icon: <IconCommand size={15} />, run: () => setScreen("snippets") },
       { id: "nav:ai-hub", group: tr.app.screen, label: tr.app.aiHubSessionsUsageHistoryRules, icon: <IconCpu size={15} />, run: () => openAiHub("sessions") },
       { id: "nav:ai-usage", group: tr.app.screen, label: tr.app.aiUsageCosts, icon: <IconSparkles size={15} />, run: () => openAiHub("usage") },
@@ -902,6 +914,14 @@ export default function App() {
       badge: errorCount > 0 ? { text: errorCount, title: tr.errors.menuCount(errorCount), warn: true } : undefined,
     },
     {
+      id: "routines",
+      label: tr.routines.title,
+      icon: <IconCalendar size={16} />,
+      active: routinesScreen,
+      open: () => openRoutines(),
+      badge: routineCount > 0 ? { text: routineCount, title: tr.routines.menuCount(routineCount), warn: true } : undefined,
+    },
+    {
       id: "servers",
       label: tr.common.servers,
       icon: <IconServer size={16} />,
@@ -1081,6 +1101,8 @@ export default function App() {
                       ? tr.app.unifiedLogs2
                       : errorsScreen
                         ? tr.errors.title
+                      : routinesScreen
+                        ? tr.routines.title
                       : serversScreen
                         ? tr.common.servers
                       : orgScreen
@@ -1137,6 +1159,8 @@ export default function App() {
                 <span>{tr.app.realTimeTimelineCombiningMultipleServices}</span>
               ) : errorsScreen ? (
                 <span>{tr.errors.subtitle}</span>
+              ) : routinesScreen ? (
+                <span>{tr.routines.subtitle}</span>
               ) : serversScreen ? (
                 <span>{tr.app.onlineProjectsLogsAndStatusOver}</span>
               ) : orgScreen ? (
@@ -1317,6 +1341,18 @@ export default function App() {
                 onOpenRemote={() => setRemoteOpen(true)}
                 onOpenSettings={() => setScreen("settings")}
                 onOpenErrors={() => setScreen("errors")}
+                onOpenRoutine={openRoutines}
+              />
+            )}
+
+            {data && routinesScreen && (
+              <RoutinesScreen
+                key={routinesHome.n}
+                run={routinesHome.run}
+                projects={data.projects}
+                addProject={() => setAdding(true)}
+                startWork={(launch) => openAiHub("sessions", launch)}
+                tasksChanged={store.reload}
               />
             )}
 

@@ -463,13 +463,12 @@ pub(crate) fn mask_emails(text: &str) -> String {
     let b: Vec<char> = text.chars().collect();
     let local = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
     let domain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
-    let mut out = String::new();
+    let mut out: Vec<char> = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == '@' {
-            let mut s = out.chars().count();
-            let chars: Vec<char> = out.chars().collect();
-            while s > 0 && local(chars[s - 1]) {
+            let mut s = out.len();
+            while s > 0 && local(out[s - 1]) {
                 s -= 1;
             }
             let mut j = i + 1;
@@ -477,9 +476,9 @@ pub(crate) fn mask_emails(text: &str) -> String {
                 j += 1;
             }
             let dom: String = b[i + 1..j].iter().collect();
-            if s < chars.len() && dom.contains('.') && !dom.ends_with('.') {
-                out = chars[..s].iter().collect();
-                out.push_str(ts!("[e-mail mascarado]", "[masked email]"));
+            if s < out.len() && dom.contains('.') && !dom.ends_with('.') {
+                out.truncate(s);
+                out.extend(ts!("[e-mail mascarado]", "[masked email]").chars());
                 i = j;
                 continue;
             }
@@ -487,7 +486,7 @@ pub(crate) fn mask_emails(text: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    out
+    out.into_iter().collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

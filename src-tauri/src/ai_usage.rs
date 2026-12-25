@@ -280,8 +280,28 @@ pub fn record_usage(
     record_usage_at(db, project_id, provider, model, action, usage, latency_ms, now_unix());
 }
 
-/// Executa `ai::ask_with_usage` (com fallback automático em caso de cota/rate limit),
-/// mede latência e registra consumo/custo no SQLite.
+/// Quem respondeu e quanto gastou.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Spent {
+    pub provider: String,
+    pub model: String,
+    pub usage: Usage,
+    /// A ferramenta não informou o consumo: os tokens saem do tamanho do texto.
+    pub estimated: bool,
+}
+
+impl Spent {
+    /// O custo pela tabela de preços. Chamada pelo login da ferramenta sai da assinatura: não tem.
+    pub(crate) fn cost_usd(&self) -> f64 {
+        if is_login_provider(&self.provider) {
+            return 0.0;
+        }
+        let u = self.usage;
+        estimate_cost_usd(&self.model, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens)
+    }
+}
+
+/// `ask_measured` para quem só precisa da resposta.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ask_tracked(
     db: &Mutex<Connection>,
@@ -297,6 +317,26 @@ pub(crate) fn ask_tracked(
     progress: &mut dyn FnMut(usize),
     fallback: Option<(&str, &str)>,
 ) -> Result<String, String> {
+    ask_measured(db, project_id, provider_id, model, effort, action_label, system, user, context, cancel, progress, fallback).map(|(answer, _)| answer)
+}
+
+/// Executa `ai::ask_with_usage` (com fallback automático em caso de cota/rate limit),
+/// mede latência e registra consumo/custo no SQLite.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ask_measured(
+    db: &Mutex<Connection>,
+    project_id: Option<i64>,
+    provider_id: &str,
+    model: &str,
+    effort: &str,
+    action_label: &str,
+    system: &str,
+    user: &str,
+    context: &crate::ai::Context,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(usize),
+    fallback: Option<(&str, &str)>,
+) -> Result<(String, Spent), String> {
     let started = Instant::now();
     let (answer, raw_usage, used_provider, used_model, used_action, elapsed_ms) =
         match crate::ai::ask_with_usage(provider_id, model, effort, system, user, context, cancel, progress) {
@@ -374,6 +414,7 @@ pub(crate) fn ask_tracked(
             }
         };
 
+    let estimated = raw_usage.input_tokens + raw_usage.output_tokens == 0;
     let resolved_usage = usage_or_estimate(raw_usage, system.len() + user.len(), answer.len());
     if let Ok(conn) = db.lock() {
         record_usage(
@@ -386,7 +427,7 @@ pub(crate) fn ask_tracked(
             elapsed_ms,
         );
     }
-    Ok(answer)
+    Ok((answer, Spent { provider: used_provider, model: used_model, usage: resolved_usage, estimated }))
 }
 
 fn record_usage_at(
@@ -1403,7 +1444,7 @@ fn load_budget(db: &Connection) -> Result<AiBudget, String> {
     Ok(budget)
 }
 
-fn save_budget(db: &Connection, budget: &AiBudget) -> Result<AiBudget, String> {
+pub(crate) fn save_budget(db: &Connection, budget: &AiBudget) -> Result<AiBudget, String> {
     db.execute(
         "INSERT OR REPLACE INTO ai_budgets (
             key, daily_usd, monthly_usd,
@@ -1556,6 +1597,7 @@ fn action_source_label(action: &str) -> String {
         "log_correlate" => ts!("SheepDesk · Correlação de Logs", "SheepDesk · Log Correlation").into(),
         "worktree_review" => "SheepDesk · Cross-Review".into(),
         "resumo do dia" => ts!("SheepDesk · Resumo do dia", "SheepDesk · Daily Summary").into(),
+        "routine" => ts!("SheepDesk · Rotinas", "SheepDesk · Routines").into(),
         "custom_skill" => "SheepDesk · Skill".into(),
         "" | "fallback" => "SheepDesk".into(),
         other => format!("SheepDesk · {other}"),
@@ -1782,19 +1824,49 @@ fn build_usage_summary(
     }
 }
 
+/// Desde quando ler os registros para somar `days` dias, o mês e as janelas.
+fn usage_cutoff(days: u32, now: i64) -> i64 {
+    let cutoff = (now.div_euclid(86_400) - (days.max(30) as i64 - 1)) * 86_400;
+    cutoff.min(now - 30 * 86_400).min(now - 5 * 3_600)
+}
+
+/// Há meta de tokens? Só ela depende dos logs das CLIs, que demoram a ler.
+pub(crate) fn counts_sessions(db: &Connection) -> bool {
+    load_budget(db).is_ok_and(|b| [b.daily_tokens, b.monthly_tokens, b.window_5h_tokens_limit, b.window_7d_tokens_limit].iter().any(|l| l.is_some_and(|l| l > 0)))
+}
+
+/// O orçamento já atingido, pela mesma soma que a Central de IAs mostra. `None`: há folga, ou não há
+/// orçamento (vazio ou zero, como na tela).
+pub(crate) fn over_budget(db: &Connection, now: i64, sessions: Vec<LocalCliSession>) -> Result<Option<String>, String> {
+    let s = build_usage_summary(30, now, load_budget(db)?, &db::list(db)?, load_usage_rows(db, usage_cutoff(30, now))?, sessions);
+    let usd = |spent: f64, limit: Option<f64>| limit.is_some_and(|l| l > 0.0 && spent >= l);
+    let tokens = |spent: u64, limit: Option<u64>| limit.is_some_and(|l| l > 0 && spent >= l);
+    let b = &s.budget;
+    let name = if usd(s.today_cost_usd, b.daily_usd) || tokens(s.today_tokens, b.daily_tokens) {
+        ts!("diário", "daily")
+    } else if usd(s.month_cost_usd, b.monthly_usd) || tokens(s.month_tokens, b.monthly_tokens) {
+        ts!("mensal", "monthly")
+    } else if tokens(s.window_5h_tokens, b.window_5h_tokens_limit) {
+        ts!("de 5 horas", "5-hour")
+    } else if tokens(s.window_7d_tokens, b.window_7d_tokens_limit) {
+        ts!("de 7 dias", "7-day")
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(tr!("O orçamento {name} da Central de IAs foi atingido.", "The {name} budget in the AI Hub was reached.")))
+}
+
 /// Consolida o consumo e o custo estimado de IAs no período (`1..=90` dias).
 #[tauri::command]
 pub async fn ai_usage_summary(app: State<'_, App>, days: u32) -> Result<UsageSummary, String> {
     let days = days.clamp(1, 90);
     blocking(app, move |a| {
         let now = now_unix();
-        let min_cutoff = (now.div_euclid(86_400) - (days.max(30) as i64 - 1)) * 86_400;
-        let min_cutoff = min_cutoff.min(now - 30 * 86_400).min(now - 5 * 3_600);
 
         // Solta o lock do SQLite antes de escanear os logs das CLIs em disco.
         let (budget, projects, db_rows) = {
             let db = a.db.lock().unwrap();
-            (load_budget(&db)?, db::list(&db)?, load_usage_rows(&db, min_cutoff)?)
+            (load_budget(&db)?, db::list(&db)?, load_usage_rows(&db, usage_cutoff(days, now))?)
         };
 
         let cli_sessions = scan_local_cli_sessions(400);

@@ -27,6 +27,8 @@ export default function LaunchSession({
 }) {
   const initialProject = projects.find((p) => p.id === initial.projectId) ?? projects[0];
   const { issue, about } = initial;
+  /** O pedido fala de um projeto: ele não troca, e o texto ganha mais espaço. */
+  const fixed = !!about || initial.errorId != null || !!initial.routine;
   const defaultAgent = cliTools.find((c) => c.available)?.id ?? "claude";
 
   const [projectId, setProjectId] = useState<number>(initialProject?.id ?? 0);
@@ -163,7 +165,7 @@ export default function LaunchSession({
         <div className="row" style={{ alignItems: "stretch" }}>
           <label className="grow">
             {tr.common.project}
-            <select value={projectId} disabled={busy || !!about || initial.errorId != null} onChange={(e) => handleProjectChange(Number(e.target.value))}>
+            <select value={projectId} disabled={busy || fixed} onChange={(e) => handleProjectChange(Number(e.target.value))}>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -250,7 +252,7 @@ export default function LaunchSession({
         <label>
           {tr.aiSessions.taskInitialPrompt}
           <textarea
-            rows={about || initial.errorId != null ? 9 : 4}
+            rows={fixed ? 9 : 4}
             value={prompt}
             disabled={busy}
             onChange={(e) => handlePromptChange(e.target.value)}

@@ -260,7 +260,8 @@ function modelLabel(id: string): string {
 const ALIASES: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable" };
 const CUSTOM_MODEL = "__custom__";
 
-function ActionCard(props: {
+/** A escolha de IA, modelo e esforço. Também é usada nas rotinas. */
+export function ActionCard(props: {
   title: string;
   hint: string;
   action: Action;

@@ -48,6 +48,8 @@ export type InitialLaunch = {
   issue?: IssueRef;
   /** O erro da central que este trabalho conserta. */
   errorId?: number;
+  /** O pedido veio do resultado de uma rotina: o projeto não muda. */
+  routine?: boolean;
   /** A tarefa ou a issue de onde vem o pedido; o texto é montado ao abrir a janela. */
   about?: { title: string; body: string };
   /** Em vez de começar, abre este trabalho. */

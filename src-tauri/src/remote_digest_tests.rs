@@ -194,16 +194,32 @@ fn o_conteudo_troca_os_ids_cobre_segredos_e_nao_leva_o_erro_original() {
     assert_eq!(content(&trim(&d, &scopes), &scopes, &Prefs::default(), false)["notice"], Value::Null);
 }
 
-/// A central de erros aparece no resumo do computador, por fora do `Digest`. Aqui não entra nada.
+/// A central de erros e as rotinas aparecem no resumo do computador, por fora do `Digest`. Aqui não
+/// entra nada, e nenhum outro módulo do celular ou da equipe lê os resultados das rotinas.
 #[test]
-fn a_central_de_erros_nao_vai_ao_celular() {
+fn a_central_de_erros_e_as_rotinas_nao_vao_ao_celular() {
     let scopes = BTreeMap::from([(1, Scope { uuid: LOJA.into(), pr: true, git: true, ai: true }), (2, Scope { uuid: BLOG.into(), pr: true, git: true, ai: true })]);
     let v = content(&trim(&base::sample(), &scopes), &scopes, &Prefs::default(), true);
     let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["day", "fetched", "generated_at", "happened", "locked", "missing", "need", "notice", "projects", "remember", "yesterday"]);
     let here = include_str!("remote_digest.rs");
-    assert!(!here.contains("errors::") && !here.contains("OnScreen"));
+    assert!(!here.contains("errors::") && !here.contains("OnScreen") && !here.contains("routine"));
+    let digest = serde_json::to_value(base::sample()).unwrap();
+    assert!(digest.get("routines").is_none() && digest.get("errors").is_none(), "o que vai ao celular é o `Digest`");
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut folders = vec![src.clone()];
+    while let Some(dir) = folders.pop() {
+        for f in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+            let name = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+            if f.is_dir() {
+                folders.push(f);
+            } else if (name.starts_with("remote") || name.starts_with("org") || name.starts_with("webpush")) && !name.contains("tests") {
+                let text = std::fs::read_to_string(&f).unwrap();
+                assert!(!text.contains("routine_runs") && !text.contains("routines::"), "{name}");
+            }
+        }
+    }
 }
 
 #[test]
