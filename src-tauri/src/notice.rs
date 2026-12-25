@@ -18,7 +18,7 @@ pub fn show(title: &str, body: &str, click: impl Fn() + Send + Sync + 'static) {
 }
 
 /// A janela está na bandeja ou minimizada.
-fn away(app: &AppHandle) -> bool {
+pub(crate) fn away(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("main") else { return true };
     // O Wayland não conta ao app que a janela foi minimizada: sem foco, vale como escondida.
     let minimized = if std::env::var_os("WAYLAND_DISPLAY").is_some() { !window.is_focused().unwrap_or(true) } else { window.is_minimized().unwrap_or(false) };

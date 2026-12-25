@@ -501,6 +501,17 @@ impl Captured {
     }
 }
 
+/// Por que a leitura de fundo não pode usar o servidor agora.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spare {
+    /// Sem conexão reaproveitável neste sistema.
+    Never,
+    /// Desconectado, pausado ou bloqueado, com o motivo.
+    Off(String),
+    /// A pessoa está usando: fica para depois.
+    Busy,
+}
+
 /// Por que uma conexão terminou.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -874,6 +885,23 @@ impl Ssh {
         }
         window.push_back(now);
         Ok(())
+    }
+
+    /// A vez da leitura de fundo (a central de erros): só com a conexão já aberta pela pessoa, com
+    /// canal sobrando e longe do limite por minuto, para nunca atrasar quem está usando o servidor.
+    /// Conta a operação e nunca abre conexão.
+    pub fn spare(&self, t: &Target) -> Result<(), Spare> {
+        // No Windows cada operação disca de novo: vigiar seria martelar o servidor.
+        if self.per_op {
+            return Err(Spare::Never);
+        }
+        self.require_link(t).map_err(Spare::Off)?;
+        let busy = lock(&self.shared.channels).get(&t.id).copied().unwrap_or(0) + 1 >= MAX_CHANNELS;
+        let recent = lock(&self.shared.rate).get(&t.id).map_or(0, |w| w.iter().filter(|t| t.elapsed() <= Duration::from_secs(60)).count());
+        if busy || recent >= RATE_PER_MINUTE / 2 {
+            return Err(Spare::Busy);
+        }
+        self.take_rate(t.id).map_err(|_| Spare::Busy)
     }
 
     // -----------------------------------------------------------------------------------
@@ -1967,12 +1995,12 @@ if [ ! -e "$cp" ]; then echo 'Connection closed by UNKNOWN port 65535' >&2; exit
     }
 
     #[cfg(unix)]
-    fn dials(dir: &Path) -> usize {
+    pub fn dials(dir: &Path) -> usize {
         std::fs::read_to_string(dir.join("conexoes")).unwrap_or_default().lines().count()
     }
 
     #[cfg(unix)]
-    fn confirmed(ssh: &Ssh, ids: &[i64]) {
+    pub fn confirmed(ssh: &Ssh, ids: &[i64]) {
         ssh.prepare().unwrap();
         let text: String = ids.iter().map(|id| format!("sheepdesk-{id} ssh-ed25519 {KEY_A}\n")).collect();
         write_private(&ssh.known_hosts(), &text).unwrap();
@@ -1981,7 +2009,7 @@ if [ ! -e "$cp" ]; then echo 'Connection closed by UNKNOWN port 65535' >&2; exit
     const OP: Limits = Limits { timeout: Duration::from_secs(5), max_bytes: 4096 };
 
     #[cfg(unix)]
-    fn wait(what: &str, ok: impl Fn() -> bool) {
+    pub fn wait(what: &str, ok: impl Fn() -> bool) {
         let started = Instant::now();
         while !ok() {
             assert!(started.elapsed() < Duration::from_secs(10), "esperando: {what}");

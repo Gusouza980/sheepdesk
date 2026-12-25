@@ -46,6 +46,8 @@ export type InitialLaunch = {
   prompt?: string;
   taskId?: number;
   issue?: IssueRef;
+  /** O erro da central que este trabalho conserta. */
+  errorId?: number;
   /** A tarefa ou a issue de onde vem o pedido; o texto é montado ao abrir a janela. */
   about?: { title: string; body: string };
   /** Em vez de começar, abre este trabalho. */

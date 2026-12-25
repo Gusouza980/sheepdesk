@@ -194,6 +194,18 @@ fn o_conteudo_troca_os_ids_cobre_segredos_e_nao_leva_o_erro_original() {
     assert_eq!(content(&trim(&d, &scopes), &scopes, &Prefs::default(), false)["notice"], Value::Null);
 }
 
+/// A central de erros aparece no resumo do computador, por fora do `Digest`. Aqui não entra nada.
+#[test]
+fn a_central_de_erros_nao_vai_ao_celular() {
+    let scopes = BTreeMap::from([(1, Scope { uuid: LOJA.into(), pr: true, git: true, ai: true }), (2, Scope { uuid: BLOG.into(), pr: true, git: true, ai: true })]);
+    let v = content(&trim(&base::sample(), &scopes), &scopes, &Prefs::default(), true);
+    let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["day", "fetched", "generated_at", "happened", "locked", "missing", "need", "notice", "projects", "remember", "yesterday"]);
+    let here = include_str!("remote_digest.rs");
+    assert!(!here.contains("errors::") && !here.contains("OnScreen"));
+}
+
 #[test]
 fn aviso_sai_uma_vez_na_hora_e_so_com_contagens() {
     let (f, d) = (fake(), desk(479));

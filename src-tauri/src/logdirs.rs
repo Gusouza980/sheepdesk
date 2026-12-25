@@ -89,7 +89,7 @@ pub fn glob_match(pattern: &str, name: &str) -> bool {
 }
 
 /// Sem padrão: `*.log`, `*.log.N`, `*.txt`, `*.out` e, só para listar, `*.gz` de log.
-fn default_kind(name: &str) -> Option<bool> {
+pub(crate) fn default_kind(name: &str) -> Option<bool> {
     let lower = name.to_lowercase();
     if let Some(inner) = lower.strip_suffix(".gz") {
         return default_kind(inner).map(|_| true);

@@ -15,6 +15,7 @@ import {
   IconTasks,
   IconUsers,
 } from "./Icons";
+import type { ErrorCounts } from "./errors";
 import Empty from "./Empty";
 import { locale, tr } from "./i18n";
 
@@ -65,6 +66,8 @@ export type Digest = {
   fetched: { project: number; name: string; at: number | null }[];
   missing: { project: number; name: string; source: "git" | "pulls"; reason: string; detail: string }[];
   projects: number;
+  /** Só existe aqui: o resumo do celular não leva isto. */
+  errors: ErrorCounts;
 };
 
 type Prefs = { auto_open: boolean; push: boolean; push_at: number; ai: boolean };
@@ -124,9 +127,10 @@ type Props = {
   onOpenStandup: () => void;
   onOpenRemote: () => void;
   onOpenSettings: () => void;
+  onOpenErrors: () => void;
 };
 
-export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOpenStandup, onOpenRemote, onOpenSettings }: Props) {
+export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOpenStandup, onOpenRemote, onOpenSettings, onOpenErrors }: Props) {
   const [digest, setDigest] = useState<Digest | null>(last);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -229,7 +233,9 @@ export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOp
                 : tr.common.dailyDigest
               : needed.total
                 ? tr.digest.you(plural(needed.total, tr.digest.itemNeeds, tr.digest.itemsNeed))
-                : tr.digest.nothingNeedsYouRightNow}
+                : digest.errors.new + digest.errors.back > 0
+                  ? tr.errors.digestLook
+                  : tr.digest.nothingNeedsYouRightNow}
           </p>
           <p className="muted">
             {digest
@@ -298,6 +304,17 @@ export default function DigestScreen({ waiting, addProject, onOpen, onNeed, onOp
             ))}
           </ul>
         </details>
+      )}
+
+      {digest && digest.errors.new + digest.errors.back > 0 && (
+        <div className="banner warning">
+          <IconAlert size={16} />
+          <span className="grow">
+            <b>{tr.errors.digestTitle}</b>{" "}
+            {[digest.errors.new && tr.errors.digestNew(digest.errors.new), digest.errors.back && tr.errors.digestBack(digest.errors.back)].filter(Boolean).join(" · ")}
+          </span>
+          <button type="button" onClick={onOpenErrors}>{tr.errors.digestOpen}</button>
+        </div>
       )}
 
       {digest && (

@@ -673,6 +673,8 @@ pub(crate) fn delete_session_db(db: &Connection, id: &str) -> Result<(), String>
         .map_err(err)?;
     db.execute("DELETE FROM ai_session_work WHERE session_id = ?1", [id])
         .map_err(err)?;
+    // Um erro que aponte para um trabalho apagado só deixa de mostrá-lo: não impede apagar.
+    let _ = crate::errors::unlink_session(db, id);
     db.execute("DELETE FROM ai_agent_sessions WHERE id = ?1", [id])
         .map(|_| ())
         .map_err(err)
@@ -977,6 +979,7 @@ pub async fn ai_worktree_create_session(
     permission_mode: String,
     task_id: Option<i64>,
     issue: Option<IssueRef>,
+    error_id: Option<i64>,
 ) -> Result<LaunchSessionResult, String> {
     blocking(app, move |a| {
         let made = create_session_sync(
@@ -993,6 +996,9 @@ pub async fn ai_worktree_create_session(
         )?;
         if issue.is_some() {
             work::change(&a.db.lock().unwrap(), &made.session.id, |w| w.issue = issue)?;
+        }
+        if let Some(id) = error_id {
+            crate::errors::link_session(&a.db.lock().unwrap(), id, &made.session.id)?;
         }
         Ok(made)
     })

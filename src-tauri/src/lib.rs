@@ -21,6 +21,7 @@ mod doctor;
 mod docker_ext;
 mod editor;
 mod envfile;
+mod errors;
 mod files;
 mod forge_flow;
 mod forge_review;
@@ -112,6 +113,7 @@ struct App {
     remote: remote::Remote,
     org: org::Org,
     digest: digest::State,
+    errors: errors::Watch,
 }
 
 #[derive(Serialize)]
@@ -231,7 +233,11 @@ impl App {
                     }
                     let containers = engines
                         .entry(location.runner.clone())
-                        .or_insert_with(|| docker::list_containers(&location.runner));
+                        .or_insert_with(|| {
+                            let list = docker::list_containers(&location.runner);
+                            self.errors.keep(&location.runner, &list);
+                            list
+                        });
                     let healths = health_by_engine.entry(location.runner.clone()).or_insert_with(|| match containers {
                         Ok(list) => {
                             let ids: Vec<String> = list.iter().filter(|c| !c.id.is_empty()).map(|c| c.id.clone()).collect();
@@ -1353,21 +1359,23 @@ pub fn run() {
                 composing: Default::default(),
                 handle: app.handle().clone(),
                 digest: Default::default(),
+                errors: Default::default(),
             };
             remote::start(state.clone());
             servers::start(&state);
             org::alerts::start(state.clone());
+            errors::start(state.clone());
             app.manage(state);
             create_tray(app)?;
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Com containers, terminais, cronômetro ou avisos da equipe ativos, fechar a janela só esconde o app.
+            // Com containers, terminais, cronômetro, avisos da equipe ou vigia de erros ativos, fechar a janela só esconde o app.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1379,6 +1387,18 @@ pub fn run() {
             remove_project,
             up,
             compose_cancel,
+            errors::errors_list,
+            errors::errors_count,
+            errors::errors_detail,
+            errors::errors_set_status,
+            errors::errors_see,
+            errors::errors_fix_prompt,
+            errors::errors_explain_text,
+            errors::errors_watches,
+            errors::errors_watch_project,
+            errors::errors_watch_server,
+            errors::errors_notices,
+            errors::errors_check,
             i18n::language_get,
             i18n::language_set,
             remote::remote_status,

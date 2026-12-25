@@ -33,7 +33,7 @@ pub(crate) fn command(program: &str) -> Command {
 }
 
 /// As mensagens do próprio wsl.exe vêm em UTF-16; as dos programas Linux, em UTF-8.
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count() > bytes.len() / 4 {
         let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)

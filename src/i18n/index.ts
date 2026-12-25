@@ -7,6 +7,7 @@ import { app } from "./messages/app";
 import { common } from "./messages/common";
 import { database } from "./messages/database";
 import { digest } from "./messages/digest";
+import { errors } from "./messages/errors";
 import { env } from "./messages/env";
 import { flow } from "./messages/flow";
 import { git } from "./messages/git";
@@ -48,6 +49,7 @@ export const tr = {
   database,
   digest,
   env,
+  errors,
   flow,
   git,
   http,

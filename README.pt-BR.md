@@ -58,6 +58,7 @@ Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mu
 ### 🧰 O dia a dia do projeto, em abas
 
 - **Logs** ao vivo, com filtro por serviço, busca e erros em destaque
+- **Central de erros**: vigia os logs que você escolher (containers, pastas de log e servidores já conectados), junta as repetições, avisa quando surge um erro novo ou um resolvido volta e leva o erro até o conserto com IA. Nunca abre conexão com servidor sozinha
 - **Banco** (MySQL, MariaDB, PostgreSQL): console, explorador, migrations, backup e restauração
 - **Infra**: Redis, caixa de e-mail de desenvolvimento e filas
 - **.env**: cria a partir do `.env.example`, aponta variáveis faltando e guarda presets
@@ -85,7 +86,7 @@ Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mu
 - Cronômetro por tarefa, que continua rodando com o app na bandeja
 - Prioridade, prazo e importação de issues
 - Iniciar a tarefa já criando a branch, e guardar os commits feitos nela
-- **Resumo do dia**: o que precisa de você agora em todos os projetos (revisões, PRs travados, tarefas vencendo, aprovações da IA), o que mudou desde ontem e o que ficou sem commit ou push
+- **Resumo do dia**: o que precisa de você agora em todos os projetos (revisões, PRs travados, tarefas vencendo, aprovações da IA), o que mudou desde ontem e o que ficou sem commit ou push, com a contagem de erros novos nos logs vigiados
 - **Daily / Standup com IA** a partir do que você trabalhou
 
 ### 🤖 Central de IAs

@@ -215,7 +215,7 @@ pub fn parse_ports(text: &str) -> Vec<u16> {
     ports.into_iter().collect()
 }
 
-pub fn list_containers(runner: &Runner) -> Result<Vec<Container>, String> {
+pub fn list_args() -> [String; 4] {
     let format = [
         "{{.ID}}",
         "{{.Names}}",
@@ -227,9 +227,16 @@ pub fn list_containers(runner: &Runner) -> Result<Vec<Container>, String> {
         "{{.Image}}",
     ]
     .join("\t");
-    let out = runner.run(None, "docker", &["ps", "-a", "--format", &format])?;
-    Ok(out
-        .lines()
+    ["ps".into(), "-a".into(), "--format".into(), format]
+}
+
+pub fn list_containers(runner: &Runner) -> Result<Vec<Container>, String> {
+    let args = list_args();
+    Ok(parse_list(&runner.run(None, "docker", &args.each_ref().map(String::as_str))?))
+}
+
+pub fn parse_list(out: &str) -> Vec<Container> {
+    out.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split('\t').collect();
             (f.len() == 8).then(|| Container {
@@ -243,7 +250,7 @@ pub fn list_containers(runner: &Runner) -> Result<Vec<Container>, String> {
                 image: f[7].into(),
             })
         })
-        .collect())
+        .collect()
 }
 
 pub fn belongs_to(c: &Container, location: &Location) -> bool {

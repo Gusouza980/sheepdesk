@@ -102,6 +102,7 @@ export default function LaunchSession({
         permissionMode,
         taskId: initial.taskId ?? null,
         issue: issue ?? null,
+        errorId: initial.errorId ?? null,
       });
 
       const pty = openTerminal({
@@ -162,7 +163,7 @@ export default function LaunchSession({
         <div className="row" style={{ alignItems: "stretch" }}>
           <label className="grow">
             {tr.common.project}
-            <select value={projectId} disabled={busy || !!about} onChange={(e) => handleProjectChange(Number(e.target.value))}>
+            <select value={projectId} disabled={busy || !!about || initial.errorId != null} onChange={(e) => handleProjectChange(Number(e.target.value))}>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -249,7 +250,7 @@ export default function LaunchSession({
         <label>
           {tr.aiSessions.taskInitialPrompt}
           <textarea
-            rows={about ? 9 : 4}
+            rows={about || initial.errorId != null ? 9 : 4}
             value={prompt}
             disabled={busy}
             onChange={(e) => handlePromptChange(e.target.value)}

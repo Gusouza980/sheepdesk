@@ -1,5 +1,5 @@
 // Tela "Servidores": lista, assistente de cadastro em 4 passos e consulta (logs e status).
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Project } from "./api";
 import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconPlus, IconServer, IconShield, IconTrash, IconX } from "./Icons";
 import { FirewallNotice, ReachField, ViaBadge } from "./OnlineConnection";
@@ -77,14 +77,20 @@ export default function ServersScreen({
   servers,
   blocked,
   changed,
+  initial = null,
+  onInitialOpened,
 }: {
   projects: Project[];
   servers: Server[];
+  /** O servidor a abrir ao entrar. */
+  initial?: number | null;
+  onInitialOpened?: () => void;
   blocked: boolean;
   changed: () => void;
 }) {
   const [editing, setEditing] = useState<{ server: Server | null; step: number } | null>(null);
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState<number | null>(initial);
+  useEffect(() => onInitialOpened?.(), [onInitialOpened]);
   const [error, setError] = useState<unknown>(null);
   const opened = servers.find((s) => s.id === open);
 

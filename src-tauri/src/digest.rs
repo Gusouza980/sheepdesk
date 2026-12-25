@@ -870,8 +870,17 @@ pub(crate) fn intro(a: &App, digest: &Digest, audience: &str, key: &str, force: 
 // Comandos da tela.
 
 #[tauri::command]
-pub(crate) async fn digest_get(app: Managed<'_, App>, force: bool) -> Result<Digest, String> {
-    blocking(app, move |a| collect(&a, force)).await
+pub(crate) async fn digest_get(app: Managed<'_, App>, force: bool) -> Result<OnScreen, String> {
+    blocking(app, move |a| Ok(OnScreen { digest: collect(&a, force)?, errors: crate::errors::counts(&a) })).await
+}
+
+/// O resumo desta tela. A central de erros entra só aqui, por fora do `Digest`, que também vai ao
+/// celular e à IA.
+#[derive(Serialize)]
+pub(crate) struct OnScreen {
+    #[serde(flatten)]
+    digest: Digest,
+    errors: crate::errors::Counts,
 }
 
 #[tauri::command]

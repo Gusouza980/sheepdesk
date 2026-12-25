@@ -70,7 +70,7 @@ struct Allowed {
 /// "direto" (pela internet), "tailscale" ou "wireguard". Só informa a tela: o app não mexe na VPN.
 pub const VIAS: &[&str] = &["direto", "tailscale", "wireguard"];
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Default, Clone, Debug, Serialize, PartialEq)]
 pub struct Server {
     pub id: i64,
     pub name: String,
@@ -243,7 +243,7 @@ pub fn validate(input: &ServerInput) -> Result<ServerInput, String> {
     Ok(out)
 }
 
-fn allowed_dir_for(path: &str, log_dirs: &[String], project_dir: &str) -> Option<String> {
+pub(crate) fn allowed_dir_for(path: &str, log_dirs: &[String], project_dir: &str) -> Option<String> {
     log_dirs
         .iter()
         .map(String::as_str)
@@ -351,6 +351,7 @@ pub fn save(db: &Connection, input: &ServerInput) -> Result<(Server, bool), Stri
 
 pub fn delete(db: &Connection, id: i64) -> Result<(), String> {
     db.execute("DELETE FROM server_projects WHERE server_id = ?1", [id]).map_err(err)?;
+    crate::errors::forget(db, crate::errors::Owner::Server(id))?;
     db.execute("DELETE FROM servers WHERE id = ?1", [id]).map(|_| ()).map_err(err)
 }
 
@@ -384,7 +385,7 @@ fn clean_lines(lines: Vec<String>) -> Vec<String> {
 }
 
 /// `2024-01-15T10:00:00+0000` (journalctl) vira `2024-01-15T10:00:00+00:00`.
-fn iso_offset(token: &str) -> String {
+pub(crate) fn iso_offset(token: &str) -> String {
     let b = token.as_bytes();
     let n = b.len();
     let looks = n >= 24 && token.get(..4).is_some_and(|y| y.bytes().all(|c| c.is_ascii_digit())) && b.get(10) == Some(&b'T');
@@ -538,16 +539,16 @@ pub fn parse_id(text: &str) -> Identity {
 // Operações fixas.
 
 pub(crate) const LOGS: Limits = Limits { timeout: Duration::from_secs(30), max_bytes: 4 * 1024 * 1024 };
-const SMALL: Limits = Limits { timeout: Duration::from_secs(20), max_bytes: 512 * 1024 };
+pub(crate) const SMALL: Limits = Limits { timeout: Duration::from_secs(20), max_bytes: 512 * 1024 };
 
-fn docker<'a>(s: &Server, args: &[&'a str]) -> Vec<&'a str> {
+pub(crate) fn docker<'a>(s: &Server, args: &[&'a str]) -> Vec<&'a str> {
     let mut all: Vec<&str> = if s.docker_sudo { vec!["sudo", "-n", "docker"] } else { vec!["docker"] };
     all.extend_from_slice(args);
     all
 }
 
 /// Falha do comando remoto (o ssh conectou, o comando reclamou).
-fn remote_failed(out: &Captured, port: u16) -> Option<String> {
+pub(crate) fn remote_failed(out: &Captured, port: u16) -> Option<String> {
     (out.code != Some(0) && out.code.is_some()).then(|| ssh::friendly(if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr }, port))
 }
 
@@ -1010,6 +1011,7 @@ pub async fn server_save(app: State<'_, App>, input: ServerInput) -> Result<Serv
             }
             if moved {
                 ssh.forget(saved.id)?;
+                crate::errors::restart(&a.db.lock().unwrap(), crate::errors::Owner::Server(saved.id))?;
             }
         }
         // Banco tirado do cadastro: a senha dele sai do cofre.
@@ -1150,6 +1152,7 @@ pub fn start(app: &App) {
         }
         crate::investigate::stop_server(&app, id, ts!("A conexão com o servidor foi encerrada: a investigação parou. Nada é reconectado sozinho.", "The connection to the server ended: the investigation stopped. Nothing reconnects on its own."));
         let _ = tauri::Emitter::emit(&app.handle, "servers-changed", id);
+        app.errors.wake();
     });
 }
 

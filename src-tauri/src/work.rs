@@ -522,11 +522,11 @@ pub async fn ai_session_commit(app: State<'_, App>, id: String, message: String)
 // Começar ------------------------------------------------------------------------------------------
 
 /// O pedido é digitado em um shell, onde uma tabulação pediria para completar o comando.
-fn no_tabs(text: &str) -> String {
+pub(crate) fn no_tabs(text: &str) -> String {
     text.replace('\t', "    ")
 }
 
-fn rules_text(rules: &[String]) -> String {
+pub(crate) fn rules_text(rules: &[String]) -> String {
     if rules.is_empty() {
         return String::new();
     }

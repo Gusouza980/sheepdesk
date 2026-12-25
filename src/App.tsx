@@ -30,6 +30,7 @@ import Sparkline from "./Sparkline";
 import type { DigestItem } from "./DigestScreen";
 import type { AiHubTab } from "./AiHub";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
+import { useErrorCount } from "./errors";
 import { needsAnswer, stageOf } from "./job";
 import type { SnippetItem } from "./SnippetsModal";
 import type { ActiveTunnel } from "./TunnelModal";
@@ -53,6 +54,7 @@ const ProjectChatDrawer = lazy(() => import("./ProjectChatDrawer"));
 const TestRunnerTab = lazy(() => import("./TestRunnerTab"));
 const TunnelModal = lazy(() => import("./TunnelModal"));
 const PrInbox = lazy(() => import("./PrInbox"));
+const ErrorsScreen = lazy(() => import("./ErrorsScreen"));
 const UnifiedLogs = lazy(() => import("./UnifiedLogs"));
 const SnippetsScreen = lazy(() => import("./SnippetsModal"));
 const RunSnippetModal = lazy(() => import("./SnippetsModal").then((m) => ({ default: m.RunSnippetModal })));
@@ -137,7 +139,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("containers");
   /** Telas que não pertencem a um projeto. */
   const [screen, setScreen] = useState<
-    "digest" | "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "snippets" | "servers" | "org" | null
+    "digest" | "tasks" | "settings" | "repos" | "ai-hub" | "terminals" | "pr-inbox" | "unified-logs" | "errors" | "snippets" | "servers" | "org" | null
   >(null);
   /** A parte de Configurações a mostrar ao abrir. */
   const [settingsAt, setSettingsAt] = useState<string | null>(null);
@@ -156,6 +158,7 @@ export default function App() {
   const generalTerminals = screen === "terminals";
   const prInbox = screen === "pr-inbox";
   const unifiedLogs = screen === "unified-logs";
+  const errorsScreen = screen === "errors";
   const snippetsScreen = screen === "snippets";
   const serversScreen = screen === "servers";
   const orgScreen = screen === "org";
@@ -166,6 +169,15 @@ export default function App() {
     setScreen("org");
     setOrgHome((n) => n + 1);
   }, []));
+  /** Muda a cada clique no aviso: a tela volta para a lista. */
+  const [errorsHome, setErrorsHome] = useState(0);
+  const errorCount = useErrorCount(useCallback(() => {
+    setScreen("errors");
+    setErrorsHome((n) => n + 1);
+  }, []));
+  /** O servidor que a central de erros pediu para abrir. */
+  const [serverAt, setServerAt] = useState<number | null>(null);
+  const serverOpened = useCallback(() => setServerAt(null), []);
   const [servers, setServers] = useState<Server[]>([]);
   const [serversBlocked, setServersBlocked] = useState(false);
   const reloadServers = useCallback(() => {
@@ -686,6 +698,7 @@ export default function App() {
       { id: "nav:tasks", group: tr.app.screen, label: tr.app.allTasks, icon: <IconTasks size={15} />, run: () => setScreen("tasks") },
       { id: "nav:pr-inbox", group: tr.app.screen, label: tr.app.globalPrMrInbox, icon: <IconPullRequest size={15} />, run: () => setScreen("pr-inbox") },
       { id: "nav:unified-logs", group: tr.app.screen, label: tr.app.unifiedMultiServiceLogs, icon: <IconLogs size={15} />, run: () => setScreen("unified-logs") },
+      { id: "nav:errors", group: tr.app.screen, label: tr.errors.title, hint: tr.errors.watchTab, icon: <IconAlert size={15} />, run: () => setScreen("errors") },
       { id: "nav:snippets", group: tr.app.screen, label: tr.app.parameterizedSnippetsRunbooks, icon: <IconCommand size={15} />, run: () => setScreen("snippets") },
       { id: "nav:ai-hub", group: tr.app.screen, label: tr.app.aiHubSessionsUsageHistoryRules, icon: <IconCpu size={15} />, run: () => openAiHub("sessions") },
       { id: "nav:ai-usage", group: tr.app.screen, label: tr.app.aiUsageCosts, icon: <IconSparkles size={15} />, run: () => openAiHub("usage") },
@@ -881,6 +894,14 @@ export default function App() {
     },
     { id: "unified-logs", label: tr.app.unifiedLogs, icon: <IconLogs size={16} />, active: unifiedLogs, open: () => setScreen("unified-logs") },
     {
+      id: "errors",
+      label: tr.errors.title,
+      icon: <IconAlert size={16} />,
+      active: errorsScreen,
+      open: () => setScreen("errors"),
+      badge: errorCount > 0 ? { text: errorCount, title: tr.errors.menuCount(errorCount), warn: true } : undefined,
+    },
+    {
       id: "servers",
       label: tr.common.servers,
       icon: <IconServer size={16} />,
@@ -1058,6 +1079,8 @@ export default function App() {
                     ? tr.app.pullRequestsMenu
                     : unifiedLogs
                       ? tr.app.unifiedLogs2
+                      : errorsScreen
+                        ? tr.errors.title
                       : serversScreen
                         ? tr.common.servers
                       : orgScreen
@@ -1112,6 +1135,8 @@ export default function App() {
                 <span>{tr.app.openPullRequestsAndMergeRequests}</span>
               ) : unifiedLogs ? (
                 <span>{tr.app.realTimeTimelineCombiningMultipleServices}</span>
+              ) : errorsScreen ? (
+                <span>{tr.errors.subtitle}</span>
               ) : serversScreen ? (
                 <span>{tr.app.onlineProjectsLogsAndStatusOver}</span>
               ) : orgScreen ? (
@@ -1291,6 +1316,31 @@ export default function App() {
                 onOpenStandup={() => setStandupOpen(true)}
                 onOpenRemote={() => setRemoteOpen(true)}
                 onOpenSettings={() => setScreen("settings")}
+                onOpenErrors={() => setScreen("errors")}
+              />
+            )}
+
+            {data && errorsScreen && (
+              <ErrorsScreen
+                key={errorsHome}
+                projects={data.projects}
+                servers={servers}
+                serversChanged={reloadServers}
+                addProject={() => setAdding(true)}
+                openLogs={(id) => {
+                  openProject(id);
+                  setTab("logs");
+                }}
+                openServer={(id) => {
+                  setServerAt(id);
+                  setScreen("servers");
+                }}
+                startWork={(launch) => openAiHub("sessions", launch)}
+                explain={setExplaining}
+                createTask={async (id, title, notes) => {
+                  await api.addTask(id, title, notes);
+                  await store.reload();
+                }}
               />
             )}
 
@@ -1312,7 +1362,7 @@ export default function App() {
             {data && unifiedLogs && <UnifiedLogs projects={data.projects} addProject={() => setAdding(true)} />}
 
             {data && serversScreen && (
-              <ServersScreen projects={data.projects} servers={servers} blocked={serversBlocked} changed={reloadServers} />
+              <ServersScreen projects={data.projects} servers={servers} blocked={serversBlocked} changed={reloadServers} initial={serverAt} onInitialOpened={serverOpened} />
             )}
 
             {data && snippetsScreen && (
