@@ -606,7 +606,7 @@ enum RunError {
 /// O mestre morre junto com o app, mesmo se o app cair (só Linux; nos outros, `clean_orphans`).
 /// O sinal é da THREAD que criou o processo, por isso ela vive enquanto o mestre viver.
 #[cfg(target_os = "linux")]
-fn die_with_app(cmd: &mut Command) {
+pub(crate) fn die_with_app(cmd: &mut Command) {
     let parent = std::process::id();
     // SAFETY: só chamadas seguras entre fork e exec (prctl, getppid), sem alocar.
     unsafe {
@@ -623,7 +623,7 @@ fn die_with_app(cmd: &mut Command) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn die_with_app(_cmd: &mut Command) {}
+pub(crate) fn die_with_app(_cmd: &mut Command) {}
 
 static SHARED: LazyLock<Arc<Shared>> = LazyLock::new(Default::default);
 

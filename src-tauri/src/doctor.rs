@@ -40,10 +40,10 @@ pub struct Check {
 }
 
 impl Check {
-    fn new(state: State, text: impl Into<String>) -> Check {
+    pub(crate) fn new(state: State, text: impl Into<String>) -> Check {
         Check { id: String::new(), state, text: text.into(), fix: String::new(), command: String::new(), link: String::new(), detail: String::new() }
     }
-    fn fix(mut self, fix: &str, command: impl Into<String>) -> Check {
+    pub(crate) fn fix(mut self, fix: &str, command: impl Into<String>) -> Check {
         self.fix = fix.into();
         self.command = command.into();
         self
@@ -398,7 +398,7 @@ fn ai_cli(a: &App, id: &str, private: &Private) -> Check {
     }
 }
 
-fn examine(a: &App, id: &str) -> Check {
+pub(crate) fn examine(a: &App, id: &str) -> Check {
     let private = Private::of(a);
     match id {
         "git" => git(&private),

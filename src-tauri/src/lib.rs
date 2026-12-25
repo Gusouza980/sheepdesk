@@ -28,6 +28,7 @@ mod forge_review;
 mod git;
 mod github;
 mod gitlab;
+mod harness;
 mod health;
 mod http;
 mod httpclient;
@@ -116,6 +117,7 @@ struct App {
     digest: digest::State,
     errors: errors::Watch,
     routines: routines::Watch,
+    harness: harness::Talks,
 }
 
 #[derive(Serialize)]
@@ -491,6 +493,7 @@ async fn remove_project(app: State<'_, App>, id: i64) -> Result<(), String> {
     blocking(app, move |a| {
         a.cache.lock().unwrap().remove(&id);
         a.remote.digest_forget_project(id);
+        a.harness.cancel_project(id);
         let db = a.db.lock().unwrap();
         db::remove(&db, id)?;
         a.routines.drop_stale(&db);
@@ -1366,6 +1369,7 @@ pub fn run() {
                 digest: Default::default(),
                 errors: Default::default(),
                 routines: Default::default(),
+                harness: Default::default(),
             };
             remote::start(state.clone());
             servers::start(&state);
@@ -1377,12 +1381,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Com containers, terminais, cronômetro, avisos da equipe, vigia de erros ou rotinas ativos, fechar a janela só esconde o app.
+            // Com containers, terminais, cronômetro, avisos da equipe, vigia de erros, rotinas ou conversas ativos, fechar a janela só esconde o app.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1847,7 +1851,19 @@ pub fn run() {
             config_io::config_sync_status,
             config_io::config_sync_push,
             config_io::config_sync_pull,
-            timesheet::timesheet_report
+            timesheet::timesheet_report,
+            harness::harness_overview,
+            harness::harness_setup,
+            harness::harness_install,
+            harness::harness_doc_read,
+            harness::harness_doc_save,
+            harness::harness_talk_start,
+            harness::harness_talk,
+            harness::harness_talk_send,
+            harness::harness_talk_retry,
+            harness::harness_talk_cancel,
+            harness::harness_talk_remove,
+            harness::harness_talk_terminal
         ])
         .build(tauri::generate_context!())
         .expect(ts!("erro ao iniciar o SheepDesk", "error while starting SheepDesk"))
@@ -1857,6 +1873,7 @@ pub fn run() {
                 // Tempo com o app fechado não é contado.
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 routines::shutdown(&state);
+                state.harness.shutdown();
                 state.terminals.close_all();
                 logs::shutdown();
                 investigate::shutdown();

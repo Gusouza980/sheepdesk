@@ -1,0 +1,308 @@
+//! O bc-harness e o planejamento dentro do app: preparar, acompanhar os documentos e conversar com a
+//! IA que os escreve. O plugin é o original, numa versão fixa (`kit`); a tela só cuida do caminho.
+
+mod docs;
+mod history;
+mod kit;
+mod talk;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
+pub use talk::{forget_project, prepare, Talks};
+
+use crate::ai;
+use crate::doctor::{self, Check, State};
+use crate::runner::Location;
+use crate::{blocking, App};
+use docs::{Content, Feature, Step, StepDoc};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use talk::{Activity, Launch, Talk};
+use tauri::{Emitter, State as Managed};
+
+fn supported() -> Result<(), String> {
+    if cfg!(target_os = "linux") {
+        Ok(())
+    } else {
+        Err(ts!("O planejamento com o bc-harness só funciona no Linux por enquanto.", "Planning with bc-harness only works on Linux for now.").into())
+    }
+}
+
+fn place(a: &App, project: i64) -> Result<Location, String> {
+    supported()?;
+    let location = a.load(&a.project(project)?, false)?.location;
+    if Path::new(&location.host_dir).is_dir() {
+        Ok(location)
+    } else {
+        Err(tr!("Pasta do projeto não encontrada: {}", "Project folder not found: {}", location.host_dir))
+    }
+}
+
+fn root(a: &App, project: i64) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(place(a, project)?.host_dir))
+}
+
+fn launch(a: &App, project: i64) -> Result<Launch, String> {
+    let location = place(a, project)?;
+    let plugin = kit::verified(&a.data_dir)?;
+    let claude = ai::find_tool("claude").ok_or(ts!("O Claude Code não foi encontrado. Abra Preparar.", "Claude Code was not found. Open Set up."))?;
+    Ok(Launch { claude, plugin, dir: location.exec_dir, home: history::claude_home(), sandbox: kit::sandbox(), idle: talk::IDLE })
+}
+
+#[derive(Serialize)]
+pub struct Overview {
+    /// Por que não funciona neste computador.
+    unsupported: Option<String>,
+    /// O plugin está baixado e intacto.
+    ready: bool,
+    version: &'static str,
+    project: Vec<StepDoc>,
+    features: Vec<Feature>,
+    talks: Vec<Talk>,
+    /// O ralph já concluiu fases: mudar o arquivo de fases zera isso.
+    progress: bool,
+}
+
+#[tauri::command]
+pub async fn harness_overview(app: Managed<'_, App>, project: i64) -> Result<Overview, String> {
+    blocking(app, move |a| {
+        if let Err(why) = supported() {
+            return Ok(Overview { unsupported: Some(why), ready: false, version: kit::VERSION, project: vec![], features: vec![], talks: vec![], progress: false });
+        }
+        let root = root(&a, project)?;
+        let talks = talk::list(&a.db.lock().unwrap(), project)?;
+        Ok(Overview {
+            unsupported: None,
+            ready: kit::verified(&a.data_dir).is_ok(),
+            version: kit::VERSION,
+            project: docs::project_docs(&root),
+            features: docs::features(&root),
+            talks,
+            progress: docs::has_progress(&root),
+        })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct SetupItem {
+    id: &'static str,
+    name: &'static str,
+    check: Check,
+}
+
+fn plugin_check(data: &Path) -> Check {
+    match kit::state(&kit::dir(data), kit::DIGEST) {
+        kit::Copy::Ready => Check::new(State::Ok, tr!("Versão {}, conferida", "Version {}, verified", kit::VERSION)),
+        kit::Copy::Missing => Check::new(State::Attention, ts!("Ainda não foi baixado", "Not downloaded yet")).fix(
+            ts!("O app baixa do GitHub a versão que testamos e a guarda só para ele. O plugin do seu Claude Code não muda.", "The app downloads the version we tested from GitHub and keeps it for itself. Your Claude Code plugin does not change."),
+            "",
+        ),
+        kit::Copy::Changed => Check::new(State::Attention, ts!("A cópia foi alterada", "The copy was changed")).fix(ts!("Baixe de novo: o app não usa uma cópia diferente da testada.", "Download it again: the app does not use a copy other than the tested one."), ""),
+    }
+}
+
+#[tauri::command]
+pub async fn harness_setup(app: Managed<'_, App>, project: i64) -> Result<Vec<SetupItem>, String> {
+    blocking(app, move |a| {
+        let location = place(&a, project)?;
+        let item = |id, name, check| SetupItem { id, name, check };
+        // O login do Claude é a parte lenta: as outras andam junto.
+        Ok(std::thread::scope(|s| {
+            let claude = s.spawn(|| match ai::find_tool("claude") {
+                Some(_) => doctor::examine(&a, "claude-cli"),
+                None => Check::new(State::Attention, ts!("Não instalado", "Not installed")).fix(ts!("É ele que conversa e escreve os documentos.", "It is what talks and writes the documents."), "curl -fsSL https://claude.ai/install.sh | bash"),
+            });
+            let codex = s.spawn(|| doctor::examine(&a, "codex-cli"));
+            let git = doctor::examine(&a, "git");
+            let repo = match location.runner.run(Some(&location.exec_dir), "git", &["rev-parse", "--git-dir"]) {
+                Ok(_) => Check::new(State::Ok, ts!("O projeto usa Git", "The project uses Git")),
+                Err(_) => Check::new(State::Attention, ts!("O projeto não usa Git", "The project does not use Git")).fix(ts!("Dá para planejar. Para executar as fases ele será necessário.", "You can plan. Running the phases will need it."), "git init"),
+            };
+            let sandbox = if kit::sandbox() {
+                Check::new(State::Ok, ts!("Ativa: os comandos da IA só escrevem no projeto", "On: the AI's commands can only write to the project"))
+            } else {
+                Check::new(State::Optional, ts!("Indisponível", "Unavailable")).fix(
+                    ts!("Dá para planejar sem ela: os comandos da IA ficam bloqueados, e ela confere os documentos só lendo.", "You can plan without it: the AI's commands stay blocked, and it checks the documents by reading only."),
+                    "sudo apt install bubblewrap socat",
+                )
+            };
+            let tests = crate::tests_runner::detect_frameworks_in_location(&location);
+            let tests = match tests.first() {
+                Some(t) => Check::new(State::Ok, format!("{}: {}", t.label, t.command)),
+                None => Check::new(State::Optional, ts!("Nenhum encontrado", "None found")).fix(ts!("Dá para planejar. Na execução, são os testes que dizem se uma fase ficou boa.", "You can plan. When running, the tests are what tells whether a phase is good."), ""),
+            };
+            let gone = |_| Check::new(State::Attention, ts!("Não consegui conferir", "Could not check"));
+            vec![
+                item("claude", "Claude Code", claude.join().unwrap_or_else(gone)),
+                item("plugin", "bc-harness", plugin_check(&a.data_dir)),
+                item("git", "Git", git),
+                item("repo", ts!("Repositório", "Repository"), repo),
+                item("sandbox", ts!("Proteção dos comandos", "Command protection"), sandbox),
+                item("tests", ts!("Testes do projeto", "Project tests"), tests),
+                item("codex", "OpenAI Codex", codex.join().unwrap_or_else(gone)),
+            ]
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn harness_install(app: Managed<'_, App>) -> Result<(), String> {
+    blocking(app, |a| {
+        supported()?;
+        if a.harness.any() {
+            return Err(ts!("Espere a conversa em andamento terminar.", "Wait for the ongoing conversation to finish.").into());
+        }
+        kit::fetch(kit::SOURCE, kit::COMMIT, kit::DIGEST, &kit::dir(&a.data_dir))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn harness_doc_read(app: Managed<'_, App>, project: i64, path: String) -> Result<Content, String> {
+    blocking(app, move |a| docs::read(&root(&a, project)?, &path)).await
+}
+
+#[tauri::command]
+pub async fn harness_doc_save(app: Managed<'_, App>, project: i64, path: String, text: String, hash: String) -> Result<Content, String> {
+    blocking(app, move |a| {
+        if a.harness.busy(project) {
+            return Err(ts!("O Claude está mexendo nos documentos agora. Salve quando ele terminar: o que você escreveu continua aqui.", "Claude is working on the documents now. Save when it finishes: what you wrote stays here.").into());
+        }
+        docs::save(&root(&a, project)?, &path, &text, &hash)
+    })
+    .await
+}
+
+#[derive(Clone, Serialize)]
+struct Changed {
+    project: i64,
+    talk: i64,
+    step: Step,
+    status: String,
+}
+
+fn say(a: &App, project: i64, id: i64, message: String) -> Result<(), String> {
+    let launch = launch(a, project)?;
+    let handle = a.handle.clone();
+    a.harness.say(
+        &a.db,
+        launch,
+        id,
+        message,
+        Arc::new(move |t: &Talk| {
+            let _ = handle.emit("harness-changed", Changed { project: t.project_id, talk: t.id, step: t.step, status: t.status.clone() });
+        }),
+    )
+}
+
+/// Começa uma etapa. No plano, `text` é o pedido da melhoria; nas outras, um complemento opcional.
+#[tauri::command]
+pub async fn harness_talk_start(app: Managed<'_, App>, project: i64, step: Step, text: String) -> Result<i64, String> {
+    blocking(app, move |a| {
+        // Tudo que pode recusar vem antes de criar arquivo ou conversa.
+        launch(&a, project)?;
+        if a.harness.busy(project) {
+            return Err(ts!("O Claude ainda está respondendo neste projeto. Espere ou cancele.", "Claude is still answering in this project. Wait or cancel.").into());
+        }
+        let text = text.trim();
+        let (request, extra) = if step == Step::Plan {
+            if text.is_empty() {
+                return Err(ts!("Escreva o que você quer melhorar.", "Write what you want to improve.").into());
+            }
+            let path = docs::write_request(&root(&a, project)?, text)?;
+            (path.clone(), path)
+        } else {
+            (String::new(), text.to_string())
+        };
+        let message = format!("{} {extra}", step.command()).trim_end().to_string();
+        let id = talk::create(&a.db.lock().unwrap(), project, step, &request, &message)?;
+        say(&a, project, id, message)?;
+        Ok(id)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct View {
+    talk: Talk,
+    messages: Vec<history::Message>,
+    /// Falso: o Claude Code não tem (ou não tem mais) esta conversa.
+    history: bool,
+    activity: Option<Activity>,
+}
+
+#[tauri::command]
+pub async fn harness_talk(app: Managed<'_, App>, id: i64) -> Result<View, String> {
+    blocking(app, move |a| {
+        let activity = a.harness.activity(id);
+        let talk = talk::get(&a.db.lock().unwrap(), id)?;
+        let messages = history::read(&history::claude_home(), &talk.session);
+        Ok(View { history: messages.is_some(), messages: messages.unwrap_or_default(), activity, talk })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn harness_talk_send(app: Managed<'_, App>, id: i64, text: String) -> Result<(), String> {
+    blocking(app, move |a| {
+        let text = talk::as_answer(&text);
+        if text.is_empty() {
+            return Err(ts!("Escreva uma resposta.", "Write an answer.").into());
+        }
+        let talk = talk::get(&a.db.lock().unwrap(), id)?;
+        if history::file(&history::claude_home(), &talk.session).is_none() {
+            return Err(ts!("O Claude Code não tem mais esta conversa. Comece a etapa de novo: os documentos prontos continuam no projeto.", "Claude Code no longer has this conversation. Start the step again: the finished documents are still in the project.").into());
+        }
+        say(&a, talk.project_id, id, text)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn harness_talk_retry(app: Managed<'_, App>, id: i64) -> Result<(), String> {
+    blocking(app, move |a| {
+        let talk = talk::get(&a.db.lock().unwrap(), id)?;
+        say(&a, talk.project_id, id, talk::again(&talk, &history::claude_home())?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn harness_talk_cancel(app: Managed<'_, App>, id: i64) -> Result<(), String> {
+    blocking(app, move |a| {
+        a.harness.cancel(id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn harness_talk_remove(app: Managed<'_, App>, id: i64) -> Result<(), String> {
+    blocking(app, move |a| talk::remove(&a.db.lock().unwrap(), id)).await
+}
+
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Passa a conversa para o terminal (devolve o comando) ou de volta para o app.
+#[tauri::command]
+pub async fn harness_talk_terminal(app: Managed<'_, App>, id: i64, on: bool) -> Result<String, String> {
+    blocking(app, move |a| {
+        if !on {
+            talk::set_terminal(&a.db.lock().unwrap(), id, false)?;
+            return Ok(String::new());
+        }
+        let talk = talk::get(&a.db.lock().unwrap(), id)?;
+        let launch = launch(&a, talk.project_id)?;
+        if history::file(&launch.home, &talk.session).is_none() {
+            return Err(ts!("Esta conversa ainda não começou no Claude Code.", "This conversation has not started in Claude Code yet.").into());
+        }
+        talk::set_terminal(&a.db.lock().unwrap(), id, true)?;
+        Ok(format!("{} --plugin-dir {} --resume {}", quoted(&launch.claude.path), quoted(&launch.plugin.to_string_lossy()), talk.session))
+    })
+    .await
+}

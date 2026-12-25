@@ -1,0 +1,127 @@
+// Planejamento com o bc-harness. O Rust lê os documentos, confere o plugin e conversa com o Claude Code.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect } from "react";
+import type { Check } from "./Doctor";
+import { notifyAway } from "./notifications";
+import { closeSession, openTerminal, select, sessionsOf, type Session } from "./terminals";
+import { tr } from "./i18n";
+
+export type Step = "description" | "stories" | "database" | "phases" | "plan";
+export type DocState = "missing" | "invalid" | "stale" | "ready";
+export type HarnessDoc = { path: string; name: string; state: DocState; problems: string[] };
+export type Feature = { slug: string; title: string; docs: HarnessDoc[] };
+export type TalkStatus = "running" | "waiting" | "failed" | "canceled" | "interrupted" | "terminal";
+export type Talk = {
+  id: number;
+  project_id: number;
+  step: Step;
+  feature: string;
+  request: string;
+  status: TalkStatus;
+  error: string;
+  /** A mensagem que ficou sem resposta. */
+  pending: string;
+  cost: number;
+  created_at: number;
+  updated_at: number;
+};
+export type Overview = {
+  unsupported: string | null;
+  ready: boolean;
+  version: string;
+  project: { step: Step; doc: HarnessDoc }[];
+  features: Feature[];
+  talks: Talk[];
+  progress: boolean;
+};
+export type SetupItem = { id: string; name: string; check: Check };
+export type DocContent = { path: string; text: string; hash: string };
+export type TalkView = {
+  talk: Talk;
+  messages: { role: "person" | "ai" | "start"; text: string }[];
+  history: boolean;
+  activity: { text: string; tool: string; target: string; started_at: number } | null;
+};
+type Changed = { project: number; talk: number; step: Step; status: TalkStatus };
+
+export const harnessApi = {
+  overview: (project: number) => invoke<Overview>("harness_overview", { project }),
+  setup: (project: number) => invoke<SetupItem[]>("harness_setup", { project }),
+  install: () => invoke<void>("harness_install"),
+  read: (project: number, path: string) => invoke<DocContent>("harness_doc_read", { project, path }),
+  save: (project: number, path: string, text: string, hash: string) => invoke<DocContent>("harness_doc_save", { project, path, text, hash }),
+  start: (project: number, step: Step, text: string) => invoke<number>("harness_talk_start", { project, step, text }),
+  talk: (id: number) => invoke<TalkView>("harness_talk", { id }),
+  send: (id: number, text: string) => invoke<void>("harness_talk_send", { id, text }),
+  retry: (id: number) => invoke<void>("harness_talk_retry", { id }),
+  cancel: (id: number) => invoke<void>("harness_talk_cancel", { id }),
+  remove: (id: number) => invoke<void>("harness_talk_remove", { id }),
+};
+
+/** Avisa quando uma resposta termina, mesmo em outra tela ou com o app na bandeja. */
+export function useHarnessNotices(name: (project: number) => string) {
+  useEffect(() => {
+    const off = listen<Changed>("harness-changed", ({ payload: c }) => {
+      if (c.status === "waiting") notifyAway(tr.harness.answered, `${name(c.project)}: ${tr.harness.stepName(c.step)}`, "info");
+      if (c.status === "failed") notifyAway(tr.harness.answerFailed, `${name(c.project)}: ${tr.harness.stepName(c.step)}`, "warn");
+    }).catch(() => () => {});
+    return () => void off.then((f) => f());
+  }, [name]);
+}
+
+export function onHarnessChanged(project: number, changed: () => void) {
+  const off = listen<Changed>("harness-changed", ({ payload }) => payload.project === project && changed()).catch(() => () => {});
+  return () => void off.then((f) => f());
+}
+
+// ---------------------------------------------------------------- a conversa no terminal
+
+const inTerminal = new Map<number, Session>();
+
+/** O terminal desta conversa, enquanto ele existir. */
+export function talkTerminal(talk: Talk): Session | undefined {
+  const session = inTerminal.get(talk.id);
+  return session && !session.exited && sessionsOf(talk.project_id).includes(session) ? session : undefined;
+}
+
+export async function openTalkTerminal(talk: Talk) {
+  const command = await invoke<string>("harness_talk_terminal", { id: talk.id, on: true });
+  // `exec`: ao sair do Claude o terminal termina, e a conversa volta para o app.
+  inTerminal.set(talk.id, openTerminal({ projectId: talk.project_id, title: tr.harness.stepName(talk.step), shell: "default", command: `exec ${command}` }));
+}
+
+export function showTalkTerminal(talk: Talk) {
+  const session = talkTerminal(talk);
+  if (session) select(session);
+}
+
+export async function leaveTalkTerminal(talk: Talk) {
+  const session = talkTerminal(talk);
+  if (session) closeSession(session);
+  inTerminal.delete(talk.id);
+  await invoke<string>("harness_talk_terminal", { id: talk.id, on: false });
+}
+
+/** O nome da melhoria enquanto ela não tem documento: vem do arquivo do pedido. */
+export const requestName = (talk: Talk) => talk.request.split("/").pop()?.replace(/\.md$/, "").replace(/-/g, " ") ?? "";
+
+// ---------------------------------------------------------------- rascunhos
+
+const key = (id: number | string) => `harness.draft.${id}`;
+/** O que a pessoa digitou e ainda não enviou sobrevive a trocar de tela e a fechar o app. */
+export const draftOf = (id: number | string) => localStorage.getItem(key(id)) ?? "";
+type DocDraft = { text: string; hash: string };
+/** A edição de um documento, com a versão de que ela partiu. */
+export function docDraftOf(project: number, path: string): DocDraft | null {
+  try {
+    return JSON.parse(draftOf(`doc.${project}.${path}`)) as DocDraft;
+  } catch {
+    return null;
+  }
+}
+export const keepDocDraft = (project: number, path: string, draft: DocDraft | null) => keepDraft(`doc.${project}.${path}`, draft ? JSON.stringify(draft) : "");
+export function keepDraft(id: number | string, text: string) {
+  if (text) localStorage.setItem(key(id), text);
+  else localStorage.removeItem(key(id));
+}

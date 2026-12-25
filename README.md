@@ -59,6 +59,7 @@ It runs on your machine, uses the Docker and Git you already have, and doesn't r
 
 - **Logs**: live, with per-service filters, search, and highlighted errors
 - **Error center**: watches the logs you choose (containers, log folders, and servers you are already connected to), groups repeats, tells you when a new error shows up or a resolved one comes back, and takes it to an AI fix. It never opens a server connection on its own
+- **Planning with bc-harness** (Linux): in the project's Planning tab, talk to Claude Code to go from an idea to a plan split into phases, with the documents alongside, without memorizing commands or opening the terminal. The app downloads and verifies a tested version of [bc-harness](https://github.com/beerandcodeteam/beer-and-code-harness), shows what is ready, in the wrong format or outdated, and keeps the conversation if you cancel or close the app. Running the phases with ralph is not done by the app yet
 - **Scheduled routines**: on the days and times you choose, check dependencies for vulnerabilities, gather the week's errors, summarize the week, review what came into the main branch, or answer a request of your own. A routine only reads, the AI is only called when there is something new, and a daily cap and your budget are checked before each call. They run while the app is open or in the tray
 - **Database** (MySQL, MariaDB, PostgreSQL): console, explorer, migrations, backup, and restore
 - **Infra**: Redis, development mailbox, and queues

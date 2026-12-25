@@ -7,7 +7,7 @@ import { IconAlert, IconCheck, IconCopy, IconExternalLink, IconRefresh, IconShie
 import { language, tr } from "./i18n";
 
 type Item = { id: string; group: "base" | "accounts" | "ai"; name: string };
-type Check = { id: string; state: "ok" | "optional" | "attention"; text: string; fix: string; command: string; link: string; detail: string };
+export type Check = { id: string; state: "ok" | "optional" | "attention"; text: string; fix: string; command: string; link: string; detail: string };
 
 /** Onde, em Configurações, se resolve cada item. */
 const PLACE: Record<string, string> = {
@@ -168,7 +168,7 @@ function Row({ item, check, goTo }: { item: Item; check?: Check; goTo: (section:
   );
 }
 
-function Command({ text }: { text: string }) {
+export function Command({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="doctor-command">

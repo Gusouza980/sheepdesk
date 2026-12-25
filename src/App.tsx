@@ -40,6 +40,7 @@ import { serversApi, type Server } from "./servers";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
 const DigestScreen = lazy(() => import("./DigestScreen"));
+const PlanningTab = lazy(() => import("./PlanningTab"));
 const GitTab = lazy(() => import("./GitTab"));
 const HttpClient = lazy(() => import("./HttpClient"));
 const AiSettings = lazy(() => import("./AiSettings"));
@@ -112,6 +113,7 @@ import {
   IconZap,
   SheepLogo,
 } from "./Icons";
+import { useHarnessNotices } from "./harness";
 import { useInboxCount } from "./inbox";
 import { decimal, isBackendMessage, language, tr } from "./i18n";
 
@@ -124,7 +126,7 @@ const dot = (p: Project) => (usesDocker(p) ? level(p) : "none");
 
 type Pending = { id: number; service: string | null; environment: boolean; conflicts: Conflict[] };
 
-type Tab = "containers" | "logs" | "db" | "infra" | "env" | "http" | "tests" | "terminals" | "git" | "prs" | "tasks" | "online";
+type Tab = "containers" | "logs" | "db" | "infra" | "env" | "http" | "tests" | "terminals" | "git" | "prs" | "tasks" | "plan" | "online";
 /** Abas que só existem com compose. */
 const DOCKER_TABS: Tab[] = ["containers", "logs", "infra"];
 
@@ -179,6 +181,9 @@ export default function App() {
     setScreen("errors");
     setErrorsHome((n) => n + 1);
   }, []));
+  const names = useRef(new Map<number, string>());
+  names.current = new Map(data?.projects.map((p) => [p.id, p.name]));
+  useHarnessNotices(useCallback((id: number) => names.current.get(id) ?? "", []));
   /** Muda a cada clique no aviso ou num resultado do resumo. `run`: o resultado a abrir. */
   const [routinesHome, setRoutinesHome] = useState<{ n: number; run?: number }>({ n: 0 });
   const openRoutines = useCallback((run?: number) => {
@@ -761,6 +766,7 @@ export default function App() {
         { id: "git", label: "Git" },
         { id: "prs", label: "Pull Requests" },
         { id: "tasks", label: tr.app.tasks },
+        { id: "plan", label: tr.harness.tab },
       ];
       for (const t of tabs.filter((t) => usesDocker(project) || !DOCKER_TABS.includes(t.id))) {
         list.push({
@@ -2220,6 +2226,10 @@ function ProjectPage(props: {
           {tr.app.tasks}
           {pendingTasks > 0 && <span className="tab-count">{pendingTasks}</span>}
         </button>
+        <button className={tab === "plan" ? "active" : ""} onClick={() => props.setTab("plan")}>
+          <IconColumns size={15} />
+          {tr.harness.tab}
+        </button>
         {props.servers.length > 0 && (
           <button
             className={(tab === "online" ? "active " : "") + (props.servers.some((s) => s.environment === "producao") ? "tab-prod" : "")}
@@ -2304,6 +2314,8 @@ function ProjectPage(props: {
         )}
 
         {tab === "tests" && <TestRunnerTab project={p} openSettings={props.openSettings} />}
+
+        {tab === "plan" && <PlanningTab key={p.id} project={p.id} goTerminals={() => props.setTab("terminals")} />}
 
         {tab === "prs" && (
           <PullRequests
