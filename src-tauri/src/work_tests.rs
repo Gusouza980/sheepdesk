@@ -326,10 +326,15 @@ fn limpar_conta_commits_fora_de_uma_branch() {
 fn a_pasta_do_projeto_nunca_e_removida() {
     let lab = Lab::new("casa");
     let home = lab.app().to_string_lossy().into_owned();
-    let link = lab.root.join("atalho");
-    std::os::unix::fs::symlink(lab.app(), &link).unwrap();
+    let mut paths = vec![home.clone(), format!("{home}/"), format!("{home}/../app")];
+    #[cfg(unix)]
+    {
+        let link = lab.root.join("atalho");
+        std::os::unix::fs::symlink(lab.app(), &link).unwrap();
+        paths.push(link.to_string_lossy().into_owned());
+    }
     git(&lab.app(), &["switch", "-qc", "feat/y"]);
-    for path in [home.clone(), format!("{home}/"), format!("{home}/../app"), link.to_string_lossy().into_owned()] {
+    for path in paths {
         let t = Target { path: &path, branch: "feat/y", base: "main", merged: None };
         // Nem com o aceite certo da perda.
         std::fs::write(lab.app().join("solto.txt"), "x").unwrap();
