@@ -40,6 +40,8 @@ export type WorkView = {
   pull: PullRef | null;
   unsent: number;
   playbook: boolean;
+  /** O arquivo de fases, quando quem trabalha é o ralph. */
+  plan: string;
   stages: { off: Stage; working: Stage; waiting: Stage };
 };
 export type FixSource = "tests" | "review" | "ci" | "comments";
@@ -79,6 +81,7 @@ export const workApi = {
 };
 
 export function live(s: AiSessionView): keyof WorkView["stages"] {
+  if (s.running) return "working";
   const pty = aiSessionById(s.id);
   return !pty || pty.exited ? "off" : pty.waitingInput ? "waiting" : "working";
 }

@@ -1,8 +1,8 @@
 # Planejamento e execução com o bc-harness
 
 Uma interface para o plugin [bc-harness](https://github.com/beerandcodeteam/beer-and-code-harness) e o ralph: instalar,
-planejar, executar fase por fase e entregar como PR, sem decorar comandos. Estado: etapas 0, 1 e 2 feitas
-(preparar, planejar e executar). Falta ligar a execução a tarefas, revisão e PR.
+planejar, executar fase por fase e entregar como PR, sem decorar comandos. Estado: etapas 0 a 3 feitas
+(preparar, planejar, executar e entregar). As próximas são as etapas 4 e 5.
 
 Base do estudo: versão 0.3.2, commit `2d4db21`. "Testado" quer dizer rodado no Linux com uma IA falsa no lugar do Claude,
 sem gastar tokens. O que rodou com IA de verdade está em "Resultado da etapa 0". Nada foi testado no WSL.
@@ -175,8 +175,8 @@ de perguntas no terminal, reprovação e ciclo de correção, espera por limite 
   próprio Claude Code, sem cópia no banco.
 - `harness_runs`: projeto, trabalho, arquivo de fases e seu hash, IA, fases pedidas, comando de teste, branch, commit inicial e
   final, início, fim, resultado e motivo.
-- Na etapa 3, a execução cria um trabalho em `ai_agent_sessions`. Na branch da pasta do projeto, `worktree_path` é a própria pasta, então
-  a limpeza **nunca** pode oferecer remover essa pasta. Isso é conferido no Rust.
+- A execução cria um trabalho em `ai_agent_sessions`. `worktree_path` é a própria pasta do projeto, então a limpeza **nunca**
+  pode remover essa pasta. Isso é conferido no Rust.
 - O painel lê `run.tsv` e `live.tsv` a cada segundo. Na fase atual, `live.tsv` vale mais. Com Codex não há progresso por task
   antes do G3, e a tela diz isso.
 
@@ -191,7 +191,7 @@ Pronta quando dá para sair de uma ideia até o `PHASES.md` sem digitar comando 
 **2. Executar (feita).** Checagens, aceite, painel, parar, retomar, histórico e aviso ao terminar, falhar ou esperar o limite. Pronta
 quando uma execução interrompida de qualquer jeito é retomada sem perder commit nem arquivo.
 
-**3. Ligar ao resto.** Trabalho, revisão e PR; começar por tarefa ou issue; consumo por execução. Texto de issue é conteúdo de
+**3. Ligar ao resto (feita).** Trabalho, revisão e PR; começar por tarefa ou issue; consumo por execução. Texto de issue é conteúdo de
 fora: aparece inteiro e editável antes de ir à IA.
 
 **4. Ampliar.** Worktree com preparo de dependências, WSL e o consumo de worktrees, que hoje cai em "Sem projeto".
@@ -261,6 +261,28 @@ O código está em `src-tauri/src/harness/run.rs` e `src/HarnessRun.tsx`, com os
   `SHEEPDESK_RALPH=<cópia>/scripts/ralph.sh cargo test ralph_de_verdade -- --ignored`
 
 **Ainda não provado:** Codex, projeto com Sail e espera real pelo limite de uso (só com o ralph falso).
+
+## Como a etapa 3 ficou
+
+A ligação está em `src-tauri/src/harness/job.rs`; o que muda para trabalhos na pasta do projeto, em `ai_sessions.rs` (`at_home`,
+`at_hand`, `idle`) e `work_clean.rs`.
+
+- **Um trabalho por branch:** a primeira execução cria o trabalho e as seguintes, na mesma branch, continuam nele. Depois de mesclado,
+  a próxima execução cria outro. Dali em diante valem a revisão, o PR e o CI que os outros trabalhos já têm.
+- **Pasta do projeto:** o app recusa removê-la, com qualquer aceite, também por atalho de pasta ou quando o projeto é ele mesmo uma worktree.
+- **Outra branch:** se a pasta não está na branch do trabalho, a tela diz isso, e testes, commit e terminal ficam bloqueados. O PR ainda pode
+  ser enviado, porque sai da branch.
+- **Enquanto o ralph roda:** commit, testes, merge, limpeza, envio e reabrir a IA são recusados naquele trabalho. O merge é recusado para
+  qualquer trabalho do projeto, porque troca a branch da pasta.
+- **Testes:** se passaram na última fase, valem para o commit que o ralph deixou. A conferência dele não conta como a revisão do trabalho.
+- **Permissão:** o acesso total é só do ralph. Reabrir a IA no trabalho volta a pedir confirmação.
+- **Destino do PR:** a branch de onde a de trabalho partiu; se ela já existia, a principal.
+- **Tarefa ou issue:** "Começar com IA" ganhou "Planejar em fases". O pedido abre inteiro e editável, e o texto da issue vai marcado como dado
+  de terceiros. Antes de executar, a tela lembra de onde o plano veio: ele será seguido com acesso total ao computador.
+- **Consumo:** soma as sessões abertas na pasta durante a execução cuja primeira mensagem é do ralph, com os subagentes. Ao trocar a versão do
+  plugin, confira `asked_by_ralph`. Em duas sessões reais do Claude, a conta bateu com uma soma feita à parte.
+
+**Ainda não provado:** consumo com Codex e o caminho até um PR de verdade a partir de uma execução.
 
 ## Fora desta versão
 

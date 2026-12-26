@@ -3,6 +3,7 @@
 
 mod docs;
 mod history;
+mod job;
 mod kit;
 mod run;
 mod talk;
@@ -11,10 +12,13 @@ mod tests;
 #[cfg(all(test, target_os = "linux"))]
 mod run_tests;
 
+pub use history::claude_home;
 pub use run::Runs;
 pub use talk::Talks;
 
 use crate::ai;
+use crate::ai_sessions as sessions;
+use crate::work::IssueRef;
 use crate::doctor::{self, Check, State};
 use crate::runner::Location;
 use crate::{blocking, App};
@@ -28,6 +32,17 @@ use run::{Options, Run};
 use talk::{Activity, Launch, Talk};
 use tauri::{Emitter, State as Managed};
 
+/// Acrescenta as colunas que faltam em uma tabela de uma versão anterior.
+fn add_columns(db: &Connection, table: &str, columns: &[&str]) -> Result<(), String> {
+    for column in columns {
+        match db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []) {
+            Err(e) if !e.to_string().contains("duplicate column") => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn prepare(db: &Connection) -> Result<(), String> {
     talk::prepare(db)?;
     run::prepare(db)
@@ -38,7 +53,7 @@ pub fn forget_project(db: &Connection, project: i64) -> Result<(), String> {
     run::forget_project(db, project)
 }
 
-fn running() -> String {
+pub(crate) fn running() -> String {
     ts!("O ralph está rodando neste projeto. Espere ou pare a execução.", "ralph is running in this project. Wait or stop the run.").into()
 }
 
@@ -238,7 +253,7 @@ fn say(a: &App, project: i64, id: i64, message: String) -> Result<(), String> {
 
 /// Começa uma etapa. No plano, `text` é o pedido da melhoria; nas outras, um complemento opcional.
 #[tauri::command]
-pub async fn harness_talk_start(app: Managed<'_, App>, project: i64, step: Step, text: String) -> Result<i64, String> {
+pub async fn harness_talk_start(app: Managed<'_, App>, project: i64, step: Step, text: String, task: Option<i64>, issue: Option<IssueRef>) -> Result<i64, String> {
     blocking(app, move |a| {
         // Tudo que pode recusar vem antes de criar arquivo ou conversa.
         launch(&a, project)?;
@@ -259,11 +274,24 @@ pub async fn harness_talk_start(app: Managed<'_, App>, project: i64, step: Step,
             (String::new(), text.to_string())
         };
         let message = format!("{} {extra}", step.command()).trim_end().to_string();
-        let id = talk::create(&a.db.lock().unwrap(), project, step, &request, &message)?;
+        let id = {
+            let db = a.db.lock().unwrap();
+            let id = talk::create(&db, project, step, &request, &message)?;
+            if step == Step::Plan {
+                talk::set_origin(&db, id, task, issue.as_ref())?;
+            }
+            id
+        };
         say(&a, project, id, message)?;
         Ok(id)
     })
     .await
+}
+
+/// O pedido de melhoria a partir de uma tarefa ou issue, para a pessoa ler e mudar antes de ir à IA.
+#[tauri::command]
+pub fn harness_request_text(title: String, body: String, issue: Option<IssueRef>) -> String {
+    crate::work::plan_text(&title, &body, issue.as_ref())
 }
 
 #[derive(Serialize)]
@@ -377,6 +405,8 @@ pub struct Before {
     engines: Vec<&'static str>,
     phases: Vec<run::Phase>,
     outside: bool,
+    /// O plano nasceu de uma issue: o texto dela é de outras pessoas.
+    issue: Option<IssueRef>,
 }
 
 #[tauri::command]
@@ -386,7 +416,10 @@ pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: Strin
         let root = PathBuf::from(&location.host_dir);
         let repo = repo(&location)?;
         let text = docs::read(&root, &path)?.text;
-        let runs = run::list(&a.db.lock().unwrap(), project)?;
+        let (runs, issue) = {
+            let db = a.db.lock().unwrap();
+            (run::list(&db, project)?, job::origin(&db, project, &path)?.1)
+        };
         let branch = repo.head()?.branch;
         let slug = path.strip_prefix(".spec/features/").and_then(|p| p.split('/').next()).unwrap_or(ts!("fases", "phases"));
         // Continua onde as fases anteriores deste plano estão.
@@ -405,6 +438,7 @@ pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: Strin
             engines: ["claude", "codex"].into_iter().filter(|e| ai::find_tool(e).is_some()).collect(),
             phases: run::phases(&text, &run::done(&root, &path, &text, &runs)),
             outside: run::outside(&root),
+            issue,
         })
     })
     .await
@@ -427,7 +461,11 @@ pub async fn harness_run_start(app: Managed<'_, App>, project: i64, path: String
         let root = PathBuf::from(&location.host_dir);
         let launch = run::Launch { ralph, tools: Path::new(&tool.path).parent().map(Path::to_path_buf).unwrap_or_default(), logs: logs(&a), root: root.clone() };
         let handle = a.handle.clone();
+        let back = a.clone();
         let notify: run::Notify = Arc::new(move |r: &Run, status: &str| {
+            if r.ended_at.is_some() {
+                job::finish(&back, r);
+            }
             let _ = handle.emit("harness-run", RunChanged { project: r.project_id, path: r.path.clone(), status: status.into() });
         });
         a.harness_runs.start(&a.db, project, launch, notify, || {
@@ -435,7 +473,11 @@ pub async fn harness_run_start(app: Managed<'_, App>, project: i64, path: String
             if a.harness.busy(project) {
                 return Err(ts!("O Claude ainda está respondendo neste projeto. Espere ou cancele.", "Claude is still answering in this project. Wait or cancel.").into());
             }
-            run::ready(&root, &repo(&location)?, &locked(&a, project)?, &path, &options)
+            let repo = repo(&location)?;
+            let mut run = run::ready(&root, &repo, &locked(&a, project)?, &path, &options)?;
+            // Sem o trabalho a execução vale do mesmo jeito: ela só não aparece na lista deles.
+            run.work = job::adopt(&a.db.lock().unwrap(), project, repo.dir(), &job::title(&root, &path), &run).unwrap_or_default();
+            Ok(run)
         })
     })
     .await
@@ -451,6 +493,8 @@ pub struct RunView {
     /// O que ficou sem commit, só da última execução do projeto.
     left: Vec<String>,
     history: Vec<Run>,
+    /// O trabalho desta execução ainda existe.
+    work: bool,
 }
 
 /// A execução `id`, ou a última deste arquivo de fases.
@@ -461,6 +505,8 @@ pub async fn harness_run(app: Managed<'_, App>, project: i64, path: String, id: 
         let root = PathBuf::from(&location.host_dir);
         let all = run::list(&a.db.lock().unwrap(), project)?;
         let Some(run) = all.iter().find(|r| r.path == path && id.is_none_or(|id| r.id == id)).cloned() else { return Ok(None) };
+        let run = if run.ended_at.is_some() && run.tokens.is_none() { job::measure(&a, run) } else { run };
+        let work = sessions::get_session(&a.db.lock().unwrap(), &run.work).is_ok();
         let text = docs::read(&root, &path).map(|c| c.text).unwrap_or_default();
         let mut phases = run::phases(&text, &run.done);
         let live = a.harness_runs.pid(project, run.id).map(|pid| run::state_of(&root, pid, &mut phases));
@@ -474,7 +520,7 @@ pub async fn harness_run(app: Managed<'_, App>, project: i64, path: String, id: 
                 left.sort();
             }
         }
-        Ok(Some(RunView { log: run::log(&logs(&a), run.id), history: all.into_iter().filter(|r| r.path == path).collect(), run, phases, live, commits, left }))
+        Ok(Some(RunView { log: run::log(&logs(&a), run.id), history: all.into_iter().filter(|r| r.path == path).collect(), run, phases, live, commits, left, work }))
     })
     .await
 }

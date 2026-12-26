@@ -375,7 +375,7 @@ fn gather(a: &App, id: &str) -> Result<(AiSessionRecord, work::Work, Repo, Sendi
         (sessions::get_session(&db, id)?, work::load(&db, id)?)
     };
     let repo = a.repo(s.project_id)?;
-    let wt = sessions::worktree_exists_on_disk(repo.runner(), &s.worktree_path).then(|| sessions::open_worktree_repo(repo.runner(), &s.worktree_path)).transpose()?;
+    let wt = sessions::at_hand(&repo, &s).then(|| sessions::open_worktree_repo(repo.runner(), &s.worktree_path)).transpose()?;
     let open = w.pull.as_ref().filter(|p| p.state == "open");
     let sending = sending(&repo, wt.as_ref(), &s.branch, &s.base_branch, open)?;
     Ok((s, w, repo, sending))
@@ -405,6 +405,7 @@ pub async fn ai_session_ship_plan(app: State<'_, App>, id: String) -> Result<Pla
 pub async fn ai_session_ship(app: State<'_, App>, id: String, token: String, leave_out: bool, title: String, body: String, draft: bool) -> Result<PullRef, String> {
     blocking(app, move |a| {
         let (s, w, repo, sending) = gather(&a, &id)?;
+        sessions::idle(&a, &s)?;
         confirm(&sending, &token, leave_out)?;
         let now = sessions::now_unix();
         let save = |p: PullRef| -> Result<PullRef, String> {

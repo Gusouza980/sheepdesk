@@ -1,6 +1,9 @@
 //! Com um ralph de mentira, que publica o estado como o verdadeiro. O último teste usa o ralph de verdade
 //! com uma IA falsa: `SHEEPDESK_RALPH=<scripts/ralph.sh> cargo test ralph_de_verdade -- --ignored`.
 
+use super::docs::Step;
+use super::{job, talk};
+use crate::work::IssueRef;
 use super::run::{self, Launch, Notify, Options, Run, Runs};
 use super::tests::{until, Temp};
 use crate::git::Repo;
@@ -17,6 +20,7 @@ const PHASES: &str = "## Phase 1: Base\n\n- [ ] **Task:** criar `a.txt`\n- [ ] *
 /// Uma fase por vez: escreve, commita e anota. O modo vem de um arquivo ao lado da IA.
 const RALPH: &str = r##"#!/bin/bash
 base="$(dirname "$(command -v claude)")"; mode="$(cat "$base/mode" 2>/dev/null)"
+gates="pending pending pending pending"; [ "$mode" = testa ] && gates="pass pass pass pass"
 printf '%s\n' "$@" > "$base/args"; echo "${ANTHROPIC_MODEL}|${RALPH_TEST_CMD}" > "$base/env"
 from=1; to=99
 while [ $# -gt 0 ]; do case "$1" in --from) from=$2; shift 2;; --to) to=$2; shift 2;; --engine|--test-cmd) shift 2;; *) input="$1"; shift;; esac; done
@@ -24,10 +28,10 @@ while [ $# -gt 0 ]; do case "$1" in --from) from=$2; shift 2;; --to) to=$2; shif
 rm -rf .phases; mkdir -p .phases/state .phases/logs
 echo "# stamp: $(basename "$input")@sha256:$(sha256sum "$input" | cut -c1-12)" > .phases/manifest.txt
 state() { { printf 'META\tstatus\t%s\nMETA\tpid\t%s\nMETA\tphase_cur\t%s\nMETA\tcycle\t1\nMETA\tcycle_max\t3\nMETA\tlast_error\t%s\n' "$1" $$ "$n" "$3"
-  for i in 1 2 3; do s=pending; [ $i -lt $n ] && s=done; [ $i = $n ] && s=$2; [ $i -lt $from ] && s=skipped; printf 'PHASE\t%s\t%s\t1\tpending pending pending pending\tx\n' $i $s; done; } > .phases/state/t; mv .phases/state/t .phases/state/run.tsv; }
+  for i in 1 2 3; do s=pending; [ $i -lt $n ] && s=done; [ $i = $n ] && s=$2; [ $i -lt $from ] && s=skipped; printf 'PHASE\t%s\t%s\t1\t%s\tx\n' $i $s "$gates"; done; } > .phases/state/t; mv .phases/state/t .phases/state/run.tsv; }
 echo "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789" | tee .phases/logs/phase-01.cycle-1.log
 for ((n=from; n<=3 && n<=to; n++)); do
-  state running running; echo parcial > "f$n.txt"
+  state running running; echo parcial > "f$n.txt"; [ "$mode" = testa ] && echo "ok $n" > ".phases/logs/phase-0$n.test-1.log"
   case "$mode" in
     trava) sleep 60 & echo $! > "$base/filho"; wait;;
     teimosa) trap '' TERM; bash -c 'trap "" TERM; while :; do sleep 0.2; done' & echo $! > "$base/filho"; while :; do sleep 0.2; done;;
@@ -327,6 +331,79 @@ fn comando_de_teste_e_o_que_o_ralph_escolheria() {
     assert_eq!(run::test_command(root), "vendor/bin/sail test");
 }
 
+#[test]
+fn a_execucao_vira_um_trabalho_por_branch() {
+    let lab = Lab::new();
+    let dir = lab.repo().dir().to_string();
+    let logs = lab.temp.0.join("logs");
+    let db = || lab.db.lock().unwrap();
+    crate::ai_sessions::prepare(&db()).unwrap();
+    talk::prepare(&db()).unwrap();
+    // A melhoria nasceu de uma tarefa e de uma issue; outra conversa, depois, não apaga isso.
+    let issue = IssueRef { number: 7, title: "Filtrar".into(), url: String::new() };
+    let id = talk::create(&db(), 1, Step::Plan, "", "x").unwrap();
+    talk::set_origin(&db(), id, Some(3), Some(&issue)).unwrap();
+    talk::create(&db(), 1, Step::Plan, "", "y").unwrap();
+    db().execute("UPDATE harness_talks SET feature = 'filtro'", []).unwrap();
+    assert_eq!(job::origin(&db(), 1, PLAN).unwrap(), (Some(3), Some(issue.clone())));
+    assert_eq!(job::origin(&db(), 1, ".spec/init/phases.md").unwrap(), (None, None));
+
+    lab.mode("testa");
+    let mut run = run::ready(&lab.root(), &lab.repo(), &[], PLAN, &options()).unwrap();
+    assert_eq!((run.base.as_str(), run.branch.as_str()), ("main", "feat/filtro"));
+    let first = job::adopt(&db(), 1, &dir, "Filtro", &run).unwrap();
+    let s = crate::ai_sessions::get_session(&db(), &first).unwrap();
+    assert_eq!((s.worktree_path.as_str(), s.base_branch.as_str(), s.task_id, s.permission_mode.as_str()), (dir.as_str(), "main", Some(3), "default"));
+    let w = crate::work::load(&db(), &first).unwrap();
+    assert_eq!((w.issue, w.plan.as_str()), (Some(issue), PLAN));
+    // A mesma branch continua no mesmo trabalho.
+    assert_eq!(job::adopt(&db(), 1, &dir, "Filtro", &run).unwrap(), first);
+
+    // Os testes do ralph valem só para o commit que ele deixou.
+    let id = lab.start(options()).unwrap();
+    lab.wait();
+    let ended = lab.get(id);
+    assert!(ended.tested);
+    let check = job::tests(&logs, &ended, &dir).unwrap();
+    assert_eq!((check.ok, check.output.trim(), check.code.as_str()), (true, "ok 1", ended.end_commit.as_str()));
+    lab.temp.put("loja $(x) 'a'/leia.txt", "mudou\n");
+    assert!(job::tests(&logs, &ended, &dir).is_none());
+    lab.git(&["checkout", "leia.txt"]);
+    lab.mode("");
+    let id = lab.start(Options { first: 2, ..options() }).unwrap();
+    lab.wait();
+    assert!(!lab.get(id).tested, "sem teste, nada é dado como testado");
+
+    // Entregue: a próxima execução na branch é outro trabalho.
+    crate::ai_sessions::set_status(&db(), &first, "merged").unwrap();
+    let second = job::adopt(&db(), 1, &dir, "Filtro", &run).unwrap();
+    assert!(!second.is_empty() && second != first);
+    // Sem saber de onde a branch parte, não se inventa um trabalho.
+    (run.branch, run.base) = ("feat/outra".into(), String::new());
+    assert_eq!(job::adopt(&db(), 1, &dir, "Filtro", &run).unwrap(), "");
+}
+
+#[test]
+fn a_base_e_a_branch_de_onde_se_partiu() {
+    let lab = Lab::new();
+    lab.git(&["switch", "-qc", "homolog"]);
+    let ready = |branch: &str| run::ready(&lab.root(), &lab.repo(), &["homolog".into()], PLAN, &Options { branch: branch.into(), ..options() }).unwrap().base;
+    assert_eq!(ready("feat/a"), "homolog");
+    assert_eq!(ready("feat/b"), "feat/a", "nova, a partir de outra de trabalho");
+    assert_eq!(ready(""), "main", "na branch em que já estava");
+}
+
+#[test]
+fn banco_da_versao_anterior_ganha_as_colunas() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE harness_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, path TEXT NOT NULL, plan TEXT NOT NULL, engine TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', first INTEGER NOT NULL, last INTEGER NOT NULL, test_cmd TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL, start_commit TEXT NOT NULL, end_commit TEXT NOT NULL DEFAULT '', done TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, ended_at INTEGER);
+        INSERT INTO harness_runs (project_id, path, plan, engine, first, last, branch, start_commit, done, status, started_at) VALUES (1, 'p', 'h', 'claude', 1, 0, 'b', 'c', '1,2', 'running', 5);").unwrap();
+    run::prepare(&db).unwrap();
+    run::prepare(&db).unwrap();
+    let old = run::list(&db, 1).unwrap().remove(0);
+    assert_eq!((old.status.as_str(), old.work.as_str(), old.tokens, old.done.len()), ("interrupted", "", None, 2));
+}
+
 const ENGINE: &str = r##"#!/bin/bash
 base="$(dirname "$0")"; mode="$(cat "$base/mode" 2>/dev/null)"
 if [[ "$*" == *--allowedTools* ]]; then for i in $(seq 1 $(grep -c -- '- \[[ x]\]' ".phases/phase-0$RALPH_PHASE_NUM.md")); do echo "TASK $i: DONE"; done; exit 0; fi
@@ -348,6 +425,7 @@ fn ralph_de_verdade() {
     lab.wait();
     assert_eq!(lab.get(id).status, "done", "{}", run::log(&lab.temp.0.join("logs"), id));
     assert_eq!(lab.done(), [1]);
+    assert!(lab.get(id).tested && job::tests(&lab.temp.0.join("logs"), &lab.get(id), lab.repo().dir()).is_some());
 
     lab.mode("trava");
     let id = lab.start(Options { first: 2, all: true, test_cmd: "true".into(), ..options() }).unwrap();

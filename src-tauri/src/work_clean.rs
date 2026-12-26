@@ -106,6 +106,10 @@ fn refusal(l: &Loss, seen: bool) -> String {
 
 /// `accept`: a assinatura da perda que a pessoa viu e aceitou.
 pub(crate) fn clean(repo: &Repo, t: &Target, folder: bool, branch: bool, accept: Option<&str>) -> Result<(), String> {
+    // Antes de tudo, e com qualquer aceite: aqui dentro está o projeto inteiro.
+    if folder && sessions::at_home(repo, t.path) {
+        return Err(ts!("Esta é a pasta do próprio projeto, e o app nunca a remove. Nada foi apagado.", "This is the project's own folder, and the app never removes it. Nothing was deleted.").into());
+    }
     let found = loss(repo, t, folder, branch)?;
     let accepted = !found.token.is_empty();
     if accepted && accept != Some(found.token.as_str()) {
@@ -145,6 +149,7 @@ fn target(a: &App, id: &str) -> Result<(AiSessionRecord, Work), String> {
 /// Remove o que foi pedido e, só se tudo deu certo, esquece a sessão.
 pub(crate) fn clean_session(a: &App, id: &str, folder: bool, branch: bool, accept: Option<&str>) -> Result<(), String> {
     let (s, work) = target(a, id)?;
+    sessions::idle(a, &s)?;
     if folder || branch {
         clean(&a.repo(s.project_id)?, &Target::of(&s, &work), folder, branch, accept)?;
     }

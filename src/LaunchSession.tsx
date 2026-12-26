@@ -16,6 +16,7 @@ export default function LaunchSession({
   initial,
   close,
   openWork,
+  onPlan,
   onLaunched,
 }: {
   projects: Project[];
@@ -23,6 +24,8 @@ export default function LaunchSession({
   initial: InitialLaunch;
   close: () => void;
   openWork: (id: string) => void;
+  /** Em vez de começar já, dividir a tarefa ou a issue em fases no Planejamento. */
+  onPlan?: () => void;
   onLaunched: (ptyKey: number, projectId: number) => void;
 }) {
   const initialProject = projects.find((p) => p.id === initial.projectId) ?? projects[0];
@@ -159,6 +162,13 @@ export default function LaunchSession({
               <div className="small muted">{tr.job.step[stageOf(existing[0]).step]} · <span className="mono">{existing[0].branch}</span></div>
             </div>
             <button type="button" className="primary" disabled={busy} onClick={() => openWork(existing[0].id)}>{tr.job.existsOpen}</button>
+          </div>
+        )}
+
+        {onPlan && (
+          <div className="banner info small">
+            <span className="grow">{tr.job.planText}</span>
+            <button type="button" disabled={busy} onClick={onPlan}>{tr.job.plan}</button>
           </div>
         )}
 

@@ -1861,6 +1861,7 @@ pub fn run() {
             harness::harness_doc_read,
             harness::harness_doc_save,
             harness::harness_talk_start,
+            harness::harness_request_text,
             harness::harness_talk,
             harness::harness_talk_send,
             harness::harness_talk_retry,

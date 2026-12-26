@@ -7796,3 +7796,5 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .hn-gates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .hn-log summary { padding: 12px 16px; font-weight: 500; }
 .hn-log pre { margin: 0; padding: 12px 16px; max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; border-top: 1px solid var(--line); background: var(--deep); user-select: text; }
+.hn-exists { margin: 0 16px 12px; }
+.hn-row strong + .tag { margin-left: 8px; }

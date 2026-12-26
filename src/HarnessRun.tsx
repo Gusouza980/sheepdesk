@@ -1,7 +1,8 @@
 // Projeto > Planejamento > Execução: o ralph com tela. Antes, durante e depois de rodar as fases de um plano.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconAlert, IconArrowLeft, IconCheck } from "./Icons";
-import { harnessApi, onRunChanged, type RunBefore, type RunLive, type RunPhase, type RunView } from "./harness";
+import { harnessApi, onRunChanged, type Run, type RunBefore, type RunLive, type RunPhase, type RunView } from "./harness";
+import { formatTokens, formatUsd } from "./usageFormat";
 import { tr } from "./i18n";
 
 const ago = (from: number, to: number) => {
@@ -12,7 +13,7 @@ const ago = (from: number, to: number) => {
 };
 const seconds = () => Math.floor(Date.now() / 1000);
 
-export default function HarnessRun({ project, path, title, ready, back, changed, goGit, goSetup }: {
+export default function HarnessRun({ project, path, title, ready, back, changed, goGit, goSetup, openWork }: {
   project: number;
   path: string;
   title: string;
@@ -22,6 +23,7 @@ export default function HarnessRun({ project, path, title, ready, back, changed,
   changed: () => void;
   goGit: () => void;
   goSetup: () => void;
+  openWork: (id: string) => void;
 }) {
   const [picked, setPicked] = useState<number | null>(null);
   const [view, setView] = useState<RunView | null | undefined>(undefined);
@@ -72,7 +74,7 @@ export default function HarnessRun({ project, path, title, ready, back, changed,
       {error && <div role="alert" className="error small wrap">{error}</div>}
       {view === undefined && !error && <div className="row muted small hn-pad"><span className="spinner" />{tr.harnessRun.loading}</div>}
       {view?.live && <Going project={project} view={view} live={view.live} />}
-      {view && !view.live && <Result view={view} done={reload} goGit={goGit} />}
+      {view && !view.live && <Result view={view} done={reload} goGit={goGit} openWork={openWork} />}
       {before && !live && !old && !view?.left.length && <Form key={`${view?.run.id}.${view?.run.status}`} project={project} path={path} before={before} last={view ?? null} ready={ready} started={reload} recheck={() => void load()} goGit={goGit} goSetup={goSetup} />}
       <Phases list={view && (live || old) ? view.phases : before?.phases ?? view?.phases ?? []} view={view ?? null} />
       {view && (
@@ -89,6 +91,7 @@ export default function HarnessRun({ project, path, title, ready, back, changed,
               <div className="grow">
                 <strong>{tr.harnessRun.range(r.first, r.last)}</strong>
                 <div className="small muted">{new Date(r.started_at * 1000).toLocaleString()}{r.ended_at ? `, ${ago(r.started_at, r.ended_at)}` : ""}, {r.engine === "codex" ? "Codex" : "Claude"}{r.model && ` ${r.model}`}, {r.branch}</div>
+                <Spent run={r} />
               </div>
               <span className={`tag hn-run-${r.status}`}>{tr.harnessRun.status(r.status)}</span>
               <button type="button" disabled={view.run.id === r.id} onClick={() => setPicked(r.id)}>{tr.harnessRun.see}</button>
@@ -173,7 +176,7 @@ function Going({ project, view, live }: { project: number; view: RunView; live: 
   );
 }
 
-function Result({ view, done, goGit }: { view: RunView; done: () => void; goGit: () => void }) {
+function Result({ view, done, goGit, openWork }: { view: RunView; done: () => void; goGit: () => void; openWork: (id: string) => void }) {
   const { run, left, commits } = view;
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -199,8 +202,10 @@ function Result({ view, done, goGit }: { view: RunView; done: () => void; goGit:
         <div className="grow">
           <h2>{tr.harnessRun.result(run.status)}</h2>
           <p className="small muted">{tr.harnessRun.range(run.first, run.last)}, {run.ended_at ? ago(run.started_at, run.ended_at) : ""}, {run.branch}</p>
+          <Spent run={run} />
         </div>
         {commits.length > 0 && <button type="button" onClick={goGit}>{tr.harnessRun.openGit}</button>}
+        {view.work && commits.length > 0 && !left.length && <button type="button" className={good ? "primary" : ""} onClick={() => openWork(run.work)}>{tr.harnessRun.openWork}</button>}
       </div>
       {run.reason && <pre className="hn-reason">{run.reason}</pre>}
       {commits.length > 0 && (
@@ -233,6 +238,11 @@ function Result({ view, done, goGit }: { view: RunView; done: () => void; goGit:
       )}
     </section>
   );
+}
+
+function Spent({ run }: { run: Run }) {
+  if (!run.tokens) return null;
+  return <p className="small muted" title={tr.harnessRun.spentHint}>{tr.harnessRun.spent(formatTokens(run.tokens), formatUsd(run.cost ?? 0))}</p>;
 }
 
 function Files({ list }: { list: string[] }) {
@@ -408,6 +418,7 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
             <Files list={before.plan_files} />
           </div>
         )}
+        {before.issue && <p className="small">{tr.harnessRun.fromIssue(before.issue.number)}</p>}
         <div className="banner warning small hn-accept">
           <label className="check">
             <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />

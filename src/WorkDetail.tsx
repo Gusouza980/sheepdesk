@@ -12,6 +12,8 @@ import { tr } from "./i18n";
 
 export type WorkActions = {
   terminal: () => void;
+  /** A execução das fases, quando o trabalho é do ralph. */
+  run?: () => void;
   look: (tab: "diff" | "tests" | "cross-review") => void;
   playbook: () => void;
   ship: () => void;
@@ -67,7 +69,7 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
   const canFinish = s.task_id != null && w.task_title !== null && !w.task_done;
   const test = () => (w.playbook ? act.playbook() : act.look("tests"));
   const run: Record<Next, () => void> = {
-    terminal: act.terminal,
+    terminal: act.run && state !== "waiting" ? act.run : act.terminal,
     test,
     fix_tests: () => act.fix("tests"),
     review: () => act.look("cross-review"),
@@ -109,7 +111,7 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
         </div>
         {mayShip && <button type="button" className="ghost" onClick={act.ship}>{tr.job.shipAnyway}</button>}
         {stage.step === "done" && next === "finish" && <button type="button" onClick={act.clean}><IconTrash size={14} />{tr.job.clean}</button>}
-        <button type="button" className="primary" disabled={running} onClick={run[next]}>{running && <span className="spinner" />}{tr.job.next[next]}</button>
+        <button type="button" className="primary" disabled={running} onClick={run[next]}>{running && <span className="spinner" />}{next === "terminal" && run.terminal === act.run ? tr.harnessRun.open : tr.job.next[next]}</button>
       </div>
       {error && <div className="banner warning small"><IconAlert size={15} /><span className="grow wrap">{tr.job.refreshFailed}: {error}</span></div>}
 
@@ -122,7 +124,7 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
           name={tr.job.tests}
           action={<>
             {w.check?.output && <button type="button" className="ghost" aria-expanded={output} onClick={() => setOutput(!output)}>{tr.job.output}</button>}
-            {w.tests !== "none" && s.worktree_exists && <button type="button" className="ghost" disabled={running} onClick={test}>{tr.job.next.test}</button>}
+            {w.tests !== "none" && s.worktree_exists && <button type="button" className="ghost" disabled={running || s.running} onClick={test}>{tr.job.next.test}</button>}
           </>}
         >
           {tr.job.mark[w.tests]}
@@ -149,13 +151,14 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
       </ul>
 
       <div className="row wrap job-tools">
-        <button type="button" disabled={state === "off" && !s.worktree_exists} onClick={act.terminal}><IconTerminal size={14} />{state === "off" ? tr.aiSessions.reopenTerminalInWorktree : tr.aiSessions.goToTerminal}</button>
+        {act.run && <button type="button" onClick={act.run}><IconSparkles size={14} />{tr.harnessRun.open}</button>}
+        {!s.running && <button type="button" disabled={state === "off" && !s.worktree_exists} onClick={act.terminal}><IconTerminal size={14} />{state !== "off" ? tr.aiSessions.goToTerminal : s.in_project ? tr.job.terminalHere : tr.aiSessions.reopenTerminalInWorktree}</button>}
         {s.worktree_exists && <OpenEditor id={s.id} />}
         {act.openTask && <button type="button" onClick={act.openTask}><IconTasks size={14} />{w.task_done ? tr.job.taskDone : tr.job.task}</button>}
         {w.issue?.url && <button type="button" onClick={() => void openUrl(w.issue!.url)}><IconExternalLink size={14} />{tr.job.issue(w.issue.number)}</button>}
         {act.handoff && <button type="button" onClick={act.handoff}><IconSparkles size={14} />Handoff</button>}
         <span className="grow" />
-        <button type="button" className="stop" onClick={act.clean}><IconTrash size={14} />{tr.job.clean}</button>
+        <button type="button" className="stop" disabled={s.running} onClick={act.clean}><IconTrash size={14} />{tr.job.clean}</button>
       </div>
 
       {s.prompt && <details className="job-request"><summary className="small">{tr.job.request}</summary><div className="work-text small">{s.prompt}</div></details>}

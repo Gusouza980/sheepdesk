@@ -25,6 +25,8 @@ type Props = {
   onFocusTerminal: (projectId: number, sessionKey: number) => void;
   onOpenSettings: () => void;
   onOpenTask: (projectId: number, taskId: number) => void;
+  /** Abre o Planejamento do projeto. */
+  onOpenPlanning: (projectId: number) => void;
 };
 
 export default function AiHub({
@@ -36,6 +38,7 @@ export default function AiHub({
   onFocusTerminal,
   onOpenSettings,
   onOpenTask,
+  onOpenPlanning,
 }: Props) {
   useSyncExternalStore(subscribe, getVersion);
 
@@ -189,6 +192,7 @@ export default function AiHub({
             addProject={addProject}
             initialLaunch={initialLaunch}
             onOpenTask={onOpenTask}
+            onOpenPlanning={onOpenPlanning}
             onConsumeInitialLaunch={onConsumeInitialLaunch}
             onFocusTerminal={onFocusTerminal}
             onOpenHandoff={handleOpenHandoff}

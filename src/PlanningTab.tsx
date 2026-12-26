@@ -7,7 +7,7 @@ import HarnessRun from "./HarnessRun";
 import HarnessTalk from "./HarnessTalk";
 import Empty from "./Empty";
 import { IconAlert, IconArrowLeft, IconCheck, IconChevronRight, IconDownload, IconPlus, IconRefresh, IconTasks, IconTerminal } from "./Icons";
-import { draftOf, harnessApi, keepDocDraft, keepDraft, onHarnessChanged, onRunChanged, requestName, type HarnessDoc, type Overview, type SetupItem, type Step, type Talk } from "./harness";
+import { draftOf, endVisit, harnessApi, keepDocDraft, keepDraft, onHarnessChanged, onRunChanged, requestName, sameOrigin, seedKey, visitOf, type PlanSeed, type HarnessDoc, type Overview, type SetupItem, type Step, type Talk } from "./harness";
 import { openTerminal } from "./terminals";
 import { tr } from "./i18n";
 
@@ -16,11 +16,19 @@ type Place = { at: "plans" } | { at: "setup" } | { at: "talk"; id: number } | { 
 /** Onde cada projeto parou: trocar de aba não perde a conversa aberta. */
 const places = new Map<number, Place>();
 
-export default function PlanningTab({ project, goTerminals, goGit }: { project: number; goTerminals: () => void; goGit: () => void }) {
+export default function PlanningTab({ project, goTerminals, goGit, openWork }: { project: number; goTerminals: () => void; goGit: () => void; openWork: (id: string) => void }) {
   const [overview, setOverview] = useState<Overview | null>(null);
-  const [place, setPlace] = useState<Place>(() => places.get(project) ?? { at: "plans" });
+  const [place, setPlace] = useState<Place>(() => {
+    const visit = visitOf(project);
+    return !visit ? places.get(project) ?? { at: "plans" } : "run" in visit ? { at: "run", ...visit.run } : { at: "plans" };
+  });
+  /** A tarefa ou issue que a pessoa pediu para planejar. */
+  const [seed, setSeed] = useState<PlanSeed | null>(() => {
+    const visit = visitOf(project);
+    return visit && "seed" in visit ? visit.seed : null;
+  });
   const [error, setError] = useState("");
-  const [starting, setStarting] = useState<Step | null>(null);
+  const [starting, setStarting] = useState<Step | null>(seed ? "plan" : null);
   /** O documento com edição não salva. */
   const [dirty, setDirty] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<Place | null>(null);
@@ -35,16 +43,22 @@ export default function PlanningTab({ project, goTerminals, goGit }: { project: 
     );
   }, [project]);
   useEffect(() => {
+    if (visitOf(project)) places.set(project, place);
+    endVisit(project);
     refresh();
     const offs = [onHarnessChanged(project, refresh), onRunChanged(project, refresh)];
     return () => offs.forEach((off) => off());
   }, [project, refresh]);
 
+  const begin = (step: Step | null) => {
+    setSeed(null);
+    setStarting(step);
+  };
   const jump = (next: Place) => {
     if (dirty) keepDocDraft(project, dirty, null);
     setDirty(null);
     setLeaving(null);
-    setStarting(null);
+    begin(null);
     places.set(project, next);
     setPlace(next);
     refresh();
@@ -79,13 +93,13 @@ export default function PlanningTab({ project, goTerminals, goGit }: { project: 
           ))}
         </div>
       )}
-      {place.at === "plans" && <Plans project={project} overview={overview} starting={starting} setStarting={setStarting} go={go} refresh={refresh} />}
+      {place.at === "plans" && <Plans project={project} overview={overview} starting={starting} seed={seed} setStarting={begin} go={go} refresh={refresh} />}
       {place.at === "setup" && <Setup project={project} version={overview.version} changed={refresh} goTerminals={goTerminals} />}
       {place.at === "talk" && (
         <HarnessTalk key={place.id} id={place.id} project={project} overview={overview} refresh={refresh} back={() => go({ at: "plans" })} goTerminals={goTerminals} next={ask} dirtyChanged={setDirty} />
       )}
       {place.at === "run" && (
-        <HarnessRun key={place.path} project={project} path={place.path} title={place.title} ready={overview.ready} back={() => go({ at: "plans" })} changed={refresh} goGit={goGit} goSetup={() => go({ at: "setup" })} />
+        <HarnessRun key={place.path} project={project} path={place.path} title={place.title} ready={overview.ready} back={() => go({ at: "plans" })} changed={refresh} goGit={goGit} goSetup={() => go({ at: "setup" })} openWork={openWork} />
       )}
       {place.at === "doc" && (
         <>
@@ -140,10 +154,11 @@ function RunButton({ doc, overview, open }: { doc: HarnessDoc; overview: Overvie
   );
 }
 
-function Plans({ project, overview, starting, setStarting, go, refresh }: {
+function Plans({ project, overview, starting, seed, setStarting, go, refresh }: {
   project: number;
   overview: Overview;
   starting: Step | null;
+  seed: PlanSeed | null;
   setStarting: (step: Step | null) => void;
   go: (place: Place) => void;
   refresh: () => void;
@@ -161,6 +176,7 @@ function Plans({ project, overview, starting, setStarting, go, refresh }: {
   const begun = docs.some((d) => d.state !== "missing") || talks.some((t) => t.step !== "plan");
   const nextStep = overview.project.find((p) => p.doc.state !== "ready");
   const started = (id: number) => go({ at: "talk", id });
+  const planned = seed && talks.find((t) => sameOrigin(t, seed));
 
   return (
     <>
@@ -186,7 +202,14 @@ function Plans({ project, overview, starting, setStarting, go, refresh }: {
             </button>
           )}
         </div>
-        {starting === "plan" && <Begin project={project} step="plan" cancel={() => setStarting(null)} started={started} />}
+        {starting === "plan" && seed && planned && (
+          <div className="banner warning small hn-exists">
+            <IconAlert size={15} />
+            <span className="grow">{tr.harness.planExists}</span>
+            <button type="button" onClick={() => started(planned.id)}>{tr.harness.openPlan}</button>
+          </div>
+        )}
+        {starting === "plan" && <Begin key={seed ? seedKey(seed) : ""} project={project} step="plan" seed={seed ?? undefined} cancel={() => setStarting(null)} started={started} />}
         {loose.map((t) => (
           <div key={t.id} className="hn-row">
             <div className="grow">
@@ -215,6 +238,7 @@ function Plans({ project, overview, starting, setStarting, go, refresh }: {
             <div key={f.slug} className="hn-row">
               <div className="grow">
                 <strong>{f.title}</strong>
+                {talk?.issue && <span className="tag">{tr.job.issue(talk.issue.number)}</span>}
                 <div className="hn-row-docs small">
                   {f.docs.map((d) => (
                     <span key={d.path} className="muted">{tr.harness.docName(d.name)} <DocTag doc={d} /></span>
@@ -279,12 +303,19 @@ function Plans({ project, overview, starting, setStarting, go, refresh }: {
   );
 }
 
-function Begin({ project, step, cancel, started }: { project: number; step: Step; cancel: () => void; started: (id: number) => void }) {
-  const draft = `${project}.${step}`;
+function Begin({ project, step, seed, cancel, started }: { project: number; step: Step; seed?: PlanSeed; cancel: () => void; started: (id: number) => void }) {
+  const draft = `${project}.${step}${seed ? `.${seedKey(seed)}` : ""}`;
   const [text, setText] = useState(() => draftOf(`new.${draft}`));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const plan = step === "plan";
+  // O texto da tarefa ou da issue aparece inteiro, e o que a pessoa já mudou nele continua valendo.
+  useEffect(() => {
+    if (!seed || text) return;
+    let on = true;
+    harnessApi.requestText(seed).then((t) => on && setText((old) => old || t), (e) => on && setError(String(e)));
+    return () => void (on = false);
+  }, []);
   const label = plan ? tr.harness.improvementLabel : step === "description" ? tr.harness.ideaLabel : tr.harness.extraLabel;
 
   async function start() {
@@ -292,7 +323,7 @@ function Begin({ project, step, cancel, started }: { project: number; step: Step
     setBusy(true);
     setError("");
     try {
-      const id = await harnessApi.start(project, step, text);
+      const id = await harnessApi.start(project, step, text, seed);
       keepDraft(`new.${draft}`, "");
       started(id);
     } catch (e) {
@@ -308,7 +339,7 @@ function Begin({ project, step, cancel, started }: { project: number; step: Step
         <textarea
           autoFocus
           className="hn-field"
-          rows={plan ? 5 : 3}
+          rows={seed ? 11 : plan ? 5 : 3}
           placeholder={plan ? tr.harness.improvementPlaceholder : step === "description" ? tr.harness.ideaPlaceholder : undefined}
           value={text}
           onChange={(e) => {
@@ -317,6 +348,7 @@ function Begin({ project, step, cancel, started }: { project: number; step: Step
           }}
         />
       </label>
+      {seed?.issue && <p className="small">{tr.harness.fromIssue(seed.issue.number)}</p>}
       <p className="small muted">{plan && `${tr.harness.improvementHint} `}{tr.harness.accountNote}</p>
       {error && <div role="alert" className="error small wrap">{error}</div>}
       <div className="hn-send">

@@ -179,6 +179,10 @@ pub struct AiSessionView {
     pub changed_files: usize,
     pub insertions: u32,
     pub deletions: u32,
+    /// O trabalho é na pasta do projeto: ela nunca é removida.
+    pub in_project: bool,
+    /// O ralph está executando fases nele agora.
+    pub running: bool,
     pub worktree_exists: bool,
     pub ahead_commits: usize,
     pub arena_id: Option<String>,
@@ -220,7 +224,7 @@ pub(crate) fn now_unix() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn next_session_id() -> String {
+pub(crate) fn next_session_id() -> String {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -591,7 +595,7 @@ const SELECT_SESSION: &str = "
            prompt, permission_mode, task_id, status, created_at, updated_at, arena_id
     FROM ai_agent_sessions";
 
-fn insert_session(db: &Connection, record: &AiSessionRecord) -> Result<(), String> {
+pub(crate) fn insert_session(db: &Connection, record: &AiSessionRecord) -> Result<(), String> {
     db.execute(
         "INSERT INTO ai_agent_sessions (
             id, project_id, agent, model, branch, base_branch, worktree_path,
@@ -785,6 +789,26 @@ pub(crate) fn open_worktree_repo(runner: &Runner, wt_path: &str) -> Result<Repo,
     git::locate(&worktree_location(runner, wt_path))
 }
 
+/// O trabalho é feito na pasta do próprio projeto, e não numa worktree. Só o endereço decide, comparado
+/// depois de resolver atalhos: é isto que impede apagar o projeto.
+pub(crate) fn at_home(repo: &Repo, path: &str) -> bool {
+    let real = |p: &str| Path::new(&host_dir_for_runner(repo.runner(), p)).canonicalize().ok();
+    paths_match(repo.dir(), path) || real(path).is_some_and(|p| real(repo.dir()) == Some(p))
+}
+
+/// A pasta existe e está com este trabalho: a do projeto pode estar em outra branch.
+pub(crate) fn at_hand(repo: &Repo, s: &AiSessionRecord) -> bool {
+    worktree_exists_on_disk(repo.runner(), &s.worktree_path) && (!at_home(repo, &s.worktree_path) || repo.head().is_ok_and(|h| h.branch == s.branch))
+}
+
+/// O ralph está trabalhando nesta pasta: mexer agora entraria no commit dele.
+pub(crate) fn idle(a: &App, s: &AiSessionRecord) -> Result<(), String> {
+    if a.harness_runs.busy(s.project_id) && a.repo(s.project_id).is_ok_and(|r| at_home(&r, &s.worktree_path)) {
+        return Err(crate::harness::running());
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve_session_worktree(a: &App, id: &str) -> Result<(AiSessionRecord, Location), String> {
     let session = {
         let db = a.db.lock().unwrap();
@@ -796,6 +820,9 @@ pub(crate) fn resolve_session_worktree(a: &App, id: &str) -> Result<(AiSessionRe
     let repo = a.repo(session.project_id)?;
     if !worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
         return Err(ts!("O worktree desta sessão não existe mais no disco", "This session's worktree no longer exists on disk").into());
+    }
+    if !at_hand(&repo, &session) {
+        return Err(tr!("Este trabalho está na branch `{}`, e a pasta do projeto está em outra. Troque de branch na aba Git.", "This work is on branch `{}`, and the project folder is on another one. Switch branches in the Git tab.", session.branch));
     }
     let location = worktree_location(repo.runner(), &session.worktree_path);
     Ok((session, location))
@@ -1108,11 +1135,13 @@ pub(crate) fn views(a: &App, want: impl Fn(&AiSessionRecord, &Work) -> bool) -> 
 
 fn view_of(a: &App, repo: Option<&Repo>, names: &HashMap<i64, String>, s: AiSessionRecord, inputs: work::Inputs) -> AiSessionView {
     let runner = repo.map_or(Runner::Native, |r| r.runner().clone());
-    let worktree_exists = worktree_exists_on_disk(&runner, &s.worktree_path);
+    let in_project = repo.is_some_and(|r| at_home(r, &s.worktree_path));
+    let worktree_exists = repo.map_or_else(|| worktree_exists_on_disk(&runner, &s.worktree_path), |r| at_hand(r, &s));
+    let running = in_project && worktree_exists && a.harness_runs.busy(s.project_id);
     let host = host_dir_for_runner(&runner, &s.worktree_path);
     let wt = worktree_exists.then(|| open_worktree_repo(&runner, &s.worktree_path).ok()).flatten();
     let compare = inputs.work.tests.is_some() || inputs.review.is_some();
-    let seen = work::see(repo, wt.as_ref().map(|r| (r, host.as_str())), &s, &inputs.work, compare);
+    let seen = work::Seen { home: in_project, ..work::see(repo, wt.as_ref().map(|r| (r, host.as_str())), &s, &inputs.work, compare) };
     let has_tests = inputs.playbook || !crate::tests_runner::detect_frameworks(Path::new(&host), None).is_empty();
     let team = || a.pre_review_word(s.project_id, &repo?.branch_sha(&s.branch).ok()??, &s.branch);
     let work = work::view(&s, inputs, &seen, has_tests, team);
@@ -1135,6 +1164,8 @@ fn view_of(a: &App, repo: Option<&Repo>, names: &HashMap<i64, String>, s: AiSess
         insertions: seen.insertions,
         deletions: seen.deletions,
         worktree_exists,
+        in_project,
+        running,
         ahead_commits: seen.ahead,
         arena_id: s.arena_id,
         work,
@@ -1241,7 +1272,12 @@ fn merge_session_sync(a: &App, id: &str, remove_worktree: bool) -> Result<String
     let base_branch = validate_branch_name(&session.base_branch, ts!("Branch base", "Base branch"))?;
 
     let repo = a.repo(session.project_id)?;
-    if worktree_exists_on_disk(repo.runner(), &session.worktree_path) {
+    // O merge troca a branch da pasta do projeto, seja de quem for o trabalho.
+    if a.harness_runs.busy(session.project_id) {
+        return Err(crate::harness::running());
+    }
+    let home = at_home(&repo, &session.worktree_path);
+    if at_hand(&repo, &session) {
         let wt_repo = open_worktree_repo(repo.runner(), &session.worktree_path)?;
         let dirty = wt_repo.status()?.head.files;
         if !dirty.is_empty() {
@@ -1262,7 +1298,7 @@ fn merge_session_sync(a: &App, id: &str, remove_worktree: bool) -> Result<String
         update_session_status_db(&db, &session.id, "merged", now_unix())?;
     }
 
-    if remove_worktree {
+    if remove_worktree && !home {
         // O merge já entrou: a falha ao remover é contada, sem fingir que o merge falhou.
         let target = Target { path: &session.worktree_path, branch: &branch, base: &base_branch, merged: None };
         if let Err(e) = clean(&repo, &target, true, false, None) {
@@ -1466,6 +1502,7 @@ pub async fn ai_session_run_playbook(
     blocking(app, move |a| {
         let started = Instant::now();
         let (session, location) = resolve_session_worktree(&a, &id)?;
+        idle(&a, &session)?;
         let playbook = get_playbook_db(&a.db.lock().unwrap(), session.project_id)?;
 
         let repo = git::locate(&location)?;
@@ -1503,7 +1540,8 @@ pub async fn ai_session_run_tests(
         if let Some(f) = filter.as_deref() {
             crate::tests_runner::validate_filter(f)?;
         }
-        let (_, location) = resolve_session_worktree(&a, &id)?;
+        let (session, location) = resolve_session_worktree(&a, &id)?;
+        idle(&a, &session)?;
         let wt_repo = git::locate(&location)?;
         let changed_paths: Vec<String> = if changed_only {
             let status = wt_repo.status()?;

@@ -17,6 +17,8 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS harness_runs (id INTEGER PRIMAR
   first INTEGER NOT NULL, last INTEGER NOT NULL, test_cmd TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL, start_commit TEXT NOT NULL, end_commit TEXT NOT NULL DEFAULT '', done TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, ended_at INTEGER);
 CREATE INDEX IF NOT EXISTS harness_runs_of ON harness_runs (project_id, path, id);";
+/// Entraram depois. `tokens` e `cost` ficam nulos até o consumo ser lido.
+const ADDED: [&str; 4] = ["work TEXT NOT NULL DEFAULT ''", "tested INTEGER NOT NULL DEFAULT 0", "tokens INTEGER", "cost REAL"];
 
 /// Quanto esperar a IA sair sozinha depois do pedido para parar.
 const LEAVE: Duration = Duration::from_secs(6);
@@ -56,9 +58,20 @@ pub struct Run {
     pub reason: String,
     pub started_at: i64,
     pub ended_at: Option<i64>,
+    /// O trabalho (`ai_agent_sessions`) desta execução; vazio se não deu para criar.
+    pub work: String,
+    /// Os testes passaram na última fase, no código que foi para o commit.
+    #[serde(skip)]
+    pub tested: bool,
+    /// O que as sessões da IA gastaram. Nulo: ainda não foi lido.
+    pub tokens: Option<i64>,
+    pub cost: Option<f64>,
+    /// De onde a branch parte e para onde o PR vai. Só vale ao começar.
+    #[serde(skip)]
+    pub base: String,
 }
 
-const COLUMNS: &str = "id, project_id, path, plan, engine, model, first, last, test_cmd, branch, start_commit, end_commit, done, status, reason, started_at, ended_at";
+const COLUMNS: &str = "id, project_id, path, plan, engine, model, first, last, test_cmd, branch, start_commit, end_commit, done, status, reason, started_at, ended_at, work, tested, tokens, cost";
 
 fn numbers(text: &str) -> BTreeSet<u32> {
     text.split(',').filter_map(|n| n.parse().ok()).collect()
@@ -87,12 +100,18 @@ fn row(r: &Row) -> rusqlite::Result<Run> {
         reason: r.get(14)?,
         started_at: r.get(15)?,
         ended_at: r.get(16)?,
+        work: r.get(17)?,
+        tested: r.get(18)?,
+        tokens: r.get(19)?,
+        cost: r.get(20)?,
+        base: String::new(),
     })
 }
 
 /// Ao abrir o app nada está rodando. Nenhuma execução recomeça sozinha.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
+    crate::harness::add_columns(db, "harness_runs", &ADDED)?;
     db.execute("UPDATE harness_runs SET status = 'interrupted', ended_at = ?1 WHERE status = 'running'", [crate::now()]).map(|_| ()).map_err(err)
 }
 
@@ -313,6 +332,15 @@ pub fn sail(root: &Path) -> bool {
     root.join("artisan").is_file() && (root.join("vendor/bin/sail").is_file() || std::fs::read_to_string(root.join("composer.json")).is_ok_and(|t| t.contains("laravel/sail")))
 }
 
+/// A branch em que o resto do projeto se junta. Vazia se não há como saber.
+fn main_branch(repo: &Repo) -> String {
+    let there = |b: &str| matches!(repo.branch_sha(b), Ok(Some(_)));
+    match repo.main_ref() {
+        Some(far) => Some(far.trim_start_matches("origin/").to_string()).filter(|b| there(b)).unwrap_or(far),
+        None => ["main", "master"].into_iter().find(|b| there(b)).unwrap_or("").into(),
+    }
+}
+
 /// Onde o ralph não pode commitar.
 pub fn protected(repo: &Repo, locked: &[String], branch: &str) -> bool {
     let main = repo.main_ref().map(|m| m.trim_start_matches("origin/").to_string());
@@ -402,10 +430,16 @@ pub fn ready(root: &Path, repo: &Repo, locked: &[String], path: &str, o: &Option
         return Err(ts!("O ralph não roda na branch principal nem em branch protegida. Escolha outra.", "ralph does not run on the main branch or on a protected one. Choose another.").into());
     }
 
+    let mut base = if protected(repo, locked, &current) && !current.starts_with('(') { current.clone() } else { main_branch(repo) };
     if !branch.is_empty() && branch != current {
         match repo.branch_sha(branch)? {
             Some(_) => repo.switch_to(branch)?,
-            None => repo.create_branch(branch, &repo.head_sha()?)?,
+            None => {
+                repo.create_branch(branch, &repo.head_sha()?)?;
+                if !current.starts_with('(') {
+                    base.clone_from(&current);
+                }
+            }
         }
     }
     if !docs_left.is_empty() {
@@ -440,6 +474,11 @@ pub fn ready(root: &Path, repo: &Repo, locked: &[String], path: &str, o: &Option
         reason: String::new(),
         started_at: crate::now(),
         ended_at: None,
+        work: String::new(),
+        tested: false,
+        tokens: None,
+        cost: None,
+        base,
     })
 }
 
@@ -606,8 +645,8 @@ impl Runs {
             let text = docs::read(&launch.root, &run.path)?.text;
             let before: BTreeSet<u32> = done(&launch.root, &run.path, &text, &list(&db, project)?).into_iter().filter(|n| *n < run.first).collect();
             db.execute(
-                "INSERT INTO harness_runs (project_id, path, plan, engine, model, first, last, test_cmd, branch, start_commit, done, status, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'running', ?12)",
-                params![project, run.path, run.plan, run.engine, run.model, run.first, run.last, run.test_cmd, run.branch, run.start_commit, joined(&before), run.started_at],
+                "INSERT INTO harness_runs (project_id, path, plan, engine, model, first, last, test_cmd, branch, start_commit, done, status, started_at, work) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'running', ?12, ?13)",
+                params![project, run.path, run.plan, run.engine, run.model, run.first, run.last, run.test_cmd, run.branch, run.start_commit, joined(&before), run.started_at, run.work],
             )
             .map_err(err)?;
             get(&db, db.last_insert_rowid())
@@ -631,30 +670,31 @@ impl Runs {
         }
         std::thread::spawn(move || {
             notify(&run, "running");
-            let (status, reason, done) = follow(&launch, &run, &going, &db, &notify);
+            let (status, reason, done, tested) = follow(&launch, &run, &going, &db, &notify);
             let end = crate::git::head_commit(&launch.root.to_string_lossy()).unwrap_or_default();
-            {
+            let ended = {
                 let mut all = all.lock().unwrap();
                 let db = db.lock().unwrap();
                 let _ = db.execute(
-                    "UPDATE harness_runs SET status = ?2, reason = ?3, done = ?4, end_commit = ?5, ended_at = ?6 WHERE id = ?1",
-                    params![id, status, reason, joined(&done), end, crate::now()],
+                    "UPDATE harness_runs SET status = ?2, reason = ?3, done = ?4, end_commit = ?5, ended_at = ?6, tested = ?7 WHERE id = ?1",
+                    params![id, status, reason, joined(&done), end, crate::now(), tested],
                 );
                 all.remove(&project);
-            }
-            notify(&run, status);
+                get(&db, id).unwrap_or(run)
+            };
+            notify(&ended, status);
         });
         Ok(id)
     }
 }
 
-fn follow(launch: &Launch, run: &Run, going: &Going, db: &Db, notify: &Notify) -> (&'static str, String, BTreeSet<u32>) {
+fn follow(launch: &Launch, run: &Run, going: &Going, db: &Db, notify: &Notify) -> (&'static str, String, BTreeSet<u32>, bool) {
     let mut finished = run.done.clone();
     let dir = log_dir(&launch.logs, run.id);
     let opened = std::fs::create_dir_all(&dir).and_then(|_| std::fs::File::create(dir.join("ralph.log")));
     let (mut file, mut child) = match opened.and_then(|f| Ok((f, spawn(launch, run)?))) {
         Ok(both) => both,
-        Err(e) => return ("failed", tr!("Não consegui abrir o ralph: {e}", "Could not open ralph: {e}"), finished),
+        Err(e) => return ("failed", tr!("Não consegui abrir o ralph: {e}", "Could not open ralph: {e}"), finished, false),
     };
     going.pid.store(child.id(), Ordering::SeqCst);
     let held = child.stdin.take();
@@ -685,7 +725,8 @@ fn follow(launch: &Launch, run: &Run, going: &Going, db: &Db, notify: &Notify) -
             told.clone_from(&state.status);
             notify(run, if told == "waiting" { "waiting" } else { "running" });
         }
-        state
+        let tested = all.iter().any(|p| p.num == state.phase && p.status == "done" && p.gates.get(2).is_some_and(|g| g == "pass"));
+        (state, tested)
     };
     let mut asked = "";
     let exit = loop {
@@ -716,18 +757,29 @@ fn follow(launch: &Launch, run: &Run, going: &Going, db: &Db, notify: &Notify) -
     while reader.as_ref().is_some_and(|r| !r.is_finished()) && since.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(20));
     }
-    let state = look(&mut finished, &mut told);
+    let (state, tested) = look(&mut finished, &mut told);
     keep_logs(&launch.root, &dir);
     if exit {
-        ("done", String::new(), finished)
+        ("done", String::new(), finished, tested)
     } else if !asked.is_empty() {
-        (if asked == "stopped" { "stopped" } else { "interrupted" }, String::new(), finished)
+        (if asked == "stopped" { "stopped" } else { "interrupted" }, String::new(), finished, false)
     } else {
         ("failed", {
             let tests = tail(&dir.join(format!("phase-{:02}.test-{}.log", state.phase, state.cycle)), 8 * 1024);
             why(&state, &log(&launch.logs, run.id), &crate::tests_runner::strip_ansi(&tests))
-        }, finished)
+        }, finished, false)
     }
+}
+
+/// O fim do último teste que o ralph rodou nesta execução.
+pub fn last_test(logs: &Path, id: i64) -> String {
+    let mut all: Vec<_> = std::fs::read_dir(log_dir(logs, id)).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().contains(".test-")).map(|e| e.path()).collect();
+    all.sort();
+    all.last().map(|p| crate::tests_runner::strip_ansi(&tail(p, LOG_TAIL))).unwrap_or_default()
+}
+
+pub fn set_spent(db: &Connection, id: i64, tokens: u64, cost: f64) -> Result<(), String> {
+    db.execute("UPDATE harness_runs SET tokens = ?2, cost = ?3 WHERE id = ?1", params![id, tokens as i64, cost]).map(|_| ()).map_err(err)
 }
 
 fn child_pid(going: &Going) -> u32 {

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import type { Check } from "./Doctor";
+import type { IssueRef } from "./job";
 import { notifyAway } from "./notifications";
 import { closeSession, openTerminal, select, sessionsOf, type Session } from "./terminals";
 import { tr } from "./i18n";
@@ -25,6 +26,9 @@ export type Talk = {
   cost: number;
   created_at: number;
   updated_at: number;
+  /** De onde veio o pedido da melhoria. */
+  task_id: number | null;
+  issue: IssueRef | null;
 };
 export type Overview = {
   unsupported: string | null;
@@ -60,6 +64,10 @@ export type Run = {
   reason: string;
   started_at: number;
   ended_at: number | null;
+  work: string;
+  /** Nulo: ainda não foi lido. */
+  tokens: number | null;
+  cost: number | null;
 };
 export type RunPhase = { num: number; title: string; status: string; gates: string[]; tasks: { title: string; status: string }[] };
 export type RunLive = { status: string; phase: number; cycle: number; cycles: number; activity: string; last_error: string };
@@ -72,6 +80,8 @@ export type RunView = {
   /** O que ficou sem commit. */
   left: string[];
   history: Run[];
+  /** O trabalho desta execução ainda existe. */
+  work: boolean;
 };
 export type RunBefore = {
   branch: string;
@@ -85,6 +95,8 @@ export type RunBefore = {
   engines: string[];
   phases: RunPhase[];
   outside: boolean;
+  /** O plano nasceu desta issue. */
+  issue: IssueRef | null;
 };
 export type RunOptions = { engine: string; model: string; first: number; all: boolean; test_cmd: string; branch: string; commit_plan: boolean; accepted: boolean };
 type RunChanged = { project: number; path: string; status: RunStatus | "waiting" | "phase" };
@@ -96,7 +108,8 @@ export const harnessApi = {
   install: () => invoke<void>("harness_install"),
   read: (project: number, path: string) => invoke<DocContent>("harness_doc_read", { project, path }),
   save: (project: number, path: string, text: string, hash: string) => invoke<DocContent>("harness_doc_save", { project, path, text, hash }),
-  start: (project: number, step: Step, text: string) => invoke<number>("harness_talk_start", { project, step, text }),
+  start: (project: number, step: Step, text: string, seed?: PlanSeed) => invoke<number>("harness_talk_start", { project, step, text, task: seed?.taskId ?? null, issue: seed?.issue ?? null }),
+  requestText: (seed: PlanSeed) => invoke<string>("harness_request_text", { ...seed.about, issue: seed.issue ?? null }),
   talk: (id: number) => invoke<TalkView>("harness_talk", { id }),
   send: (id: number, text: string) => invoke<void>("harness_talk_send", { id, text }),
   retry: (id: number) => invoke<void>("harness_talk_retry", { id }),
@@ -108,6 +121,19 @@ export const harnessApi = {
   runStop: (project: number) => invoke<void>("harness_run_stop", { project }),
   runLeft: (id: number, keep: boolean, files: string[]) => invoke<void>("harness_run_left", { id, keep, files }),
 };
+
+// ---------------------------------------------------------------- chegar de outra tela
+
+/** A tarefa ou a issue que vira um plano. */
+export type PlanSeed = { taskId?: number; issue?: IssueRef; about: { title: string; body: string } };
+type Visit = { seed: PlanSeed } | { run: { path: string; title: string } };
+const visits = new Map<number, Visit>();
+/** O que a aba Planejamento mostra na próxima vez que abrir neste projeto. */
+export const visitPlanning = (project: number, visit: Visit) => void visits.set(project, visit);
+export const visitOf = (project: number) => visits.get(project);
+export const endVisit = (project: number) => void visits.delete(project);
+export const seedKey = (s: PlanSeed) => (s.issue ? `issue${s.issue.number}` : `task${s.taskId}`);
+export const sameOrigin = (t: Talk, s: PlanSeed) => t.step === "plan" && ((s.taskId != null && t.task_id === s.taskId) || (!!s.issue && t.issue?.number === s.issue.number));
 
 /** Avisa quando uma resposta termina, mesmo em outra tela ou com o app na bandeja. */
 export function useHarnessNotices(name: (project: number) => string) {
@@ -127,6 +153,11 @@ export function useHarnessNotices(name: (project: number) => string) {
 
 export function onHarnessChanged(project: number, changed: () => void) {
   const off = listen<Changed>("harness-changed", ({ payload }) => payload.project === project && changed()).catch(() => () => {});
+  return () => void off.then((f) => f());
+}
+
+export function onAnyRunChanged(changed: () => void) {
+  const off = listen<RunChanged>("harness-run", changed).catch(() => () => {});
   return () => void off.then((f) => f());
 }
 

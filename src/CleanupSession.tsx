@@ -63,7 +63,7 @@ export default function CleanupSession({
   close: () => void;
   onCleaned: () => void;
 }) {
-  const [removeWorktree, setRemoveWorktree] = useState(session.worktree_exists);
+  const [removeWorktree, setRemoveWorktree] = useState(session.worktree_exists && !session.in_project);
   const [deleteBranch, setDeleteBranch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -123,7 +123,7 @@ export default function CleanupSession({
           </div>
         )}
 
-        <label className="check">
+        {session.in_project ? <p className="small" style={{ margin: 0 }}>{tr.job.cleanHere}</p> : <label className="check">
           <input
             type="checkbox"
             checked={removeWorktree}
@@ -131,7 +131,7 @@ export default function CleanupSession({
             onChange={(e) => setRemoveWorktree(e.target.checked)}
           />
           {tr.aiSessions.removeWorktree}{session.worktree_exists ? tr.aiSessions.isolatedFolderOnDisk : tr.aiSessions.alreadyMissing})
-        </label>
+        </label>}
 
         <label className="check">
           <input

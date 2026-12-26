@@ -1372,6 +1372,39 @@ fn scan_local_cli_sessions_in(
     sessions
 }
 
+/// Tokens e custo estimado das sessões do Claude e do Codex abertas em `dir` entre `since` e `until` cuja
+/// primeira mensagem `mine` reconhece, com os subagentes delas.
+pub(crate) fn spent_in(dir: &str, since: i64, until: i64, mine: impl Fn(&str) -> bool) -> (u64, f64) {
+    let homes = home_dirs();
+    let claude = crate::harness::claude_home().join("projects");
+    let codex: Vec<PathBuf> = homes.iter().map(|h| h.join(".codex").join("sessions")).collect();
+    spent_of(&claude, &codex, dir, since, until, mine)
+}
+
+fn spent_of(claude: &Path, codex: &[PathBuf], dir: &str, since: i64, until: i64, mine: impl Fn(&str) -> bool) -> (u64, f64) {
+    let mut files = Vec::new();
+    collect_cli_files(claude, CliKind::Claude, "jsonl", None, 0, 4, &mut files);
+    for root in codex {
+        collect_cli_files(root, CliKind::Codex, "jsonl", None, 0, 5, &mut files);
+    }
+    // As datas dos arquivos e as do app têm segundos de diferença.
+    let within = |t: i64| t >= since - 2 && t <= until + 5;
+    let real = |p: &str| Path::new(p).canonicalize().unwrap_or_else(|_| PathBuf::from(p));
+    let home = real(dir);
+    let all: Vec<(bool, LocalCliSession)> = files
+        .into_iter()
+        .filter(|(mtime, ..)| within(*mtime))
+        .filter_map(|(mtime, kind, path)| {
+            let session = if matches!(kind, CliKind::Codex) { parse_codex_session(&path, mtime) } else { parse_claude_session(&path, mtime) }?;
+            Some((path.components().any(|c| c.as_os_str() == "subagents"), session))
+        })
+        .collect();
+    let ids: HashSet<&str> = all.iter().filter(|(sub, s)| !sub && within(s.started_at) && mine(&s.title) && real(&s.cwd) == home).map(|(_, s)| s.id.as_str()).collect();
+    all.iter().filter(|(_, s)| ids.contains(s.id.as_str())).fold((0, 0.0), |(tokens, cost), (_, s)| {
+        (tokens + s.input_tokens + s.output_tokens + s.cache_read_tokens + s.cache_write_tokens, cost + s.cost_usd)
+    })
+}
+
 /// Lê as sessões mais recentes das CLIs locais (Claude Code, Codex CLI e Gemini CLI).
 pub(crate) fn scan_local_cli_sessions(max_files: usize) -> Vec<LocalCliSession> {
     let homes = home_dirs();
@@ -1971,6 +2004,35 @@ mod tests {
             cache_write_tokens: 0,
         };
         assert_eq!(usage_or_estimate(real, 9999, 9999), real);
+    }
+
+    #[test]
+    fn consumo_de_uma_execucao_conta_so_as_sessoes_dela() {
+        let root = std::env::temp_dir().join(format!("sheepdesk-gasto-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (claude, codex, loja) = (root.join("claude"), root.join("codex"), root.join("loja"));
+        fs::create_dir_all(&loja).unwrap();
+        let at = 1709209845; // 2024-02-29T12:30:45Z
+        let put = |path: PathBuf, id: &str, time: &str, cwd: &Path, first: &str, mtime: i64| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = format!(
+                "{{\"type\":\"user\",\"timestamp\":\"{time}\",\"sessionId\":\"{id}\",\"cwd\":{cwd:?},\"message\":{{\"content\":\"{first}\"}}}}\n{{\"type\":\"assistant\",\"timestamp\":\"{time}\",\"sessionId\":\"{id}\",\"message\":{{\"id\":\"m\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":100,\"output_tokens\":10,\"cache_read_input_tokens\":5}}}}}}\n"
+            );
+            fs::write(&path, text).unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(mtime as u64)).unwrap();
+        };
+        let now = "2024-02-29T12:30:45Z";
+        put(claude.join("p/a.jsonl"), "a", now, &loja, "MARCA fase 1", at);
+        put(claude.join("p/a/subagents/x.jsonl"), "a", now, &loja, "ajude", at);
+        put(claude.join("p/b.jsonl"), "b", now, &loja, "conversa da pessoa", at);
+        put(claude.join("p/c.jsonl"), "c", now, &root, "MARCA em outra pasta", at);
+        put(claude.join("p/d.jsonl"), "d", "2024-02-29T11:00:00Z", &loja, "MARCA de antes", at - 5400);
+        let read = |since, until| spent_of(&claude, &[codex.clone()], &loja.to_string_lossy(), since, until, |t| t.starts_with("MARCA"));
+        let (tokens, cost) = read(at, at + 10);
+        assert_eq!(tokens, 230, "a sessão e o subagente dela");
+        assert!(cost > 0.0);
+        assert_eq!(read(at + 60, at + 90), (0, 0.0));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

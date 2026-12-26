@@ -34,6 +34,10 @@ export const harnessRun = messages(
 
     result: (s: string): string => ({ done: "Execução concluída", failed: "A execução falhou", stopped: "Você parou a execução", interrupted: "A execução foi interrompida com o app fechado" })[s] ?? s,
     openGit: "Abrir Git",
+    openWork: "Revisar e preparar o PR",
+    spent: (tokens: string, usd: string) => `Consumo: ${tokens} tokens, equivalente a ${usd}`,
+    spentHint: "Estimativa pelo preço da API. Numa assinatura, conta na cota, e não como cobrança.",
+    fromIssue: (n: number) => `Este plano veio da issue #${n}, escrita por outras pessoas. Leia as fases antes: a IA vai seguir o que está nelas.`,
     leftTitle: (n: number) => `${n} ${plural(n, "arquivo ficou", "arquivos ficaram")} sem commit`,
     leftText: "O ralph só recomeça com a pasta limpa. Guardando em commit, ele aproveita o que já foi feito. Tirando da pasta, a fase recomeça do zero.",
     seeDiff: "Ver mudanças",
@@ -117,6 +121,10 @@ export const harnessRun = messages(
 
     result: (s: string): string => ({ done: "Run finished", failed: "The run failed", stopped: "You stopped the run", interrupted: "The run was interrupted when the app closed" })[s] ?? s,
     openGit: "Open Git",
+    openWork: "Review and prepare the PR",
+    spent: (tokens: string, usd: string) => `Usage: ${tokens} tokens, equivalent to ${usd}`,
+    spentHint: "Estimate based on API prices. On a subscription it counts towards your quota, not as a charge.",
+    fromIssue: (n: number) => `This plan came from issue #${n}, written by other people. Read the phases first: the AI will follow what they say.`,
     leftTitle: (n: number) => `${n} ${plural(n, "file was", "files were")} left uncommitted`,
     leftText: "ralph only starts again with a clean folder. Saved in a commit, it builds on what was done. Taken out of the folder, the phase starts from scratch.",
     seeDiff: "View changes",

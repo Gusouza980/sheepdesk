@@ -3,6 +3,7 @@
 //! O id da sessão é escolhido aqui antes da primeira chamada: se ela travar ou o app fechar, ainda se
 //! sabe qual conversa continuar. A conversa nunca recebe acesso total ao computador.
 
+use crate::work::IssueRef;
 use super::docs::{self, Step};
 use super::history;
 use crate::ai::Tool;
@@ -20,6 +21,8 @@ use std::time::{Duration, Instant};
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS harness_talks (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, step TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', request TEXT NOT NULL DEFAULT '',
   session TEXT NOT NULL UNIQUE, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', pending TEXT NOT NULL DEFAULT '', cost REAL NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS harness_talks_of ON harness_talks (project_id, id);";
+/// Entraram depois: de onde veio o pedido da melhoria.
+const ADDED: [&str; 2] = ["task_id INTEGER", "issue TEXT"];
 
 /// Sem nenhum sinal por este tempo, a chamada é considerada travada. O texto chega aos poucos, então
 /// uma resposta longa não cai aqui.
@@ -57,9 +60,12 @@ pub struct Talk {
     pub cost: f64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// A tarefa e a issue de onde veio o pedido.
+    pub task_id: Option<i64>,
+    pub issue: Option<IssueRef>,
 }
 
-const COLUMNS: &str = "id, project_id, step, feature, request, session, status, error, pending, cost, created_at, updated_at";
+const COLUMNS: &str = "id, project_id, step, feature, request, session, status, error, pending, cost, created_at, updated_at, task_id, issue";
 
 fn row(r: &Row) -> rusqlite::Result<Talk> {
     Ok(Talk {
@@ -75,12 +81,15 @@ fn row(r: &Row) -> rusqlite::Result<Talk> {
         cost: r.get(9)?,
         created_at: r.get(10)?,
         updated_at: r.get(11)?,
+        task_id: r.get(12)?,
+        issue: r.get::<_, Option<String>>(13)?.and_then(|i| serde_json::from_str(&i).ok()),
     })
 }
 
 /// Ao abrir o app nada está rodando: o que ficou marcado assim foi interrompido. Nada é reenviado.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
+    super::add_columns(db, "harness_talks", &ADDED)?;
     db.execute("UPDATE harness_talks SET status = 'interrupted' WHERE status = 'running'", []).map_err(err)?;
     db.execute("UPDATE harness_talks SET status = 'waiting' WHERE status = 'terminal'", []).map(|_| ()).map_err(err)
 }
@@ -110,6 +119,11 @@ pub fn create(db: &Connection, project: i64, step: Step, request: &str, message:
     )
     .map_err(err)?;
     Ok(db.last_insert_rowid())
+}
+
+pub fn set_origin(db: &Connection, id: i64, task: Option<i64>, issue: Option<&IssueRef>) -> Result<(), String> {
+    let issue = issue.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
+    db.execute("UPDATE harness_talks SET task_id = ?2, issue = ?3 WHERE id = ?1", params![id, task, issue]).map(|_| ()).map_err(err)
 }
 
 /// O Claude Code trata uma mensagem que começa com "/" como comando dele.

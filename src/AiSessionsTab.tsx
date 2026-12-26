@@ -30,6 +30,7 @@ import { notify } from "./notifications";
 import ArenaCompare from "./ArenaCompare";
 import CleanupSession from "./CleanupSession";
 import LaunchSession from "./LaunchSession";
+import { onAnyRunChanged, visitPlanning } from "./harness";
 import SendBackDialog from "./SendBackDialog";
 import { AGENTS, agentLabel, formatTimestamp, PERMISSION_MODES } from "./sessionInfo";
 import ShipDialog from "./ShipDialog";
@@ -83,6 +84,10 @@ export type AiSessionView = {
   insertions: number;
   deletions: number;
   worktree_exists: boolean;
+  /** O trabalho é na pasta do projeto, e não numa worktree. */
+  in_project: boolean;
+  /** O ralph está executando fases nele agora. */
+  running: boolean;
   ahead_commits: number;
   arena_id?: string | null;
   work: WorkView;
@@ -212,6 +217,7 @@ type Props = {
   onFocusTerminal: (projectId: number, sessionKey: number) => void;
   onOpenHandoff?: (session: AiSessionView) => void;
   onOpenTask: (projectId: number, taskId: number) => void;
+  onOpenPlanning: (projectId: number) => void;
 };
 
 function splitGitDiffByFile(rawDiff: string): { path: string; text: string }[] {
@@ -272,6 +278,7 @@ export default function AiSessionsTab({
   onFocusTerminal,
   onOpenHandoff,
   onOpenTask,
+  onOpenPlanning,
 }: Props) {
   const termVersion = useSyncExternalStore(subscribe, getVersion);
 
@@ -319,6 +326,7 @@ export default function AiSessionsTab({
 
   useEffect(() => {
     loadAll();
+    return onAnyRunChanged(() => void loadAll());
   }, [loadAll]);
 
   useEffect(() => {
@@ -477,6 +485,11 @@ export default function AiSessionsTab({
     onFocusTerminal(s.project_id, pty.key);
   }
 
+  function openRun(s: AiSessionView) {
+    visitPlanning(s.project_id, { run: { path: s.work.plan, title: s.prompt } });
+    onOpenPlanning(s.project_id);
+  }
+
   const openTerminalOf = (s: AiSessionView) => (isSessionActive(s) ? handleFocusLiveTerminal(s) : handleReopenTerminal(s));
   const byId = (id: string | null) => sessions.find((s) => s.id === id);
   const opened = byId(openId);
@@ -495,6 +508,7 @@ export default function AiSessionsTab({
           error={pullErrors[opened.id] ?? ""}
           act={{
             terminal: () => openTerminalOf(opened),
+            run: opened.work.plan ? () => openRun(opened) : undefined,
             look: (initialTab) => setReviewState({ session: opened, initialTab }),
             playbook: () => void runPlaybookForSession(opened, true),
             ship: () => setShipping(opened.id),
@@ -722,9 +736,9 @@ export default function AiSessionsTab({
                     {tr.job.open}
                     <IconChevronRight size={14} />
                   </button>
-                  <button type="button" className="ghost" disabled={state === "off" && !s.worktree_exists} onClick={() => openTerminalOf(s)}>
+                  <button type="button" className="ghost" disabled={state === "off" && !s.worktree_exists} onClick={() => (s.running ? openRun(s) : openTerminalOf(s))}>
                     <IconTerminal size={14} />
-                    Terminal
+                    {s.running ? tr.harnessRun.open : "Terminal"}
                   </button>
                   {pair && (
                     <button type="button" className="ghost" title={tr.aiSessions.compareThisArenasTwoAgentsSide} onClick={() => setArenaCompare([s, pair])}>
@@ -782,6 +796,16 @@ export default function AiSessionsTab({
             setOpenId(id);
             void loadAll();
           }}
+          onPlan={
+            launchDraft.about && (launchDraft.taskId != null || launchDraft.issue) && !navigator.userAgent.includes("Windows")
+              ? () => {
+                  const { projectId, taskId, issue, about } = launchDraft;
+                  visitPlanning(projectId, { seed: { taskId, issue, about: about! } });
+                  setLaunchDraft(null);
+                  onOpenPlanning(projectId);
+                }
+              : undefined
+          }
           onLaunched={(ptyKey, projectId) => {
             setLaunchDraft(null);
             loadAll();
@@ -1338,7 +1362,7 @@ function ReviewWorktreeModal({
             ) : null}
 
             <div className="row" style={{ flexWrap: "wrap" }}>
-              <label className="check grow">
+              {session.in_project ? <span className="small muted grow">{tr.job.mergeHere(session.base_branch)}</span> : <label className="check grow">
                 <input
                   type="checkbox"
                   checked={removeWorktree}
@@ -1346,7 +1370,7 @@ function ReviewWorktreeModal({
                   onChange={(e) => setRemoveWorktree(e.target.checked)}
                 />
                 {tr.aiSessions.removeWorktreeAfterMerging}
-              </label>
+              </label>}
               <button type="button" className="ghost" disabled={modalBusy} onClick={close}>
                 {tr.common.close}
               </button>
