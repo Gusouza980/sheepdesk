@@ -186,7 +186,7 @@ impl Talks {
             let before = docs::slugs(&root);
             let resume = history::file(&launch.home, &talk.session).is_some();
             let mut feature: Option<String> = None;
-            let call = Call { claude: &launch.claude, dir: &launch.dir, args: args(&launch, &talk.session, resume), idle: launch.idle, no_mentions: false };
+            let call = Call { claude: &launch.claude, dir: &launch.dir, args: args(&launch, &talk.session, resume), idle: launch.idle, limit: None, no_mentions: false };
             let end = engine::exchange(&call, &message, &live, &mut |tool, file| {
                 if let Some((slug, _)) = file.strip_prefix(".spec/features/").and_then(|r| r.split_once('/')) {
                     if matches!(tool, "Write" | "Edit") {

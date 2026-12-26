@@ -8007,6 +8007,7 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .q-names, .q-limits { align-items: flex-end; flex-wrap: wrap; }
 .q-names > label { min-width: 160px; }
 .q-limits input { width: 130px; }
+.q-used { padding-bottom: 8px; }
 .flow-steps p { margin: 0; }
 .flow-steps p + p { margin-top: 6px; }
 .q-end { justify-content: flex-end; }

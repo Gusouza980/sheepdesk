@@ -57,6 +57,7 @@ mod snippets;
 mod sqlguard;
 mod ssh;
 mod task_queue;
+mod quota;
 mod task_result;
 mod tasks;
 mod team_review;
@@ -1415,6 +1416,7 @@ pub fn run() {
             org::alerts::start(state.clone());
             errors::start(state.clone());
             routines::start(state.clone());
+            task_queue::start(state.clone());
             app.manage(state);
             create_tray(app)?;
             Ok(())
@@ -1734,6 +1736,7 @@ pub fn run() {
             task_queue::task_queue_move,
             task_queue::task_queue_limits,
             task_queue::task_queue_close,
+            task_queue::task_queue_quota,
             task_result::task_result_summary,
             task_result::task_result_pull,
             task_result::task_result_remove_pull,

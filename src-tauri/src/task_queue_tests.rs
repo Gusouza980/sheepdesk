@@ -24,10 +24,11 @@ grep -q '"cota"' "$file" && msg="$msg cota"
 state=done; text=feito
 case "$msg" in *pergunta*) state=question; text="Qual?";; *fala*) text="o limite de uso (usage limit) e o crédito do cartão";; esac
 case "$msg" in
+  *morre*) exit 1;;
   *trava*) if [ ! -f "$base/solta" ]; then sleep 60 & wait; fi;;
   *estoura*) echo z > metade.txt; echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":2.0,"errors":["Reached maximum budget"],"terminal_reason":"budget_exhausted"}'; exit 1;;
   *cota*) if [ ! -f "$base/renovou" ]; then
-      echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}'
+      cat "$base/evento" 2>/dev/null || echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}'
       echo '{"type":"result","subtype":"success","is_error":true,"total_cost_usd":0,"result":"You hit your limit","terminal_reason":"api_error"}'; exit 1; fi;;
 esac
 [ $state = done ] && echo "$RANDOM$RANDOM" >> mudou.txt
@@ -50,12 +51,18 @@ fn until(what: &str, test: impl Fn() -> bool) {
     }
 }
 
+fn limits(max_task: f64, max_total: f64) -> Limits {
+    Limits { max_task, max_total, max_quota: 90, max_minutes: 60, auto: false }
+}
+
 struct Inner {
     root: PathBuf,
     db: Db,
     talks: WorkTalks,
     gate: Gate,
     over: Mutex<Option<String>>,
+    /// No lugar da consulta de limites do app.
+    quota: Mutex<Option<Quota>>,
     /// Com o Claude Code desta máquina, no lugar do de mentira.
     real: bool,
 }
@@ -81,6 +88,9 @@ impl Host for Lab {
     }
     fn over(&self) -> Result<Option<String>, String> {
         Ok(self.0.over.lock().unwrap().clone())
+    }
+    fn quota(&self) -> Option<Quota> {
+        self.0.quota.lock().unwrap().clone().or(self.0.talks.quota())
     }
     fn active(&self, id: &str) -> bool {
         self.0.talks.active(id)
@@ -128,7 +138,7 @@ impl Lab {
         sessions::prepare(&db).unwrap();
         work_talk::prepare(&db).unwrap();
         prepare(&db).unwrap();
-        Lab(Arc::new(Inner { root, db: Arc::new(Mutex::new(db)), talks: Default::default(), gate: Default::default(), over: Default::default(), real }))
+        Lab(Arc::new(Inner { root, db: Arc::new(Mutex::new(db)), talks: Default::default(), gate: Default::default(), over: Default::default(), quota: Default::default(), real }))
     }
 
     fn dir(&self) -> PathBuf {
@@ -155,7 +165,11 @@ impl Lab {
     }
 
     fn put(&self, new: &[New], max_task: f64, max_total: f64) {
-        assert_eq!(add(self, &self.0.gate, new, max_task, max_total).unwrap(), []);
+        self.put_with(new, &limits(max_task, max_total));
+    }
+
+    fn put_with(&self, new: &[New], limits: &Limits) {
+        assert_eq!(add(self, &self.0.gate, new, limits).unwrap(), []);
     }
 
     /// Põe na fila e deixa andar até parar.
@@ -222,7 +236,7 @@ impl Lab {
         let root = old.root.with_extension("2");
         std::fs::rename(&old.root, &root).unwrap();
         std::fs::rename(&root, &old.root).unwrap();
-        let next = Lab(Arc::new(Inner { root: old.root.clone(), db: old.db.clone(), talks: Default::default(), gate: Default::default(), over: Default::default(), real: false }));
+        let next = Lab(Arc::new(Inner { root: old.root.clone(), db: old.db.clone(), talks: Default::default(), gate: Default::default(), over: Default::default(), quota: Default::default(), real: false }));
         // A pasta agora é da nova: a antiga não pode apagá-la ao sair.
         std::mem::forget(self);
         next
@@ -273,6 +287,145 @@ fn cota_esgotada_para_a_fila_e_continua_na_mesma_conversa() {
     assert_eq!(calls.iter().filter(|c| c.contains("|1|")).count(), 3, "uma conversa por tarefa: {calls:?}");
     // O pedido já tinha chegado: não vai de novo.
     assert!(calls[2].contains("|0|Continue"), "{calls:?}");
+}
+
+fn quota(percent: f64, resets_at: i64) -> Quota {
+    let line = format!(r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed","resetsAt":{resets_at},"unifiedWindows":{{"five_hour":{{"utilization":{},"resetsAt":{resets_at}}}}}}}}}"#, percent / 100.0);
+    Quota::read(&line, crate::now()).unwrap()
+}
+
+impl Lab {
+    fn reads(&self, quota: Option<Quota>) {
+        *self.0.quota.lock().unwrap() = quota;
+    }
+
+    fn go_on(&self) {
+        resume(self, &self.0.gate).unwrap();
+        self.go();
+        self.rest();
+    }
+}
+
+#[test]
+fn a_cota_renovada_continua_so_quando_a_pessoa_pediu() {
+    let lab = Lab::new();
+    let at = crate::now() + 3600;
+    std::fs::write(lab.0.root.join("bin/evento"), format!("{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"resetsAt\":{at}}}}}\n")).unwrap();
+    lab.run(&["cota", "dois"]);
+    lab.is("paused", "quota");
+    assert_eq!(lab.queue().until, at);
+    let back = |now| renewed(&lab, &lab.0.gate, now).unwrap();
+    assert!(!back(at + 9999), "ninguém pediu");
+    set_limits(&lab, &lab.0.gate, &Limits { auto: true, ..limits(2.0, 20.0) }).unwrap();
+    assert!(!back(at) && !back(at + SLACK - 1));
+    lab.touch("renovou");
+    assert!(back(at + SLACK));
+    assert!(!back(at + SLACK), "uma vez só");
+    lab.go();
+    lab.rest();
+    lab.is("done", "");
+    assert_eq!((lab.ends(), lab.calls().len()), (vec!["done:".to_string(), "done:".into()], 3));
+}
+
+#[test]
+fn abrir_o_app_nao_retoma_a_que_esperava_a_cota() {
+    let lab = Lab::new();
+    let at = crate::now() + 3600;
+    lab.reads(Some(quota(95.0, at)));
+    let new = [lab.task("um")];
+    lab.put_with(&new, &Limits { auto: true, ..limits(2.0, 20.0) });
+    lab.go();
+    lab.rest();
+    lab.is("paused", "near");
+    assert!(lab.queue().comes_back());
+    let lab = lab.reopen();
+    lab.is("paused", "near");
+    assert!(!renewed(&lab, &lab.0.gate, at + SLACK).unwrap());
+    assert!(lab.calls().is_empty());
+}
+
+#[test]
+fn perto_do_fim_da_cota_nao_comeca_outra() {
+    let lab = Lab::new();
+    let at = crate::now() + 3600;
+    lab.reads(Some(quota(89.0, at)));
+    lab.run(&["um"]);
+    lab.is("done", "");
+    lab.reads(Some(quota(90.0, at)));
+    lab.run(&["dois", "tres"]);
+    lab.is("paused", "near");
+    assert_eq!((lab.queue().until, lab.calls().len()), (at, 1));
+    // Continuar agora é usar a sobra: não para de novo no mesmo lugar.
+    lab.go_on();
+    lab.is("done", "");
+    assert_eq!(lab.queue().limits.max_quota, 100);
+    // Já renovada, o limite escolhido continua valendo.
+    lab.reads(Some(quota(95.0, at)));
+    lab.run(&["quatro"]);
+    lab.is("paused", "near");
+    lab.reads(Some(quota(1.0, at)));
+    lab.go_on();
+    assert_eq!((lab.queue().status.as_str(), lab.queue().limits.max_quota), ("done", 90));
+}
+
+#[test]
+fn credito_pago_espera_a_pessoa_aceitar() {
+    let lab = Lab::new();
+    let mut paid = quota(10.0, crate::now() + 3600);
+    paid.extra = true;
+    lab.reads(Some(paid));
+    let new = ["um", "dois"].map(|t| lab.task(t));
+    lab.put_with(&new, &Limits { auto: true, ..limits(2.0, 20.0) });
+    lab.go();
+    lab.rest();
+    lab.is("paused", "extra");
+    assert!(!renewed(&lab, &lab.0.gate, i64::MAX).unwrap() && lab.calls().is_empty());
+    lab.go_on();
+    lab.is("done", "");
+    assert_eq!(lab.calls().len(), 2);
+}
+
+#[test]
+fn duas_falhas_seguidas_param_a_fila_e_uma_nao() {
+    let lab = Lab::new();
+    lab.run(&["morre", "um", "morre", "morre", "dois", "morre"]);
+    lab.is("paused", "failures");
+    assert!(!lab.queue().error.is_empty());
+    assert_eq!(lab.ends(), ["failed:", "done:", "failed:", "failed:", "waiting:", "waiting:"]);
+    // O que já foi visto não conta de novo.
+    lab.go_on();
+    lab.is("done", "");
+    assert_eq!(&lab.ends()[4..], ["done:", "failed:"]);
+}
+
+#[test]
+fn a_interrompida_tambem_respeita_o_teto_da_fila() {
+    let lab = Lab::new();
+    let new = ["um", "trava"].map(|t| lab.task(t));
+    lab.put(&new, 1.0, 1.2);
+    lab.go();
+    until("a segunda começar", || lab.calls().len() == 2);
+    let lab = lab.reopen();
+    lab.touch("solta");
+    lab.go_on();
+    lab.is("done", "");
+    assert!(lab.calls()[2].starts_with("0.7000|0|"), "{:?}", lab.calls());
+    let id = lab.items()[1].session_id.clone().unwrap();
+    let steps = lab.db(|db| work::load(db, &id).unwrap()).steps.unwrap();
+    assert_eq!((steps.budget, steps.minutes), (1.0, 60));
+}
+
+#[test]
+fn enquanto_a_fila_anda_quem_avisa_e_ela() {
+    let lab = Lab::new();
+    lab.put(&["trava"].map(|t| lab.task(t)), 2.0, 20.0);
+    lab.go();
+    until("começar", || lab.calls().len() == 1);
+    let id = lab.items()[0].session_id.clone().unwrap();
+    assert!(lab.db(|db| speaks_for(db, &id) && !speaks_for(db, "outra")));
+    hold(&lab, &lab.0.gate, false).unwrap();
+    assert!(!lab.db(|db| speaks_for(db, &id)));
+    lab.0.talks.shutdown();
 }
 
 #[test]
@@ -387,7 +540,7 @@ fn o_teto_da_fila_conta_tambem_as_respostas() {
     lab.rest();
     lab.is("paused", "total");
     assert_eq!(lab.ends(), ["done:", "waiting:"]);
-    set_limits(&lab, &lab.0.gate, 0.5, 5.0).unwrap();
+    set_limits(&lab, &lab.0.gate, &limits(0.5, 5.0)).unwrap();
     resume(&lab, &lab.0.gate).unwrap();
     lab.go();
     lab.rest();
@@ -432,7 +585,7 @@ fn o_que_mudou_desde_a_conferencia_nao_roda() {
 fn a_fila_so_aceita_o_que_e_seguro() {
     let lab = Lab::new();
     let good = lab.task("boa");
-    let refused = |new: &[New]| add(&lab, &lab.0.gate, new, 2.0, 20.0).unwrap().len();
+    let refused = |new: &[New]| add(&lab, &lab.0.gate, new, &limits(2.0, 20.0)).unwrap().len();
     let with = |edit: &dyn Fn(&mut New)| {
         let mut n = good.clone();
         edit(&mut n);
@@ -463,12 +616,15 @@ fn a_fila_so_aceita_o_que_e_seguro() {
     let other = New { branch: good.branch.clone(), ..lab.task("outra") };
     assert_eq!(refused(&[good.clone(), other]), 1);
     assert!(lab.db(|db| view(db).unwrap()).is_none());
+    for bad in [Limits { max_minutes: 0, ..limits(2.0, 20.0) }, Limits { max_quota: 0, ..limits(2.0, 20.0) }, Limits { max_quota: 101, ..limits(2.0, 20.0) }] {
+        assert!(add(&lab, &lab.0.gate, &[good.clone()], &bad).is_err());
+    }
     for (task, total) in [(0.1, 5.0), (3.0, 2.0), (f64::NAN, 5.0), (2.0, f64::INFINITY)] {
-        assert!(add(&lab, &lab.0.gate, &[good.clone()], task, total).is_err());
+        assert!(add(&lab, &lab.0.gate, &[good.clone()], &limits(task, total)).is_err());
     }
     let many: Vec<New> = (0..11).map(|n| lab.task(&format!("t{n}"))).collect();
-    assert!(add(&lab, &lab.0.gate, &many, 2.0, 20.0).is_err());
-    assert!(add(&lab, &lab.0.gate, &[], 2.0, 20.0).is_err());
+    assert!(add(&lab, &lab.0.gate, &many, &limits(2.0, 20.0)).is_err());
+    assert!(add(&lab, &lab.0.gate, &[], &limits(2.0, 20.0)).is_err());
 }
 
 #[test]
@@ -543,6 +699,7 @@ fn com_a_ia_de_verdade() {
         n
     };
     let tell = |lab: &Lab| {
+        eprintln!("cota: {:?}", lab.0.talks.quota());
         for i in lab.items() {
             eprintln!("{} | {} {} | US$ {:.2} | commits {} | {}", i.title.lines().next().unwrap(), i.status, i.why, i.cost, lab.commits(&i.branch), i.summary);
         }

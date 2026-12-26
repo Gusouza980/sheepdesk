@@ -115,7 +115,7 @@ pub fn steps(repo: &Repo, path: &str, flow: &Flow) -> Result<(Steps, String), St
     let host = sessions::host_dir_for_runner(repo.runner(), path);
     let code = crate::work::code_of(&sessions::open_worktree_repo(repo.runner(), path)?, &host)?;
     let domains = if flow.installs { work_talk::registries(std::path::Path::new(&host)) } else { Vec::new() };
-    Ok((Steps { tests: flow.tests, command: flow.test_cmd.trim().into(), commit: flow.commit, timer: flow.timer, domains, budget: 0.0 }, code))
+    Ok((Steps { tests: flow.tests, command: flow.test_cmd.trim().into(), commit: flow.commit, timer: flow.timer, domains, budget: 0.0, minutes: 0 }, code))
 }
 
 /// Guarda as escolhas e manda o pedido. A partir daqui o trabalho existe: um erro fica na conversa dele.
@@ -208,6 +208,22 @@ pub struct FlowInfo {
     sail: bool,
     /// De onde o projeto baixa dependências.
     registries: Vec<String>,
+    /// Quanto cabe no disco das pastas separadas, em bytes.
+    free: Option<u64>,
+}
+
+#[cfg(unix)]
+fn free_space(dir: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut all: libc::statvfs = unsafe { std::mem::zeroed() };
+    #[allow(clippy::unnecessary_cast)]
+    (unsafe { libc::statvfs(path.as_ptr(), &mut all) } == 0).then(|| all.f_bavail as u64 * all.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+fn free_space(_: &std::path::Path) -> Option<u64> {
+    None
 }
 
 #[tauri::command]
@@ -219,7 +235,7 @@ pub async fn ai_flow_info(app: State<'_, App>, project_id: i64) -> Result<FlowIn
         let shared = protected(&repo, &locked, &head.branch);
         let branch = if head.branch.starts_with('(') { String::new() } else { head.branch };
         let root = std::path::PathBuf::from(sessions::host_dir_for_runner(repo.runner(), repo.dir()));
-        Ok(FlowInfo { talk: work_talk::supported(), test_cmd: test_command(&root), sail: sail(&root), registries: work_talk::registries(&root), branch, shared, main: main_branch(&repo), files: head.files.len(), busy: free(&a, project_id, "").err() })
+        Ok(FlowInfo { free: free_space(&root), talk: work_talk::supported(), test_cmd: test_command(&root), sail: sail(&root), registries: work_talk::registries(&root), branch, shared, main: main_branch(&repo), files: head.files.len(), busy: free(&a, project_id, "").err() })
     })
     .await
 }

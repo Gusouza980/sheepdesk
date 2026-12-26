@@ -1,7 +1,7 @@
 # Fila de tarefas para a IA
 
 Marcar várias tarefas, conferir o pedido de cada uma e deixar a IA fazer uma após a outra, cada uma na sua pasta separada. No fim, um resumo diz o
-que ficou pronto, o que falhou e o que espera a pessoa. **Etapas 0 e 1 feitas;** faltam as pausas pela cota (2) e o resumo do fim (3).
+que ficou pronto, o que falhou e o que espera a pessoa. **Etapas 0, 1 e 2 feitas;** falta o resumo do fim (3).
 
 **Depende das etapas 2 e 3 de [plano-tarefas-com-ia.md](plano-tarefas-com-ia.md) usadas na janela real do app.** A fila repete em cada tarefa o que
 elas fazem, inclusive um defeito que tenham.
@@ -148,8 +148,8 @@ cada começo, e não só na tela.
 **1. A fila (feita).** Seleção, conferência, uma tarefa após a outra, pausar, parar, tirar e mudar a ordem, com os tetos. Pronta quando uma fila com uma pergunta e
 uma falha no meio chega ao fim sem ninguém tocar nela. Veja "Resultado da etapa 1".
 
-**2. Pausas e retomada.** Cota e uso extra, orçamento, limite de tempo, avisos e app fechado no meio. Pronta quando a fila nunca repete nem perde uma
-tarefa, seja qual for a hora em que parou.
+**2. Pausas e retomada (feita).** Cota e uso extra, orçamento, limite de tempo, avisos e app fechado no meio. Pronta quando a fila nunca repete nem perde uma
+tarefa, seja qual for a hora em que parou. Veja "Resultado da etapa 2".
 
 **3. O resumo do fim.** Prontas, perguntas e falhas numa tela só, com o aviso de arquivos em comum.
 
@@ -221,10 +221,30 @@ interrompida volta primeiro, na mesma conversa.
 - Três tarefas em 86 segundos: duas prontas, com testes e commit, e a vaga do meio virou pergunta, sem commit.
 - Uma tarefa com teto de US$ 0,06 parou com o motivo certo e sem commit. Com um teto maior, terminou na mesma conversa.
 
-**Ficou para a etapa 2:** parar perto do fim da cota, uso extra pago, continuar sozinha na renovação, limite de tempo por tarefa, duas falhas seguidas,
-calar o aviso de "terminou" de cada tarefa e avisar do espaço em disco.
-
 **Não provado:** a fila na janela real do app e uma cota esgotada de verdade.
+
+## Resultado da etapa 2
+
+A leitura da cota está em `quota.rs`; as pausas, em `task_queue.rs`.
+
+- **A cota chega uma vez por chamada, logo no começo.** Numa tarefa longa a leitura já está velha no fim. Depois de 5 minutos o app consulta os limites pelo
+  mesmo caminho da Central de IAs. Uma leitura velha que já passava do limite continua valendo até a janela renovar, porque o uso só cresce.
+- **Só contam as janelas de 5 horas e semanal.** As de um modelo só ficam de fora: se uma delas acabar, a recusa do Claude pausa a fila.
+- **Continuar é um aceite.** Perto do fim da cota, libera o que sobra nesta fila; no uso extra pago, não pergunta de novo nesta fila; depois de duas falhas, as já
+  vistas não contam outra vez.
+- **Continuar sozinha** acontece 1 minuto depois da renovação, só nas pausas pela cota e só com a hora conhecida. Fechar o app desmarca a opção na fila
+  que esperava: abrir nunca começa trabalho.
+- **Duas falhas seguidas** são as que a própria tarefa não explica: o Claude parou sem dizer por quê, passou do tempo ou a pasta não pôde ser criada. Teste
+  reprovado e teto da tarefa não contam.
+- **Tempo por tarefa:** 60 minutos de início, de 5 a 600. Vale para cada resposta da IA; os testes têm o limite próprio de 30 minutos.
+- **A interrompida também respeita o teto da fila** ao voltar. Na etapa 1 ela recebia o teto inteiro da tarefa.
+- **Avisos:** com a fila andando, "terminou" e "falhou" de cada tarefa ficam calados. Continuam o de quem precisa da pessoa, o da pausa e o do fim.
+- **Disco:** a conferência avisa com menos de 5 GB livres.
+
+**Com o Claude de verdade** (Sonnet, projeto minúsculo): a fila de três tarefas terminou em 39 segundos e leu a cota da resposta. Na chamada que parou no
+teto logo no começo, a cota não veio, como na etapa 0.
+
+**Não provado:** cota esgotada, renovação e uso extra de verdade (só com a IA falsa), uma tarefa passando de uma hora e a fila na janela real do app.
 
 ## Fora desta versão
 

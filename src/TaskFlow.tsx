@@ -9,7 +9,7 @@ export type Place = "worktree" | "branch" | "current";
 export type Flow = { place: Place; accept_main: boolean; accept_full: boolean; timer: boolean; advance: boolean } & EndSteps;
 /** Conversar no app e o que ele faz quando a IA termina. */
 export type EndSteps = { talk: boolean; tests: boolean; test_cmd: string; commit: boolean; installs: boolean };
-export type FlowInfo = { branch: string; shared: boolean; main: string; files: number; busy: string | null; talk: boolean; test_cmd: string; sail: boolean; registries: string[] };
+export type FlowInfo = { branch: string; shared: boolean; main: string; files: number; busy: string | null; talk: boolean; test_cmd: string; sail: boolean; registries: string[]; /** Espaço livre no disco, em bytes. */ free: number | null };
 export type Kept = { place: Place; agent: string; model: string; mode: "plan" | "default" | "auto"; timer: boolean; advance: boolean } & EndSteps;
 
 export const PLACES: Place[] = ["worktree", "branch", "current"];

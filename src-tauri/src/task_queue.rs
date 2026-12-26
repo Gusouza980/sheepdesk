@@ -5,6 +5,7 @@
 
 use crate::ai_sessions as sessions;
 use crate::git::Repo;
+use crate::quota::Quota;
 use crate::work::{self, IssueRef};
 use crate::work_start::{self, Flow, Place};
 use crate::work_talk::{self, Talk};
@@ -57,6 +58,11 @@ const MOST: usize = 10;
 const LEAST: f64 = 0.25;
 /// Problemas que são de todas as tarefas, e não de uma.
 const SHARED: [&str; 3] = ["quota", "login", "service"];
+/// Pausas que a renovação da cota resolve.
+const RENEWS: [&str; 2] = ["quota", "near"];
+/// Folga depois da hora da renovação: o relógio daqui e o de lá não são iguais.
+const SLACK: i64 = 60;
+const LOOK: std::time::Duration = std::time::Duration::from_secs(20);
 
 type Db = Arc<Mutex<Connection>>;
 
@@ -83,11 +89,50 @@ pub struct Queue {
     pub id: i64,
     /// running, paused ou done. As fechadas pela pessoa não aparecem.
     pub status: String,
-    /// paused: person, closed, total, budget, quota, login ou service.
+    /// paused: person, closed, total, budget, quota, near, extra, failures, login ou service.
     pub why: String,
     pub error: String,
+    #[serde(flatten)]
+    pub limits: Limits,
+    /// Quando a cota que parou a fila renova. Zero: não se sabe.
+    pub until: i64,
+    /// A pessoa já aceitou seguir com os créditos pagos.
+    #[serde(skip)]
+    extra_ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
     pub max_task: f64,
     pub max_total: f64,
+    /// Não começa outra com esta parte da cota já usada, em %. 100: só para quando ela acaba.
+    pub max_quota: u32,
+    /// Quanto a IA pode demorar em cada tarefa.
+    pub max_minutes: u32,
+    /// Continuar sozinha quando a cota renovar.
+    pub auto: bool,
+}
+
+impl Queue {
+    /// Parada pela cota, volta sozinha quando ela renovar.
+    fn comes_back(&self) -> bool {
+        self.status == "paused" && self.limits.auto && self.until > 0 && RENEWS.contains(&self.why.as_str())
+    }
+}
+
+impl Limits {
+    fn check(&self) -> Result<(), String> {
+        if !(LEAST..=100.0).contains(&self.max_task) || !(self.max_task..=1000.0).contains(&self.max_total) {
+            return Err(tr!("Cada tarefa precisa de um limite entre US$ {:.2} e US$ 100, e o da fila não pode ser menor que o de uma tarefa.", "Each task needs a limit between US$ {:.2} and US$ 100, and the queue's cannot be lower than one task's.", LEAST));
+        }
+        if !(5..=600).contains(&self.max_minutes) {
+            return Err(ts!("O tempo por tarefa precisa ficar entre 5 e 600 minutos.", "The time per task must be between 5 and 600 minutes.").into());
+        }
+        if !(50..=100).contains(&self.max_quota) {
+            return Err(ts!("O limite da cota precisa ficar entre 50% e 100%.", "The quota limit must be between 50% and 100%.").into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +158,9 @@ pub struct Item {
     pub error: String,
     #[serde(skip)]
     retry: bool,
+    /// Já contou para "duas falhas seguidas", e a pessoa mandou continuar.
+    #[serde(skip)]
+    forgiven: bool,
     pub session_id: Option<String>,
     /// O estado da conversa; se ela já foi limpa, o último conhecido.
     pub status: String,
@@ -133,6 +181,11 @@ impl Item {
         self.talk && matches!(self.status.as_str(), "running" | "checking")
     }
 
+    /// Falhou sem que a própria tarefa explique. Uma pode ser azar; duas seguidas, não.
+    fn broke(&self) -> bool {
+        !self.forgiven && ((self.state == "started" && self.status == "failed" && matches!(self.why.as_str(), "" | "time")) || (self.state == "out" && self.note == "error"))
+    }
+
     /// Parou por algo que não é dela: volta a tentar quando a fila continuar.
     fn stuck(&self) -> bool {
         self.talk && self.state == "started" && (self.status == "interrupted" || (self.status == "failed" && SHARED.contains(&self.why.as_str())))
@@ -142,12 +195,25 @@ impl Item {
 /// Ao abrir o app a fila volta parada. As conversas já foram marcadas como interrompidas.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
+    if db.prepare("SELECT max_quota FROM ai_queue").is_err() {
+        db.execute_batch(
+            "ALTER TABLE ai_queue ADD COLUMN max_quota INTEGER NOT NULL DEFAULT 90;
+             ALTER TABLE ai_queue ADD COLUMN max_minutes INTEGER NOT NULL DEFAULT 60;
+             ALTER TABLE ai_queue ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE ai_queue ADD COLUMN until INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE ai_queue ADD COLUMN extra_ok INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE ai_queue_items ADD COLUMN forgiven INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(err)?;
+    }
+    // A que esperava a cota também não volta sozinha: abrir o app não pode começar trabalho.
+    db.execute("UPDATE ai_queue SET auto = 0 WHERE status = 'paused'", []).map_err(err)?;
     db.execute("UPDATE ai_queue SET status = 'paused', why = 'closed', error = '' WHERE status = 'running'", []).map(|_| ()).map_err(err)
 }
 
 fn current(db: &Connection) -> Result<Option<Queue>, String> {
-    db.query_row("SELECT id, status, why, error, max_task, max_total FROM ai_queue WHERE status <> 'closed' ORDER BY id DESC LIMIT 1", [], |r| {
-        Ok(Queue { id: r.get(0)?, status: r.get(1)?, why: r.get(2)?, error: r.get(3)?, max_task: r.get(4)?, max_total: r.get(5)? })
+    db.query_row("SELECT id, status, why, error, max_task, max_total, max_quota, max_minutes, auto, until, extra_ok FROM ai_queue WHERE status <> 'closed' ORDER BY id DESC LIMIT 1", [], |r| {
+        Ok(Queue { id: r.get(0)?, status: r.get(1)?, why: r.get(2)?, error: r.get(3)?, limits: Limits { max_task: r.get(4)?, max_total: r.get(5)?, max_quota: r.get(6)?, max_minutes: r.get(7)?, auto: r.get(8)? }, until: r.get(9)?, extra_ok: r.get(10)? })
     })
     .optional()
     .map_err(err)
@@ -157,7 +223,7 @@ fn items(db: &Connection, queue: i64) -> Result<Vec<Item>, String> {
     let mut stmt = db
         .prepare(
             "SELECT i.id, i.project_id, i.task_id, i.title, i.notes, i.model, i.prompt, i.branch, i.base, i.flow, i.state, i.note, i.error, i.retry, i.session_id,
-                    COALESCE(t.status, i.last_status), COALESCE(t.why, i.last_why), COALESCE(t.summary, i.summary), COALESCE(t.cost, i.cost), COALESCE(t.unpriced, i.unpriced), i.created_at, t.session_id IS NOT NULL
+                    COALESCE(t.status, i.last_status), COALESCE(t.why, i.last_why), COALESCE(t.summary, i.summary), COALESCE(t.cost, i.cost), COALESCE(t.unpriced, i.unpriced), i.created_at, t.session_id IS NOT NULL, i.forgiven
              FROM ai_queue_items i LEFT JOIN ai_session_talks t ON t.session_id = i.session_id WHERE i.queue = ?1 ORDER BY i.pos, i.id",
         )
         .map_err(err)?;
@@ -186,6 +252,7 @@ fn items(db: &Connection, queue: i64) -> Result<Vec<Item>, String> {
                 unpriced: r.get(19)?,
                 created_at: r.get(20)?,
                 talk: r.get(21)?,
+                forgiven: r.get(22)?,
             })
         })
         .map_err(err)?;
@@ -194,11 +261,12 @@ fn items(db: &Connection, queue: i64) -> Result<Vec<Item>, String> {
 
 /// O que conta para o teto. Uma resposta que parou sem dizer o custo conta como se tivesse gastado tudo.
 fn spent(queue: &Queue, items: &[Item]) -> f64 {
-    items.iter().map(|i| i.cost + if i.unpriced || i.going() { queue.max_task } else { 0.0 }).sum()
+    items.iter().map(|i| i.cost + if i.unpriced || i.going() { queue.limits.max_task } else { 0.0 }).sum()
 }
 
-fn pause(db: &Connection, queue: i64, why: &str, error: &str) -> Result<(), String> {
-    db.execute("UPDATE ai_queue SET status = 'paused', why = ?2, error = ?3 WHERE id = ?1 AND status = 'running'", params![queue, why, error]).map(|_| ()).map_err(err)
+/// `until`: quando a cota renova, se é ela que falta.
+fn pause(db: &Connection, queue: i64, why: &str, error: &str, until: Option<i64>) -> Result<(), String> {
+    db.execute("UPDATE ai_queue SET status = 'paused', why = ?2, error = ?3, until = ?4 WHERE id = ?1 AND status = 'running'", params![queue, why, error, until.unwrap_or(0)]).map(|_| ()).map_err(err)
 }
 
 fn leave_out(db: &Connection, item: i64, note: &str, error: &str) -> Result<(), String> {
@@ -227,6 +295,8 @@ pub trait Host {
     fn ready(&self) -> Result<(), String>;
     /// O orçamento da Central de IAs já atingido.
     fn over(&self) -> Result<Option<String>, String>;
+    /// A cota da assinatura, a melhor leitura que houver. `None`: não se sabe, e a fila segue.
+    fn quota(&self) -> Option<Quota>;
     fn active(&self, id: &str) -> bool;
     fn say(&self, id: &str, text: String) -> Result<(), String>;
     /// O que "Tentar de novo" manda nesta conversa.
@@ -257,21 +327,39 @@ fn decide(h: &impl Host, gate: &Gate) -> Result<(), String> {
         if items.iter().filter_map(|i| i.session_id.as_deref()).any(|id| h.active(id)) {
             return Ok(());
         }
-        let stop = |why: &str, error: &str| pause(&h.db().lock().unwrap(), queue.id, why, error);
-        if let Some(item) = items.iter().find(|i| i.stuck()) {
-            let id = item.session_id.as_deref().unwrap_or_default();
-            let talk = work_talk::get(&h.db().lock().unwrap(), id)?;
-            if !item.retry {
-                return stop(if item.status == "interrupted" { "closed" } else { &item.why }, &talk.error);
-            }
-            h.db().lock().unwrap().execute("UPDATE ai_queue_items SET retry = 0 WHERE id = ?1", [item.id]).map_err(err)?;
-            return h.again(&talk).and_then(|text| h.say(id, text)).or_else(|e| stop("service", &e));
+        let pause_until = |why: &str, error: &str, until: Option<i64>| pause(&h.db().lock().unwrap(), queue.id, why, error, until);
+        let stop = |why: &str, error: &str| pause_until(why, error, None);
+        // A interrompida vai primeiro, na mesma conversa.
+        let stuck = items.iter().find(|i| i.stuck());
+        if let Some(item) = stuck.filter(|i| !i.retry) {
+            let talk = work_talk::get(&h.db().lock().unwrap(), item.session_id.as_deref().unwrap_or_default())?;
+            return match item.why.as_str() {
+                _ if item.status == "interrupted" => stop("closed", &talk.error),
+                "quota" => pause_until("quota", &talk.error, h.quota().and_then(|q| q.back_at(crate::now()))),
+                why => stop(why, &talk.error),
+            };
         }
-        let Some(item) = items.iter().find(|i| i.state == "waiting") else {
+        let next = items.iter().find(|i| i.state == "waiting");
+        if stuck.is_none() && next.is_none() {
             h.db().lock().unwrap().execute("UPDATE ai_queue SET status = 'done', why = '', error = '' WHERE id = ?1", [queue.id]).map_err(err)?;
             return Ok(());
-        };
-        let left = queue.max_total - spent(&queue, &items);
+        }
+        let last: Vec<&Item> = items.iter().rev().filter(|i| i.state == "started" || i.note == "error").take(2).collect();
+        if last.len() == 2 && last.iter().all(|i| i.broke()) {
+            let said = last[0].session_id.as_deref().and_then(|id| work_talk::find(&h.db().lock().unwrap(), id).ok().flatten()).map(|t| t.error);
+            return stop("failures", said.as_ref().unwrap_or(&last[0].error));
+        }
+        if let Some(quota) = h.quota() {
+            let now = crate::now();
+            if quota.on_extra(now) && !queue.extra_ok {
+                return stop("extra", "");
+            }
+            if let Some(until) = quota.over(queue.limits.max_quota as f64, now).filter(|_| queue.limits.max_quota < 100) {
+                return pause_until("near", "", Some(until));
+            }
+        }
+        // Quanto a interrompida gastou não se sabe, mas isso não pode impedi-la de voltar.
+        let left = queue.limits.max_total - spent(&queue, &items) + stuck.filter(|i| i.unpriced).map_or(0.0, |_| queue.limits.max_task);
         if left < LEAST {
             return stop("total", "");
         }
@@ -283,6 +371,13 @@ fn decide(h: &impl Host, gate: &Gate) -> Result<(), String> {
         if let Err(e) = h.ready() {
             return stop("service", &e);
         }
+        if let Some(item) = stuck {
+            let id = item.session_id.as_deref().unwrap_or_default();
+            let talk = work_talk::get(&h.db().lock().unwrap(), id)?;
+            h.db().lock().unwrap().execute("UPDATE ai_queue_items SET retry = 0 WHERE id = ?1", [item.id]).map_err(err)?;
+            return h.again(&talk).and_then(|text| send(h, &queue, id, text, left)?).or_else(|e| stop("service", &e));
+        }
+        let Some(item) = next else { return Ok(()) };
         let note = stale(&h.db().lock().unwrap(), item)?;
         if !note.is_empty() {
             leave_out(&h.db().lock().unwrap(), item.id, note, "")?;
@@ -296,6 +391,23 @@ fn decide(h: &impl Host, gate: &Gate) -> Result<(), String> {
     }
 }
 
+/// Manda a mensagem com os limites da fila. O que faltava do teto dela vale só para esta resposta. O erro de
+/// dentro é o do envio: nada chegou à IA.
+fn send(h: &impl Host, queue: &Queue, id: &str, text: String, left: f64) -> Result<Result<(), String>, String> {
+    let limit = |budget: f64| {
+        work::change(&h.db().lock().unwrap(), id, |w| {
+            if let Some(steps) = &mut w.steps {
+                steps.budget = budget;
+                steps.minutes = queue.limits.max_minutes;
+            }
+        })
+    };
+    limit(queue.limits.max_task.min(left))?;
+    let said = h.say(id, text);
+    limit(queue.limits.max_task)?;
+    Ok(said)
+}
+
 /// Cria a pasta, registra o trabalho e manda o pedido. `false`: o nome já está em uso.
 fn begin(h: &impl Host, queue: &Queue, item: &Item, left: f64) -> Result<bool, String> {
     let repo = h.repo(item.project_id)?;
@@ -303,8 +415,7 @@ fn begin(h: &impl Host, queue: &Queue, item: &Item, left: f64) -> Result<bool, S
         return Ok(false);
     }
     let s = sessions::queued(&repo, item.project_id, item.task_id, &item.model, &item.branch, &item.base, &item.prompt)?;
-    let (mut steps, code) = work_start::steps(&repo, &s.worktree_path, &item.flow)?;
-    steps.budget = queue.max_task.min(left);
+    let (steps, code) = work_start::steps(&repo, &s.worktree_path, &item.flow)?;
     let message = claude_talk::as_answer(&s.prompt);
     {
         let db = h.db().lock().unwrap();
@@ -322,19 +433,11 @@ fn begin(h: &impl Host, queue: &Queue, item: &Item, left: f64) -> Result<bool, S
         tx.commit().map_err(err)?;
         let _ = work_talk::card_starts(&db, &s.id, crate::now());
     }
-    let said = h.say(&s.id, message);
-    let db = h.db().lock().unwrap();
-    // O que faltava do teto da fila vale só para a primeira resposta.
-    work::change(&db, &s.id, |w| {
-        if let Some(steps) = &mut w.steps {
-            steps.budget = queue.max_task;
-        }
-    })?;
-    if let Err(e) = said {
+    if let Err(e) = send(h, queue, &s.id, message, left)? {
+        let db = h.db().lock().unwrap();
         // Nada foi enviado: tentar de novo é seguro, e a fila para em vez de repetir o erro em cada tarefa.
         db.execute("UPDATE ai_session_talks SET status = 'failed', why = 'service', error = ?2 WHERE session_id = ?1", params![s.id, e]).map_err(err)?;
-        drop(db);
-        pause(&h.db().lock().unwrap(), queue.id, "service", &e)?;
+        pause(&db, queue.id, "service", &e, None)?;
     }
     Ok(true)
 }
@@ -368,7 +471,7 @@ fn go_on(a: &App) {
             // Sem conseguir decidir, para e mostra: uma fila calada pareceria que continua.
             let db = a.db.lock().unwrap();
             if let Ok(Some(q)) = current(&db) {
-                let _ = pause(&db, q.id, "service", &e);
+                let _ = pause(&db, q.id, "service", &e, None);
             }
             drop(db);
             a.told();
@@ -378,7 +481,23 @@ fn go_on(a: &App) {
 
 /// Fechar a janela só esconde o app: entre duas tarefas não há nenhuma conversa em andamento.
 pub fn going(a: &App) -> bool {
-    current(&a.db.lock().unwrap()).is_ok_and(|q| q.is_some_and(|q| q.status == "running"))
+    current(&a.db.lock().unwrap()).is_ok_and(|q| q.is_some_and(|q| q.status == "running" || q.comes_back()))
+}
+
+/// A fila avisa no fim, então a conversa não precisa avisar que terminou.
+pub fn speaks_for(db: &Connection, session: &str) -> bool {
+    db.query_row("SELECT EXISTS (SELECT 1 FROM ai_queue_items i JOIN ai_queue q ON q.id = i.queue WHERE q.status = 'running' AND i.session_id = ?1)", [session], |r| r.get(0)).unwrap_or(false)
+}
+
+/// Espera a cota renovar, quando a pessoa pediu.
+pub fn start(a: App) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(LOOK);
+        if renewed(&a, &a.task_queue, crate::now()).unwrap_or(false) {
+            a.told();
+            go_on(&a);
+        }
+    });
 }
 
 impl Host for App {
@@ -399,6 +518,18 @@ impl Host for App {
         let tokens = ai_usage::counts_sessions(&self.db.lock().unwrap());
         let sessions = if tokens { ai_usage::scan_local_cli_sessions(400) } else { Vec::new() };
         ai_usage::over_budget(&self.db.lock().unwrap(), crate::now(), sessions)
+    }
+
+    fn quota(&self) -> Option<Quota> {
+        let (last, now) = (self.work_talks.quota(), crate::now());
+        if last.as_ref().is_some_and(|q| q.fresh(now)) {
+            return last;
+        }
+        // Depois de uma tarefa longa a leitura já envelheceu.
+        match ai_usage::limits::claude_now() {
+            Some((windows, at)) => Some(Quota::asked(&windows, at, last.as_ref())),
+            None => last,
+        }
     }
 
     fn active(&self, id: &str) -> bool {
@@ -441,13 +572,6 @@ pub struct Problem {
     pub text: String,
 }
 
-fn limits_ok(max_task: f64, max_total: f64) -> Result<(), String> {
-    if !(LEAST..=100.0).contains(&max_task) || !(max_task..=1000.0).contains(&max_total) {
-        return Err(tr!("Cada tarefa precisa de um limite entre US$ {:.2} e US$ 100, e o da fila não pode ser menor que o de uma tarefa.", "Each task needs a limit between US$ {:.2} and US$ 100, and the queue's cannot be lower than one task's.", LEAST));
-    }
-    Ok(())
-}
-
 /// Por que esta tarefa não pode entrar.
 fn refusal(h: &impl Host, new: &New, others: &[(i64, i64, String)]) -> Result<Option<String>, String> {
     let f = &new.flow;
@@ -480,15 +604,15 @@ impl From<&New> for Item {
     fn from(n: &New) -> Item {
         Item {
             id: 0, project_id: n.project_id, task_id: n.task_id, title: n.title.clone(), notes: n.notes.clone(), model: n.model.clone(), prompt: n.prompt.clone(),
-            branch: n.branch.trim().into(), base: n.base.trim().into(), flow: n.flow.clone(), state: "waiting".into(), note: String::new(), error: String::new(), retry: false,
+            branch: n.branch.trim().into(), base: n.base.trim().into(), flow: n.flow.clone(), state: "waiting".into(), note: String::new(), error: String::new(), retry: false, forgiven: false,
             session_id: None, status: String::new(), why: String::new(), summary: String::new(), cost: 0.0, unpriced: false, created_at: 0, talk: false,
         }
     }
 }
 
 /// Põe as tarefas no fim da fila, ou não põe nenhuma. Sem fila aberta, começa outra.
-pub fn add(h: &impl Host, gate: &Gate, new: &[New], max_task: f64, max_total: f64) -> Result<Vec<Problem>, String> {
-    limits_ok(max_task, max_total)?;
+pub fn add(h: &impl Host, gate: &Gate, new: &[New], limits: &Limits) -> Result<Vec<Problem>, String> {
+    limits.check()?;
     let _turn = gate.turn.lock().unwrap();
     let open = {
         let db = h.db().lock().unwrap();
@@ -516,13 +640,15 @@ pub fn add(h: &impl Host, gate: &Gate, new: &[New], max_task: f64, max_total: f6
     let now = crate::now();
     let queue = match &open {
         Some((id, _)) => {
-            tx.execute("UPDATE ai_queue SET max_task = ?2, max_total = ?3 WHERE id = ?1", params![id, max_task, max_total]).map_err(err)?;
+            write_limits(&tx, *id, limits)?;
             *id
         }
         None => {
             tx.execute("UPDATE ai_queue SET status = 'closed'", []).map_err(err)?;
-            tx.execute("INSERT INTO ai_queue (status, max_task, max_total, created_at) VALUES ('running', ?1, ?2, ?3)", params![max_task, max_total, now]).map_err(err)?;
-            tx.last_insert_rowid()
+            tx.execute("INSERT INTO ai_queue (status, max_task, max_total, created_at) VALUES ('running', ?1, ?2, ?3)", params![limits.max_task, limits.max_total, now]).map_err(err)?;
+            let id = tx.last_insert_rowid();
+            write_limits(&tx, id, limits)?;
+            id
         }
     };
     for n in new {
@@ -543,18 +669,38 @@ pub fn hold(h: &impl Host, gate: &Gate, now: bool) -> Result<Vec<String>, String
     let _turn = gate.turn.lock().unwrap();
     let db = h.db().lock().unwrap();
     let Some(queue) = current(&db)? else { return Ok(Vec::new()) };
-    pause(&db, queue.id, "person", "")?;
+    pause(&db, queue.id, "person", "", None)?;
     Ok(if now { items(&db, queue.id)?.into_iter().filter(Item::going).filter_map(|i| i.session_id).collect() } else { Vec::new() })
 }
 
+/// A pessoa mandou continuar: vale como o aceite do que tinha parado a fila.
 pub fn resume(h: &impl Host, gate: &Gate) -> Result<(), String> {
     let _turn = gate.turn.lock().unwrap();
+    let Some(queue) = current(&h.db().lock().unwrap())?.filter(|q| q.status == "paused") else { return Ok(()) };
+    // Se a cota ainda não renovou, continuar é usar a sobra. Senão pararia de novo na hora.
+    let rest = queue.why == "near" && h.quota().is_some_and(|q| q.over(queue.limits.max_quota as f64, crate::now()).is_some());
     let db = h.db().lock().unwrap();
-    let Some(queue) = current(&db)?.filter(|q| q.status == "paused") else { return Ok(()) };
-    for item in items(&db, queue.id)?.iter().filter(|i| i.stuck()) {
+    db.execute("UPDATE ai_queue SET max_quota = CASE WHEN ?2 THEN 100 ELSE max_quota END, extra_ok = extra_ok OR why = 'extra' WHERE id = ?1", params![queue.id, rest]).map_err(err)?;
+    db.execute("UPDATE ai_queue_items SET forgiven = 1 WHERE queue = ?1", [queue.id]).map_err(err)?;
+    release(&db, &queue)
+}
+
+/// A cota renovou e a pessoa tinha pedido para continuar.
+pub fn renewed(h: &impl Host, gate: &Gate, now: i64) -> Result<bool, String> {
+    let _turn = gate.turn.lock().unwrap();
+    if gate.closing.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
+    let db = h.db().lock().unwrap();
+    let Some(queue) = current(&db)?.filter(|q| q.comes_back() && now >= q.until + SLACK) else { return Ok(false) };
+    release(&db, &queue).map(|_| true)
+}
+
+fn release(db: &Connection, queue: &Queue) -> Result<(), String> {
+    for item in items(db, queue.id)?.iter().filter(|i| i.stuck()) {
         db.execute("UPDATE ai_queue_items SET retry = 1 WHERE id = ?1", [item.id]).map_err(err)?;
     }
-    db.execute("UPDATE ai_queue SET status = 'running', why = '', error = '' WHERE id = ?1", [queue.id]).map(|_| ()).map_err(err)
+    db.execute("UPDATE ai_queue SET status = 'running', why = '', error = '', until = 0 WHERE id = ?1", [queue.id]).map(|_| ()).map_err(err)
 }
 
 /// Tira uma que não começou, ou desiste de tentar de novo a que parou por um problema geral.
@@ -584,10 +730,18 @@ pub fn shift(h: &impl Host, gate: &Gate, item: i64, up: bool) -> Result<(), Stri
     db.execute("UPDATE ai_queue_items SET pos = CASE id WHEN ?1 THEN ?4 ELSE ?3 END WHERE id IN (?1, ?2)", params![item, other, here, there]).map(|_| ()).map_err(err)
 }
 
-pub fn set_limits(h: &impl Host, gate: &Gate, max_task: f64, max_total: f64) -> Result<(), String> {
-    limits_ok(max_task, max_total)?;
+fn write_limits(db: &Connection, queue: i64, l: &Limits) -> Result<(), String> {
+    db.execute("UPDATE ai_queue SET max_task = ?2, max_total = ?3, max_quota = ?4, max_minutes = ?5, auto = ?6 WHERE id = ?1", params![queue, l.max_task, l.max_total, l.max_quota, l.max_minutes, l.auto]).map(|_| ()).map_err(err)
+}
+
+pub fn set_limits(h: &impl Host, gate: &Gate, limits: &Limits) -> Result<(), String> {
+    limits.check()?;
     let _turn = gate.turn.lock().unwrap();
-    h.db().lock().unwrap().execute("UPDATE ai_queue SET max_task = ?1, max_total = ?2 WHERE status IN ('running', 'paused')", params![max_task, max_total]).map(|_| ()).map_err(err)
+    let db = h.db().lock().unwrap();
+    match current(&db)?.filter(|q| q.status != "done") {
+        Some(queue) => write_limits(&db, queue.id, limits),
+        None => Ok(()),
+    }
 }
 
 /// Tira a fila da tela. As tarefas que não começaram continuam no quadro, e os trabalhos, onde estão.
@@ -625,7 +779,7 @@ pub async fn task_queue(app: State<'_, App>) -> Result<Option<View>, String> {
 
 /// Devolve o que impede cada tarefa. Com algum problema, nenhuma entra.
 #[tauri::command]
-pub async fn task_queue_add(app: State<'_, App>, items: Vec<New>, max_task: f64, max_total: f64) -> Result<Vec<Problem>, String> {
+pub async fn task_queue_add(app: State<'_, App>, items: Vec<New>, limits: Limits) -> Result<Vec<Problem>, String> {
     blocking(app, move |a| {
         a.ready()?;
         let ids: Vec<i64> = items.iter().map(|i| i.task_id).collect();
@@ -638,7 +792,7 @@ pub async fn task_queue_add(app: State<'_, App>, items: Vec<New>, max_task: f64,
         if !open.is_empty() {
             return Ok(open);
         }
-        let problems = add(&a, &a.task_queue, &items, max_task, max_total)?;
+        let problems = add(&a, &a.task_queue, &items, &limits)?;
         if problems.is_empty() {
             go_on(&a);
         }
@@ -686,13 +840,19 @@ pub async fn task_queue_move(app: State<'_, App>, item: i64, up: bool) -> Result
 }
 
 #[tauri::command]
-pub async fn task_queue_limits(app: State<'_, App>, max_task: f64, max_total: f64) -> Result<(), String> {
-    blocking(app, move |a| set_limits(&a, &a.task_queue, max_task, max_total).map(|_| a.told())).await
+pub async fn task_queue_limits(app: State<'_, App>, limits: Limits) -> Result<(), String> {
+    blocking(app, move |a| set_limits(&a, &a.task_queue, &limits).map(|_| a.told())).await
 }
 
 #[tauri::command]
 pub async fn task_queue_close(app: State<'_, App>) -> Result<(), String> {
     blocking(app, |a| close(&a, &a.task_queue).map(|_| a.told())).await
+}
+
+/// Quanto da cota já foi usado, para a pessoa escolher os limites.
+#[tauri::command]
+pub async fn task_queue_quota(app: State<'_, App>) -> Result<Option<Quota>, String> {
+    blocking(app, |a| Ok(a.quota())).await
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -117,6 +117,8 @@ pub struct Steps {
     pub domains: Vec<String>,
     /// O teto de cada resposta, no equivalente em dólar que o Claude Code informa. Zero: sem teto.
     pub budget: f64,
+    /// Quantos minutos cada resposta pode demorar. Zero: sem limite.
+    pub minutes: u32,
 }
 
 fn err(e: rusqlite::Error) -> String {

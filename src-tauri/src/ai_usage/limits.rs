@@ -393,16 +393,26 @@ fn cached(cache: &Cache, force: bool, fetch: fn() -> ProviderLimits) -> Provider
     fresh
 }
 
+fn claude_cached(force: bool) -> ProviderLimits {
+    static CACHE: Cache = Mutex::new(None);
+    cached(&CACHE, force, fetch_claude_limits)
+}
+
+/// As janelas do Claude e quando foram lidas. `None`: não deu para consultar.
+pub fn claude_now() -> Option<(Vec<LimitWindow>, i64)> {
+    let read = claude_cached(false);
+    read.read_at.filter(|_| read.error.is_none()).map(|at| (read.windows, at))
+}
+
 #[tauri::command]
 pub async fn ai_subscription_limits(force: bool) -> Result<Vec<ProviderLimits>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         static CODEX_CACHE: Cache = Mutex::new(None);
-        static CLAUDE_CACHE: Cache = Mutex::new(None);
         static CURSOR_CACHE: Cache = Mutex::new(None);
         std::thread::scope(|scope| {
             let cursor = scope.spawn(|| cached(&CURSOR_CACHE, force, fetch_cursor_limits));
             let codex = scope.spawn(|| cached(&CODEX_CACHE, force, codex_limits));
-            let claude = cached(&CLAUDE_CACHE, force, fetch_claude_limits);
+            let claude = claude_cached(force);
             let codex = codex.join().unwrap_or_else(|_| {
                 ProviderLimits::failed(CODEX.0, CODEX.1, ts!("Falha ao consultar os limites do Codex.", "Failed to check the Codex limits."))
             });

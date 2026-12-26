@@ -2,37 +2,59 @@
 import { useEffect, useState } from "react";
 import type { Project } from "./api";
 import { IconAlert, IconCheck, IconPause, IconPlay, IconSparkles, IconStop, IconTrash, IconX } from "./Icons";
-import { type Queue, type QueueItem, counts, LEAST, queueApi, stuck, working } from "./queue";
+import { type Queue, type QueueItem, type QueueLimits, type Quota, counts, LEAST, queueApi, reason, stuck, working } from "./queue";
 import { openTalk, talkState, type WorkTalk } from "./talk";
-import { decimal, tr } from "./i18n";
+import { decimal, list, tr } from "./i18n";
 
 const LIMITS = "task-queue:limits";
-export type Limits = { task: string; total: string };
+/** Como estão nos campos. */
+export type Limits = { task: string; total: string; minutes: string; quota: number; auto: boolean };
+const FIRST: Limits = { task: "2", total: "10", minutes: "60", quota: 90, auto: false };
+const QUOTAS = [50, 60, 70, 80, 90, 95, 100];
 export function keptLimits(): Limits {
   try {
-    const kept = JSON.parse(localStorage.getItem(LIMITS) ?? "{}");
-    if (typeof kept.task === "string" && typeof kept.total === "string") return kept;
+    const kept = { ...FIRST, ...JSON.parse(localStorage.getItem(LIMITS) ?? "{}") };
+    if (readLimits(kept)) return kept;
   } catch {
     // Valores estragados: valem os iniciais.
   }
-  return { task: "2", total: "10" };
+  return FIRST;
 }
 export const keepLimits = (l: Limits) => localStorage.setItem(LIMITS, JSON.stringify(l));
 /** Aceita vírgula ou ponto. `null`: não serve. */
-export function readLimits(l: Limits) {
-  const [task, total] = [l.task, l.total].map((v) => Number(v.trim().replace(",", ".") || NaN));
-  return task >= LEAST && task <= 100 && total >= task && total <= 1000 ? { task, total } : null;
+export function readLimits(l: Limits): QueueLimits | null {
+  const [task, total, minutes] = [l.task, l.total, l.minutes].map((v) => Number(v.trim().replace(",", ".") || NaN));
+  const ok = task >= LEAST && task <= 100 && total >= task && total <= 1000 && Number.isInteger(minutes) && minutes >= 5 && minutes <= 600 && QUOTAS.includes(l.quota);
+  return ok ? { max_task: task, max_total: total, max_minutes: minutes, max_quota: l.quota, auto: !!l.auto } : null;
 }
 
 export function LimitFields({ limits, set, busy }: { limits: Limits; set: (l: Limits) => void; busy: boolean }) {
+  const [quota, setQuota] = useState<Quota | null>(null);
+  useEffect(() => {
+    let on = true;
+    // Sem a leitura, os limites funcionam do mesmo jeito.
+    queueApi.quota().then((q) => on && setQuota(q), () => {});
+    return () => void (on = false);
+  }, []);
+  const used = (quota?.windows ?? []).filter((w) => w.resets_at * 1000 > Date.now()).map((w) => tr.taskQueue.used[w.kind](Math.round(w.percent)));
   return (
     <div className="flow-mode">
       {tr.taskQueue.limits}
       <div className="row q-limits">
         <label>{tr.taskQueue.perTask}<input type="text" inputMode="decimal" value={limits.task} disabled={busy} onChange={(e) => set({ ...limits, task: e.target.value })} /></label>
         <label>{tr.taskQueue.perQueue}<input type="text" inputMode="decimal" value={limits.total} disabled={busy} onChange={(e) => set({ ...limits, total: e.target.value })} /></label>
+        <label>{tr.taskQueue.minutes}<input type="text" inputMode="numeric" value={limits.minutes} disabled={busy} onChange={(e) => set({ ...limits, minutes: e.target.value })} /></label>
       </div>
       <span className="muted small">{tr.taskQueue.limitsHint}</span>
+      <div className="row q-limits">
+        <label>{tr.taskQueue.quota}
+          <select value={limits.quota} disabled={busy} onChange={(e) => set({ ...limits, quota: Number(e.target.value) })}>
+            {QUOTAS.map((n) => <option key={n} value={n}>{n === 100 ? tr.taskQueue.quotaEnd : tr.taskQueue.quotaAt(n)}</option>)}
+          </select>
+        </label>
+        {used.length > 0 && <span className="muted small q-used">{tr.taskQueue.usedNow(list(used))}</span>}
+      </div>
+      <label className="check"><input type="checkbox" checked={limits.auto} disabled={busy} onChange={(e) => set({ ...limits, auto: e.target.checked })} /><span>{tr.taskQueue.auto} <span className="muted small">{tr.taskQueue.autoHint}</span></span></label>
       {!readLimits(limits) && <span className="error small" role="alert">{tr.taskQueue.limitsBad}</span>}
     </div>
   );
@@ -76,7 +98,6 @@ function headline(q: Queue) {
   if (at) return q.status === "paused" ? tr.taskQueue.pausing(at.title) : tr.taskQueue.working(q.items.filter((i) => i.state !== "waiting").length, q.items.length, at.title);
   return q.status === "paused" ? tr.taskQueue.pausedNow : tr.taskQueue.between;
 }
-const reason = (q: Queue) => (q.status === "paused" && q.why ? [tr.taskQueue.why[q.why], q.why === "service" || q.why === "budget" ? q.error : ""].filter(Boolean).join(" ") : "");
 const spending = (q: Queue) => tr.taskQueue.cost(decimal(q.cost, 2), decimal(q.max_total, 2));
 
 export function QueueBar({ queue, projects }: { queue: Queue; projects: Project[] }) {
@@ -115,11 +136,15 @@ function stateOf(i: QueueItem): { label: string; tone: string; text: string } {
   return { label: talkState(talk), tone: `is-${i.status}`, text };
 }
 
+const fields = (q: Queue): Limits => ({ task: decimal(q.max_task, 2), total: decimal(q.max_total, 2), minutes: String(q.max_minutes), quota: q.max_quota, auto: q.auto });
+
 function QueueWindow({ queue, projects, close }: { queue: Queue; projects: Project[]; close: () => void }) {
   const { busy, error, act } = useActs();
-  const [limits, setLimits] = useState<Limits>({ task: decimal(queue.max_task, 2), total: decimal(queue.max_total, 2) });
+  const [limits, setLimits] = useState<Limits>(() => fields(queue));
+  // O app também muda os limites: continuar perto do fim da cota libera a sobra.
+  useEffect(() => setLimits(fields(queue)), [queue.max_task, queue.max_total, queue.max_quota, queue.max_minutes, queue.auto]);
   const read = readLimits(limits);
-  const changed = !!read && (read.task !== queue.max_task || read.total !== queue.max_total);
+  const changed = !!read && (Object.keys(read) as (keyof QueueLimits)[]).some((k) => read[k] !== queue[k]);
   const waiting = queue.items.filter((i) => i.state === "waiting");
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -170,7 +195,7 @@ function QueueWindow({ queue, projects, close }: { queue: Queue; projects: Proje
         {queue.status !== "done" && (
           <>
             <LimitFields limits={limits} set={setLimits} busy={busy} />
-            {changed && <div><button type="button" disabled={busy} onClick={() => void act(() => queueApi.limits(read.task, read.total)).then((ok) => ok && keepLimits(limits))}>{tr.taskQueue.saveLimits}</button></div>}
+            {changed && <div><button type="button" disabled={busy} onClick={() => void act(() => queueApi.limits(read)).then((ok) => ok && keepLimits(limits))}>{tr.taskQueue.saveLimits}</button></div>}
           </>
         )}
         <div className="row q-end"><Controls queue={queue} busy={busy} act={act} /></div>

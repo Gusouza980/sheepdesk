@@ -2,6 +2,7 @@
 //! Quem usa decide as opções, o que guardar e o que a resposta significa.
 
 use crate::ai::Tool;
+use crate::quota::Quota;
 use crate::runner::Runner;
 use serde::Serialize;
 use serde_json::Value;
@@ -44,6 +45,8 @@ pub struct Call<'a> {
     pub dir: &'a str,
     pub args: Vec<String>,
     pub idle: Duration,
+    /// Quanto a resposta inteira pode demorar.
+    pub limit: Option<Duration>,
     /// O pedido traz texto de outras pessoas: o que vier depois de um `@` não vira anexo.
     pub no_mentions: bool,
 }
@@ -84,6 +87,8 @@ pub struct Live {
     cancel: AtomicBool,
     closing: AtomicBool,
     pub activity: Mutex<Activity>,
+    /// A última cota informada nesta resposta.
+    pub quota: Mutex<Option<Quota>>,
 }
 
 impl Live {
@@ -108,7 +113,7 @@ pub struct End {
     pub cost: Option<f64>,
     /// A última mensagem da IA.
     pub text: String,
-    /// Por que falhou, quando o Claude Code diz: `budget` (o teto da chamada), `quota`, `login` ou `service`.
+    /// Por que falhou, quando o Claude Code diz: `budget` (o teto da chamada), `time` (o tempo dela), `quota`, `login` ou `service`.
     pub fault: &'static str,
 }
 
@@ -145,11 +150,6 @@ fn fault(e: &Value, text: &str) -> &'static str {
     } else {
         "service"
     }
-}
-
-/// O Claude Code avisou que a cota não deixa passar esta chamada.
-fn refused(line: &str) -> bool {
-    line.contains("rate_limit_event") && serde_json::from_str::<Value>(line).is_ok_and(|e| e["type"] == "rate_limit_event" && e["rate_limit_info"]["status"] == "rejected")
 }
 
 /// Uma linha do stream-json. Devolve o fim da resposta, quando é ele.
@@ -228,7 +228,8 @@ pub fn exchange(call: &Call, message: &str, live: &Live, touched: &mut dyn FnMut
         }
     });
 
-    let mut heard = Instant::now();
+    let started = Instant::now();
+    let mut heard = started;
     let mut done = None;
     let mut stop = None;
     let mut no_quota = false;
@@ -244,9 +245,16 @@ pub fn exchange(call: &Call, message: &str, live: &Live, touched: &mut dyn FnMut
             stop = Some(fail(tr!("O Claude Code ficou {} minutos sem dar sinal e foi parado.", "Claude Code gave no sign for {} minutes and was stopped.", (call.idle.as_secs() / 60).max(1)), None));
             break;
         }
+        if done.is_none() && call.limit.is_some_and(|l| started.elapsed() > l) {
+            stop = Some(End { fault: "time", ..fail(String::new(), None) });
+            break;
+        }
         match lines.recv_timeout(Duration::from_millis(100)) {
             Ok(line) => {
-                no_quota |= refused(&line);
+                if let Some(quota) = Quota::read(&line, crate::now()) {
+                    no_quota |= quota.refused;
+                    *live.quota.lock().unwrap() = Some(quota);
+                }
                 if let Some(end) = follow(&line, call.dir, &live.activity, touched) {
                     done = Some(end);
                 }
@@ -342,6 +350,26 @@ mod tests {
         follow(line, "/x", &Default::default(), &mut |_, _| {}).unwrap()
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn passar_do_tempo_para_a_chamada_mesmo_dando_sinal() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sheepdesk-tempo-{}", crate::investigate::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("claude");
+        std::fs::write(&path, "#!/bin/bash\necho $$ > \"$(dirname \"$0\")/pid\"\nwhile true; do echo '{}'; sleep 0.05; done\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let claude = Tool { runner: Runner::Native, path: path.to_string_lossy().into() };
+        let call = Call { claude: &claude, dir: dir.to_str().unwrap(), args: Vec::new(), idle: Duration::from_secs(30), limit: Some(Duration::from_secs(2)), no_mentions: false };
+        let started = Instant::now();
+        let end = exchange(&call, "oi", &Live::new(1), &mut |_, _| {});
+        assert_eq!((end.status, end.fault, end.error.as_str(), end.cost), ("failed", "time", "", None));
+        assert!(started.elapsed() < Duration::from_secs(15));
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// As linhas são as que o Claude Code devolveu na prova (docs/plano-fila-de-tarefas.md).
     #[test]
     fn o_motivo_da_falha_vem_do_claude_code() {
@@ -359,8 +387,5 @@ mod tests {
         }
         // Quando deu certo, o que a IA escreveu nunca vira falha.
         assert_eq!(end(r#"{"type":"result","subtype":"success","is_error":false,"result":"API Error: usage limit, /login"}"#).fault, "");
-        assert!(refused(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}"#));
-        assert!(!refused(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}"#));
-        assert!(!refused(r#"{"type":"assistant","message":"rate_limit_event rejected"}"#));
     }
 }

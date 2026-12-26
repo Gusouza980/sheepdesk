@@ -12,8 +12,8 @@ export type TalkStatus = "running" | "checking" | "waiting" | "done" | "failed" 
 export type WorkTalk = {
   session_id: string;
   status: TalkStatus;
-  /** waiting: question, blocked, unclear ou moved. done: confirm. failed: tests, commit, budget, quota, login ou service. */
-  why: "" | "question" | "blocked" | "unclear" | "moved" | "confirm" | "tests" | "commit" | "budget" | "quota" | "login" | "service";
+  /** waiting: question, blocked, unclear ou moved. done: confirm. failed: tests, commit, budget, time, quota, login ou service. */
+  why: "" | "question" | "blocked" | "unclear" | "moved" | "confirm" | "tests" | "commit" | "budget" | "time" | "quota" | "login" | "service";
   summary: string;
   error: string;
   pending: string;
@@ -26,7 +26,7 @@ export type WorkTalkView = {
   history: boolean;
   activity: { text: string; tool: string; target: string; started_at: number } | null;
 };
-type Changed = { id: string; project: number; title: string; status: TalkStatus; why: WorkTalk["why"] };
+type Changed = { id: string; project: number; title: string; status: TalkStatus; why: WorkTalk["why"]; /** A fila está andando: ela avisa no fim. */ queued: boolean };
 
 export const talkApi = {
   view: (id: string) => invoke<WorkTalkView>("ai_talk", { id }),
@@ -54,6 +54,7 @@ export function onTalkChanged(changed: () => void) {
 export function useTalkNotices() {
   useEffect(() => {
     const off = listen<Changed>("work-talk", ({ payload: c }) => {
+      if (c.queued && c.status !== "waiting" && c.why !== "confirm") return;
       if (c.status === "done") notifyAway(c.why === "confirm" ? tr.workTalk.noticeConfirm : tr.workTalk.noticeDone, c.title, "success");
       if (c.status === "waiting") notifyAway(tr.workTalk.noticeYou, c.title, "warn");
       if (c.status === "failed") notifyAway(c.why === "tests" ? tr.workTalk.noticeTests : tr.workTalk.noticeFailed, c.title, "danger");

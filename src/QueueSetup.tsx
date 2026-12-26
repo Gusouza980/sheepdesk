@@ -9,7 +9,9 @@ import { MOST, type NewItem, queueApi } from "./queue";
 import { slugify, suggestBranchName } from "./sessionInfo";
 import { type FlowInfo, keptFlow } from "./TaskFlow";
 import { keepLimits, keptLimits, LimitFields, readLimits } from "./TaskQueue";
-import { tr } from "./i18n";
+import { decimal, tr } from "./i18n";
+
+const GB = 1024 ** 3;
 
 type Draft = { task: Task; on: boolean; prompt: string; branch: string; base: string; model: string; tests: boolean; command: string; commit: boolean; installs: boolean };
 
@@ -67,6 +69,9 @@ export default function QueueSetup({ tasks, projects, adding, close, started }: 
   const chosen = drafts?.filter((d) => d.on) ?? [];
   const read = readLimits(limits);
   const unsupported = [...infos.values()].some((i) => !i.talk);
+  // Cada tarefa é uma cópia do projeto, e as dependências instaladas também.
+  const free = chosen.map((d) => infos.get(d.task.project_id)?.free).filter((n): n is number => typeof n === "number");
+  const tight = free.length && Math.min(...free) < 5 * GB ? Math.min(...free) : null;
   const ready = !!read && !unsupported && chosen.length > 0 && chosen.length <= MOST && chosen.every((d) => d.prompt.trim() && d.branch.trim() && d.base.trim() && (!d.tests || d.command.trim()));
 
   async function submit(e: React.FormEvent) {
@@ -82,7 +87,7 @@ export default function QueueSetup({ tasks, projects, adding, close, started }: 
           flow: { place: "worktree", accept_main: false, accept_full: false, timer: kept.timer ?? true, advance: kept.advance ?? true, talk: true, tests: d.tests, test_cmd: d.command.trim(), commit: d.commit, installs: d.installs },
         };
       });
-      const found = await queueApi.add(items, read.task, read.total);
+      const found = await queueApi.add(items, read);
       if (found.length) {
         setProblems(new Map(found.map((p) => [p.task_id, p.text])));
         setBusy(false);
@@ -152,6 +157,7 @@ export default function QueueSetup({ tasks, projects, adding, close, started }: 
           <p>{tr.taskQueue.summary(chosen.length, new Set(chosen.map((d) => d.task.project_id)).size)}</p>
           {chosen.length > 1 && <p>{tr.taskQueue.sameFiles}</p>}
           <p>{tr.taskQueue.awake}</p>
+          {tight !== null && <p className="q-warn">{tr.taskQueue.disk(decimal(tight / GB, 1))}</p>}
           {chosen.length > MOST && <p className="error">{tr.taskQueue.most(MOST)}</p>}
         </div>
         <div className="row q-end">

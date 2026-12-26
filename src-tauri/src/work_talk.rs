@@ -8,6 +8,7 @@ use crate::ai_sessions::{self as sessions, AiSessionRecord};
 use crate::claude_talk::{self as engine, as_answer, uuid, Activity, Call, Live, Lives, IDLE, NO_TOOLS};
 use crate::git::Repo;
 use crate::harness::history::{self, Message};
+use crate::quota::Quota;
 use crate::runner::Runner;
 use crate::work::{self, Check, Work};
 use crate::{blocking, task_queue, tasks, work_start, App};
@@ -112,7 +113,7 @@ pub struct Talk {
     pub claude: String,
     /// running, checking (o app roda os passos), waiting, done, failed, canceled, interrupted ou terminal.
     pub status: String,
-    /// waiting: question, blocked, unclear ou moved. done: confirm. failed: tests, commit, budget, quota, login ou service.
+    /// waiting: question, blocked, unclear ou moved. done: confirm. failed: tests, commit, budget, time, quota, login ou service.
     /// "moved" também acompanha uma resposta que parou: a IA mexeu no histórico do Git.
     pub why: String,
     /// O da tarefa inteira, nas palavras da IA.
@@ -439,11 +440,17 @@ pub type Notify = Arc<dyn Fn(&Talk) + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct WorkTalks {
     live: Lives<String>,
+    /// A última cota que alguma resposta informou.
+    quota: Arc<Mutex<Option<Quota>>>,
 }
 
 impl WorkTalks {
     pub fn any(&self) -> bool {
         self.live.any()
+    }
+
+    pub fn quota(&self) -> Option<Quota> {
+        self.quota.lock().unwrap().clone()
     }
 
     /// A IA está respondendo, ou o app roda os passos dela.
@@ -506,16 +513,19 @@ impl WorkTalks {
                 return Err(e);
             }
         };
-        let (db, all) = (db.clone(), self.live.clone());
+        let (db, all, quota) = (db.clone(), self.live.clone(), self.quota.clone());
         std::thread::spawn(move || {
             let turn = Turn { db: &db, launch: &launch, session: &session, work: &work, talk: &talk, live: &live, notify: &notify };
             turn.tell();
             let repo = turn.repo();
             let before = position(&repo);
             let resume = history::file(&launch.home, &talk.claude).is_some();
-            let (domains, budget) = work.steps.as_ref().map(|s| (s.domains.clone(), s.budget)).unwrap_or_default();
-            let call = Call { claude: &launch.claude, dir: &launch.dir, args: args(&session.model, &domains, &talk.claude, resume, budget), idle: launch.idle, no_mentions: launch.from_issue };
+            let (domains, budget, minutes) = work.steps.as_ref().map(|s| (s.domains.clone(), s.budget, s.minutes)).unwrap_or_default();
+            let call = Call { claude: &launch.claude, dir: &launch.dir, args: args(&session.model, &domains, &talk.claude, resume, budget), idle: launch.idle, limit: (minutes > 0).then(|| Duration::from_secs(minutes as u64 * 60)), no_mentions: launch.from_issue };
             let end = engine::exchange(&call, &message, &live, &mut |_, _| {});
+            if let Some(read) = live.quota.lock().unwrap().take() {
+                *quota.lock().unwrap() = Some(read);
+            }
             // O pedido para não mexer no Git é só um pedido: o app confere.
             let moved = before.is_none() || position(&repo) != before;
             let block = if end.status == "waiting" { read_block(&end.text) } else { None };
@@ -594,6 +604,8 @@ struct Changed {
     title: String,
     status: String,
     why: String,
+    /// A fila está andando e avisa por ela no fim.
+    queued: bool,
 }
 
 pub fn say(a: &App, id: &str, text: String) -> Result<(), String> {
@@ -608,7 +620,8 @@ pub fn say(a: &App, id: &str, text: String) -> Result<(), String> {
     };
     let (handle, project, app) = (a.handle.clone(), s.project_id, a.clone());
     let notify: Notify = Arc::new(move |t: &Talk| {
-        let _ = handle.emit("work-talk", Changed { id: t.session_id.clone(), project, title: title.clone(), status: t.status.clone(), why: t.why.clone() });
+        let queued = task_queue::speaks_for(&app.db.lock().unwrap(), &t.session_id);
+        let _ = handle.emit("work-talk", Changed { queued, id: t.session_id.clone(), project, title: title.clone(), status: t.status.clone(), why: t.why.clone() });
         let _ = handle.emit("tasks-changed", ());
         task_queue::talked(&app, t);
     });
