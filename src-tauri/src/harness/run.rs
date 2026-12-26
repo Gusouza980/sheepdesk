@@ -359,6 +359,18 @@ pub fn pending(repo: &Repo) -> Result<(Vec<String>, Vec<String>), String> {
     Ok(all.into_iter().partition(|p| p.starts_with(".spec/")))
 }
 
+/// O primeiro commit do repositório, só com os documentos do plano que a pessoa viu na tela.
+pub fn first_commit(repo: &Repo, seen: &[String]) -> Result<(), String> {
+    if !repo.is_new()? {
+        return Err(ts!("O projeto já tem commits. Atualize a tela.", "The project already has commits. Refresh the screen.").into());
+    }
+    let (plan, others) = pending(repo)?;
+    if !others.is_empty() || plan.is_empty() || plan != seen {
+        return Err(ts!("A pasta mudou. Confira a lista e tente de novo.", "The folder changed. Check the list and try again.").into());
+    }
+    repo.commit_only(ts!("docs: plano do projeto", "docs: project plan"), &plan)
+}
+
 /// Sem isto, numa worktree, o ralph commitaria os próprios registros.
 pub fn exclude(repo: &Repo) -> Result<(), String> {
     let file = repo.common_dir()?.join("info/exclude");

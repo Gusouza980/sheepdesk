@@ -43,6 +43,38 @@ done
 n=$((n-1)); state finished done
 "##;
 
+#[test]
+fn primeiro_commit_leva_so_o_plano_que_a_pessoa_viu() {
+    let lab = Lab::new();
+    let novo = lab.temp.0.join("novo");
+    std::fs::create_dir_all(novo.join(".spec/init")).unwrap();
+    let git = |args: &[&str]| Runner::Native.run(Some(&novo.to_string_lossy()), "git", args).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    let repo = Repo::at(Runner::Native, novo.to_string_lossy().into());
+    std::fs::write(novo.join(".spec/init/a*.md"), "a").unwrap();
+    let seen = run::pending(&repo).unwrap().0;
+    assert!(repo.is_new().unwrap());
+    assert!(run::first_commit(&repo, &[]).is_err());
+
+    // Algo novo na pasta, dentro ou fora do plano, pede para conferir de novo.
+    for extra in ["codigo.txt", ".spec/init/ab.md"] {
+        std::fs::write(novo.join(extra), "x").unwrap();
+        assert!(run::first_commit(&repo, &seen).is_err(), "{extra}");
+        assert!(repo.is_new().unwrap());
+        std::fs::remove_file(novo.join(extra)).unwrap();
+    }
+
+    run::first_commit(&repo, &seen).unwrap();
+    assert!(!repo.is_new().unwrap());
+    assert!(repo.changes().unwrap().files.is_empty());
+    assert_eq!(repo.head().unwrap().branch, "main");
+    // Só vale uma vez.
+    std::fs::write(novo.join(".spec/init/b.md"), "b").unwrap();
+    assert!(run::first_commit(&repo, &[".spec/init/b.md".into()]).is_err());
+}
+
 struct Lab {
     temp: Temp,
     db: Arc<Mutex<Connection>>,

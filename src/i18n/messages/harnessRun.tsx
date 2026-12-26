@@ -3,6 +3,7 @@ import { messages, plural } from "../core";
 export const harnessRun = messages(
   {
     run: "Executar",
+    runPhases: "Executar as fases",
     open: "Ver execução",
     back: "Voltar aos planos",
     title: (s: string) => `Execução: ${s}`,
@@ -76,6 +77,10 @@ export const harnessRun = messages(
     branchText: "Se ela não existir, é criada a partir de onde você está.",
     branchExists: "Já existe, e é onde este plano continua.",
     planCommit: "Estes documentos do plano estão sem commit. O app faz um commit só com eles antes de começar:",
+    firstCommit: "Falta o primeiro commit do projeto",
+    firstCommitText: (b: string) => `O ralph cria a branch de trabalho a partir de um commit, e este projeto ainda não tem nenhum. O app pode fazer o primeiro em ${b}, só com os documentos do plano. Nada é enviado.`,
+    firstCommitGit: "O ralph cria a branch de trabalho a partir de um commit, e este projeto ainda não tem nenhum. Faça o primeiro na aba Git.",
+    makeFirstCommit: "Fazer o primeiro commit",
     accept: "Entendo que a IA vai trabalhar sem pedir permissão e com acesso total a este computador, não só a este projeto.",
     preparing: "Preparando...",
     startOne: (n: number) => `Executar fase ${n}`,
@@ -90,6 +95,7 @@ export const harnessRun = messages(
   },
   {
     run: "Run",
+    runPhases: "Run the phases",
     open: "View run",
     back: "Back to plans",
     title: (s: string) => `Run: ${s}`,
@@ -163,6 +169,10 @@ export const harnessRun = messages(
     branchText: "If it does not exist, it is created from where you are.",
     branchExists: "It already exists, and it is where this plan continues.",
     planCommit: "These plan documents are not committed. The app makes a commit with only them before starting:",
+    firstCommit: "The project's first commit is missing",
+    firstCommitText: (b: string) => `ralph creates the working branch from a commit, and this project has none yet. The app can make the first one on ${b}, with only the plan documents. Nothing is pushed.`,
+    firstCommitGit: "ralph creates the working branch from a commit, and this project has none yet. Make the first one in the Git tab.",
+    makeFirstCommit: "Make the first commit",
     accept: "I understand that the AI will work without asking for permission and with full access to this computer, not only this project.",
     preparing: "Preparing...",
     startOne: (n: number) => `Run phase ${n}`,

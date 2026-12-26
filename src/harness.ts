@@ -88,6 +88,8 @@ export type RunBefore = {
   needs_branch: boolean;
   suggested: string;
   exists: boolean;
+  /** O repositório ainda não tem nenhum commit. */
+  no_commits: boolean;
   plan_files: string[];
   other_files: string[];
   test_cmd: string;
@@ -119,6 +121,7 @@ export const harnessApi = {
   runBefore: (project: number, path: string) => invoke<RunBefore>("harness_run_before", { project, path }),
   runStart: (project: number, path: string, options: RunOptions) => invoke<number>("harness_run_start", { project, path, options }),
   runStop: (project: number) => invoke<void>("harness_run_stop", { project }),
+  firstCommit: (project: number, files: string[]) => invoke<void>("harness_first_commit", { project, files }),
   runLeft: (id: number, keep: boolean, files: string[]) => invoke<void>("harness_run_left", { id, keep, files }),
 };
 

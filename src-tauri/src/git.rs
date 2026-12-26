@@ -628,6 +628,11 @@ impl Repo {
         self.git(&["rev-parse", "--verify", "HEAD^{commit}"]).map(|t| t.trim().to_string())
     }
 
+    /// Repositório recém-criado, ainda sem nenhum commit em nenhuma branch.
+    pub fn is_new(&self) -> Result<bool, String> {
+        self.git(&["rev-list", "-n", "1", "--all"]).map(|t| t.trim().is_empty() && self.head_sha().is_err())
+    }
+
     /// Commit de uma branch local. `None`: ela não existe.
     pub fn branch_sha(&self, branch: &str) -> Result<Option<String>, String> {
         self.check_name(branch)?;

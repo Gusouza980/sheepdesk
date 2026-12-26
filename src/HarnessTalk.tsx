@@ -11,7 +11,7 @@ const POLL = 1000;
 
 const elapsed = (seconds: number) => `${Math.floor(Math.max(0, seconds) / 60)}:${String(Math.floor(Math.max(0, seconds) % 60)).padStart(2, "0")}`;
 
-export default function HarnessTalk({ id, project, overview, refresh, back, goTerminals, next, dirtyChanged }: {
+export default function HarnessTalk({ id, project, overview, refresh, back, goTerminals, next, openRun, dirtyChanged }: {
   id: number;
   project: number;
   overview: Overview;
@@ -19,6 +19,7 @@ export default function HarnessTalk({ id, project, overview, refresh, back, goTe
   back: () => void;
   goTerminals: () => void;
   next: (step: Step) => void;
+  openRun: (path: string, title: string) => void;
   dirtyChanged: (path: string | null) => void;
 }) {
   const [view, setView] = useState<TalkView | null>(null);
@@ -104,6 +105,8 @@ export default function HarnessTalk({ id, project, overview, refresh, back, goTe
   const docs = talk.step === "plan" ? (feature?.docs ?? []) : overview.project.map((p) => p.doc);
   const own = overview.project.find((p) => p.step === talk.step)?.doc;
   const done = talk.step === "plan" ? docs.length > 0 && docs.every((d) => d.state === "ready") : own?.state === "ready";
+  // O plano pronto leva à execução das fases dele.
+  const phases = talk.step === "plan" ? docs[docs.length - 1] : talk.step === "phases" ? own : undefined;
   const after = overview.project[overview.project.findIndex((p) => p.step === talk.step) + 1];
   const stopped = talk.status === "failed" || talk.status === "canceled" || talk.status === "interrupted";
   const last = [...view.messages].reverse().find((m) => m.role !== "ai");
@@ -215,6 +218,12 @@ export default function HarnessTalk({ id, project, overview, refresh, back, goTe
                 {talk.step !== "plan" && after && after.doc.state !== "ready" && (
                   <button type="button" onClick={() => next(after.step)}>
                     {tr.harness.next(tr.harness.stepName(after.step))}
+                    <IconChevronRight size={14} />
+                  </button>
+                )}
+                {phases && (
+                  <button type="button" className="primary" onClick={() => openRun(phases.path, feature?.title ?? tr.harness.projectPlan)}>
+                    {overview.runs.some((r) => r.path === phases.path) ? tr.harnessRun.open : tr.harnessRun.runPhases}
                     <IconChevronRight size={14} />
                   </button>
                 )}

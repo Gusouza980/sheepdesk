@@ -96,7 +96,7 @@ export default function PlanningTab({ project, goTerminals, goGit, openWork }: {
       {place.at === "plans" && <Plans project={project} overview={overview} starting={starting} seed={seed} setStarting={begin} go={go} refresh={refresh} />}
       {place.at === "setup" && <Setup project={project} version={overview.version} changed={refresh} goTerminals={goTerminals} />}
       {place.at === "talk" && (
-        <HarnessTalk key={place.id} id={place.id} project={project} overview={overview} refresh={refresh} back={() => go({ at: "plans" })} goTerminals={goTerminals} next={ask} dirtyChanged={setDirty} />
+        <HarnessTalk key={place.id} id={place.id} project={project} overview={overview} refresh={refresh} back={() => go({ at: "plans" })} goTerminals={goTerminals} next={ask} openRun={(path, title) => go({ at: "run", path, title })} dirtyChanged={setDirty} />
       )}
       {place.at === "run" && (
         <HarnessRun key={place.path} project={project} path={place.path} title={place.title} ready={overview.ready} back={() => go({ at: "plans" })} changed={refresh} goGit={goGit} goSetup={() => go({ at: "setup" })} openWork={openWork} />

@@ -329,6 +329,14 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
     }
   }
 
+  async function commit() {
+    setBusy(true);
+    setError("");
+    await harnessApi.firstCommit(project, before.plan_files).catch((e) => setError(String(e)));
+    setBusy(false);
+    recheck();
+  }
+
   if (blocked)
     return (
       <section className="hn-block">
@@ -343,6 +351,33 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
         {blocked === "files" && <div className="hn-none"><Files list={before.other_files} /></div>}
       </section>
     );
+
+  if (before.no_commits) {
+    const own = before.plan_files.length > 0;
+    return (
+      <section className="hn-block">
+        <div className="hn-block-head">
+          <div className="grow">
+            <h2>{tr.harnessRun.firstCommit}</h2>
+            <p className="small muted">{own ? tr.harnessRun.firstCommitText(before.branch) : tr.harnessRun.firstCommitGit}</p>
+          </div>
+          {own ? (
+            <button type="button" className="primary" disabled={busy} onClick={() => void commit()}>
+              {busy && <span className="spinner" />}
+              {tr.harnessRun.makeFirstCommit}
+            </button>
+          ) : (
+            <>
+              <button type="button" className="primary" onClick={goGit}>{tr.harnessRun.openGit}</button>
+              <button type="button" onClick={recheck}>{tr.harness.checkAgain}</button>
+            </>
+          )}
+        </div>
+        {error && <div role="alert" className="error small wrap">{error}</div>}
+        {own && <div className="hn-none"><Files list={before.plan_files} /></div>}
+      </section>
+    );
+  }
 
   return (
     <section className="hn-block">

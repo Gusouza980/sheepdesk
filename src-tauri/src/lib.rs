@@ -1872,7 +1872,8 @@ pub fn run() {
             harness::harness_run_start,
             harness::harness_run,
             harness::harness_run_stop,
-            harness::harness_run_left
+            harness::harness_run_left,
+            harness::harness_first_commit
         ])
         .build(tauri::generate_context!())
         .expect(ts!("erro ao iniciar o SheepDesk", "error while starting SheepDesk"))

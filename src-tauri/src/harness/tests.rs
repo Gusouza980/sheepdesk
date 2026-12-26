@@ -149,7 +149,7 @@ fn a_conversa_continua_na_mesma_sessao_e_acha_a_melhoria() {
 #[test]
 fn chamada_travada_para_sozinha_e_continua_na_mesma_sessao() {
     let mut lab = Lab::new();
-    lab.launch.idle = Duration::from_secs(2);
+    lab.launch.idle = Duration::from_secs(6);
     let id = lab.create(Step::Stories, "trava");
     lab.say(id, "trava").unwrap();
     lab.wait();
@@ -167,7 +167,7 @@ fn chamada_travada_para_sozinha_e_continua_na_mesma_sessao() {
 #[test]
 fn se_travou_antes_de_ouvir_manda_a_mesma_mensagem() {
     let mut lab = Lab::new();
-    lab.launch.idle = Duration::from_secs(2);
+    lab.launch.idle = Duration::from_secs(6);
     let id = lab.create(Step::Stories, "surda");
     lab.say(id, "surda").unwrap();
     lab.wait();

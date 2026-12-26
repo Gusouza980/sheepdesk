@@ -253,7 +253,8 @@ O código está em `src-tauri/src/harness/run.rs` e `src/HarnessRun.tsx`, com os
   marcada no próprio arquivo não conta como plano novo.
 - **Refazer a fase 1:** `--from 1` não limpa o progresso do ralph, e ele a pularia. O app remove `.phases/.progress` nesse caso.
 - **Branch:** recusa a principal e as protegidas no app. Sugere a da última execução do plano, ou `feat/<melhoria>`.
-- **Primeiro commit:** projeto sem nenhum commit é recusado, porque não há de onde criar a branch.
+- **Primeiro commit:** sem nenhum commit não há de onde criar a branch. A tela avisa e oferece fazer o primeiro, só com os documentos do
+  plano. Se houver outros arquivos, a pessoa faz pela aba Git.
 - **Pasta do projeto:** precisa ser a raiz do repositório, porque o ralph commita tudo a partir dela.
 - **Enquanto roda:** conversas e edição de documentos daquele projeto ficam bloqueadas, porque entrariam no commit da fase.
 - **Registros:** ficam em `harness-runs/<id>` na pasta de dados do app, sem os segredos reconhecidos.
@@ -281,6 +282,10 @@ A ligação está em `src-tauri/src/harness/job.rs`; o que muda para trabalhos n
   de terceiros. Antes de executar, a tela lembra de onde o plano veio: ele será seguido com acesso total ao computador.
 - **Consumo:** soma as sessões abertas na pasta durante a execução cuja primeira mensagem é do ralph, com os subagentes. Ao trocar a versão do
   plugin, confira `asked_by_ralph`. Em duas sessões reais do Claude, a conta bateu com uma soma feita à parte.
+
+**Primeiro uso num projeto real:** um projeto novo saiu da ideia às 14 fases prontas, com 98 tarefas, em 2h13. Duas fases precisaram de um
+ciclo de correção. O comando de teste ficou vazio, porque o projeto ainda não tinha código quando a execução começou, e o ralph só o procura
+no começo: nenhuma fase rodou os testes. Continua assim por escolha; num projeto novo, preencha o comando antes de executar.
 
 **Ainda não provado:** consumo com Codex e o caminho até um PR de verdade a partir de uma execução.
 

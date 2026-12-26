@@ -398,6 +398,8 @@ pub struct Before {
     /// A sugestão, e se ela já existe.
     suggested: String,
     exists: bool,
+    /// Sem um primeiro commit não há de onde criar a branch.
+    no_commits: bool,
     plan_files: Vec<String>,
     other_files: Vec<String>,
     test_cmd: String,
@@ -431,6 +433,7 @@ pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: Strin
             exists: matches!(repo.branch_sha(&suggested), Ok(Some(_))),
             suggested,
             branch,
+            no_commits: repo.is_new()?,
             plan_files,
             other_files,
             test_cmd: run::test_command(&root),
@@ -440,6 +443,21 @@ pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: Strin
             outside: run::outside(&root),
             issue,
         })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn harness_first_commit(app: Managed<'_, App>, project: i64, files: Vec<String>) -> Result<(), String> {
+    blocking(app, move |a| {
+        if a.harness_runs.busy(project) {
+            return Err(running());
+        }
+        // A conversa pode estar no meio de um documento.
+        if a.harness.busy(project) {
+            return Err(ts!("O Claude ainda está respondendo neste projeto. Espere ou cancele.", "Claude is still answering in this project. Wait or cancel.").into());
+        }
+        run::first_commit(&repo(&place(&a, project)?)?, &files)
     })
     .await
 }
