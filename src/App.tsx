@@ -12,7 +12,7 @@ import AddProject from "./AddProject";
 import AppVersion from "./AppVersion";
 import Empty from "./Empty";
 import Welcome, { useWelcome, type WelcomePlace } from "./Welcome";
-import { SideBrand, SideLink, SideSearch, SideTools, useRail, type SideItem } from "./Sidebar";
+import { SideBrand, SideLink, SideProject, SideSearch, SideTools, useRail, type SideItem } from "./Sidebar";
 import EditorButton from "./EditorButton";
 import HealthChecks from "./HealthChecks";
 import InfraTab, { useInfraOverview } from "./InfraTab";
@@ -988,7 +988,8 @@ export default function App() {
         </div>
 
         <div className="side-mid">
-          <div className="side-head">
+          <div className="side-head side-projects-head">
+            {!rail && <IconFolder size={15} />}
             {!rail && <span className="grow">{tr.app.projects}</span>}
             {!rail && data && <span className="count">{visibleProjects.length}</span>}
             {!rail && (
@@ -1046,36 +1047,19 @@ export default function App() {
             </div>
           )}
 
-          <div className="side-projects" style={{ minHeight: Math.min(filteredProjects.length, 3) * 35 }}>
+          <div className="side-projects" style={{ minHeight: Math.min(filteredProjects.length, 3) * (rail ? 42 : 46) + 8 }}>
             {filteredProjects.map((p) => (
-              <button
+              <SideProject
                 key={p.id}
-                className={"nav" + (p.id === project?.id ? " active" : "")}
-                aria-current={p.id === project?.id ? "page" : undefined}
-                aria-label={rail ? p.name : undefined}
-                title={rail ? `${p.name} · ${p.env}` : undefined}
-                onClick={() => openProject(p.id)}
-              >
-                <span className={"dot " + dot(p)} title={usesDocker(p) ? undefined : tr.app.noDocker} />
-                {rail ? (
-                  <span className="side-initials">{p.name.replace(/[^\p{L}\p{N}]/gu, "").slice(0, 2)}</span>
-                ) : (
-                  <>
-                    <span className="grow ellipsis">{p.name}</span>
-                    {updates[p.id] && (
-                      <span className="update-mark" title={tr.app.thereArePendingUpdates}>
-                        ↻
-                      </span>
-                    )}
-                    {sessionsOf(p.id).some((s) => !s.exited) && (
-                      <span className="ok small mono" title={tr.app.openTerminals}>
-                        &gt;_
-                      </span>
-                    )}
-                    <span className="muted small">{p.env}</span>
-                  </>
-                )}
-              </button>
+                project={p}
+                rail={rail}
+                active={p.id === project?.id}
+                status={dot(p)}
+                color={workspaces.find((ws) => ws.name === p.workspace)?.color}
+                updates={!!updates[p.id]}
+                terminals={sessionsOf(p.id).some((x) => !x.exited)}
+                open={() => openProject(p.id)}
+              />
             ))}
           </div>
 

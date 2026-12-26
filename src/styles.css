@@ -586,6 +586,7 @@ nav .nav {
 
 .side-mid > .side-projects {
   flex: 0 1 auto;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -643,15 +644,133 @@ nav .nav {
   border-top: 1px solid var(--line);
 }
 
+/* Projetos: um painel à parte. O fundo é dividido entre os irmãos para a lista continuar encolhendo sozinha. */
+.side-mid > .side-projects-head,
+.side-mid > .ws-bar,
+.side-mid > .side-search,
+.side-mid > .side-projects {
+  margin: 0;
+  padding-inline: 8px;
+  background: var(--panel-2);
+  border: solid var(--line2);
+  border-width: 0 1px;
+}
+
+.side-mid > .side-projects-head {
+  margin-top: 12px;
+  padding: 8px 8px 6px 12px;
+  border-top-width: 1px;
+  border-radius: 12px 12px 0 0;
+  color: var(--text);
+  font-size: 14px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.side-projects-head > .ico {
+  color: var(--accent);
+}
+
+.side-projects-head .count {
+  background: var(--bg);
+}
+
+.side-mid > .side-search {
+  padding-bottom: 6px;
+}
+
+.side-mid > .side-search .ico {
+  left: 18px;
+  top: 15px;
+}
+
+.side-mid > .side-projects {
+  padding-bottom: 8px;
+  border-bottom-width: 1px;
+  border-radius: 0 0 12px 12px;
+}
+
+nav .side-project {
+  min-height: 44px;
+  gap: 10px;
+  padding: 0 8px;
+  color: var(--text);
+}
+
+.side-project.active {
+  background: var(--accent-soft-2);
+}
+
+.side-avatar {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.side-project.active .side-avatar {
+  color: var(--accent);
+}
+
+.side-avatar .dot {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
+  outline: 2px solid var(--panel-2);
+}
+
+.side-avatar .dot.none {
+  background: var(--panel-2);
+}
+
+.side-project-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+
+.side-project-name {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.side-project-detail {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
 /* Janela baixa: sobra mais altura para projetos e ferramentas. */
 @media (max-height: 720px) {
   .side-mid > .side-projects {
-    min-height: 35px !important;
+    min-height: 98px !important;
   }
-  .side-mid > .side-head,
+  .side-mid > .side-projects-head {
+    margin-top: 6px;
+    padding-block: 4px;
+  }
   .side-tools > .side-head {
-    padding-top: 8px;
-    padding-bottom: 2px;
+    display: none;
+  }
+  .side-tools {
+    padding-top: 6px;
+  }
+  nav .nav:not(.side-project) {
+    min-height: 30px;
   }
   nav:not(.rail) .side-foot {
     flex-flow: row wrap;
@@ -667,9 +786,6 @@ nav .nav {
     display: none;
   }
   /* O que precisa da pessoa sobe, para não ficar abaixo da dobra. */
-  .side-tools > .side-head {
-    order: -2;
-  }
   .side-tool.needs {
     order: -1;
   }
@@ -722,16 +838,27 @@ nav.rail {
   padding: 10px 0 4px;
 }
 
+.rail .side-mid > .side-projects-head,
+.rail .side-mid > .side-projects {
+  padding-inline: 3px;
+}
+
+.rail .side-project {
+  min-height: 40px;
+}
+
+.rail .side-avatar {
+  width: 27px;
+  height: 27px;
+  font-size: 10.5px;
+}
+
 .rail .side-tools {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
 
-.side-initials {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-}
 
 .update-ready {
   color: var(--accent);

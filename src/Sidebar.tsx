@@ -1,5 +1,6 @@
-import { ReactNode, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { IconChevronRight, IconPin, IconSearch, IconSidebar, SheepLogo } from "./Icons";
+import type { Project } from "./api";
 import { tr } from "./i18n";
 
 export type SideItem = {
@@ -95,6 +96,62 @@ export function SideLink({ item, rail }: { item: SideItem; rail: boolean }) {
       ) : live ? (
         <span className="nav-live" title={live} />
       ) : null}
+    </button>
+  );
+}
+
+/** Um projeto na lista: iniciais com o estado do Docker, nome e branch. */
+export function SideProject({ project: p, rail, active, status, color, updates, terminals, open }: {
+  project: Project;
+  rail: boolean;
+  active: boolean;
+  /** Classe do ponto: no ar, parcial, parado ou sem Docker. */
+  status: string;
+  /** Cor do espaço de trabalho, se houver. */
+  color?: string;
+  updates: boolean;
+  terminals: boolean;
+  open: () => void;
+}) {
+  const row = useRef<HTMLButtonElement>(null);
+  // O projeto aberto fica à vista, também quando foi aberto por outro caminho.
+  useEffect(() => {
+    if (active) row.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  const detail = [p.branch, p.env].filter(Boolean).join(" · ");
+  const words = p.name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const initials = words.length > 1 ? [...words[0]][0] + [...words[words.length - 1]][0] : [...(words[0] ?? "?")].slice(0, 2).join("");
+  return (
+    <button
+      ref={row}
+      className={"nav side-project" + (active ? " active" : "")}
+      aria-current={active ? "page" : undefined}
+      aria-label={rail ? p.name : undefined}
+      title={[p.name, detail].filter(Boolean).join(" · ")}
+      onClick={open}
+    >
+      <span className="side-avatar" style={color ? { borderColor: color } : undefined} aria-hidden="true">
+        {initials}
+        <span className={"dot " + status} />
+      </span>
+      {!rail && (
+        <>
+          <span className="side-project-text">
+            <span className="side-project-name ellipsis">{p.name}</span>
+            <span className="side-project-detail ellipsis">{detail}</span>
+          </span>
+          {updates && (
+            <span className="update-mark" title={tr.app.thereArePendingUpdates}>
+              ↻
+            </span>
+          )}
+          {terminals && (
+            <span className="ok small mono" title={tr.app.openTerminals}>
+              &gt;_
+            </span>
+          )}
+        </>
+      )}
     </button>
   );
 }
