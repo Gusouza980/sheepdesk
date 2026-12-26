@@ -116,6 +116,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     crate::ai_usage::prepare(&db)?;
     crate::ai_sessions::prepare(&db)?;
     crate::work_talk::prepare(&db)?;
+    crate::task_queue::prepare(&db)?;
     db.execute_batch(crate::skills::SCHEMA).map_err(err)?;
     db.execute_batch(crate::snippets::SCHEMA).map_err(err)?;
     db.execute_batch(crate::servers::SCHEMA).map_err(err)?;

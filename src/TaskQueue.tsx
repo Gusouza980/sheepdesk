@@ -1,0 +1,180 @@
+// A fila da IA sobre o quadro: a faixa com o andamento e a janela com cada tarefa.
+import { useEffect, useState } from "react";
+import type { Project } from "./api";
+import { IconAlert, IconCheck, IconPause, IconPlay, IconSparkles, IconStop, IconTrash, IconX } from "./Icons";
+import { type Queue, type QueueItem, counts, LEAST, queueApi, stuck, working } from "./queue";
+import { openTalk, talkState, type WorkTalk } from "./talk";
+import { decimal, tr } from "./i18n";
+
+const LIMITS = "task-queue:limits";
+export type Limits = { task: string; total: string };
+export function keptLimits(): Limits {
+  try {
+    const kept = JSON.parse(localStorage.getItem(LIMITS) ?? "{}");
+    if (typeof kept.task === "string" && typeof kept.total === "string") return kept;
+  } catch {
+    // Valores estragados: valem os iniciais.
+  }
+  return { task: "2", total: "10" };
+}
+export const keepLimits = (l: Limits) => localStorage.setItem(LIMITS, JSON.stringify(l));
+/** Aceita vírgula ou ponto. `null`: não serve. */
+export function readLimits(l: Limits) {
+  const [task, total] = [l.task, l.total].map((v) => Number(v.trim().replace(",", ".") || NaN));
+  return task >= LEAST && task <= 100 && total >= task && total <= 1000 ? { task, total } : null;
+}
+
+export function LimitFields({ limits, set, busy }: { limits: Limits; set: (l: Limits) => void; busy: boolean }) {
+  return (
+    <div className="flow-mode">
+      {tr.taskQueue.limits}
+      <div className="row q-limits">
+        <label>{tr.taskQueue.perTask}<input type="text" inputMode="decimal" value={limits.task} disabled={busy} onChange={(e) => set({ ...limits, task: e.target.value })} /></label>
+        <label>{tr.taskQueue.perQueue}<input type="text" inputMode="decimal" value={limits.total} disabled={busy} onChange={(e) => set({ ...limits, total: e.target.value })} /></label>
+      </div>
+      <span className="muted small">{tr.taskQueue.limitsHint}</span>
+      {!readLimits(limits) && <span className="error small" role="alert">{tr.taskQueue.limitsBad}</span>}
+    </div>
+  );
+}
+
+function useActs() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const act = async (job: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await job();
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, act };
+}
+
+/** Pausar, parar, continuar e encerrar: só o que serve agora. */
+function Controls({ queue, busy, act }: { queue: Queue; busy: boolean; act: (job: () => Promise<unknown>) => Promise<boolean> }) {
+  const active = queue.items.some(working);
+  return (
+    <>
+      {queue.status === "running" && <button type="button" disabled={busy} title={tr.taskQueue.pauseHint} onClick={() => void act(queueApi.pause)}><IconPause size={13} />{tr.taskQueue.pause}</button>}
+      {active && <button type="button" disabled={busy} title={tr.taskQueue.stopHint} onClick={() => void act(queueApi.stop)}><IconStop size={13} />{tr.taskQueue.stop}</button>}
+      {queue.status === "paused" && <button type="button" className="primary" disabled={busy} onClick={() => void act(queueApi.resume)}><IconPlay size={13} />{tr.taskQueue.resume}</button>}
+      {queue.status !== "running" && !active && <button type="button" className="ghost" disabled={busy} title={tr.taskQueue.closeText} onClick={() => void act(queueApi.close)}>{tr.taskQueue.close}</button>}
+    </>
+  );
+}
+
+function headline(q: Queue) {
+  const at = q.items.find(working);
+  if (q.status === "done") return tr.taskQueue.ended;
+  if (at) return q.status === "paused" ? tr.taskQueue.pausing(at.title) : tr.taskQueue.working(q.items.filter((i) => i.state !== "waiting").length, q.items.length, at.title);
+  return q.status === "paused" ? tr.taskQueue.pausedNow : tr.taskQueue.between;
+}
+const reason = (q: Queue) => (q.status === "paused" && q.why ? [tr.taskQueue.why[q.why], q.why === "service" || q.why === "budget" ? q.error : ""].filter(Boolean).join(" ") : "");
+const spending = (q: Queue) => tr.taskQueue.cost(decimal(q.cost, 2), decimal(q.max_total, 2));
+
+export function QueueBar({ queue, projects }: { queue: Queue; projects: Project[] }) {
+  const [open, setOpen] = useState(false);
+  const { busy, error, act } = useActs();
+  const why = reason(queue);
+  const warn = queue.status === "paused" && queue.why !== "person";
+  return (
+    <>
+      <section className={"q-bar" + (warn ? " is-warn" : "")} aria-label={tr.taskQueue.title}>
+        {queue.status === "running" ? <span className="spinner" /> : queue.status === "done" ? <IconCheck size={16} /> : warn ? <IconAlert size={16} /> : <IconPause size={16} />}
+        <div className="grow" role="status">
+          <strong>{headline(queue)}</strong>
+          <div className="small muted">{[why, counts(queue), spending(queue)].filter(Boolean).join(" · ")}</div>
+          {error && <div role="alert" className="error small">{error}</div>}
+        </div>
+        <button type="button" onClick={() => setOpen(true)}>{tr.taskQueue.see}</button>
+        <Controls queue={queue} busy={busy} act={act} />
+      </section>
+      {open && <QueueWindow queue={queue} projects={projects} close={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function stateOf(i: QueueItem): { label: string; tone: string; text: string } {
+  if (i.state === "waiting") return { label: tr.taskQueue.waiting, tone: "", text: "" };
+  if (i.state === "out") return { label: "", tone: "is-waiting", text: [i.note && tr.taskQueue.out[i.note], i.error].filter(Boolean).join(" ") };
+  const talk = { status: i.status, why: i.why } as WorkTalk;
+  const text =
+    i.state === "left" ? tr.taskQueue.left
+    : i.status === "done" && !i.why ? i.summary
+    : i.status === "waiting" ? i.summary || tr.job.why.talk_unclear
+    : i.status === "failed" ? tr.job.why[i.why === "" || i.why === "moved" ? "talk_failed" : (`talk_${i.why}` as keyof typeof tr.job.why)]
+    : i.why === "confirm" ? tr.job.why.talk_confirm
+    : "";
+  return { label: talkState(talk), tone: `is-${i.status}`, text };
+}
+
+function QueueWindow({ queue, projects, close }: { queue: Queue; projects: Project[]; close: () => void }) {
+  const { busy, error, act } = useActs();
+  const [limits, setLimits] = useState<Limits>({ task: decimal(queue.max_task, 2), total: decimal(queue.max_total, 2) });
+  const read = readLimits(limits);
+  const changed = !!read && (read.task !== queue.max_task || read.total !== queue.max_total);
+  const waiting = queue.items.filter((i) => i.state === "waiting");
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [close]);
+  return (
+    <div className="overlay" onClick={close}>
+      <div className="modal wide q-window" role="dialog" aria-modal="true" aria-label={tr.taskQueue.title} onClick={(e) => e.stopPropagation()}>
+        <div className="row">
+          <IconSparkles size={18} />
+          <h2 className="grow">{headline(queue)}</h2>
+          <button type="button" className="ghost" aria-label={tr.common.close} onClick={close}><IconX size={16} /></button>
+        </div>
+        <p className="small muted">{[reason(queue), counts(queue), spending(queue)].filter(Boolean).join(" · ")}</p>
+        {error && <div role="alert" className="error small wrap">{error}</div>}
+        <ol className="q-list">
+          {queue.items.map((i) => {
+            const s = stateOf(i);
+            const at = waiting.indexOf(i);
+            return (
+              <li key={i.id}>
+                <div className="grow">
+                  <div className="row">
+                    <strong className="wrap">{i.title}</strong>
+                    {s.label && <span className={"wt-state " + s.tone}>{s.label}</span>}
+                  </div>
+                  <div className="small muted wrap">{projects.find((p) => p.id === i.project_id)?.name} · <span className="mono">{i.branch}</span>{i.cost > 0 && ` · US$ ${decimal(i.cost, 2)}`}</div>
+                  {s.text && <div className="small wrap q-text">{s.text}</div>}
+                </div>
+                {i.state === "waiting" && (
+                  <>
+                    <button type="button" className="ghost" title={tr.taskQueue.up} aria-label={`${tr.taskQueue.up}: ${i.title}`} disabled={busy || at === 0} onClick={() => void act(() => queueApi.move(i.id, true))}>↑</button>
+                    <button type="button" className="ghost" title={tr.taskQueue.down} aria-label={`${tr.taskQueue.down}: ${i.title}`} disabled={busy || at === waiting.length - 1} onClick={() => void act(() => queueApi.move(i.id, false))}>↓</button>
+                    <button type="button" className="ghost" title={tr.taskQueue.remove} aria-label={`${tr.taskQueue.remove}: ${i.title}`} disabled={busy} onClick={() => void act(() => queueApi.remove(i.id))}><IconTrash size={14} /></button>
+                  </>
+                )}
+                {queue.status === "paused" && stuck(i) && <button type="button" className="ghost" disabled={busy} onClick={() => void act(() => queueApi.remove(i.id))}>{tr.taskQueue.giveUp}</button>}
+                {i.session_id && <button type="button" onClick={() => { close(); openTalk(i.session_id); }}>{tr.taskQueue.open}</button>}
+              </li>
+            );
+          })}
+        </ol>
+        {queue.status !== "done" && (
+          <>
+            <LimitFields limits={limits} set={setLimits} busy={busy} />
+            {changed && <div><button type="button" disabled={busy} onClick={() => void act(() => queueApi.limits(read.task, read.total)).then((ok) => ok && keepLimits(limits))}>{tr.taskQueue.saveLimits}</button></div>}
+          </>
+        )}
+        <div className="row q-end"><Controls queue={queue} busy={busy} act={act} /></div>
+      </div>
+    </div>
+  );
+}

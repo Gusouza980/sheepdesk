@@ -10,7 +10,7 @@ use crate::{blocking, App};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
     /// Uma branch numa pasta à parte.
@@ -23,7 +23,7 @@ pub enum Place {
 }
 
 /// O que a pessoa escolheu na tela. Os aceites valem só para este começo.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Flow {
     pub place: Place,
@@ -110,12 +110,17 @@ pub fn can_talk(agent: &str, mode: &str, flow: &Flow) -> Result<(), String> {
     Ok(())
 }
 
+/// As escolhas da tela como o trabalho as guarda, e como a pasta está antes de a IA começar.
+pub fn steps(repo: &Repo, path: &str, flow: &Flow) -> Result<(Steps, String), String> {
+    let host = sessions::host_dir_for_runner(repo.runner(), path);
+    let code = crate::work::code_of(&sessions::open_worktree_repo(repo.runner(), path)?, &host)?;
+    let domains = if flow.installs { work_talk::registries(std::path::Path::new(&host)) } else { Vec::new() };
+    Ok((Steps { tests: flow.tests, command: flow.test_cmd.trim().into(), commit: flow.commit, timer: flow.timer, domains, budget: 0.0 }, code))
+}
+
 /// Guarda as escolhas e manda o pedido. A partir daqui o trabalho existe: um erro fica na conversa dele.
 pub fn talk(a: &App, s: &AiSessionRecord, flow: &Flow) -> Result<(), String> {
-    let host = sessions::host_dir_for_runner(a.repo(s.project_id)?.runner(), &s.worktree_path);
-    let code = crate::work::code_of(&sessions::open_worktree_repo(a.repo(s.project_id)?.runner(), &s.worktree_path)?, &host)?;
-    let domains = if flow.installs { work_talk::registries(std::path::Path::new(&host)) } else { Vec::new() };
-    let steps = Steps { tests: flow.tests, command: flow.test_cmd.trim().into(), commit: flow.commit, timer: flow.timer, domains };
+    let (steps, code) = steps(&a.repo(s.project_id)?, &s.worktree_path, flow)?;
     let message = crate::claude_talk::as_answer(&s.prompt);
     {
         let db = a.db.lock().unwrap();

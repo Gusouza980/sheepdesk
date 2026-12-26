@@ -411,7 +411,7 @@ fn nunca_tem_acesso_total_nem_envia_nada() {
     let after = |all: &[String], flag: &str| all.iter().position(|a| a == flag).map(|i| all[i + 1].clone());
     for domains in [vec![], vec!["registry.npmjs.org".to_string()]] {
         for resume in [true, false] {
-            let all = args("sonnet", &domains, "id", resume);
+            let all = args("sonnet", &domains, "id", resume, 0.0);
             assert!(!all.iter().any(|a| a.contains("dangerously") || a.contains("bypass")));
             assert_eq!((after(&all, "--permission-mode").as_deref(), after(&all, "--permission-prompts").as_deref(), after(&all, "--model").as_deref()), (Some("acceptEdits"), Some("none"), Some("sonnet")));
             let v: serde_json::Value = serde_json::from_str(&after(&all, "--settings").unwrap()).unwrap();
@@ -419,7 +419,10 @@ fn nunca_tem_acesso_total_nem_envia_nada() {
             assert_eq!(v["sandbox"]["network"]["allowedDomains"].as_array().map_or(0, Vec::len), domains.len());
         }
     }
-    assert!(after(&args("", &[], "id", false), "--model").is_none());
+    assert!(after(&args("", &[], "id", false, 0.0), "--model").is_none());
+    // Sem teto a opção nem aparece; com ele, vale em toda resposta.
+    assert!(after(&args("", &[], "id", true, 0.0), "--max-budget-usd").is_none());
+    assert_eq!(after(&args("", &[], "id", true, 2.0), "--max-budget-usd").unwrap(), "2.0000");
 
     // Com um remoto à mão e todos os passos ligados, nada sai do computador.
     let lab = Lab::new(false, steps("true", true));

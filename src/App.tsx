@@ -117,6 +117,7 @@ import {
 } from "./Icons";
 import { useHarnessNotices } from "./harness";
 import { openTalk, useOpenTalk, useTalkNotices } from "./talk";
+import { useQueueNotices } from "./queue";
 import { useInboxCount } from "./inbox";
 import { decimal, isBackendMessage, language, tr } from "./i18n";
 
@@ -188,6 +189,7 @@ export default function App() {
   names.current = new Map(data?.projects.map((p) => [p.id, p.name]));
   useHarnessNotices(useCallback((id: number) => names.current.get(id) ?? "", []));
   useTalkNotices();
+  useQueueNotices();
   const talking = useOpenTalk();
   /** Muda a cada clique no aviso ou num resultado do resumo. `run`: o resultado a abrir. */
   const [routinesHome, setRoutinesHome] = useState<{ n: number; run?: number }>({ n: 0 });

@@ -280,6 +280,10 @@ export const job = Object.assign(messages(
       talk_tests: "A IA terminou, mas os testes não passaram.",
       talk_commit: "A IA terminou, mas o commit não foi feito.",
       talk_failed: "A IA parou com erro.",
+      talk_budget: "A tarefa atingiu o limite de gasto. O que já foi feito está na pasta, sem commit.",
+      talk_quota: "A cota do Claude acabou. Tente de novo quando ela renovar.",
+      talk_login: "O Claude Code está sem login. Entre na conta pelo terminal e tente de novo.",
+      talk_service: "Não deu para falar com o Claude. Tente de novo.",
       talk_stopped: "O trabalho foi interrompido. Nada continua sozinho.",
     }, {
       ai_working: "The AI is working.",
@@ -319,6 +323,10 @@ export const job = Object.assign(messages(
       talk_tests: "The AI finished, but the tests did not pass.",
       talk_commit: "The AI finished, but the commit was not made.",
       talk_failed: "The AI stopped with an error.",
+      talk_budget: "The task reached its spending limit. What was done is in the folder, uncommitted.",
+      talk_quota: "The Claude quota ran out. Try again when it renews.",
+      talk_login: "Claude Code is not logged in. Sign in from the terminal and try again.",
+      talk_service: "Could not talk to Claude. Try again.",
       talk_stopped: "The work was interrupted. Nothing resumes on its own.",
     }),
   next: messages({

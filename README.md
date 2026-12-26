@@ -100,6 +100,7 @@ It runs on your machine, uses the Docker and Git you already have, and doesn't r
 - **Usage and costs** by project, model, provider, and source, with budgets
 - **Worktree sessions**: run an agent on an isolated branch, see the diff, run the tests, then merge or open the PR
 - **Work with AI** right from the task card: edit the request, choose a separate folder, a new branch or the current one, and see what will happen before it starts. With Claude, the conversation is in the app itself: it tells you when the AI finishes or needs you, runs the tests, prepares the commit and moves the card. At the end, open the PR right there and, if you want, keep the PR link and a summary of what was done in the task
+- **AI queue:** select up to 10 tasks, check each request, and the AI does them one after another, each in its own separate folder and with protection. A question or failure does not hold the others, there is a spending limit per task and for the whole queue, and nothing is sent without your click (with Claude, on Linux)
 - **From task to PR**: start from a task or issue and follow each piece of work through checks, your review, the PR and the merge. You confirm what is sent, and cleaning up never throws away unsent work without asking
 - **Try it out**: open the project on the work's branch, use it in the browser, and approve it, or ask the AI for changes in your own words
 - Your agents' **instructions and MCP** in one place

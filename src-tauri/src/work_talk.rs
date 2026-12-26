@@ -10,7 +10,7 @@ use crate::git::Repo;
 use crate::harness::history::{self, Message};
 use crate::runner::Runner;
 use crate::work::{self, Check, Work};
-use crate::{blocking, tasks, work_start, App};
+use crate::{blocking, task_queue, tasks, work_start, App};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -30,7 +30,8 @@ pub const SCHEMA: &str = "
         pending TEXT NOT NULL DEFAULT '',
         cost REAL NOT NULL DEFAULT 0,
         code TEXT NOT NULL DEFAULT '',
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        unpriced INTEGER NOT NULL DEFAULT 0
     );";
 
 /// Uma suíte que passa disto está presa em alguma coisa.
@@ -111,7 +112,7 @@ pub struct Talk {
     pub claude: String,
     /// running, checking (o app roda os passos), waiting, done, failed, canceled, interrupted ou terminal.
     pub status: String,
-    /// waiting: question, blocked, unclear ou moved. done: confirm. failed: tests ou commit.
+    /// waiting: question, blocked, unclear ou moved. done: confirm. failed: tests, commit, budget, quota, login ou service.
     /// "moved" também acompanha uma resposta que parou: a IA mexeu no histórico do Git.
     pub why: String,
     /// O da tarefa inteira, nas palavras da IA.
@@ -121,6 +122,9 @@ pub struct Talk {
     pub pending: String,
     /// O Claude Code informa o total da conversa, não o de cada resposta.
     pub cost: f64,
+    /// A última resposta parou sem dizer quanto gastou: `cost` está menor do que o real.
+    #[serde(skip)]
+    pub unpriced: bool,
     /// O código em que os passos ao terminar já rodaram e passaram.
     #[serde(skip)]
     pub code: String,
@@ -130,12 +134,15 @@ pub struct Talk {
 /// Ao abrir o app nada está rodando. Nada é reenviado.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
-    db.execute("UPDATE ai_session_talks SET status = 'interrupted' WHERE status IN ('running', 'checking')", []).map_err(err)?;
+    if db.prepare("SELECT unpriced FROM ai_session_talks").is_err() {
+        db.execute("ALTER TABLE ai_session_talks ADD COLUMN unpriced INTEGER NOT NULL DEFAULT 0", []).map_err(err)?;
+    }
+    db.execute("UPDATE ai_session_talks SET status = 'interrupted', unpriced = 1 WHERE status IN ('running', 'checking')", []).map_err(err)?;
     db.execute("UPDATE ai_session_talks SET status = 'waiting', why = 'unclear', pending = '' WHERE status = 'terminal'", []).map(|_| ()).map_err(err)
 }
 
 pub fn find(db: &Connection, id: &str) -> Result<Option<Talk>, String> {
-    db.query_row("SELECT session_id, claude, status, why, summary, error, pending, cost, code, updated_at FROM ai_session_talks WHERE session_id = ?1", [id], |r| {
+    db.query_row("SELECT session_id, claude, status, why, summary, error, pending, cost, code, updated_at, unpriced FROM ai_session_talks WHERE session_id = ?1", [id], |r| {
         Ok(Talk {
             session_id: r.get(0)?,
             claude: r.get(1)?,
@@ -147,6 +154,7 @@ pub fn find(db: &Connection, id: &str) -> Result<Option<Talk>, String> {
             cost: r.get(7)?,
             code: r.get(8)?,
             updated_at: r.get(9)?,
+            unpriced: r.get(10)?,
         })
     })
     .optional()
@@ -258,11 +266,14 @@ fn protection(domains: &[String]) -> String {
     all.to_string()
 }
 
-pub fn args(model: &str, domains: &[String], claude: &str, resume: bool) -> Vec<String> {
+pub fn args(model: &str, domains: &[String], claude: &str, resume: bool, budget: f64) -> Vec<String> {
     let mut all: Vec<String> = ["--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--disallowedTools", NO_TOOLS].map(String::from).into();
     all.extend(["--settings".into(), protection(domains)]);
     if !model.is_empty() {
         all.extend(["--model".into(), model.into()]);
+    }
+    if budget > 0.0 {
+        all.extend(["--max-budget-usd".into(), format!("{budget:.4}")]);
     }
     all.extend(["--append-system-prompt".into(), format!("{NOTE}\n{}", crate::i18n::reply_note())]);
     all.extend([if resume { "--resume" } else { "--session-id" }.into(), claude.into()]);
@@ -502,15 +513,16 @@ impl WorkTalks {
             let repo = turn.repo();
             let before = position(&repo);
             let resume = history::file(&launch.home, &talk.claude).is_some();
-            let domains = work.steps.as_ref().map(|s| s.domains.clone()).unwrap_or_default();
-            let call = Call { claude: &launch.claude, dir: &launch.dir, args: args(&session.model, &domains, &talk.claude, resume), idle: launch.idle, no_mentions: launch.from_issue };
+            let (domains, budget) = work.steps.as_ref().map(|s| (s.domains.clone(), s.budget)).unwrap_or_default();
+            let call = Call { claude: &launch.claude, dir: &launch.dir, args: args(&session.model, &domains, &talk.claude, resume, budget), idle: launch.idle, no_mentions: launch.from_issue };
             let end = engine::exchange(&call, &message, &live, &mut |_, _| {});
             // O pedido para não mexer no Git é só um pedido: o app confere.
             let moved = before.is_none() || position(&repo) != before;
             let block = if end.status == "waiting" { read_block(&end.text) } else { None };
             let answered = end.status == "waiting";
             let result = match (&block, moved) {
-                _ if !answered => Outcome { error: end.error, ..outcome(end.status, if moved { "moved" } else { "" }) },
+                // O texto do teto só repete, em inglês, o que o motivo já diz.
+                _ if !answered => Outcome { error: if end.fault == "budget" { String::new() } else { end.error }, ..outcome(end.status, if moved { "moved" } else { end.fault }) },
                 (_, true) => outcome("waiting", "moved"),
                 (None, _) => outcome("waiting", "unclear"),
                 (Some(Block { state: Said::Question, .. }), _) => outcome("waiting", "question"),
@@ -524,8 +536,8 @@ impl WorkTalks {
                 let now = crate::now();
                 let summary = block.map(|b| crate::ssh::cut(crate::remote::hide_secrets(b.summary.trim()).as_str(), 6000));
                 let _ = db.execute(
-                    "UPDATE ai_session_talks SET status = ?2, why = ?3, error = ?4, summary = COALESCE(?5, summary), cost = COALESCE(?6, cost), code = COALESCE(?7, code), pending = CASE WHEN ?8 THEN '' ELSE pending END, updated_at = ?9 WHERE session_id = ?1",
-                    params![session.id, result.status, result.why, result.error, summary, end.cost, result.code, answered, now],
+                    "UPDATE ai_session_talks SET status = ?2, why = ?3, error = ?4, summary = COALESCE(?5, summary), cost = COALESCE(?6, cost), code = COALESCE(?7, code), pending = CASE WHEN ?8 THEN '' ELSE pending END, updated_at = ?9, unpriced = ?10 WHERE session_id = ?1",
+                    params![session.id, result.status, result.why, result.error, summary, end.cost, result.code, answered, now, end.cost.is_none()],
                 );
                 let _ = sessions::set_status(&db, &session.id, if result.status == "done" { "done" } else { "waiting" });
                 if result.status == "done" {
@@ -594,10 +606,11 @@ pub fn say(a: &App, id: &str, text: String) -> Result<(), String> {
         let db = a.db.lock().unwrap();
         work::title_of(&s, &work::load(&db, id)?, work::task_title(&db, s.task_id).as_deref())
     };
-    let (handle, project) = (a.handle.clone(), s.project_id);
+    let (handle, project, app) = (a.handle.clone(), s.project_id, a.clone());
     let notify: Notify = Arc::new(move |t: &Talk| {
         let _ = handle.emit("work-talk", Changed { id: t.session_id.clone(), project, title: title.clone(), status: t.status.clone(), why: t.why.clone() });
         let _ = handle.emit("tasks-changed", ());
+        task_queue::talked(&app, t);
     });
     a.work_talks.say(&a.db, launch, id, text, notify, || if shared { work_start::free(a, project, id) } else { Ok(()) })
 }

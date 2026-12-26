@@ -12,8 +12,8 @@ export type TalkStatus = "running" | "checking" | "waiting" | "done" | "failed" 
 export type WorkTalk = {
   session_id: string;
   status: TalkStatus;
-  /** waiting: question, blocked, unclear ou moved. done: confirm. failed: tests ou commit. */
-  why: "" | "question" | "blocked" | "unclear" | "moved" | "confirm" | "tests" | "commit";
+  /** waiting: question, blocked, unclear ou moved. done: confirm. failed: tests, commit, budget, quota, login ou service. */
+  why: "" | "question" | "blocked" | "unclear" | "moved" | "confirm" | "tests" | "commit" | "budget" | "quota" | "login" | "service";
   summary: string;
   error: string;
   pending: string;

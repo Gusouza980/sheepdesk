@@ -56,6 +56,7 @@ mod skills;
 mod snippets;
 mod sqlguard;
 mod ssh;
+mod task_queue;
 mod task_result;
 mod tasks;
 mod team_review;
@@ -125,6 +126,7 @@ struct App {
     harness: harness::Talks,
     harness_runs: harness::Runs,
     work_talks: work_talk::WorkTalks,
+    task_queue: task_queue::Gate,
 }
 
 #[derive(Serialize)]
@@ -1406,6 +1408,7 @@ pub fn run() {
                 harness: Default::default(),
                 harness_runs: Default::default(),
                 work_talks: Default::default(),
+                task_queue: Default::default(),
             };
             remote::start(state.clone());
             servers::start(&state);
@@ -1422,7 +1425,7 @@ pub fn run() {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() || app.harness_runs.any() || app.work_talks.any() {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() || app.harness_runs.any() || app.work_talks.any() || task_queue::going(&app) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1722,6 +1725,15 @@ pub fn run() {
             start_timer,
             stop_timer,
             set_task_time,
+            task_queue::task_queue,
+            task_queue::task_queue_add,
+            task_queue::task_queue_pause,
+            task_queue::task_queue_stop,
+            task_queue::task_queue_resume,
+            task_queue::task_queue_remove,
+            task_queue::task_queue_move,
+            task_queue::task_queue_limits,
+            task_queue::task_queue_close,
             task_result::task_result_summary,
             task_result::task_result_pull,
             task_result::task_result_remove_pull,
@@ -1933,6 +1945,7 @@ pub fn run() {
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 routines::shutdown(&state);
                 state.harness.shutdown();
+                state.task_queue.close();
                 state.work_talks.shutdown();
                 state.harness_runs.shutdown();
                 state.terminals.close_all();

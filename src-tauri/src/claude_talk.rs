@@ -108,10 +108,52 @@ pub struct End {
     pub cost: Option<f64>,
     /// A última mensagem da IA.
     pub text: String,
+    /// Por que falhou, quando o Claude Code diz: `budget` (o teto da chamada), `quota`, `login` ou `service`.
+    pub fault: &'static str,
 }
 
-/// Uma linha do stream-json. Devolve o fim da resposta: se deu certo, o texto e o custo.
-fn follow(line: &str, root: &str, activity: &Mutex<Activity>, touched: &mut dyn FnMut(&str, &str)) -> Option<(bool, String, Option<f64>)> {
+/// O fim da resposta.
+#[derive(Debug, PartialEq)]
+struct Reply {
+    ok: bool,
+    text: String,
+    cost: Option<f64>,
+    fault: &'static str,
+}
+
+/// O motivo da falha, pelo que o Claude Code declara; o texto só desempata. Nunca olha o que a IA escreveu:
+/// aqui só chega uma chamada que deu errado.
+fn fault(e: &Value, text: &str) -> &'static str {
+    if e["terminal_reason"] == "budget_exhausted" || e["subtype"] == "error_max_budget_usd" {
+        return "budget";
+    }
+    let text = text.to_lowercase();
+    let says = |all: &[&str]| all.iter().any(|t| text.contains(t));
+    match e["api_error_status"].as_i64() {
+        Some(401 | 403) => return "login",
+        Some(429) => return "quota",
+        Some(_) => return "service",
+        None => {}
+    }
+    if e["terminal_reason"] != "api_error" && !text.starts_with("api error") {
+        return "";
+    }
+    if says(&["not logged in", "/login", "invalid api key"]) {
+        "login"
+    } else if says(&["usage limit", "hit your limit", "limit reached", "credit balance"]) {
+        "quota"
+    } else {
+        "service"
+    }
+}
+
+/// O Claude Code avisou que a cota não deixa passar esta chamada.
+fn refused(line: &str) -> bool {
+    line.contains("rate_limit_event") && serde_json::from_str::<Value>(line).is_ok_and(|e| e["type"] == "rate_limit_event" && e["rate_limit_info"]["status"] == "rejected")
+}
+
+/// Uma linha do stream-json. Devolve o fim da resposta, quando é ele.
+fn follow(line: &str, root: &str, activity: &Mutex<Activity>, touched: &mut dyn FnMut(&str, &str)) -> Option<Reply> {
     let e: Value = serde_json::from_str(line).ok()?;
     let own = e["parent_tool_use_id"].is_null();
     match e["type"].as_str()? {
@@ -137,7 +179,14 @@ fn follow(line: &str, root: &str, activity: &Mutex<Activity>, touched: &mut dyn 
                 touched(&a.tool, rel);
             }
         }
-        "result" => return Some((e["is_error"] != true && e["subtype"] == "success", e["result"].as_str().unwrap_or("").into(), e["total_cost_usd"].as_f64())),
+        "result" => {
+            let ok = e["is_error"] != true && e["subtype"] == "success";
+            let mut text = e["result"].as_str().unwrap_or("").to_string();
+            if text.trim().is_empty() && !ok {
+                text = e["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
+            }
+            return Some(Reply { ok, fault: if ok { "" } else { fault(&e, &text) }, text, cost: e["total_cost_usd"].as_f64() });
+        }
         _ => {}
     }
     None
@@ -145,7 +194,7 @@ fn follow(line: &str, root: &str, activity: &Mutex<Activity>, touched: &mut dyn 
 
 /// Manda uma mensagem e espera a resposta. `touched`: a ferramenta e o arquivo, relativo à pasta.
 pub fn exchange(call: &Call, message: &str, live: &Live, touched: &mut dyn FnMut(&str, &str)) -> End {
-    let fail = |error: String, cost| End { status: "failed", error, cost, text: String::new() };
+    let fail = |error: String, cost| End { status: "failed", error, cost, text: String::new(), fault: "" };
     let mut child = match command(call).spawn() {
         Ok(child) => child,
         Err(e) => return fail(tr!("Não consegui abrir o Claude Code: {e}", "Could not open Claude Code: {e}"), None),
@@ -182,9 +231,10 @@ pub fn exchange(call: &Call, message: &str, live: &Live, touched: &mut dyn FnMut
     let mut heard = Instant::now();
     let mut done = None;
     let mut stop = None;
+    let mut no_quota = false;
     loop {
         if let Some(status) = live.stopped() {
-            stop = Some(End { status, error: String::new(), cost: None, text: String::new() });
+            stop = Some(End { status, error: String::new(), cost: None, text: String::new(), fault: "" });
             break;
         }
         if done.is_some() && heard.elapsed() > LEAVE {
@@ -196,6 +246,7 @@ pub fn exchange(call: &Call, message: &str, live: &Live, touched: &mut dyn FnMut
         }
         match lines.recv_timeout(Duration::from_millis(100)) {
             Ok(line) => {
+                no_quota |= refused(&line);
                 if let Some(end) = follow(&line, call.dir, &live.activity, touched) {
                     done = Some(end);
                 }
@@ -207,16 +258,18 @@ pub fn exchange(call: &Call, message: &str, live: &Live, touched: &mut dyn FnMut
     }
     // Sempre pelo grupo: um comando que a IA deixou aberto não pode sobrar.
     crate::ai::kill(&mut child);
-    if let Some((true, text, cost)) = done {
-        return End { status: "waiting", error: String::new(), cost, text };
+    if let Some(Reply { ok: true, text, cost, .. }) = done {
+        return End { status: "waiting", error: String::new(), cost, text, fault: "" };
     }
     if let Some(end) = stop {
         return end;
     }
-    let (text, cost) = done.map(|(_, text, cost)| (text, cost)).unwrap_or_default();
+    let (text, cost, fault) = done.map(|r| (r.text, r.cost, r.fault)).unwrap_or_default();
+    let fault = if no_quota && fault != "budget" { "quota" } else { fault };
     let detail = if text.trim().is_empty() { errors.lock().unwrap().clone() } else { text };
     let detail = crate::ssh::cut(&crate::remote::redact(detail.trim()), 600);
-    fail(if detail.is_empty() { ts!("O Claude Code parou sem responder.", "Claude Code stopped without answering.").into() } else { detail }, cost)
+    let end = fail(if detail.is_empty() { ts!("O Claude Code parou sem responder.", "Claude Code stopped without answering.").into() } else { detail }, cost);
+    End { fault, ..end }
 }
 
 /// As conversas em andamento.
@@ -278,5 +331,36 @@ impl<K: Hash + Eq + Clone> Lives<K> {
         while self.any() && started.elapsed() < Duration::from_secs(4) {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn end(line: &str) -> Reply {
+        follow(line, "/x", &Default::default(), &mut |_, _| {}).unwrap()
+    }
+
+    /// As linhas são as que o Claude Code devolveu na prova (docs/plano-fila-de-tarefas.md).
+    #[test]
+    fn o_motivo_da_falha_vem_do_claude_code() {
+        let budget = end(r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":0.0668,"errors":["Reached maximum budget ($0.06)"],"terminal_reason":"budget_exhausted"}"#);
+        assert_eq!((budget.fault, budget.text.as_str(), budget.cost), ("budget", "Reached maximum budget ($0.06)", Some(0.0668)));
+        for (rest, fault) in [
+            (r#""result":"Not logged in · Please run /login","api_error_status":null,"terminal_reason":"api_error""#, "login"),
+            (r#""result":"Invalid API key · Fix external API key","api_error_status":401,"terminal_reason":"api_error""#, "login"),
+            (r#""result":"API Error: Connection refused (ECONNREFUSED)","api_error_status":null,"terminal_reason":"api_error""#, "service"),
+            (r#""result":"API Error: Overloaded","api_error_status":529,"terminal_reason":"api_error""#, "service"),
+            (r#""result":"You've hit your limit","api_error_status":429,"terminal_reason":"api_error""#, "quota"),
+            (r#""result":"Falhou ao falar do usage limit","terminal_reason":"other""#, ""),
+        ] {
+            assert_eq!(end(&format!(r#"{{"type":"result","subtype":"success","is_error":true,{rest}}}"#)).fault, fault, "{rest}");
+        }
+        // Quando deu certo, o que a IA escreveu nunca vira falha.
+        assert_eq!(end(r#"{"type":"result","subtype":"success","is_error":false,"result":"API Error: usage limit, /login"}"#).fault, "");
+        assert!(refused(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}"#));
+        assert!(!refused(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}"#));
+        assert!(!refused(r#"{"type":"assistant","message":"rate_limit_event rejected"}"#));
     }
 }

@@ -8,6 +8,9 @@ import Empty from "./Empty";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
 import IssuesModal from "./IssuesModal";
 import { stageOf, taskLaunch, useTaskWorks } from "./job";
+import { MOST, queueWorks, useQueue } from "./queue";
+import QueueSetup from "./QueueSetup";
+import { QueueBar } from "./TaskQueue";
 import { openTalk } from "./talk";
 import { WorkChip } from "./WorkSteps";
 import { isoDate, locale, tr } from "./i18n";
@@ -125,6 +128,13 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
     return !!work && stageOf(work).step !== "done";
   };
 
+  const { queue, reload: reloadQueue } = useQueue();
+  /** As tarefas marcadas para a fila, na ordem em que foram marcadas. `null`: não está escolhendo. */
+  const [picking, setPicking] = useState<number[] | null>(null);
+  const [checking, setChecking] = useState(false);
+  const inLine = queue?.items.filter((i) => i.state === "waiting") ?? [];
+  const lineOpen = !!queue && queue.status !== "done";
+
   const scope = project?.id ?? filter;
   const shown = store.tasks.filter((t) => !scope || t.project_id === scope);
   const destination = project?.id ?? (filter || target || projects[0]?.id);
@@ -133,6 +143,9 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
   const starting = store.tasks.find((t) => t.id === branching);
   const hasGit = (id: number) => !!projects.find((p) => p.id === id)?.branch;
   const currentBranch = (id: number) => projects.find((p) => p.id === id)?.branch;
+  /** Por que a tarefa não pode entrar. Vazio: pode. */
+  const outOfQueue = (t: Task) => (!hasGit(t.project_id) ? tr.taskQueue.noGit : openWork(t.id) ? tr.taskQueue.hasWork : "");
+  const queued = (picking ?? []).map((id) => store.tasks.find((t) => t.id === id)).filter((t): t is Task => !!t && t.status < 3 && !outOfQueue(t));
 
   const move = (id: number, status: number, before: number | null = null) =>
     store.change(() => api.moveTask(id, status, before));
@@ -228,11 +241,30 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
             {tr.tasks.importIssues}
           </button>
         )}
+        {onStartWithAi && queueWorks() && !picking && (
+          <button type="button" title={tr.taskQueue.pickHint} onClick={() => setPicking([])}>
+            <IconSparkles size={14} />
+            {lineOpen ? tr.taskQueue.add : tr.taskQueue.pick}
+          </button>
+        )}
         <span className="pill">
           <IconClock size={12} className="ok" />
           <span className="mono">{clock(shown.reduce((sum, t) => sum + elapsed(t), 0))}</span>
         </span>
       </form>
+
+      {queue && <QueueBar key={queue.id} queue={queue} projects={projects} />}
+      {picking && (
+        <section className="q-bar" aria-label={tr.taskQueue.title}>
+          <IconSparkles size={16} />
+          <div className="grow" role="status">
+            <strong>{queued.length ? tr.taskQueue.picked(queued.length) : tr.taskQueue.title}</strong>
+            <div className="small muted">{queued.length + inLine.length > MOST ? tr.taskQueue.most(MOST) : tr.taskQueue.pickHint}</div>
+          </div>
+          <button type="button" className="ghost" onClick={() => setPicking(null)}>{tr.common.cancel}</button>
+          <button type="button" className="primary" disabled={!queued.length || queued.length + inLine.length > MOST} onClick={() => setChecking(true)}>{tr.taskQueue.review}</button>
+        </section>
+      )}
 
       {none && (
         <Empty icon={<IconTasks size={30} />} title={tr.start.tasksTitle} text={tr.start.tasksText}>
@@ -266,6 +298,17 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => drop(e, status, t.id)}
                   >
+                    {picking && status < 3 && !inLine.some((i) => i.task_id === t.id) && (outOfQueue(t) ? <span className="small muted">{outOfQueue(t)}</span> : (
+                      <label className="check q-pick">
+                        <input
+                          type="checkbox"
+                          aria-label={tr.taskQueue.pickThis(t.title)}
+                          checked={picking.includes(t.id)}
+                          onChange={(e) => setPicking(e.target.checked ? [...picking, t.id] : picking.filter((id) => id !== t.id))}
+                        />
+                        {tr.taskQueue.include}
+                      </label>
+                    ))}
                     <button className="title" title={tr.common.edit} onClick={() => setEditing(t.id)}>
                       {t.title}
                     </button>
@@ -313,7 +356,8 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                       )
                     )}
                     {onStartWithAi && works.has(t.id) && <WorkChip work={works.get(t.id)!} open={() => openChip(t.project_id, works.get(t.id)!)} />}
-                    {onStartWithAi && status < 3 && hasGit(t.project_id) && !openWork(t.id) && (
+                    {inLine.some((i) => i.task_id === t.id) && <span className="pill q-place">{tr.taskQueue.position(inLine.findIndex((i) => i.task_id === t.id) + 1)}</span>}
+                    {onStartWithAi && !picking && status < 3 && hasGit(t.project_id) && !openWork(t.id) && !inLine.some((i) => i.task_id === t.id) && (
                       <button type="button" className="work-ai" onClick={() => onStartWithAi(taskLaunch(t))}>
                         <IconSparkles size={13} /> {tr.taskFlow.title}
                       </button>
@@ -384,6 +428,20 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
       {edited && <EditTask key={edited.id} task={edited} projects={projects} store={store} close={() => setEditing(null)} />}
 
       {starting && <StartBranch key={starting.id} task={starting} store={store} onGit={onGit} close={() => setBranching(null)} />}
+
+      {checking && (
+        <QueueSetup
+          tasks={queued}
+          projects={projects}
+          adding={lineOpen}
+          close={() => setChecking(false)}
+          started={() => {
+            setChecking(false);
+            setPicking(null);
+            void reloadQueue();
+          }}
+        />
+      )}
 
       {issuesOpen && destination > 0 && (
         <IssuesModal

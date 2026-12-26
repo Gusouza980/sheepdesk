@@ -113,7 +113,7 @@ function talkStage(t: WorkTalk, base: Stage): Stage {
     case "waiting":
       return you(t.why === "question" || t.why === "blocked" || t.why === "moved" ? `talk_${t.why}` : "talk_unclear");
     case "failed":
-      return you(t.why === "tests" || t.why === "commit" ? `talk_${t.why}` : "talk_failed");
+      return you(t.why && t.why !== "moved" && t.why !== "question" && t.why !== "blocked" && t.why !== "unclear" && t.why !== "confirm" ? `talk_${t.why}` : "talk_failed");
     case "canceled":
     case "interrupted":
       return you("talk_stopped");

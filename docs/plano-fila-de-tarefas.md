@@ -1,7 +1,7 @@
 # Fila de tarefas para a IA
 
 Marcar várias tarefas, conferir o pedido de cada uma e deixar a IA fazer uma após a outra, cada uma na sua pasta separada. No fim, um resumo diz o
-que ficou pronto, o que falhou e o que espera a pessoa. Ainda não implementado.
+que ficou pronto, o que falhou e o que espera a pessoa. **Etapas 0 e 1 feitas;** faltam as pausas pela cota (2) e o resumo do fim (3).
 
 **Depende das etapas 2 e 3 de [plano-tarefas-com-ia.md](plano-tarefas-com-ia.md) usadas na janela real do app.** A fila repete em cada tarefa o que
 elas fazem, inclusive um defeito que tenham.
@@ -145,8 +145,8 @@ cada começo, e não só na tela.
 
 **0. Provar com IA de verdade (feita).** O desenho fica de pé, com os ajustes de "Resultado da etapa 0".
 
-**1. A fila.** Seleção, conferência, uma tarefa após a outra, pausar, parar, tirar e mudar a ordem, com os tetos. Pronta quando uma fila com uma pergunta e
-uma falha no meio chega ao fim sem ninguém tocar nela.
+**1. A fila (feita).** Seleção, conferência, uma tarefa após a outra, pausar, parar, tirar e mudar a ordem, com os tetos. Pronta quando uma fila com uma pergunta e
+uma falha no meio chega ao fim sem ninguém tocar nela. Veja "Resultado da etapa 1".
 
 **2. Pausas e retomada.** Cota e uso extra, orçamento, limite de tempo, avisos e app fechado no meio. Pronta quando a fila nunca repete nem perde uma
 tarefa, seja qual for a hora em que parou.
@@ -210,9 +210,21 @@ arquivo em comum ele juntou sozinho. O aviso de arquivos em comum não é enfeit
 
 **Não provado:** cota esgotada de verdade, sobrecarga do serviço (só a rede foi testada), uso extra ligado, projeto grande, tarefa longa e outros modelos.
 
-## Em aberto
+## Resultado da etapa 1
 
-- **Quantas tarefas no máximo?** Sugestão: 10. Mais que isso é difícil de revisar bem depois.
+O motor está em `task_queue.rs`; a tela, em `QueueSetup.tsx` e `TaskQueue.tsx`. O máximo ficou em 10 tarefas por fila.
+
+**Já pausa sozinha,** adiantado da etapa 2: teto da fila, orçamento da Central de IAs, cota recusada, falta de login, serviço fora do ar e app fechado. A
+interrompida volta primeiro, na mesma conversa.
+
+**Com o Claude de verdade** (Sonnet, projeto minúsculo, pelo motor da fila e não pela janela do app):
+- Três tarefas em 86 segundos: duas prontas, com testes e commit, e a vaga do meio virou pergunta, sem commit.
+- Uma tarefa com teto de US$ 0,06 parou com o motivo certo e sem commit. Com um teto maior, terminou na mesma conversa.
+
+**Ficou para a etapa 2:** parar perto do fim da cota, uso extra pago, continuar sozinha na renovação, limite de tempo por tarefa, duas falhas seguidas,
+calar o aviso de "terminou" de cada tarefa e avisar do espaço em disco.
+
+**Não provado:** a fila na janela real do app e uma cota esgotada de verdade.
 
 ## Fora desta versão
 

@@ -251,4 +251,5 @@ US$ 1,31 da cota.
 
 ## Fora desta versão
 
-Começar pelo celular, várias tarefas em fila, PR automático, passos personalizados com comandos próprios e a conversa no app com outras IAs.
+Começar pelo celular, várias tarefas em fila (agora em
+[plano-fila-de-tarefas.md](plano-fila-de-tarefas.md)), PR automático, passos personalizados com comandos próprios e a conversa no app com outras IAs.

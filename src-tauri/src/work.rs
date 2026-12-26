@@ -115,6 +115,8 @@ pub struct Steps {
     pub timer: bool,
     /// Endereços liberados para instalar dependências.
     pub domains: Vec<String>,
+    /// O teto de cada resposta, no equivalente em dólar que o Claude Code informa. Zero: sem teto.
+    pub budget: f64,
 }
 
 fn err(e: rusqlite::Error) -> String {

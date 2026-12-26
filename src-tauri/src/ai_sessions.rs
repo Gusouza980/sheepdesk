@@ -958,6 +958,39 @@ fn add_worktree(repo: &Repo, branch: &str, base_branch: &str) -> Result<String, 
     Ok(wt_path)
 }
 
+/// O nome já tem branch ou pasta. Quem não tem a pessoa olhando não pode aproveitar o que sobrou ali.
+pub(crate) fn name_in_use(repo: &Repo, branch: &str) -> Result<bool, String> {
+    let branch = validate_branch_name(branch, "Branch")?;
+    let path = safe_worktree_path(repo.dir(), &branch)?;
+    Ok(repo.branch_sha(&branch)?.is_some() || repo.worktree_list()?.iter().any(|w| paths_match(&w.path, &path)) || Path::new(&host_dir_for_runner(repo.runner(), &path)).exists())
+}
+
+/// O trabalho de uma tarefa da fila: sempre com o Claude, com proteção e em pasta nova. Quem chama registra.
+pub(crate) fn queued(repo: &Repo, project_id: i64, task: i64, model: &str, branch: &str, base: &str, prompt: &str) -> Result<AiSessionRecord, String> {
+    let model = validate_model(model)?;
+    let branch = validate_branch_name(branch, "Branch")?;
+    let base_branch = validate_branch_name(base, ts!("Branch base", "Base branch"))?;
+    repo.rev(&base_branch)?;
+    let worktree_path = add_worktree(repo, &branch, &base_branch)?;
+    let now = now_unix();
+    Ok(AiSessionRecord {
+        id: next_session_id(),
+        project_id,
+        agent: "claude".into(),
+        model,
+        branch,
+        base_branch,
+        worktree_path,
+        prompt: sanitize_prompt(prompt),
+        permission_mode: "default".into(),
+        task_id: Some(task),
+        status: "running".into(),
+        created_at: now,
+        updated_at: now,
+        arena_id: None,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_session_sync(
     a: &App,
