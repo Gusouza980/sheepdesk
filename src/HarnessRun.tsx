@@ -1,7 +1,7 @@
 // Projeto > Planejamento > Execução: o ralph com tela. Antes, durante e depois de rodar as fases de um plano.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconAlert, IconArrowLeft, IconCheck } from "./Icons";
-import { harnessApi, onRunChanged, type Run, type RunBefore, type RunLive, type RunPhase, type RunView } from "./harness";
+import { SURFACE, harnessApi, onRunChanged, type Run, type RunBefore, type RunLive, type RunPhase, type RunView } from "./harness";
 import { formatTokens, formatUsd } from "./usageFormat";
 import { tr } from "./i18n";
 
@@ -60,6 +60,7 @@ export default function HarnessRun({ project, path, title, ready, back, changed,
     changed();
     void load();
   };
+  const audit = path === SURFACE;
   const old = !!picked && picked !== view?.history[0]?.id;
 
   return (
@@ -67,16 +68,17 @@ export default function HarnessRun({ project, path, title, ready, back, changed,
       <div className="hn-talk-head">
         <button type="button" className="ghost" onClick={back}>
           <IconArrowLeft size={14} />
-          {tr.harnessRun.back}
+          {path.startsWith(".spec/security/") ? tr.harnessSecurity.runBack : tr.harnessRun.back}
         </button>
-        <h2>{tr.harnessRun.title(title)}</h2>
+        <h2>{audit ? title : tr.harnessRun.title(title)}</h2>
       </div>
       {error && <div role="alert" className="error small wrap">{error}</div>}
       {view === undefined && !error && <div className="row muted small hn-pad"><span className="spinner" />{tr.harnessRun.loading}</div>}
-      {view?.live && <Going project={project} view={view} live={view.live} />}
-      {view && !view.live && <Result view={view} done={reload} goGit={goGit} openWork={openWork} />}
-      {before && !live && !old && !view?.left.length && <Form key={`${view?.run.id}.${view?.run.status}`} project={project} path={path} before={before} last={view ?? null} ready={ready} started={reload} recheck={() => void load()} goGit={goGit} goSetup={goSetup} />}
-      <Phases list={view && (live || old) ? view.phases : before?.phases ?? view?.phases ?? []} view={view ?? null} />
+      {view?.live && <Going project={project} audit={audit} view={view} live={view.live} />}
+      {view && !view.live && <Result view={view} audit={audit} seeProblems={back} done={reload} goGit={goGit} openWork={openWork} />}
+      {before && !live && !old && audit && <AuditForm key={`${view?.run.id}.${view?.run.status}`} project={project} before={before} last={view ?? null} ready={ready} started={reload} recheck={() => void load()} goGit={goGit} goSetup={goSetup} />}
+      {before && !live && !old && !audit && !view?.left.length && <Form key={`${view?.run.id}.${view?.run.status}`} project={project} path={path} before={before} last={view ?? null} ready={ready} started={reload} recheck={() => void load()} goGit={goGit} goSetup={goSetup} />}
+      <Phases list={view && (live || old) ? view.phases : before?.phases ?? view?.phases ?? []} view={view ?? null} audit={audit} />
       {view && (
         <details className="hn-block hn-log" open={live || undefined}>
           <summary>{tr.harnessRun.log}</summary>
@@ -89,7 +91,7 @@ export default function HarnessRun({ project, path, title, ready, back, changed,
           {view.history.map((r) => (
             <div key={r.id} className="hn-row">
               <div className="grow">
-                <strong>{tr.harnessRun.range(r.first, r.last)}</strong>
+                <strong>{(audit ? tr.harnessSecurity : tr.harnessRun).range(r.first, r.last)}</strong>
                 <div className="small muted">{new Date(r.started_at * 1000).toLocaleString()}{r.ended_at ? `, ${ago(r.started_at, r.ended_at)}` : ""}, {r.engine === "codex" ? "Codex" : "Claude"}{r.model && ` ${r.model}`}, {r.branch}</div>
                 <Spent run={r} />
               </div>
@@ -117,19 +119,19 @@ function Log({ text }: { text: string }) {
 }
 
 /** O que está acontecendo, em palavras do app: o ralph só escreve em português. */
-function doing(live: RunLive, phases: RunPhase[]) {
-  if (!live.status) return tr.harnessRun.opening;
+function doing(live: RunLive, phases: RunPhase[], audit: boolean) {
+  if (!live.status) return audit ? tr.harnessSecurity.raising : tr.harnessRun.opening;
   if (live.status === "waiting") return tr.harnessRun.waiting(/\d.*$/.exec(live.activity)?.[0] ?? "");
   const gates = phases.find((p) => p.num === live.phase)?.gates ?? [];
-  if (gates[2] === "run") return tr.harnessRun.testing;
-  if (gates[3] === "run") return tr.harnessRun.verifying;
+  if (gates[2] === "run") return audit ? tr.harnessSecurity.attacking : tr.harnessRun.testing;
+  if (gates[3] === "run") return audit ? tr.harnessSecurity.judging : tr.harnessRun.verifying;
   const [, tool, what] = /^(bash|Edit|Write|NotebookEdit): (.*)$/.exec(live.activity) ?? [];
   if (tool) return tr.harness.using(tool === "bash" ? "Bash" : tool, what);
   if (/^lendo/.test(live.activity)) return tr.harnessRun.reading;
   return tr.harnessRun.working;
 }
 
-function Going({ project, view, live }: { project: number; view: RunView; live: RunLive }) {
+function Going({ project, audit, view, live }: { project: number; audit: boolean; view: RunView; live: RunLive }) {
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
@@ -138,8 +140,8 @@ function Going({ project, view, live }: { project: number; view: RunView; live: 
       <div className="hn-block-head">
         <span className="spinner" />
         <div className="grow">
-          <h2>{live.phase ? tr.harnessRun.phaseOf(live.phase, view.phases.length) : tr.harnessRun.starting}</h2>
-          <p className="small muted wrap" role="status">{stopping ? tr.harnessRun.stopping : doing(live, view.phases)}</p>
+          <h2>{live.phase ? (audit ? tr.harnessSecurity.partOf : tr.harnessRun.phaseOf)(live.phase, view.phases.length) : tr.harnessRun.starting}</h2>
+          <p className="small muted wrap" role="status">{stopping ? tr.harnessRun.stopping : doing(live, view.phases, audit)}</p>
         </div>
         <span className="small muted">
           {live.cycle > 1 && `${tr.harnessRun.cycle(live.cycle, live.cycles)}, `}
@@ -150,7 +152,7 @@ function Going({ project, view, live }: { project: number; view: RunView; live: 
       {error && <div role="alert" className="error small wrap">{error}</div>}
       {asking && (
         <div className="hn-begin">
-          <p className="small">{tr.harnessRun.stopText}</p>
+          <p className="small">{audit ? tr.harnessSecurity.stopText : tr.harnessRun.stopText}</p>
           <div className="hn-send">
             <button
               type="button"
@@ -171,13 +173,15 @@ function Going({ project, view, live }: { project: number; view: RunView; live: 
         </div>
       )}
       {live.cycle > 1 && live.last_error && <p className="small muted wrap hn-none">{tr.harnessRun.lastError(live.last_error)}</p>}
-      <p className="small muted hn-none">{tr.harnessRun.dontTouch}{view.run.engine === "codex" && ` ${tr.harnessRun.codexNote}`}</p>
+      <p className="small muted hn-none">{audit ? tr.harnessSecurity.dontTouch : tr.harnessRun.dontTouch}{view.run.engine === "codex" && ` ${tr.harnessRun.codexNote}`}</p>
     </section>
   );
 }
 
-function Result({ view, done, goGit, openWork }: { view: RunView; done: () => void; goGit: () => void; openWork: (id: string) => void }) {
-  const { run, left, commits } = view;
+function Result({ view, audit, seeProblems, done, goGit, openWork }: { view: RunView; audit: boolean; seeProblems: () => void; done: () => void; goGit: () => void; openWork: (id: string) => void }) {
+  const { run } = view;
+  // A auditoria não escreve no projeto: o que mudou nele não é dela.
+  const [left, commits] = audit ? [[], []] : [view.left, view.commits];
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -200,10 +204,11 @@ function Result({ view, done, goGit, openWork }: { view: RunView; done: () => vo
       <div className="hn-block-head">
         <span className={`hn-number is-${good ? "ready" : "bad"}`} aria-hidden="true">{good ? <IconCheck size={13} /> : <IconAlert size={13} />}</span>
         <div className="grow">
-          <h2>{tr.harnessRun.result(run.status)}</h2>
-          <p className="small muted">{tr.harnessRun.range(run.first, run.last)}, {run.ended_at ? ago(run.started_at, run.ended_at) : ""}, {run.branch}</p>
+          <h2>{(audit ? tr.harnessSecurity : tr.harnessRun).result(run.status)}</h2>
+          <p className="small muted">{(audit ? tr.harnessSecurity : tr.harnessRun).range(run.first, run.last)}, {run.ended_at ? ago(run.started_at, run.ended_at) : ""}, {run.branch}</p>
           <Spent run={run} />
         </div>
+        {audit && <button type="button" className={good ? "primary" : ""} onClick={seeProblems}>{tr.harnessSecurity.seeProblems}</button>}
         {commits.length > 0 && <button type="button" onClick={goGit}>{tr.harnessRun.openGit}</button>}
         {view.work && commits.length > 0 && !left.length && <button type="button" className={good ? "primary" : ""} onClick={() => openWork(run.work)}>{tr.harnessRun.openWork}</button>}
       </div>
@@ -249,14 +254,14 @@ function Files({ list }: { list: string[] }) {
   return <ul className="hn-files small">{list.map((f) => <li key={f}><code>{f}</code></li>)}</ul>;
 }
 
-function Phases({ list, view }: { list: RunPhase[]; view: RunView | null }) {
+function Phases({ list, view, audit }: { list: RunPhase[]; view: RunView | null; audit: boolean }) {
   if (!list.length) return null;
   const live = view?.live;
   // Depois de uma falha, a primeira que não ficou pronta é onde parou.
   const stuck = !live && view?.run.status === "failed" ? list.find((p) => p.num >= view.run.first && p.status !== "done")?.num : undefined;
   return (
     <section className="hn-block">
-      <div className="hn-block-head"><h2>{tr.harnessRun.phases(list.filter((p) => p.status === "done").length, list.length)}</h2></div>
+      <div className="hn-block-head"><h2>{(audit ? tr.harnessSecurity : tr.harnessRun).phases(list.filter((p) => p.status === "done").length, list.length)}</h2></div>
       {list.map((p) => {
         const now = p.status === "running";
         const state = p.num === stuck ? "failed" : p.status;
@@ -266,19 +271,19 @@ function Phases({ list, view }: { list: RunPhase[]; view: RunView | null }) {
             <div className="grow">
               <strong>{p.title}</strong>
               <details open={now || undefined}>
-                <summary className="small muted">{tr.harnessRun.tasks(p.tasks.filter((t) => t.status === "done").length, p.tasks.length)}</summary>
+                <summary className="small muted">{(audit ? tr.harnessSecurity.items : tr.harnessRun.tasks)(p.tasks.filter((t) => t.status === "done" || t.status === "finding").length, p.tasks.length)}</summary>
                 <ul className="hn-tasks small">
                   {p.tasks.map((t, i) => (
                     <li key={i} className={`is-${t.status}`}>
-                      <span className="hn-task-icon" aria-hidden="true">{t.status === "done" ? <IconCheck size={12} /> : t.status === "running" ? <span className="spinner" /> : t.status === "incomplete" ? <IconAlert size={12} /> : <span className="dot none" />}</span>
-                      <span>{t.title}<span className="sr-only"> ({tr.harnessRun.taskState(t.status)})</span></span>
+                      <span className="hn-task-icon" aria-hidden="true">{t.status === "done" ? <IconCheck size={12} /> : t.status === "running" ? <span className="spinner" /> : t.status === "incomplete" || t.status === "finding" ? <IconAlert size={12} /> : <span className="dot none" />}</span>
+                      <span>{t.title}<span className="sr-only"> ({t.status === "finding" ? tr.harnessSecurity.itemFinding : tr.harnessRun.taskState(t.status)})</span></span>
                     </li>
                   ))}
                 </ul>
               </details>
               {now && live && (
                 <div className="hn-gates small">
-                  {p.gates.map((g, i) => <span key={i} className={`tag is-${g}`}>{tr.harnessRun.gate(i)}: {tr.harnessRun.gateState(g)}</span>)}
+                  {p.gates.map((g, i) => <span key={i} className={`tag is-${g}`}>{(audit ? tr.harnessSecurity : tr.harnessRun).gate(i)}: {tr.harnessRun.gateState(g)}</span>)}
                 </div>
               )}
             </div>
@@ -465,6 +470,126 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
           <button type="submit" className="primary" disabled={busy || !accepted || !first || (useBranch && !branch.trim())}>
             {busy && <span className="spinner" />}
             {busy ? tr.harnessRun.preparing : all ? tr.harnessRun.startAll(first) : tr.harnessRun.startOne(first)}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+/** Auditar é mais simples que executar: não há branch, commit nem teste, e o código não muda. */
+function AuditForm({ project, before, last, ready, started, recheck, goGit, goSetup }: {
+  project: number;
+  before: RunBefore;
+  last: RunView | null;
+  ready: boolean;
+  started: () => void;
+  recheck: () => void;
+  goGit: () => void;
+  goSetup: () => void;
+}) {
+  const s = tr.harnessSecurity;
+  const next = before.phases.find((p) => p.status !== "done");
+  const [one, setOne] = useState(false);
+  const [part, setPart] = useState(next?.num ?? before.phases[0]?.num ?? 0);
+  const [full, setFull] = useState(false);
+  const [engine, setEngine] = useState(() => (last && before.engines.includes(last.run.engine) ? last.run.engine : before.engines[0] ?? "claude"));
+  const [model, setModel] = useState(last?.run.model ?? "");
+  const [accepted, setAccepted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const blocked = !ready ? "setup" : before.outside ? "outside" : before.other_files.length ? "files" : !before.engines.length ? "engine" : "";
+
+  async function start() {
+    setBusy(true);
+    setError("");
+    try {
+      const first = one ? part : before.phases[0].num;
+      await harnessApi.runStart(project, SURFACE, { engine, model: engine === "claude" ? model : "", first, all: !one, test_cmd: "", branch: "", commit_plan: false, full, accepted });
+      started();
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+      recheck();
+    }
+  }
+
+  if (blocked)
+    return (
+      <section className="hn-block">
+        <div className="hn-block-head">
+          <div className="grow">
+            <h2>{tr.harnessRun.blocked(blocked)}</h2>
+            <p className="small muted">{blocked === "files" ? s.dirty : tr.harnessRun.blockedText(blocked)}</p>
+          </div>
+          {blocked === "files" ? <button type="button" className="primary" onClick={goGit}>{tr.harnessRun.openGit}</button> : blocked !== "outside" && <button type="button" className="primary" onClick={goSetup}>{tr.harness.openSetup}</button>}
+          <button type="button" onClick={recheck}>{tr.harness.checkAgain}</button>
+        </div>
+        {blocked === "files" && <div className="hn-none"><Files list={before.other_files} /></div>}
+      </section>
+    );
+
+  return (
+    <section className="hn-block">
+      <div className="hn-block-head">
+        <div className="grow">
+          <h2>{s.formTitle}</h2>
+          <p className="small muted">{next ? s.formText : s.allText}</p>
+        </div>
+      </div>
+      <form className="hn-begin hn-form" onSubmit={(e) => { e.preventDefault(); void start(); }}>
+        <div className="hn-grid">
+          <label>
+            <span>{s.scope}</span>
+            <select value={one ? "one" : "all"} onChange={(e) => setOne(e.target.value === "one")}>
+              <option value="all">{s.scopeAll}</option>
+              <option value="one">{s.scopeOne}</option>
+            </select>
+          </label>
+          {one && (
+            <label>
+              <span>{s.part}</span>
+              <select value={part} onChange={(e) => setPart(Number(e.target.value))}>
+                {before.phases.map((p) => <option key={p.num} value={p.num}>{p.num}. {p.title}{p.status === "done" ? ` (${tr.harnessRun.phaseState("done")})` : ""}</option>)}
+              </select>
+            </label>
+          )}
+          <label>
+            <span>{tr.harnessRun.engine}</span>
+            <select value={engine} onChange={(e) => setEngine(e.target.value)}>
+              {before.engines.map((e) => <option key={e} value={e}>{e === "codex" ? "OpenAI Codex" : "Claude Code"}</option>)}
+            </select>
+          </label>
+          {engine === "claude" && (
+            <label>
+              <span>{tr.harnessRun.model}</span>
+              <select value={model} onChange={(e) => setModel(e.target.value)}>
+                <option value="">{tr.harnessRun.modelDefault}</option>
+                <option value="opus">Opus</option>
+                <option value="sonnet">Sonnet</option>
+                <option value="haiku">Haiku</option>
+              </select>
+            </label>
+          )}
+        </div>
+        {before.phases.some((p) => p.status === "done") && (
+          <label className="check">
+            <input type="checkbox" checked={full} onChange={(e) => setFull(e.target.checked)} />
+            <span>{s.full}</span>
+          </label>
+        )}
+        {engine === "claude" && <p className="small muted">{s.mayRefuse}</p>}
+        <div className="banner warning small hn-accept">
+          <label className="check">
+            <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
+            <span>{s.accept}</span>
+          </label>
+        </div>
+        {error && <div role="alert" className="error small wrap">{error}</div>}
+        <div className="hn-send">
+          <button type="submit" className="primary" disabled={busy || !accepted || !before.phases.length}>
+            {busy && <span className="spinner" />}
+            {busy ? tr.harnessRun.preparing : s.start}
           </button>
         </div>
       </form>

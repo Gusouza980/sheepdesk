@@ -4,14 +4,15 @@ import { Command, type Check } from "./Doctor";
 import { DocTag } from "./HarnessDocs";
 import DocPane from "./HarnessDocs";
 import HarnessRun from "./HarnessRun";
+import HarnessSecurity from "./HarnessSecurity";
 import HarnessTalk from "./HarnessTalk";
 import Empty from "./Empty";
 import { IconAlert, IconArrowLeft, IconCheck, IconChevronRight, IconDownload, IconPlus, IconRefresh, IconTasks, IconTerminal } from "./Icons";
-import { draftOf, endVisit, harnessApi, keepDocDraft, keepDraft, onHarnessChanged, onRunChanged, requestName, sameOrigin, seedKey, visitOf, type PlanSeed, type HarnessDoc, type Overview, type SetupItem, type Step, type Talk } from "./harness";
+import { FIXES, SURFACE, draftOf, endVisit, harnessApi, keepDocDraft, keepDraft, onHarnessChanged, onRunChanged, requestName, sameOrigin, seedKey, visitOf, type PlanSeed, type HarnessDoc, type Overview, type SetupItem, type Step, type Talk } from "./harness";
 import { openTerminal } from "./terminals";
 import { tr } from "./i18n";
 
-type Place = { at: "plans" } | { at: "setup" } | { at: "talk"; id: number } | { at: "run"; path: string; title: string } | { at: "doc"; docs: HarnessDoc[]; path: string; title: string };
+type Place = { at: "plans" } | { at: "security" } | { at: "setup" } | { at: "talk"; id: number } | { at: "run"; path: string; title: string } | { at: "doc"; docs: HarnessDoc[]; path: string; title: string };
 
 /** Onde cada projeto parou: trocar de aba não perde a conversa aberta. */
 const places = new Map<number, Place>();
@@ -68,6 +69,11 @@ export default function PlanningTab({ project, goTerminals, goGit, openWork }: {
   if (!overview) return error ? <div role="alert" className="error">{error}</div> : <div className="row muted small hn-pad"><span className="spinner" />{tr.harness.loading}</div>;
   if (overview.unsupported) return <Empty icon={<IconTasks size={22} />} title={tr.harness.unavailable} text={overview.unsupported} />;
 
+  // Conversa, execução e documento da auditoria voltam para Segurança.
+  const secure =
+    place.at === "talk" ? overview.talks.some((t) => t.id === place.id && (t.step === "recon" || t.step === "triage")) : place.at === "run" ? place.path === SURFACE || place.path === FIXES : place.at === "doc" && place.path.startsWith(".spec/security/");
+  const home: Place = { at: secure ? "security" : "plans" };
+
   const ask = (step: Step) => {
     if (dirty) return setLeaving({ at: "plans" });
     jump({ at: "plans" });
@@ -84,36 +90,52 @@ export default function PlanningTab({ project, goTerminals, goGit, openWork }: {
         </div>
       )}
       {error && <div role="alert" className="error small wrap">{error}</div>}
-      {(place.at === "plans" || place.at === "setup") && (
+      {(place.at === "plans" || place.at === "security" || place.at === "setup") && (
         <div className="seg hn-seg" role="group" aria-label={tr.harness.tab}>
-          {(["plans", "setup"] as const).map((at) => (
+          {(["plans", "security", "setup"] as const).map((at) => (
             <button key={at} type="button" aria-pressed={place.at === at} className={place.at === at ? "on" : ""} onClick={() => go({ at })}>
-              {at === "plans" ? tr.harness.plans : tr.harness.setup}
+              {at === "plans" ? tr.harness.plans : at === "security" ? tr.harnessSecurity.tab : tr.harness.setup}
             </button>
           ))}
         </div>
       )}
       {place.at === "plans" && <Plans project={project} overview={overview} starting={starting} seed={seed} setStarting={begin} go={go} refresh={refresh} />}
+      {place.at === "security" && (
+        <HarnessSecurity
+          project={project}
+          overview={overview}
+          openTalk={(id) => go({ at: "talk", id })}
+          openRun={(path, title) => go({ at: "run", path, title })}
+          openDoc={(docs, path) => go({ at: "doc", docs, path, title: tr.harnessSecurity.title })}
+          plan={(about) => {
+            jump({ at: "plans" });
+            setSeed(about);
+            setStarting("plan");
+          }}
+          goSetup={() => go({ at: "setup" })}
+          goTerminals={goTerminals}
+        />
+      )}
       {place.at === "setup" && <Setup project={project} version={overview.version} changed={refresh} goTerminals={goTerminals} />}
       {place.at === "talk" && (
-        <HarnessTalk key={place.id} id={place.id} project={project} overview={overview} refresh={refresh} back={() => go({ at: "plans" })} goTerminals={goTerminals} next={ask} openRun={(path, title) => go({ at: "run", path, title })} dirtyChanged={setDirty} />
+        <HarnessTalk key={place.id} id={place.id} project={project} overview={overview} refresh={refresh} back={() => go(home)} goTerminals={goTerminals} next={ask} openRun={(path, title) => go({ at: "run", path, title })} dirtyChanged={setDirty} />
       )}
       {place.at === "run" && (
-        <HarnessRun key={place.path} project={project} path={place.path} title={place.title} ready={overview.ready} back={() => go({ at: "plans" })} changed={refresh} goGit={goGit} goSetup={() => go({ at: "setup" })} openWork={openWork} />
+        <HarnessRun key={place.path} project={project} path={place.path} title={place.title} ready={overview.ready} back={() => go(home)} changed={refresh} goGit={goGit} goSetup={() => go({ at: "setup" })} openWork={openWork} />
       )}
       {place.at === "doc" && (
         <>
           <div className="hn-talk-head">
-            <button type="button" className="ghost" onClick={() => go({ at: "plans" })}>
+            <button type="button" className="ghost" onClick={() => go(home)}>
               <IconArrowLeft size={14} />
-              {tr.harness.back}
+              {secure ? tr.harnessSecurity.back : tr.harness.back}
             </button>
             <h2>{place.title}</h2>
           </div>
           <DocPane
             project={project}
             // Os estados mudam ao salvar: vale o que acabou de ser lido.
-            docs={place.docs.map((d) => [...overview.project.map((p) => p.doc), ...overview.features.flatMap((f) => f.docs)].find((x) => x.path === d.path) ?? d)}
+            docs={place.docs.map((d) => [...overview.project.map((p) => p.doc), ...overview.features.flatMap((f) => f.docs), ...overview.security].find((x) => x.path === d.path) ?? d)}
             initial={place.path}
             progress={overview.progress}
             locked={overview.talks.some((t) => t.status === "running") || overview.runs.some((r) => r.status === "running")}
@@ -173,7 +195,7 @@ function Plans({ project, overview, starting, seed, setStarting, go, refresh }: 
   const running = overview.runs.find((r) => r.status === "running");
   const busy = !!running || talks.some((t) => t.status === "running");
   const why = running ? tr.harness.whileRunning : tr.harness.oneAtATime;
-  const begun = docs.some((d) => d.state !== "missing") || talks.some((t) => t.step !== "plan");
+  const begun = docs.some((d) => d.state !== "missing") || talks.some((t) => overview.project.some((p) => p.step === t.step));
   const nextStep = overview.project.find((p) => p.doc.state !== "ready");
   const started = (id: number) => go({ at: "talk", id });
   const planned = seed && talks.find((t) => sameOrigin(t, seed));

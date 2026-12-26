@@ -27,6 +27,9 @@ const ADDED: [&str; 2] = ["task_id INTEGER", "issue TEXT"];
 /// Sem nenhum sinal por este tempo, a chamada é considerada travada. O texto chega aos poucos, então
 /// uma resposta longa não cai aqui.
 pub const IDLE: Duration = Duration::from_secs(10 * 60);
+/// Num comando composto a permissão não casa, e aqui não há a quem pedir.
+const ALONE: &str = "Run each plugin check script (check-*.sh) by itself, as one simple command, never joined with other commands: compound commands may be denied, and nobody can approve them here.";
+
 /// Depois da resposta, quanto esperar o processo sair sozinho.
 const LEAVE: Duration = Duration::from_secs(10);
 
@@ -149,10 +152,17 @@ pub struct Launch {
 pub fn args(launch: &Launch, session: &str, resume: bool) -> Vec<String> {
     let plugin = launch.plugin.to_string_lossy();
     let mut all = vec!["--plugin-dir", &plugin, "--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--disallowedTools", NO_TOOLS];
+    // Os conferidores do kit só leem ou escrevem na própria auditoria, e continuam dentro da proteção.
+    let gates: Vec<String> = ["surface", "triage"]
+        .iter()
+        .flat_map(|g| ["", "\""].map(|q| format!("Bash(bash {q}{plugin}/scripts/check-{g}.sh{q}:*)")))
+        .collect();
+    let gates = gates.join(",");
     if launch.sandbox {
-        all.extend(["--settings", SANDBOX]);
+        all.extend(["--settings", SANDBOX, "--allowedTools", &gates]);
     }
-    all.extend(["--append-system-prompt", crate::i18n::reply_note(), if resume { "--resume" } else { "--session-id" }, session]);
+    let note = format!("{} {}", crate::i18n::reply_note(), ALONE);
+    all.extend(["--append-system-prompt", &note, if resume { "--resume" } else { "--session-id" }, session]);
     all.extend(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
     all.into_iter().map(String::from).collect()
 }

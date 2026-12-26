@@ -7,11 +7,14 @@ mod job;
 mod kit;
 pub(crate) mod phone;
 mod run;
+mod security;
 mod talk;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 #[cfg(all(test, target_os = "linux"))]
 mod run_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod security_tests;
 
 pub use history::claude_home;
 pub(crate) use run::Run;
@@ -102,6 +105,8 @@ pub struct Overview {
     version: &'static str,
     project: Vec<StepDoc>,
     features: Vec<Feature>,
+    /// Os documentos da auditoria de segurança.
+    security: Vec<docs::Doc>,
     talks: Vec<Talk>,
     /// O ralph já concluiu fases: mudar o arquivo de fases zera isso.
     progress: bool,
@@ -113,7 +118,7 @@ pub struct Overview {
 pub async fn harness_overview(app: Managed<'_, App>, project: i64) -> Result<Overview, String> {
     blocking(app, move |a| {
         if let Err(why) = supported() {
-            return Ok(Overview { unsupported: Some(why), ready: false, version: kit::VERSION, project: vec![], features: vec![], talks: vec![], progress: false, runs: vec![] });
+            return Ok(Overview { unsupported: Some(why), ready: false, version: kit::VERSION, project: vec![], features: vec![], security: vec![], talks: vec![], progress: false, runs: vec![] });
         }
         let root = root(&a, project)?;
         let (talks, mut runs) = {
@@ -128,6 +133,7 @@ pub async fn harness_overview(app: Managed<'_, App>, project: i64) -> Result<Ove
             version: kit::VERSION,
             project: docs::project_docs(&root),
             features: docs::features(&root),
+            security: security::documents(&root, None),
             talks,
             progress: docs::has_progress(&root),
             runs,
@@ -263,7 +269,9 @@ fn say(a: &App, project: i64, id: i64, message: String) -> Result<(), String> {
 pub async fn harness_talk_start(app: Managed<'_, App>, project: i64, step: Step, text: String, task: Option<i64>, issue: Option<IssueRef>) -> Result<i64, String> {
     blocking(app, move |a| {
         // Tudo que pode recusar vem antes de criar arquivo ou conversa.
-        launch(&a, project)?;
+        if !launch(&a, project)?.sandbox && step.needs_commands() {
+            return Err(ts!("Esta etapa precisa da proteção dos comandos. Veja como instalar em Preparar.", "This step needs the command protection. See how to install it in Set up.").into());
+        }
         if a.harness_runs.busy(project) {
             return Err(running());
         }
@@ -430,11 +438,15 @@ pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: Strin
             (run::list(&db, project)?, job::origin(&db, project, &path)?.1)
         };
         let branch = repo.head()?.branch;
-        let slug = path.strip_prefix(".spec/features/").and_then(|p| p.split('/').next()).unwrap_or(ts!("fases", "phases"));
+        let slug = path.strip_prefix(".spec/features/").and_then(|p| p.split('/').next()).unwrap_or(if path == security::FIXES { ts!("correcoes-de-seguranca", "security-fixes") } else { ts!("fases", "phases") });
         // Continua onde as fases anteriores deste plano estão.
         let last = runs.iter().find(|r| r.path == path).map(|r| r.branch.clone()).filter(|b| matches!(repo.branch_sha(b), Ok(Some(_))));
         let suggested = last.unwrap_or_else(|| format!("feat/{slug}"));
-        let (plan_files, other_files) = run::pending(&repo)?;
+        let audit = path == security::SURFACE;
+        let (mut plan_files, mut other_files) = run::pending(&repo)?;
+        if audit {
+            other_files.append(&mut plan_files);
+        }
         Ok(Before {
             needs_branch: run::protected(&repo, &locked(&a, project)?, &branch),
             exists: matches!(repo.branch_sha(&suggested), Ok(Some(_))),
@@ -446,10 +458,44 @@ pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: Strin
             test_cmd: run::test_command(&root),
             sail: run::sail(&root),
             engines: ["claude", "codex"].into_iter().filter(|e| ai::find_tool(e).is_some()).collect(),
-            phases: run::phases(&text, &run::done(&root, &path, &text, &runs)),
+            phases: run::phases(&text, &if audit { security::done(&root) } else { run::done(&root, &path, &text, &runs) }),
             outside: run::outside(&root),
             issue,
         })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct SecurityView {
+    #[serde(flatten)]
+    state: security::Security,
+    /// O ambiente isolado é feito de contêineres.
+    docker: bool,
+    /// Sem ela a IA não consegue mapear nem triar.
+    protection: bool,
+}
+
+#[tauri::command]
+pub async fn harness_security(app: Managed<'_, App>, project: i64) -> Result<SecurityView, String> {
+    blocking(app, move |a| {
+        let root = root(&a, project)?;
+        let docker = std::process::Command::new("docker").args(["compose", "version"]).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success());
+        Ok(SecurityView { state: security::read(&root, kit::verified(&a.data_dir).ok().as_deref()), docker, protection: kit::sandbox() })
+    })
+    .await
+}
+
+/// O comando que prepara o ambiente isolado no terminal: ele usa o Docker, e é a pessoa que autoriza cada passo.
+#[tauri::command]
+pub async fn harness_sandbox_command(app: Managed<'_, App>, project: i64) -> Result<String, String> {
+    blocking(app, move |a| {
+        let launch = launch(&a, project)?;
+        if a.harness_runs.busy(project) {
+            return Err(running());
+        }
+        let docker = kit::docker_dir(&a.data_dir)?;
+        Ok(format!("env PATH={}:\"$PATH\" {} --plugin-dir {} /bc-harness:security:sandbox", quoted(&docker.to_string_lossy()), quoted(&launch.claude.path), quoted(&launch.plugin.to_string_lossy())))
     })
     .await
 }
@@ -481,7 +527,8 @@ struct RunChanged {
 pub async fn harness_run_start(app: Managed<'_, App>, project: i64, path: String, options: Options) -> Result<i64, String> {
     blocking(app, move |a| {
         let location = place(&a, project)?;
-        let ralph = kit::verified(&a.data_dir)?.join("scripts/ralph.sh");
+        let plugin = kit::verified(&a.data_dir)?;
+        let ralph = plugin.join("scripts/ralph.sh");
         let tool = ai::find_tool(&options.engine).ok_or(ts!("A IA escolhida não foi encontrada. Abra Preparar.", "The chosen AI was not found. Open Set up."))?;
         let root = PathBuf::from(&location.host_dir);
         let launch = run::Launch { ralph, tools: Path::new(&tool.path).parent().map(Path::to_path_buf).unwrap_or_default(), logs: logs(&a), root: root.clone() };
@@ -501,6 +548,9 @@ pub async fn harness_run_start(app: Managed<'_, App>, project: i64, path: String
                 return Err(ts!("O Claude ainda está respondendo neste projeto. Espere ou cancele.", "Claude is still answering in this project. Wait or cancel.").into());
             }
             let repo = repo(&location)?;
+            if path == security::SURFACE {
+                return run::ready_audit(&root, &repo, security::sandbox_state(&root, &plugin).0, &options);
+            }
             let mut run = run::ready(&root, &repo, &locked(&a, project)?, &path, &options)?;
             // Sem o trabalho a execução vale do mesmo jeito: ela só não aparece na lista deles.
             run.work = job::adopt(&a.db.lock().unwrap(), project, repo.dir(), &job::title(&root, &path), &run).unwrap_or_default();

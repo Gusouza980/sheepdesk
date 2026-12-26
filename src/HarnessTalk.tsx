@@ -102,8 +102,9 @@ export default function HarnessTalk({ id, project, overview, refresh, back, goTe
 
   const { talk, activity } = view;
   const feature = overview.features.find((f) => f.slug === talk.feature);
-  const docs = talk.step === "plan" ? (feature?.docs ?? []) : overview.project.map((p) => p.doc);
-  const own = overview.project.find((p) => p.step === talk.step)?.doc;
+  const secure = talk.step === "recon" || talk.step === "triage";
+  const docs = talk.step === "plan" ? (feature?.docs ?? []) : secure ? overview.security : overview.project.map((p) => p.doc);
+  const own = secure ? overview.security.find((d) => d.name === (talk.step === "recon" ? "SURFACE.md" : "REPORT.md")) : overview.project.find((p) => p.step === talk.step)?.doc;
   const done = talk.step === "plan" ? docs.length > 0 && docs.every((d) => d.state === "ready") : own?.state === "ready";
   // O plano pronto leva à execução das fases dele.
   const phases = talk.step === "plan" ? docs[docs.length - 1] : talk.step === "phases" ? own : undefined;
@@ -119,7 +120,7 @@ export default function HarnessTalk({ id, project, overview, refresh, back, goTe
       <div className="hn-talk-head">
         <button type="button" className="ghost" onClick={back}>
           <IconArrowLeft size={14} />
-          {tr.harness.back}
+          {secure ? tr.harnessSecurity.back : tr.harness.back}
         </button>
         <h2 className="grow">{talk.step === "plan" ? (feature?.title ?? (requestName(talk) || tr.harness.stepName("plan"))) : tr.harness.stepName(talk.step)}</h2>
         {talk.cost > 0 && <span className="small muted" title={tr.harness.costHint}>{tr.harness.cost(decimal(talk.cost, 2))}</span>}
@@ -214,13 +215,14 @@ export default function HarnessTalk({ id, project, overview, refresh, back, goTe
             {done && !running && !stopped && talk.status !== "terminal" && (
               <div className="banner success small">
                 <IconCheck size={15} />
-                <span className="grow">{talk.step === "plan" ? tr.harness.planReady : tr.harness.stepReady(tr.harness.stepName(talk.step))}</span>
-                {talk.step !== "plan" && after && after.doc.state !== "ready" && (
+                <span className="grow">{talk.step === "plan" ? tr.harness.planReady : talk.step === "recon" ? tr.harnessSecurity.reconReady : talk.step === "triage" ? tr.harnessSecurity.triageReady : tr.harness.stepReady(tr.harness.stepName(talk.step))}</span>
+                {talk.step !== "plan" && !secure && after && after.doc.state !== "ready" && (
                   <button type="button" onClick={() => next(after.step)}>
                     {tr.harness.next(tr.harness.stepName(after.step))}
                     <IconChevronRight size={14} />
                   </button>
                 )}
+                {secure && <button type="button" className="primary" onClick={back}>{tr.harnessSecurity.back}<IconChevronRight size={14} /></button>}
                 {phases && (
                   <button type="button" className="primary" onClick={() => openRun(phases.path, feature?.title ?? tr.harness.projectPlan)}>
                     {overview.runs.some((r) => r.path === phases.path) ? tr.harnessRun.open : tr.harnessRun.runPhases}
@@ -248,7 +250,7 @@ export default function HarnessTalk({ id, project, overview, refresh, back, goTe
                   }}
                 />
                 <div className="hn-send">
-                  <button type="button" title={tr.harness.fillsOnly} onClick={() => fill(tr.harness.acceptAllText)}>{tr.harness.acceptAll}</button>
+                  {talk.step !== "triage" && <button type="button" title={tr.harness.fillsOnly} onClick={() => fill(tr.harness.acceptAllText)}>{tr.harness.acceptAll}</button>}
                   {talk.step === "plan" && <button type="button" title={tr.harness.fillsOnly} onClick={() => fill(tr.harness.approveText)}>{tr.harness.approve}</button>}
                   <span className="grow" />
                   <span className="small muted">{tr.harness.sendHint}</span>

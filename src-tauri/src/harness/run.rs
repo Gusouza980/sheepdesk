@@ -1,7 +1,7 @@
 //! A execução das fases com o ralph: um processo por projeto, acompanhado pelos arquivos que ele publica
 //! em `.phases/state/`. O ralph é o original; aqui ficam as conferências, a parada e o histórico.
 
-use super::docs;
+use super::{docs, security};
 use crate::git::Repo;
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,15 @@ pub struct Run {
     /// De onde a branch parte e para onde o PR vai. Só vale ao começar.
     #[serde(skip)]
     pub base: String,
+    /// Só na auditoria, e só ao começar: refaz o que não mudou.
+    #[serde(skip)]
+    pub full: bool,
+}
+
+impl Run {
+    pub fn audit(&self) -> bool {
+        self.path == security::SURFACE
+    }
 }
 
 const COLUMNS: &str = "id, project_id, path, plan, engine, model, first, last, test_cmd, branch, start_commit, end_commit, done, status, reason, started_at, ended_at, work, tested, tokens, cost";
@@ -105,6 +114,7 @@ fn row(r: &Row) -> rusqlite::Result<Run> {
         tokens: r.get(19)?,
         cost: r.get(20)?,
         base: String::new(),
+        full: false,
     })
 }
 
@@ -242,7 +252,7 @@ pub fn overlay(run: &str, live: &str, phases: &mut [Phase]) -> Live {
                 }
             }
             ["TASK", num, index, status, _] => {
-                let phase = phases.iter_mut().find(|p| num.parse() == Ok(p.num) && p.status != "done" && p.status != "skipped");
+                let phase = phases.iter_mut().find(|p| num.parse() == Ok(p.num) && (status == "finding" || (p.status != "done" && p.status != "skipped")));
                 if let Some(t) = phase.and_then(|p| p.tasks.get_mut(index.parse::<usize>().ok()?.checked_sub(1)?)) {
                     t.status = status.into();
                 }
@@ -251,7 +261,8 @@ pub fn overlay(run: &str, live: &str, phases: &mut [Phase]) -> Live {
         }
     }
     for p in phases.iter_mut().filter(|p| p.status == "done") {
-        p.tasks.iter_mut().for_each(|t| t.status = "done".into());
+        // Na auditoria um item pode terminar com um problema achado.
+        p.tasks.iter_mut().filter(|t| t.status != "finding").for_each(|t| t.status = "done".into());
     }
     let Some(now) = phases.iter_mut().find(|p| p.num == s.phase && p.status == "running") else { return s };
     // Enquanto a IA escreve, o que ela está fazendo vem do outro arquivo.
@@ -398,6 +409,9 @@ pub struct Options {
     /// Vazia: usa a branch atual.
     pub branch: String,
     pub commit_plan: bool,
+    /// Na auditoria: refaz também o que não mudou desde a última.
+    #[serde(default)]
+    pub full: bool,
     pub accepted: bool,
 }
 
@@ -491,6 +505,61 @@ pub fn ready(root: &Path, repo: &Repo, locked: &[String], path: &str, o: &Option
         tokens: None,
         cost: None,
         base,
+        full: false,
+    })
+}
+
+/// A auditoria não commita nem muda de branch: só confere e começa. O sandbox precisa ter sido aprovado
+/// pela pessoa, porque o app vai executar o script dele.
+pub fn ready_audit(root: &Path, repo: &Repo, sandbox: &str, o: &Options) -> Result<Run, String> {
+    if !o.accepted {
+        return Err(ts!("Confirme que os ataques de teste podem rodar no ambiente isolado.", "Confirm that the test attacks may run in the isolated environment.").into());
+    }
+    if !["claude", "codex"].contains(&o.engine.as_str()) || !MODELS.contains(&o.model.as_str()) {
+        return Err(ts!("IA desconhecida.", "Unknown AI.").into());
+    }
+    if root.canonicalize().ok() != Path::new(repo.dir()).canonicalize().ok() {
+        return Err(ts!("O ralph precisa que a pasta do projeto seja a raiz do repositório.", "ralph needs the project folder to be the root of the repository.").into());
+    }
+    if outside(root) {
+        return Err(ts!("Já há um ralph rodando nesta pasta, fora do app. Espere ele terminar.", "ralph is already running in this folder, outside the app. Wait for it to finish.").into());
+    }
+    if sandbox != "ready" {
+        return Err(ts!("O ambiente isolado ainda não foi aprovado, ou mudou depois da aprovação. Prepare-o de novo.", "The isolated environment was not approved yet, or changed after the approval. Prepare it again.").into());
+    }
+    let text = docs::read(root, security::SURFACE)?.text;
+    if !phases(&text, &BTreeSet::new()).iter().any(|p| p.num == o.first) {
+        return Err(ts!("Esta fase não existe no mapa.", "This phase is not in the map.").into());
+    }
+    let head = repo.head_sha().map_err(|_| ts!("O projeto ainda não tem commits. Faça o primeiro na aba Git.", "The project has no commits yet. Make the first one in the Git tab.").to_string())?;
+    if !repo.changes()?.files.is_empty() {
+        return Err(ts!("Há mudanças sem commit no projeto. A auditoria precisa da pasta limpa para provar que a IA não mexeu no código.", "The project has uncommitted changes. The audit needs a clean folder to prove the AI did not touch the code.").into());
+    }
+    exclude(repo)?;
+    Ok(Run {
+        id: 0,
+        project_id: 0,
+        path: security::SURFACE.into(),
+        plan: plan_hash(&text),
+        engine: o.engine.clone(),
+        model: if o.engine == "claude" { o.model.clone() } else { String::new() },
+        first: o.first,
+        last: if o.all { 0 } else { o.first },
+        test_cmd: String::new(),
+        branch: repo.head()?.branch,
+        start_commit: head,
+        end_commit: String::new(),
+        done: BTreeSet::new(),
+        status: "running".into(),
+        reason: String::new(),
+        started_at: crate::now(),
+        ended_at: None,
+        work: String::new(),
+        tested: false,
+        tokens: None,
+        cost: None,
+        base: String::new(),
+        full: o.full,
     })
 }
 
@@ -506,15 +575,26 @@ pub struct Launch {
     pub root: PathBuf,
 }
 
+/// Na auditoria `$3` é o script do ambiente isolado, que a pessoa aprovou: sobe antes e, se o app cair, desce.
 /// O app segura a outra ponta da entrada: se ele sair, até numa queda, a vigia encerra o grupo todo.
 const SCRIPT: &str = r#"exec 2>&1 3<&0 </dev/null
 for v in ${!RALPH_@}; do unset "$v"; done
-( trap '' TERM INT HUP; read -r _ <&3; kill -TERM -- -$$; sleep 3; kill -KILL -- -$$ ) >/dev/null 2>&1 &
+[ -n "$3" ] && sum=$(sha256sum "$3")
+( trap '' TERM INT HUP; read -r _ <&3; kill -TERM -- -$$; sleep 3
+  [ -n "$3" ] && [ "$(sha256sum "$3")" = "$sum" ] && setsid -f timeout 120 bash "$3" down
+  kill -KILL -- -$$ ) >/dev/null 2>&1 &
 export PATH="$1:$PATH"; [ -n "$2" ] && export ANTHROPIC_MODEL="$2"
-shift 2; exec bash "$@" 3<&-"#;
+if [ -n "$3" ]; then bash "$3" up 3<&- || { echo "sandbox.sh up: $?"; exit 1; }; fi
+shift 3; exec bash "$@" 3<&-"#;
 
 pub fn args(run: &Run) -> Vec<String> {
     let mut all = vec!["--engine".to_string(), run.engine.clone()];
+    if run.audit() {
+        all.extend(["--profile".into(), "security".into()]);
+        if run.full {
+            all.push("--full".into());
+        }
+    }
     if run.first > 1 {
         all.extend(["--from".into(), run.first.to_string()]);
     }
@@ -532,7 +612,7 @@ pub(super) fn spawn(launch: &Launch, run: &Run) -> std::io::Result<Child> {
     let script = format!("{}{}{SCRIPT}", crate::ai::prelude(), super::talk::INHERITED);
     let (ralph, tools) = (launch.ralph.to_string_lossy(), launch.tools.to_string_lossy());
     let args = args(run);
-    let mut all = vec!["-lc", script.as_str(), "ralph", &tools, run.model.as_str(), &ralph];
+    let mut all = vec!["-lc", script.as_str(), "ralph", &tools, run.model.as_str(), if run.audit() { security::SANDBOX } else { "" }, &ralph];
     all.extend(args.iter().map(String::as_str));
     let mut command = crate::runner::Runner::Native.build(Some(&launch.root.to_string_lossy()), "bash", &all);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -554,7 +634,7 @@ fn stop(child: &mut Child, patience: Duration) {
     }
 }
 
-fn tail(path: &Path, max: u64) -> String {
+pub(super) fn tail(path: &Path, max: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else { return String::new() };
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -653,6 +733,7 @@ impl Runs {
             all.insert(project, Arc::default());
         }
         let made = prepare().and_then(|run| {
+            let full = run.full;
             let db = db.lock().unwrap();
             let text = docs::read(&launch.root, &run.path)?.text;
             let before: BTreeSet<u32> = done(&launch.root, &run.path, &text, &list(&db, project)?).into_iter().filter(|n| *n < run.first).collect();
@@ -661,7 +742,8 @@ impl Runs {
                 params![project, run.path, run.plan, run.engine, run.model, run.first, run.last, run.test_cmd, run.branch, run.start_commit, joined(&before), run.started_at, run.work],
             )
             .map_err(err)?;
-            get(&db, db.last_insert_rowid())
+            // Não vai para o banco: só vale para esta vez.
+            Ok(Run { full, ..get(&db, db.last_insert_rowid())? })
         });
         let run = match made {
             Ok(run) => run,
@@ -722,6 +804,7 @@ fn follow(launch: &Launch, run: &Run, going: &Going, db: &Db, notify: &Notify) -
         })
     });
 
+    let sandbox = run.audit().then(|| security::fingerprint(&launch.root)).flatten();
     let mut told = String::from("running");
     let look = |finished: &mut BTreeSet<u32>, told: &mut String| {
         let text = docs::read(&launch.root, &run.path).map(|c| c.text).unwrap_or_default();
@@ -753,6 +836,11 @@ fn follow(launch: &Launch, run: &Run, going: &Going, db: &Db, notify: &Notify) -
             stop(&mut child, if closing { LEAVE_CLOSING } else { LEAVE });
             break matches!(child.try_wait(), Ok(Some(s)) if s.success());
         }
+        if run.audit() && security::refused(&launch.root) {
+            asked = "refused";
+            stop(&mut child, LEAVE);
+            break false;
+        }
         look(&mut finished, &mut told);
         for _ in 0..5 {
             if going.closing.load(Ordering::SeqCst) || going.stop.load(Ordering::SeqCst) || !matches!(child.try_wait(), Ok(None)) {
@@ -765,12 +853,22 @@ fn follow(launch: &Launch, run: &Run, going: &Going, db: &Db, notify: &Notify) -
     signal(&child, "-KILL");
     let _ = child.wait();
     drop(held);
+    if let Some(before) = sandbox {
+        security::down(&launch.root, &before, !going.closing.load(Ordering::SeqCst));
+    }
     let since = Instant::now();
     while reader.as_ref().is_some_and(|r| !r.is_finished()) && since.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(20));
     }
     let (state, tested) = look(&mut finished, &mut told);
     keep_logs(&launch.root, &dir);
+    if asked == "refused" || (!exit && asked.is_empty() && run.audit() && security::refused(&launch.root)) {
+        let why = ts!(
+            "A proteção do Claude interrompeu esta análise: escrever ataques de teste pode ser bloqueado mesmo em um projeto seu. O app parou em vez de insistir. Esta parte continua sem auditoria, o que não quer dizer que ela seja segura: revise-a com alguém, comparando o código com o documento Acessos.",
+            "Claude's safeguards stopped this analysis: writing test attacks may be blocked even on a project of yours. The app stopped instead of insisting. This part is still not audited, which does not mean it is safe: review it with someone, comparing the code with the Access document."
+        );
+        return ("failed", why.into(), finished, false);
+    }
     if exit {
         ("done", String::new(), finished, tested)
     } else if !asked.is_empty() {
@@ -830,6 +928,6 @@ pub(super) fn sample() -> Run {
     Run {
         id: 7, project_id: 1, path: ".spec/init/project-phases.md".into(), plan: String::new(), engine: "claude".into(), model: String::new(), first: 2, last: 0, test_cmd: String::new(),
         branch: "feat/fases".into(), start_commit: String::new(), end_commit: String::new(), done: BTreeSet::new(), status: "running".into(), reason: String::new(), started_at: 100, ended_at: None,
-        work: "ai-1-1".into(), tested: false, tokens: None, cost: None, base: String::new(),
+        work: "ai-1-1".into(), tested: false, tokens: None, cost: None, base: String::new(), full: false,
     }
 }

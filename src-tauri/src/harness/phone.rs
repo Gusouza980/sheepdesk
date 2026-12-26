@@ -16,7 +16,7 @@ fn clean(text: &str, max: usize) -> String {
 
 /// O andamento em poucos bytes. As fases vão como [número, estado]; as tarefas, só as da fase atual.
 pub(super) fn summary(run: &Run, title: &str, phases: &[Phase], live: &Live, spent: Option<(u64, f64)>) -> Value {
-    let done = |status: &str| status == "done" || status == "skipped";
+    let done = |status: &str| status == "done" || status == "skipped" || status == "finding";
     // Só o que esta execução vai fazer: uma fase de um plano de 14 não aparece como 1 de 14.
     let last = if run.last == 0 { u32::MAX } else { run.last };
     let mine: Vec<&Phase> = phases.iter().filter(|p| (run.first..=last).contains(&p.num)).collect();

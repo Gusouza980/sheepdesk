@@ -17,6 +17,10 @@ pub enum Step {
     Database,
     Phases,
     Plan,
+    /// Segurança: mapear a aplicação.
+    Recon,
+    /// Segurança: decidir o que fazer com cada problema.
+    Triage,
 }
 
 pub const PROJECT_STEPS: [Step; 4] = [Step::Description, Step::Stories, Step::Database, Step::Phases];
@@ -29,11 +33,13 @@ impl Step {
             Step::Database => "database",
             Step::Phases => "phases",
             Step::Plan => "plan",
+            Step::Recon => "recon",
+            Step::Triage => "triage",
         }
     }
 
     pub fn of(id: &str) -> Step {
-        PROJECT_STEPS.into_iter().find(|s| s.id() == id).unwrap_or(Step::Plan)
+        PROJECT_STEPS.into_iter().chain([Step::Recon, Step::Triage]).find(|s| s.id() == id).unwrap_or(Step::Plan)
     }
 
     pub fn command(self) -> &'static str {
@@ -43,7 +49,14 @@ impl Step {
             Step::Database => "/bc-harness:init:database-schema",
             Step::Phases => "/bc-harness:init:project-phases",
             Step::Plan => "/bc-harness:plan",
+            Step::Recon => "/bc-harness:security:recon",
+            Step::Triage => "/bc-harness:security:triage",
         }
+    }
+
+    /// Precisa rodar comandos de verdade: sem a proteção eles ficam bloqueados e nada sai.
+    pub fn needs_commands(self) -> bool {
+        matches!(self, Step::Recon | Step::Triage)
     }
 
     fn file(self) -> &'static str {
@@ -295,12 +308,12 @@ fn check(step: Step, text: &str) -> Vec<String> {
                 need(count(text, |l| l.contains(s)) == tasks, tr!("Nem toda tarefa tem \"{s}\".", "Not every task has \"{s}\"."));
             }
         }
-        Step::Plan => {}
+        Step::Plan | Step::Recon | Step::Triage => {}
     }
     bad
 }
 
-fn doc(path: String, text: Option<&str>, problems: Vec<String>, stale: bool) -> Doc {
+pub(super) fn doc(path: String, text: Option<&str>, problems: Vec<String>, stale: bool) -> Doc {
     let name = path.rsplit('/').next().unwrap_or(&path).to_string();
     let state = match text {
         None => State::Missing,

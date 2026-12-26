@@ -129,6 +129,34 @@ pub fn fetch(source: &str, commit: &str, expected: &str, dest: &Path) -> Result<
     result
 }
 
+/// O Docker 29 escreve "invalid IP" onde antes deixava vazio, nas redes sem gateway. O conferidor desta
+/// versão do plugin toma isso por erro e reprova todo ambiente isolado. Só essa resposta é traduzida.
+const DOCKER: &str = r#"#!/bin/bash
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while IFS= read -r found; do
+  [ "$(cd "$(dirname "$found")" && pwd)" = "$here" ] || { real="$found"; break; }
+done < <(type -aP docker)
+[ -n "$real" ] || { echo "docker: command not found" >&2; exit 127; }
+[ "$1 $2" = "network inspect" ] || exec "$real" "$@"
+out="$("$real" "$@")"; code=$?
+printf '%s\n' "${out//invalid IP/}"
+exit $code
+"#;
+
+/// A pasta que vai na frente do PATH ao preparar o ambiente isolado.
+pub fn docker_dir(data: &Path) -> Result<PathBuf, String> {
+    let dir = data.join("harness/docker");
+    let write = || {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("docker"), DOCKER)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(dir.join("docker"), std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        Ok(())
+    };
+    write().map_err(|e: std::io::Error| e.to_string())?;
+    Ok(dir)
+}
+
 /// A caixa do Claude Code precisa do bubblewrap (funcionando) e do socat.
 pub fn sandbox() -> bool {
     let ok = |program: &str, args: &[&str]| {

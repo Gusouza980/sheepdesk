@@ -196,7 +196,9 @@ fora: aparece inteiro e editável antes de ir à IA.
 
 **4. Ampliar.** Worktree com preparo de dependências, WSL e o consumo de worktrees, que hoje cai em "Sem projeto".
 
-**5. Depois, cada uma com seu plano.** Auditoria de segurança, acompanhamento pelo celular e planos da equipe.
+**5. Segurança e celular (feitas).** Auditoria de segurança e acompanhamento das execuções pelo celular.
+
+**6. Depois, com seu plano.** Planos da equipe.
 
 ## Testes que não podem faltar
 
@@ -289,6 +291,34 @@ no começo: nenhuma fase rodou os testes. Continua assim por escolha; num projet
 
 **Ainda não provado:** consumo com Codex e o caminho até um PR de verdade a partir de uma execução.
 
+## Como a auditoria de segurança ficou
+
+O código está em `src-tauri/src/harness/security.rs` e `src/HarnessSecurity.tsx`. Só no Linux, com Docker. Tudo fica em `.spec/security/`,
+fora do Git.
+
+- **Cinco passos:** mapear a aplicação, preparar o ambiente isolado, auditar, decidir e corrigir. Mapa e decisões são conversas no app; o
+  ambiente é preparado no terminal, porque a IA precisa do Docker e a pessoa autoriza os comandos e aprova no fim.
+- **Auditar:** `ralph --profile security`. O app sobe o ambiente, roda e derruba tudo no fim, também ao parar ou se o app cair. Exige pasta
+  limpa, ambiente aprovado e sem mudança depois da aprovação, e o aceite de que o projeto é da pessoa ou ela tem autorização.
+- **Decidir:** a tela agrupa os problemas pela causa. A escolha só preenche a resposta da conversa; quem grava a decisão é o plugin.
+- **Corrigir:** é uma execução comum do ralph sobre `FIXES.md`, numa branch de trabalho.
+- **Bloqueio da IA:** o Claude pode se recusar a escrever ataques de teste. O ralph repetiria o pedido; o app para e explica, e a parte
+  continua como não auditada. Ele reconhece isso pelo campo `safety_stops` do registro da sessão.
+- **Revisar sem atacar:** a partir do mapa, abre um plano comum que compara o código com as regras de acesso confirmadas.
+- **Permissões da conversa:** só os conferidores `check-surface.sh` e `check-triage.sh` da cópia do plugin são liberados de antemão.
+- **Docker 29:** ele escreve `invalid IP` em redes isoladas, e `check-sandbox.sh --live` reprova um ambiente correto. O app põe na frente do
+  `PATH`, só naquele terminal, um `docker` que tira esse texto de `docker network inspect`. Remova quando o plugin tratar o caso.
+- **Ao trocar a versão do plugin:** rode `chave_igual_a_do_plugin`, que confere as chaves dos achados com as do plugin.
+
+**Prova com IA de verdade,** num projeto descartável com duas falhas plantadas:
+- **Mapa:** 26 itens em 15 partes, e já apontou as duas falhas (equivale a US$ 0,63).
+- **Ambiente:** criado, conferido e aprovado (US$ 0,72).
+- **Auditoria:** **não chegou ao fim.** A proteção do Claude interrompeu a primeira parte tentada, e o teste parou ali.
+- **Decisão:** testada sobre um resultado escrito à mão, a partir da leitura do código, sem ataque (US$ 0,53).
+- **Correção:** o ralph fechou a falha escolhida em 25 s, com teste e um commit, e não mexeu na que teve o risco aceito.
+
+**Ainda não provado:** uma auditoria completa com IA de verdade, com o Claude ou com o Codex.
+
 ## Fora desta versão
 
 Executar sem o aceite, várias execuções no mesmo projeto, abrir PR sozinho, Cursor e Gemini, Windows sem WSL e editar os
@@ -297,3 +327,5 @@ prompts do plugin.
 ## Contribuir de volta
 
 Enviar ao repositório deles a correção do exclude em worktree (usar `--git-common-dir`). É pública, então só com o seu "sim".
+
+O mesmo vale para o `invalid IP` do Docker 29 em `check-sandbox.sh`.

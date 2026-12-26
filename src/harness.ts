@@ -8,7 +8,9 @@ import { notifyAway } from "./notifications";
 import { closeSession, openTerminal, select, sessionsOf, type Session } from "./terminals";
 import { tr } from "./i18n";
 
-export type Step = "description" | "stories" | "database" | "phases" | "plan";
+export type Step = "description" | "stories" | "database" | "phases" | "plan" | "recon" | "triage";
+export const SURFACE = ".spec/security/SURFACE.md";
+export const FIXES = ".spec/security/FIXES.md";
 export type DocState = "missing" | "invalid" | "stale" | "ready";
 export type HarnessDoc = { path: string; name: string; state: DocState; problems: string[] };
 export type Feature = { slug: string; title: string; docs: HarnessDoc[] };
@@ -36,10 +38,30 @@ export type Overview = {
   version: string;
   project: { step: Step; doc: HarnessDoc }[];
   features: Feature[];
+  /** Os documentos da auditoria de segurança. */
+  security: HarnessDoc[];
   talks: Talk[];
   progress: boolean;
   /** A última execução de cada arquivo de fases. */
   runs: Run[];
+};
+export type Finding = { key: string; id: string; phase: number; title: string; confirmed: boolean; severity: string; note: string };
+/** Uma causa do relatório, com os achados que vêm dela. */
+export type Cause = { id: string; title: string; severity: string; confidence: string; findings: string[]; cause: string; impact: string; exploit: string; fix: string; decision: string; reason: string; resolved: boolean; phase: number | null };
+export type Security = {
+  /** Mapa, acessos, caminho das requisições, ambiente, relatório e correções, nesta ordem. */
+  docs: HarnessDoc[];
+  items: number;
+  phases: number;
+  audited: number[];
+  sandbox: "missing" | "invalid" | "unapproved" | "stale" | "ready";
+  sandbox_problems: string[];
+  findings: Finding[];
+  causes: Cause[];
+  untriaged: number;
+  resolved: number;
+  docker: boolean;
+  protection: boolean;
 };
 export type SetupItem = { id: string; name: string; check: Check };
 export type DocContent = { path: string; text: string; hash: string };
@@ -100,7 +122,7 @@ export type RunBefore = {
   /** O plano nasceu desta issue. */
   issue: IssueRef | null;
 };
-export type RunOptions = { engine: string; model: string; first: number; all: boolean; test_cmd: string; branch: string; commit_plan: boolean; accepted: boolean };
+export type RunOptions = { engine: string; model: string; first: number; all: boolean; test_cmd: string; branch: string; commit_plan: boolean; full?: boolean; accepted: boolean };
 type RunChanged = { project: number; path: string; status: RunStatus | "waiting" | "phase" };
 type Changed = { project: number; talk: number; step: Step; status: TalkStatus };
 
@@ -122,6 +144,7 @@ export const harnessApi = {
   runStart: (project: number, path: string, options: RunOptions) => invoke<number>("harness_run_start", { project, path, options }),
   runStop: (project: number) => invoke<void>("harness_run_stop", { project }),
   firstCommit: (project: number, files: string[]) => invoke<void>("harness_first_commit", { project, files }),
+  security: (project: number) => invoke<Security>("harness_security", { project }),
   runLeft: (id: number, keep: boolean, files: string[]) => invoke<void>("harness_run_left", { id, keep, files }),
 };
 
@@ -135,7 +158,7 @@ const visits = new Map<number, Visit>();
 export const visitPlanning = (project: number, visit: Visit) => void visits.set(project, visit);
 export const visitOf = (project: number) => visits.get(project);
 export const endVisit = (project: number) => void visits.delete(project);
-export const seedKey = (s: PlanSeed) => (s.issue ? `issue${s.issue.number}` : `task${s.taskId}`);
+export const seedKey = (s: PlanSeed) => (s.issue ? `issue${s.issue.number}` : s.taskId != null ? `task${s.taskId}` : "access");
 export const sameOrigin = (t: Talk, s: PlanSeed) => t.step === "plan" && ((s.taskId != null && t.task_id === s.taskId) || (!!s.issue && t.issue?.number === s.issue.number));
 
 /** Avisa quando uma resposta termina, mesmo em outra tela ou com o app na bandeja. */
@@ -146,8 +169,9 @@ export function useHarnessNotices(name: (project: number) => string) {
       if (c.status === "failed") notifyAway(tr.harness.answerFailed, `${name(c.project)}: ${tr.harness.stepName(c.step)}`, "warn");
     }).catch(() => () => {});
     const runs = listen<RunChanged>("harness-run", ({ payload: r }) => {
-      if (r.status === "done") notifyAway(tr.harnessRun.noticeDone, name(r.project), "info");
-      if (r.status === "failed") notifyAway(tr.harnessRun.noticeFailed, name(r.project), "warn");
+      const audit = r.path === SURFACE;
+      if (r.status === "done") notifyAway(audit ? tr.harnessSecurity.noticeDone : tr.harnessRun.noticeDone, name(r.project), "info");
+      if (r.status === "failed") notifyAway(audit ? tr.harnessSecurity.noticeFailed : tr.harnessRun.noticeFailed, name(r.project), "warn");
       if (r.status === "waiting") notifyAway(tr.harnessRun.noticeWaiting, name(r.project), "warn");
     }).catch(() => () => {});
     return () => void [off, runs].forEach((o) => o.then((f) => f()));
@@ -195,6 +219,19 @@ export async function leaveTalkTerminal(talk: Talk) {
   if (session) closeSession(session);
   inTerminal.delete(talk.id);
   await invoke<string>("harness_talk_terminal", { id: talk.id, on: false });
+}
+
+const preparing = new Map<number, Session>();
+
+/** O terminal que prepara o ambiente isolado, enquanto ele existir. */
+export function sandboxTerminal(project: number): Session | undefined {
+  const session = preparing.get(project);
+  return session && !session.exited && sessionsOf(project).includes(session) ? session : undefined;
+}
+
+export async function openSandboxTerminal(project: number) {
+  const command = await invoke<string>("harness_sandbox_command", { project });
+  preparing.set(project, openTerminal({ projectId: project, title: tr.harnessSecurity.sandbox, shell: "default", command: `exec ${command}` }));
 }
 
 /** O nome da melhoria enquanto ela não tem documento: vem do arquivo do pedido. */

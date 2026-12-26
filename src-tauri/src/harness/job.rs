@@ -2,7 +2,7 @@
 //! outros, com revisão e PR. Aqui também se lê o que a execução gastou.
 
 use super::run::{self, Run};
-use super::{docs, logs, talk};
+use super::{docs, logs, security, talk};
 use crate::ai_sessions::{self as sessions, AiSessionRecord};
 use crate::git::Repo;
 use crate::runner::Runner;
@@ -23,6 +23,12 @@ pub fn origin(db: &Connection, project: i64, path: &str) -> Result<(Option<i64>,
 }
 
 pub fn title(root: &Path, path: &str) -> String {
+    if path == security::SURFACE {
+        return ts!("Auditoria de segurança", "Security audit").into();
+    }
+    if path == security::FIXES {
+        return ts!("Correções de segurança", "Security fixes").into();
+    }
     let named = feature(path).and_then(|slug| docs::features(root).into_iter().find(|f| f.slug == slug)).map(|f| f.title);
     named.unwrap_or_else(|| ts!("Plano do projeto", "Project plan").into())
 }
@@ -103,7 +109,7 @@ pub fn finish(a: &App, run: &Run) {
 
 /// Como começam os pedidos do ralph nesta versão. Outra conversa na mesma pasta não entra na conta.
 pub fn asked_by_ralph(first: &str) -> bool {
-    first.starts_with("RALPH_VERIFY") || first.starts_with(pt!("Voce e um desenvolvedor senior "))
+    first.starts_with("RALPH_VERIFY") || first.starts_with("RALPH_SECURITY_") || first.starts_with(pt!("Voce e um desenvolvedor senior "))
 }
 
 pub fn spent(a: &App, run: &Run, until: i64) -> Option<(u64, f64)> {
