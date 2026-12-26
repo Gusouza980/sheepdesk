@@ -220,7 +220,7 @@ fn password(server: &Server, email: &str) -> String {
 }
 
 /// As funções que não tocam em dado nenhum (só contas com o que receberam, ou o número da versão).
-const PURE: &[&str] = &["sheepdesk_schema_version", "pr_params_ok", "push_prefs_ok", "ai_fix_ok"];
+const PURE: &[&str] = &["sheepdesk_schema_version", "pr_params_ok", "push_prefs_ok", "ai_fix_ok", "work_id_ok"];
 
 /// O caminho inteiro contra Auth + PostgREST + Postgres locais, com o SQL instalado e cadastro
 /// aberto: SHEEPDESK_TEST_URL e _KEY. Cria o próprio usuário.
@@ -295,7 +295,7 @@ fn duas_etapas_contra_um_supabase_local() {
         "ai_live_elsewhere" => json!({ "p_project": p1, "p_table": "ai_sessions" }),
         "sheepdesk_mfa_ok" | "sheepdesk_schema_version" => json!({}),
         "pr_params_ok" => json!({ "p_kind": "list", "p": {} }),
-        "push_prefs_ok" | "ai_fix_ok" => json!({ "p": {} }),
+        "push_prefs_ok" | "ai_fix_ok" | "work_id_ok" => json!({ "p": {} }),
         other => panic!("função nova {other}: diga aqui como chamá-la e confira se exige a segunda etapa"),
     };
     let dump = || -> BTreeMap<String, Value> {
