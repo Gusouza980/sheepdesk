@@ -116,6 +116,7 @@ fn brief(v: &sessions::AiSessionView) -> Value {
         "why": stage.why,
         "tests": v.work.tests,
         "tests_label": v.work.check.as_ref().map(|c| cut(&c.label, 200)),
+        "trial": v.work.trial,
         "review": v.work.review,
         "findings": v.work.findings,
         "pull": v.work.pull.as_ref().map(pull_json),

@@ -201,6 +201,7 @@ const WORKS = (() => {
     if (d.task) out.push(fact(msg("work.task"), d.task));
     if (d.issue) out.push(k.extLink(d.issue.url, `Issue #${d.issue.number}`));
     out.push(fact(msg("work.tests"), known(msg(`work.mark.${d.tests}`)), d.tests_label));
+    if (d.trial) out.push(fact(msg("work.trial"), known(msg(`work.trialMark.${d.trial}`))));
     out.push(fact(msg("work.review"), known(msg(`work.reviewMark.${d.review}`)), d.findings ? msgN("work.finding", d.findings) : null));
     if (pull) out.push(fact(`PR #${pull.number}`, known(msg(`work.pull.${pull.state}`)), pull.state === "open" ? known(msg(`work.ci.${pull.ci}`)) : null), k.extLink(pull.url, msg("ai.openPrN", { number: pull.number })));
     if (d.files) out.push(el("div", { className: "warn-box", textContent: msgN("work.dirty", d.files) }));

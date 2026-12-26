@@ -67,6 +67,7 @@ mod webpush;
 mod work;
 mod work_clean;
 mod work_ship;
+mod work_try;
 
 use awake::Awake;
 use docker::{Config, Conflict, Container};
@@ -1802,6 +1803,8 @@ pub fn run() {
             work_ship::ai_work_refresh,
             work_ship::ai_session_ship_plan,
             work_ship::ai_session_ship,
+            work_try::ai_session_try_options,
+            work_try::ai_session_trial,
             ai_sessions::ai_session_test_frameworks,
             ai_sessions::ai_session_run_tests,
             ai_sessions::ai_session_cross_review,

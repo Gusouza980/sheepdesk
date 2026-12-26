@@ -1140,7 +1140,7 @@ fn view_of(a: &App, repo: Option<&Repo>, names: &HashMap<i64, String>, s: AiSess
     let running = in_project && worktree_exists && a.harness_runs.busy(s.project_id);
     let host = host_dir_for_runner(&runner, &s.worktree_path);
     let wt = worktree_exists.then(|| open_worktree_repo(&runner, &s.worktree_path).ok()).flatten();
-    let compare = inputs.work.tests.is_some() || inputs.review.is_some();
+    let compare = inputs.work.tests.is_some() || inputs.review.is_some() || inputs.work.trial.is_some();
     let seen = work::Seen { home: in_project, ..work::see(repo, wt.as_ref().map(|r| (r, host.as_str())), &s, &inputs.work, compare) };
     let has_tests = inputs.playbook || !crate::tests_runner::detect_frameworks(Path::new(&host), None).is_empty();
     let team = || a.pre_review_word(s.project_id, &repo?.branch_sha(&s.branch).ok()??, &s.branch);

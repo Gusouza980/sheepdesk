@@ -35,6 +35,7 @@ import SendBackDialog from "./SendBackDialog";
 import { AGENTS, agentLabel, formatTimestamp, PERMISSION_MODES } from "./sessionInfo";
 import ShipDialog from "./ShipDialog";
 import { type FixSource, type IssueRef, live, needsYou, refreshPulls, stageOf, type WorkView } from "./job";
+import TryDialog from "./TryDialog";
 import WorkDetail from "./WorkDetail";
 import WorkSteps from "./WorkSteps";
 import { aiSessionById, closeSession, focusAiSession, getVersion, openTerminal, subscribe } from "./terminals";
@@ -292,6 +293,7 @@ export default function AiSessionsTab({
 
   const [openId, setOpenId] = useState<string | null>(null);
   const [shipping, setShipping] = useState<string | null>(null);
+  const [trying, setTrying] = useState<string | null>(null);
   const [fixing, setFixing] = useState<{ id: string; source: FixSource } | null>(null);
   const [reading, setReading] = useState(false);
   const [pullErrors, setPullErrors] = useState<Record<string, string>>({});
@@ -494,6 +496,7 @@ export default function AiSessionsTab({
   const byId = (id: string | null) => sessions.find((s) => s.id === id);
   const opened = byId(openId);
   const toShip = byId(shipping);
+  const toTry = byId(trying);
   const toFix = byId(fixing?.id ?? null);
 
   return (
@@ -512,6 +515,7 @@ export default function AiSessionsTab({
             look: (initialTab) => setReviewState({ session: opened, initialTab }),
             playbook: () => void runPlaybookForSession(opened, true),
             ship: () => setShipping(opened.id),
+            tryOut: () => setTrying(opened.id),
             fix: (source) => setFixing({ id: opened.id, source }),
             clean: () => setCleanupSession(opened),
             handoff: onOpenHandoff && (() => onOpenHandoff(opened)),
@@ -768,6 +772,22 @@ export default function AiSessionsTab({
           sent={() => {
             setShipping(null);
             void loadAll().then(() => readPulls([toShip.id], 0));
+          }}
+        />
+      )}
+
+      {toTry && (
+        <TryDialog
+          session={toTry}
+          close={() => setTrying(null)}
+          showTerminal={(key) => {
+            setTrying(null);
+            onFocusTerminal(toTry.project_id, key);
+          }}
+          saved={(ask) => {
+            setTrying(null);
+            void loadAll();
+            if (ask) setFixing({ id: toTry.id, source: "trial" });
           }}
         />
       )}

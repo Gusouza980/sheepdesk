@@ -6,7 +6,7 @@ import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
 import type { Task } from "./api";
 import { notify, notifyAway } from "./notifications";
 import { agentLabel } from "./sessionInfo";
-import { aiSessionById, openTerminal } from "./terminals";
+import { aiSessionById, openTerminal, type Shell } from "./terminals";
 import { tr } from "./i18n";
 
 export type Step = "working" | "check" | "you" | "pull" | "done";
@@ -34,6 +34,9 @@ export type WorkView = {
   issue: IssueRef | null;
   tests: Mark;
   check: { label: string; ok: boolean; passed: number; failed: number; output: string; moved: boolean; at: number } | null;
+  /** O que a pessoa achou ao testar na prática. */
+  trial: Mark;
+  trial_note: { ok: boolean; notes: string; at: number } | null;
   review: Mark;
   review_at: number | null;
   findings: number;
@@ -44,7 +47,8 @@ export type WorkView = {
   plan: string;
   stages: { off: Stage; working: Stage; waiting: Stage };
 };
-export type FixSource = "tests" | "review" | "ci" | "comments";
+export type Launch = { label: string; command: string; shell: Shell; service: string | null };
+export type FixSource = "trial" | "tests" | "review" | "ci" | "comments";
 export type Plan = {
   branch: string;
   remote: string;
@@ -76,6 +80,8 @@ export const workApi = {
   loss: (id: string, removeWorktree: boolean, deleteBranch: boolean) => invoke<Loss>("ai_session_loss", { id, removeWorktree, deleteBranch }),
   clean: (id: string, removeWorktree: boolean, deleteBranch: boolean, accept: string | null) => invoke<void>("ai_session_cleanup", { id, removeWorktree, deleteBranch, accept }),
   fixText: (id: string, source: FixSource) => invoke<string>("ai_session_fix_text", { id, source }),
+  tryOptions: (id: string) => invoke<Launch[]>("ai_session_try_options", { id }),
+  trial: (id: string, ok: boolean, notes: string) => invoke<void>("ai_session_trial", { id, ok, notes }),
   resume: (id: string, prompt: string) => invoke<string>("ai_session_resume", { id, prompt }),
   openEditor: (id: string, editor: string) => invoke<void>("ai_session_open_editor", { id, editor }),
 };

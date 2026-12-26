@@ -102,7 +102,7 @@ fn pull(state: &str) -> PullRef {
 }
 
 fn facts<'a>() -> Facts<'a> {
-    Facts { folder: true, home: false, files: 0, ahead: 2, unsent: 2, merged_here: false, tests: Mark::Ok, review: Mark::Ok, pull: None }
+    Facts { folder: true, home: false, files: 0, ahead: 2, unsent: 2, merged_here: false, tests: Mark::Ok, review: Mark::Ok, trial: Mark::Missing, pull: None }
 }
 
 fn at(f: Facts, live: Live) -> (Step, Why, Next) {
@@ -123,6 +123,12 @@ fn etapa_antes_do_pr() {
     assert_eq!(at(Facts { tests: Mark::Stale, ..facts() }, Off), (Step::Check, Why::TestsStale, Next::Test));
     assert_eq!(at(Facts { review: Mark::Failed, ..facts() }, Off), (Step::Check, Why::ReviewFindings, Next::FixReview));
     assert_eq!(at(Facts { review: Mark::Stale, ..facts() }, Off), (Step::Check, Why::ReviewStale, Next::Review));
+    // A recusa de quem testou vem antes de tudo; sem testar, ou com o código já mudado, nada trava.
+    assert_eq!(at(Facts { trial: Mark::Failed, tests: Mark::Failed, ..facts() }, Off), (Step::Check, Why::TrialFailed, Next::FixTrial));
+    assert_eq!(at(Facts { trial: Mark::Failed, ..facts() }, Working), (Step::Working, Why::AiWorking, Next::Terminal));
+    assert_eq!(at(Facts { trial: Mark::Stale, ..facts() }, Off), (Step::You, Why::Ready, Next::Ship));
+    let open = pull("open");
+    assert_eq!(at(Facts { trial: Mark::Failed, unsent: 0, pull: Some(&open), ..facts() }, Off), (Step::Pull, Why::TrialFailed, Next::FixTrial));
     // Projeto sem testes: só falta a revisão.
     assert_eq!(at(Facts { tests: Mark::None, review: Mark::Missing, ..facts() }, Off), (Step::Check, Why::ReviewMissing, Next::Review));
     assert_eq!(at(Facts { tests: Mark::None, ..facts() }, Off), (Step::You, Why::Ready, Next::Ship));
@@ -240,7 +246,11 @@ fn banco_antigo_abre_e_o_resultado_antigo_conta_como_desatualizado() {
     let seen = Seen { folder: true, ahead: 1, code: "abc".into(), ..Default::default() };
     let v = view(&s, i, &seen, false, || None);
     assert_eq!((v.tests, v.review, v.stages.off.why), (Mark::None, Mark::Stale, Why::ReviewStale));
-    assert_eq!(v.title, "pedido");
+    assert_eq!((v.title.as_str(), v.trial), ("pedido", Mark::Missing));
+    let tried = |code: &str| Inputs { work: Work { trial: Some(Trial { ok: false, notes: "botão azul".into(), code: code.into(), at: 1 }), ..Work::default() }, review: None, task: None, playbook: false };
+    assert_eq!(view(&s, tried("abc"), &seen, false, || None).trial, Mark::Failed);
+    assert_eq!(view(&s, tried("velho"), &seen, false, || None).trial, Mark::Stale);
+    assert!(trial_text("botão azul").contains("botão azul"));
 
     change(&db, "s1", |w| w.issue = Some(IssueRef { number: 3, title: "Falha".into(), url: String::new() })).unwrap();
     change(&db, "s1", |w| w.pull = Some(pull("open"))).unwrap();

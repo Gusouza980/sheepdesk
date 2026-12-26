@@ -5,7 +5,7 @@ import { IconCheck, IconSparkles } from "./Icons";
 import { tr } from "./i18n";
 
 const STEPS: Step[] = ["working", "check", "you", "pull", "done"];
-const BAD = ["tests_failed", "review_findings", "ci_failed", "changes_asked", "pull_closed", "folder_gone"];
+const BAD = ["trial_failed", "tests_failed", "review_findings", "ci_failed", "changes_asked", "pull_closed", "folder_gone"];
 
 /** Etapas em que só resta esperar. */
 const QUIET = ["ai_working", "no_changes", "ci_running", "in_review", "draft"];

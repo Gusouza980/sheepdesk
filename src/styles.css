@@ -7583,6 +7583,7 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .job-lines strong { flex: 0 0 170px; }
 .job-lines .grow { min-width: 0; overflow-wrap: anywhere; }
 .job-lines pre { margin: 0; max-height: 300px; }
+.job-note { white-space: pre-wrap; color: var(--text); }
 .job-mark { flex: none; width: 20px; display: grid; place-items: center; color: var(--muted); }
 .job-mark.ok { color: var(--ok); }
 .job-mark.bad { color: var(--danger); }

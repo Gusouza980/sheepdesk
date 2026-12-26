@@ -3,7 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { type ReactNode, useEffect, useState } from "react";
 import type { AiSessionView } from "./AiSessionsTab";
 import { api, type Editor } from "./api";
-import { IconAlert, IconArrowLeft, IconCheck, IconClock, IconCode, IconExternalLink, IconRefresh, IconSparkles, IconTasks, IconTerminal, IconTrash } from "./Icons";
+import { IconAlert, IconArrowLeft, IconCheck, IconClock, IconCode, IconExternalLink, IconPlay, IconRefresh, IconSparkles, IconTasks, IconTerminal, IconTrash } from "./Icons";
 import { notify } from "./notifications";
 import { agentLabel, formatTimestamp, permissionInfo } from "./sessionInfo";
 import { type FixSource, live, type Next, stageOf, workApi } from "./job";
@@ -17,6 +17,8 @@ export type WorkActions = {
   look: (tab: "diff" | "tests" | "cross-review") => void;
   playbook: () => void;
   ship: () => void;
+  /** Abre o projeto na branch do trabalho. */
+  tryOut: () => void;
   fix: (source: FixSource) => void;
   clean: () => void;
   handoff?: () => void;
@@ -71,6 +73,7 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
   const run: Record<Next, () => void> = {
     terminal: act.run && state !== "waiting" ? act.run : act.terminal,
     test,
+    fix_trial: () => act.fix("trial"),
     fix_tests: () => act.fix("tests"),
     review: () => act.look("cross-review"),
     fix_review: () => act.fix("review"),
@@ -131,6 +134,14 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
           {w.check && <> · {w.check.passed + w.check.failed > 0 ? tr.job.counts(w.check.passed, w.check.failed) : w.check.label} · {formatTimestamp(w.check.at)}{w.check.moved && ` · ${tr.job.moved}`}</>}
         </Line>
         {output && w.check && <li><pre className="ci-log-pre mono small grow">{w.check.output}</pre></li>}
+        <Line
+          tone={TONE[w.trial]}
+          name={tr.job.trial}
+          action={s.worktree_exists && s.changed_files + s.ahead_commits > 0 && <button type="button" className="ghost" disabled={s.running} onClick={act.tryOut}><IconPlay size={13} />{tr.job.tryOut}</button>}
+        >
+          {tr.job.trialMark[w.trial]}
+          {w.trial_note && <> · {formatTimestamp(w.trial_note.at)}{w.trial_note.notes && <><br /><span className="job-note">{w.trial_note.notes}</span></>}</>}
+        </Line>
         <Line
           tone={TONE[w.review]}
           name={tr.job.review}

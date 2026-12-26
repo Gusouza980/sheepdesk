@@ -25,6 +25,8 @@ export type Session = {
   cwd?: string;
   aiSessionId?: string;
   agent?: string;
+  /** O trabalho que este terminal está pondo no ar para testar. */
+  tryOf?: string;
   lastOutputAt: number;
   waitingInput: boolean;
 };
@@ -63,6 +65,25 @@ export function select(session: Session) {
 export const aiSessions = () => sessions.filter((s) => !!s.aiSessionId);
 export const aiSessionById = (aiSessionId: string) => sessions.find((s) => s.aiSessionId === aiSessionId);
 
+export const trySession = (workId: string) => sessions.find((s) => s.tryOf === workId);
+
+/** O primeiro endereço deste computador que apareceu no terminal. */
+export function localUrl(session: Session) {
+  const buffer = session.term.buffer.active;
+  let line = "";
+  for (let i = 0; i <= buffer.length; i++) {
+    const row = buffer.getLine(i);
+    if (row?.isWrapped) {
+      line += row.translateToString(true);
+      continue;
+    }
+    const found = line.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[\w.-]+\.(?:localhost|test))(?::\d+)?(?:\/[\w./?=&%~-]*)?/i);
+    if (found) return found[0].replace(/\/\/(?:0\.0\.0\.0|\[::1?\])/, "//localhost");
+    line = row?.translateToString(true) ?? "";
+  }
+  return "";
+}
+
 export function focusAiSession(aiSessionId: string): Session | undefined {
   const session = aiSessionById(aiSessionId);
   if (!session) return undefined;
@@ -82,6 +103,7 @@ export function openTerminal(options: {
   cwd?: string;
   aiSessionId?: string;
   agent?: string;
+  tryOf?: string;
 }) {
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, monospace',
@@ -126,6 +148,7 @@ export function openTerminal(options: {
     cwd: options.cwd,
     aiSessionId: options.aiSessionId,
     agent: options.agent,
+    tryOf: options.tryOf,
     lastOutputAt: Date.now(),
     waitingInput: false,
   };

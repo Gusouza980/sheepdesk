@@ -111,6 +111,7 @@ export default function ShipDialog({ session, close, changed, sent }: { session:
         <section className="stack job-checks">
           <div className="row small"><strong>{tr.job.checks}</strong><span className="muted">{tr.job.checksHint}</span></div>
           <CheckLine name={tr.job.tests} mark={w.tests} text={tr.job.mark[w.tests]} />
+          <CheckLine name={tr.job.trial} mark={w.trial === "missing" ? "none" : w.trial} text={tr.job.trialMark[w.trial]} />
           <CheckLine name={tr.job.review} mark={w.review} text={w.review === "failed" ? tr.job.findings(w.findings) : tr.job.reviewMark[w.review]} />
         </section>
         {!pull && <PreReview projectId={session.project_id} branch={plan.branch} base={plan.base} onBlock={setBlocked} />}

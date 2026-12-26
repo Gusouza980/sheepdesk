@@ -4,7 +4,7 @@ import type { AiSessionView } from "./AiSessionsTab";
 import { IconAlert, IconCheck, IconTrash, IconX } from "./Icons";
 import { notify } from "./notifications";
 import { agentLabel } from "./sessionInfo";
-import { aiSessionById, closeSession } from "./terminals";
+import { aiSessionById, closeSession, trySession } from "./terminals";
 import { Loss, workApi } from "./job";
 import { tr } from "./i18n";
 
@@ -84,8 +84,7 @@ export default function CleanupSession({
     setBusy(true);
     setError("");
     try {
-      const pty = aiSessionById(session.id);
-      if (pty) closeSession(pty);
+      for (const pty of [aiSessionById(session.id), trySession(session.id)]) if (pty) closeSession(pty);
       await workApi.clean(session.id, removeWorktree, deleteBranch, loss?.token || null);
       notify(tr.aiSessions.sessionEnded, `${agentLabel(session.agent)} (${session.branch})`, "info");
       onCleaned();

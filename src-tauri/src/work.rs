@@ -70,12 +70,24 @@ pub struct Check {
     pub at: i64,
 }
 
+/// O que a pessoa achou ao usar o projeto na branch do trabalho.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Trial {
+    pub ok: bool,
+    /// O que ela quer mudar, ou uma observação.
+    pub notes: String,
+    pub code: String,
+    pub at: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Work {
     pub issue: Option<IssueRef>,
     pub pull: Option<PullRef>,
     pub tests: Option<Check>,
+    pub trial: Option<Trial>,
     /// Quando se procurou por um PR desta branch.
     pub looked_at: i64,
     /// O arquivo de fases que o ralph executa neste trabalho.
@@ -194,6 +206,8 @@ pub enum Why {
     FolderGone,
     /// O trabalho é na pasta do projeto, que está em outra branch.
     BranchAway,
+    /// A pessoa testou este código e pediu mudanças.
+    TrialFailed,
     TestsFailed,
     TestsStale,
     TestsMissing,
@@ -221,6 +235,7 @@ pub enum Why {
 pub enum Next {
     Terminal,
     Test,
+    FixTrial,
     FixTests,
     Review,
     FixReview,
@@ -256,6 +271,8 @@ pub struct Facts<'a> {
     pub merged_here: bool,
     pub tests: Mark,
     pub review: Mark,
+    /// Só a recusa muda a etapa: testar na prática é opcional.
+    pub trial: Mark,
     pub pull: Option<&'a PullRef>,
 }
 
@@ -272,6 +289,8 @@ pub fn stage(f: &Facts, live: Live) -> Stage {
             (Why::PullUncommitted, Next::Send)
         } else if f.unsent > 0 {
             (Why::PullUnsent, Next::Send)
+        } else if f.trial == Mark::Failed {
+            (Why::TrialFailed, Next::FixTrial)
         } else if p.ci == "failed" {
             (Why::CiFailed, Next::FixCi)
         } else if p.review == "changes" {
@@ -302,6 +321,9 @@ pub fn stage(f: &Facts, live: Live) -> Stage {
     }
     if state == "closed" && f.files == 0 && f.unsent == 0 {
         return at(Step::You, Why::PullClosed, Next::Diff);
+    }
+    if f.trial == Mark::Failed {
+        return at(Step::Check, Why::TrialFailed, Next::FixTrial);
     }
     match (f.tests, f.review) {
         (Mark::Failed, _) => at(Step::Check, Why::TestsFailed, Next::FixTests),
@@ -344,6 +366,8 @@ pub struct WorkView {
     pub issue: Option<IssueRef>,
     pub tests: Mark,
     pub check: Option<Check>,
+    pub trial: Mark,
+    pub trial_note: Option<Trial>,
     pub review: Mark,
     pub review_at: Option<i64>,
     /// Apontamentos que pedem correção.
@@ -454,7 +478,8 @@ pub(crate) fn view(s: &AiSessionRecord, i: Inputs, seen: &Seen, has_tests: bool,
     if matches!(reviewed, Mark::Missing | Mark::Stale) && seen.files == 0 && seen.ahead > 0 && team() == Some("ok") {
         reviewed = Mark::Ok;
     }
-    let facts = Facts { folder: seen.folder, home: seen.home, files: seen.files, ahead: seen.ahead, unsent: seen.unsent, merged_here: s.status == "merged", tests, review: reviewed, pull: work.pull.as_ref() };
+    let trial = mark(work.trial.as_ref().map(|t| t.ok), work.trial.as_ref().map_or("", |t| t.code.as_str()), &seen.code);
+    let facts = Facts { folder: seen.folder, home: seen.home, files: seen.files, ahead: seen.ahead, unsent: seen.unsent, merged_here: s.status == "merged", tests, review: reviewed, trial, pull: work.pull.as_ref() };
     let stages = Stages { off: stage(&facts, Live::Off), working: stage(&facts, Live::Working), waiting: stage(&facts, Live::Waiting) };
     WorkView {
         title: title_of(s, &work, task.as_ref().map(|t| t.0.as_str())),
@@ -462,6 +487,8 @@ pub(crate) fn view(s: &AiSessionRecord, i: Inputs, seen: &Seen, has_tests: bool,
         task_title: task.map(|t| t.0),
         tests,
         check: work.tests,
+        trial,
+        trial_note: work.trial,
         review: reviewed,
         review_at: review.map(|r| r.created_at),
         findings,
@@ -522,6 +549,9 @@ pub async fn ai_session_commit(app: State<'_, App>, id: String, message: String)
         let db = a.db.lock().unwrap();
         change(&db, &id, |w| {
             if let Some(t) = w.tests.as_mut().filter(|t| t.code == before) {
+                t.code = after.clone();
+            }
+            if let Some(t) = w.trial.as_mut().filter(|t| t.code == before) {
                 t.code = after.clone();
             }
         })?;
@@ -615,7 +645,16 @@ pub fn fix_text(intro: &str, kind: &str, output: &str) -> String {
     )
 }
 
-/// `source`: "tests", "review", "ci" ou "comments".
+/// O pedido com as palavras de quem testou.
+pub fn trial_text(notes: &str) -> String {
+    tr!(
+        "Testei este trabalho na prática e quero mudanças:\n\n{}\n\nFaça só o que foi pedido, no estilo do que já existe, e rode os testes do projeto. Não faça push. No fim, diga em poucas linhas o que mudou e como conferir na tela.",
+        "I tried this work out and want changes:\n\n{}\n\nDo only what was asked, in the style of what already exists, and run the project's tests. Do not push. At the end, say in a few lines what changed and how to check it on screen.",
+        notes.trim()
+    )
+}
+
+/// `source`: "trial", "tests", "review", "ci" ou "comments".
 #[tauri::command]
 pub async fn ai_session_fix_text(app: State<'_, App>, id: String, source: String) -> Result<String, String> {
     blocking(app, move |a| {
@@ -624,6 +663,10 @@ pub async fn ai_session_fix_text(app: State<'_, App>, id: String, source: String
             (sessions::get_session(&db, &id)?, load(&db, &id)?, sessions::get_cross_review_db(&db, &id)?)
         };
         match source.as_str() {
+            "trial" => {
+                let trial = work.trial.filter(|t| !t.ok).ok_or(ts!("Não há pedido de mudança guardado neste trabalho.", "There is no change request stored for this work."))?;
+                Ok(trial_text(&trial.notes))
+            }
             "tests" => {
                 let check = work.tests.filter(|t| !t.ok).ok_or(ts!("Não há teste falhando guardado neste trabalho.", "There is no failing test stored for this work."))?;
                 Ok(fix_text(&tr!("Os testes ({}) falharam nesta pasta.", "The tests ({}) failed in this folder.", check.label), "test-output", &check.output))
