@@ -73,6 +73,7 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
   const canFinish = s.task_id != null && w.task_title !== null && !w.task_done;
   const test = () => (w.playbook ? act.playbook() : act.look("tests"));
   const run: Record<Next, () => void> = {
+    talk: act.terminal,
     terminal: act.run && state !== "waiting" ? act.run : act.terminal,
     test,
     fix_trial: () => act.fix("trial"),
@@ -118,10 +119,10 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
           {state === "waiting" && stage.why !== "ai_waiting" && <div className="small muted">{tr.job.waitingToo}</div>}
         </div>
         {mayShip && <button type="button" className="ghost" onClick={act.ship}>{tr.job.shipAnyway}</button>}
-        {early && s.changed_files > 0 && <button type="button" className="ghost" onClick={act.commit}>{tr.job.next.commit}</button>}
+        {early && next !== "commit" && s.changed_files > 0 && <button type="button" className="ghost" onClick={act.commit}>{tr.job.next.commit}</button>}
         {early && !s.changed_files && canFinish && <button type="button" className="ghost" onClick={() => void finish()}>{tr.job.next.finish}</button>}
         {stage.step === "done" && next === "finish" && <button type="button" onClick={act.clean}><IconTrash size={14} />{tr.job.clean}</button>}
-        <button type="button" className="primary" disabled={running} onClick={run[next]}>{running && <span className="spinner" />}{next === "terminal" && run.terminal === act.run ? tr.harnessRun.open : tr.job.next[next]}</button>
+        <button type="button" className="primary" disabled={running} onClick={run[next]}>{running && <span className="spinner" />}{next === "terminal" && run.terminal === act.run ? tr.harnessRun.open : tr.job.next[next === "terminal" && w.talk ? "talk" : next]}</button>
       </div>
       {error && <div className="banner warning small"><IconAlert size={15} /><span className="grow wrap">{tr.job.refreshFailed}: {error}</span></div>}
 
@@ -170,7 +171,7 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
 
       <div className="row wrap job-tools">
         {act.run && <button type="button" onClick={act.run}><IconSparkles size={14} />{tr.harnessRun.open}</button>}
-        {!s.running && <button type="button" disabled={state === "off" && !s.worktree_exists} onClick={act.terminal}><IconTerminal size={14} />{state !== "off" ? tr.aiSessions.goToTerminal : s.in_project ? tr.job.terminalHere : tr.aiSessions.reopenTerminalInWorktree}</button>}
+        {w.talk ? <button type="button" onClick={act.terminal}><IconSparkles size={14} />{tr.job.next.talk}</button> : !s.running && <button type="button" disabled={state === "off" && !s.worktree_exists} onClick={act.terminal}><IconTerminal size={14} />{state !== "off" ? tr.aiSessions.goToTerminal : s.in_project ? tr.job.terminalHere : tr.aiSessions.reopenTerminalInWorktree}</button>}
         {s.worktree_exists && <OpenEditor id={s.id} />}
         {act.openTask && <button type="button" onClick={act.openTask}><IconTasks size={14} />{w.task_done ? tr.job.taskDone : tr.job.task}</button>}
         {w.issue?.url && <button type="button" onClick={() => void openUrl(w.issue!.url)}><IconExternalLink size={14} />{tr.job.issue(w.issue.number)}</button>}

@@ -35,8 +35,10 @@ import SendBackDialog from "./SendBackDialog";
 import { AGENTS, agentLabel, formatTimestamp, PERMISSION_MODES } from "./sessionInfo";
 import CommitDialog from "./CommitDialog";
 import ShipDialog from "./ShipDialog";
+import { onTalkChanged, openTalk } from "./talk";
 import { type FixSource, type IssueRef, live, needsYou, refreshPulls, stageOf, type WorkView } from "./job";
 import TryDialog from "./TryDialog";
+import ModelSelect from "./ModelSelect";
 import WorkDetail from "./WorkDetail";
 import WorkSteps from "./WorkSteps";
 import { aiSessionById, closeSession, focusAiSession, getVersion, openTerminal, subscribe } from "./terminals";
@@ -245,7 +247,7 @@ function splitGitDiffByFile(rawDiff: string): { path: string; text: string }[] {
 
 function isSessionActive(s: AiSessionView): boolean {
   const pty = aiSessionById(s.id);
-  return Boolean(pty && !pty.exited);
+  return s.running || Boolean(pty && !pty.exited);
 }
 
 function formatDurationMs(ms: number | null): string {
@@ -330,7 +332,8 @@ export default function AiSessionsTab({
 
   useEffect(() => {
     loadAll();
-    return onAnyRunChanged(() => void loadAll());
+    const off = [onAnyRunChanged(() => void loadAll()), onTalkChanged(() => void loadAll())];
+    return () => off.forEach((f) => f());
   }, [loadAll]);
 
   useEffect(() => {
@@ -494,7 +497,7 @@ export default function AiSessionsTab({
     onOpenPlanning(s.project_id);
   }
 
-  const openTerminalOf = (s: AiSessionView) => (isSessionActive(s) ? handleFocusLiveTerminal(s) : handleReopenTerminal(s));
+  const openTerminalOf = (s: AiSessionView) => (s.work.talk ? openTalk(s.id) : isSessionActive(s) ? handleFocusLiveTerminal(s) : handleReopenTerminal(s));
   const byId = (id: string | null) => sessions.find((s) => s.id === id);
   const opened = byId(openId);
   const toShip = byId(shipping);
@@ -744,9 +747,9 @@ export default function AiSessionsTab({
                     {tr.job.open}
                     <IconChevronRight size={14} />
                   </button>
-                  <button type="button" className="ghost" disabled={state === "off" && !s.worktree_exists} onClick={() => (s.running ? openRun(s) : openTerminalOf(s))}>
+                  <button type="button" className="ghost" disabled={state === "off" && !s.worktree_exists} onClick={() => (s.running && !s.work.talk ? openRun(s) : openTerminalOf(s))}>
                     <IconTerminal size={14} />
-                    {s.running ? tr.harnessRun.open : "Terminal"}
+                    {s.work.talk ? tr.job.next.talk : s.running ? tr.harnessRun.open : "Terminal"}
                   </button>
                   {pair && (
                     <button type="button" className="ghost" title={tr.aiSessions.compareThisArenasTwoAgentsSide} onClick={() => setArenaCompare([s, pair])}>
@@ -841,6 +844,10 @@ export default function AiSessionsTab({
                 }
               : undefined
           }
+          onTalk={() => {
+            setLaunchDraft(null);
+            void loadAll();
+          }}
           onLaunched={(ptyKey, projectId) => {
             setLaunchDraft(null);
             loadAll();
@@ -1800,20 +1807,7 @@ function ReviewWorktreeModal({
                     </option>
                   ))}
                 </select>
-                <input
-                  list="cr-models-list"
-                  className="mono small"
-                  style={{ width: 170 }}
-                  value={crModel}
-                  disabled={crRunning}
-                  onChange={(e) => setCrModel(e.target.value)}
-                  placeholder={tr.common.defaultModel}
-                />
-                <datalist id="cr-models-list">
-                  {(crSettings?.providers.find((p) => p.id === crProvider)?.models ?? []).map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
+                <ModelSelect provider={crProvider} value={crModel} change={setCrModel} disabled={crRunning} label={tr.aiSessions.model} known={crSettings?.providers.find((p) => p.id === crProvider)?.models} />
 
                 <select
                   aria-label={tr.aiSessions.crossAiReviewSkill}
@@ -2067,25 +2061,25 @@ function LaunchArenaModal({
         <div className="arena-competitors">
           <div className="panel stack" style={{ padding: 10 }}>
             <strong className="small ok">{tr.aiSessions.competitorA}</strong>
-            <select value={agentA} disabled={busy} onChange={(e) => setAgentA(e.target.value)}>
+            <select aria-label={tr.aiSessions.agent} value={agentA} disabled={busy} onChange={(e) => { setAgentA(e.target.value); setModelA(""); }}>
               {AGENTS.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.label}
                 </option>
               ))}
             </select>
-            <input className="mono small" value={modelA} disabled={busy} onChange={(e) => setModelA(e.target.value)} placeholder={tr.aiSessions.modelOptional} />
+            <ModelSelect agent={agentA} value={modelA} change={setModelA} disabled={busy} label={tr.aiSessions.model} />
           </div>
           <div className="panel stack" style={{ padding: 10 }}>
             <strong className="small ok">{tr.aiSessions.competitorB}</strong>
-            <select value={agentB} disabled={busy} onChange={(e) => setAgentB(e.target.value)}>
+            <select aria-label={tr.aiSessions.agent} value={agentB} disabled={busy} onChange={(e) => { setAgentB(e.target.value); setModelB(""); }}>
               {AGENTS.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.label}
                 </option>
               ))}
             </select>
-            <input className="mono small" value={modelB} disabled={busy} onChange={(e) => setModelB(e.target.value)} placeholder={tr.aiSessions.modelOptional} />
+            <ModelSelect agent={agentB} value={modelB} change={setModelB} disabled={busy} label={tr.aiSessions.model} />
           </div>
         </div>
 

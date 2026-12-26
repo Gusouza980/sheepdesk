@@ -7,6 +7,8 @@ import type { Task } from "./api";
 import { notify, notifyAway } from "./notifications";
 import { agentLabel } from "./sessionInfo";
 import { aiSessionById, openTerminal, type Shell } from "./terminals";
+import { onTalkChanged, openTalk, talkApi, type WorkTalk } from "./talk";
+import { listen } from "@tauri-apps/api/event";
 import { tr } from "./i18n";
 
 export type Step = "working" | "check" | "you" | "pull" | "done";
@@ -45,6 +47,8 @@ export type WorkView = {
   playbook: boolean;
   /** O arquivo de fases, quando quem trabalha é o ralph. */
   plan: string;
+  /** A conversa no app, quando o trabalho tem uma. */
+  talk: WorkTalk | null;
   /** A branch já existia antes do trabalho. */
   borrowed: boolean;
   stages: { off: Stage; working: Stage; waiting: Stage };
@@ -78,7 +82,9 @@ export const workApi = {
   refresh: (ids: string[], maxAge: number) => invoke<{ changed: boolean; errors: [string, string][]; news: [string, string, keyof typeof tr.job.news][] }>("ai_work_refresh", { ids, maxAge }),
   plan: (id: string) => invoke<Plan>("ai_session_ship_plan", { id }),
   ship: (id: string, token: string, leaveOut: boolean, title: string, body: string, draft: boolean) => invoke<PullRef>("ai_session_ship", { id, token, leaveOut, title, body, draft }),
-  commit: (id: string, message: string) => invoke<void>("ai_session_commit", { id, message }),
+  /** Os arquivos sem commit, e o sinal de que são esses que a pessoa viu. */
+  files: (id: string) => invoke<{ files: string[]; token: string }>("ai_session_commit_plan", { id }),
+  commit: (id: string, message: string, token: string) => invoke<void>("ai_session_commit", { id, message, token }),
   loss: (id: string, removeWorktree: boolean, deleteBranch: boolean) => invoke<Loss>("ai_session_loss", { id, removeWorktree, deleteBranch }),
   clean: (id: string, removeWorktree: boolean, deleteBranch: boolean, accept: string | null) => invoke<void>("ai_session_cleanup", { id, removeWorktree, deleteBranch, accept }),
   fixText: (id: string, source: FixSource) => invoke<string>("ai_session_fix_text", { id, source }),
@@ -94,7 +100,36 @@ export function live(s: AiSessionView): keyof WorkView["stages"] {
   return !pty || pty.exited ? "off" : pty.waitingInput ? "waiting" : "working";
 }
 
-export const stageOf = (s: AiSessionView) => s.work.stages[live(s)];
+/** A conversa sabe mais do que o terminal: se a IA perguntou, falhou ou parou. */
+function talkStage(t: WorkTalk, base: Stage): Stage {
+  const you = (why: Why): Stage => ({ step: "you", why, next: "talk" });
+  switch (t.status) {
+    case "running":
+      return { step: "working", why: "ai_working", next: "talk" };
+    case "checking":
+      return { step: "working", why: "talk_checking", next: "talk" };
+    case "waiting":
+      return you(t.why === "question" || t.why === "blocked" || t.why === "moved" ? `talk_${t.why}` : "talk_unclear");
+    case "failed":
+      return you(t.why === "tests" || t.why === "commit" ? `talk_${t.why}` : "talk_failed");
+    case "canceled":
+    case "interrupted":
+      return you("talk_stopped");
+    case "done":
+      if (t.why === "confirm") return { step: "check", why: "talk_confirm", next: "commit" };
+      return base.why === "no_changes" ? { step: "check", why: "talk_done", next: "talk" } : base;
+    default:
+      return base;
+  }
+}
+
+export function stageOf(s: AiSessionView): Stage {
+  const base = s.work.stages[live(s)];
+  const { talk } = s.work;
+  const pty = aiSessionById(s.id);
+  if (!talk || (pty && !pty.exited && !s.running) || base.step === "pull" || base.step === "done" || base.why === "folder_gone" || base.why === "branch_away") return base;
+  return talkStage(talk, base);
+}
 
 /** A vez é da pessoa: verificar, decidir ou destravar o PR. */
 export function needsYou(s: AiSessionView) {
@@ -134,6 +169,11 @@ export function taskLaunch(t: Task): InitialLaunch {
 /** Leva um pedido à IA. No terminal vivo o texto é colado sem Enter: se ali já for um shell, nada roda. */
 export async function sendToAi(s: AiSessionView, text: string) {
   const pty = aiSessionById(s.id);
+  if (s.work.talk && (!pty || pty.exited)) {
+    await talkApi.send(s.id, text);
+    openTalk(s.id);
+    return;
+  }
   if (!pty || pty.exited) {
     const command = await workApi.resume(s.id, text);
     openTerminal({ projectId: s.project_id, title: `${agentLabel(s.agent)} · ${s.branch}`, shell: "default", cwd: s.worktree_path, command, aiSessionId: s.id, agent: s.agent });
@@ -158,12 +198,20 @@ export function useTaskWorks() {
       const map = new Map<number, AiSessionView>();
       for (const s of list) if (s.task_id != null && !map.has(s.task_id)) map.set(s.task_id, s);
       setWorks(map);
+      // O cartão acompanha o PR: aprovado ou mesclado lá fora, ele anda aqui.
+      void refreshPulls([...map.values()].filter((s) => s.work.pull?.state === "open").map((s) => s.id), 290).catch(() => {});
     }, () => {});
   }, []);
   useEffect(() => {
     load();
     window.addEventListener("focus", load);
-    return () => window.removeEventListener("focus", load);
+    const talks = onTalkChanged(load);
+    const tasks = listen("tasks-changed", load).catch(() => () => {});
+    return () => {
+      window.removeEventListener("focus", load);
+      talks();
+      void tasks.then((f) => f());
+    };
   }, [load]);
   return works;
 }

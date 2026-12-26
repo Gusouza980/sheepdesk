@@ -2,7 +2,7 @@
 //! IA que os escreve. O plugin é o original, numa versão fixa (`kit`); a tela só cuida do caminho.
 
 mod docs;
-mod history;
+pub(crate) mod history;
 mod job;
 mod kit;
 pub(crate) mod phone;
@@ -17,6 +17,7 @@ mod run_tests;
 mod security_tests;
 
 pub use history::claude_home;
+pub(crate) use kit::sandbox;
 pub(crate) use run::Run;
 pub use run::Runs;
 pub use talk::Talks;
@@ -251,6 +252,7 @@ fn say(a: &App, project: i64, id: i64, message: String) -> Result<(), String> {
     if a.harness_runs.busy(project) {
         return Err(running());
     }
+    crate::work_start::no_talk(a, project, "")?;
     let launch = launch(a, project)?;
     let handle = a.handle.clone();
     a.harness.say(

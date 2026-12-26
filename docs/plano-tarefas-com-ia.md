@@ -1,7 +1,7 @@
 # Trabalhar numa tarefa com IA
 
-Da tarefa, pedir que a IA faça o trabalho, escolhendo antes como ele será feito, e guardar na própria tarefa o que saiu dali. Ainda não
-implementado.
+Da tarefa, pedir que a IA faça o trabalho, escolhendo antes como ele será feito, e guardar na própria tarefa o que saiu dali. As
+etapas 1 e 2 estão prontas; falta a 3.
 
 ## O que já existe
 
@@ -170,8 +170,24 @@ Como ficou, e o que mudou em relação ao desenho:
 - **Limite:** na branch atual, as mudanças são contadas desde o commit de partida. Commits de outras pessoas trazidos depois entram na conta.
 - **Não verificado:** a janela real do app e o Windows.
 
-**2. Conversa e estados.** Motor comum, conversa a partir do cartão, estados, avisos, os passos ao terminar e o cartão que anda sozinho. Pronta quando o app diz a verdade
+**2. Conversa e estados (feita).** Motor comum, conversa a partir do cartão, estados, avisos, os passos ao terminar e o cartão que anda sozinho. Pronta quando o app diz a verdade
 sobre o estado mesmo com queda, cancelamento e app fechado no meio.
+
+Como ficou, e o que mudou em relação ao desenho:
+- **Motor comum** em `claude_talk.rs`; a conversa da tarefa em `work_talk.rs`, tela em `WorkTalk.tsx`. Os testes do Planejamento passaram sem mudança.
+- **A conversa abre por cima do quadro.** Só com o Claude, no modo com proteção e no Linux. Nos outros casos a tela explica e abre no terminal.
+- **Também dá para escolher o terminal** com o Claude. A escolha fica guardada por projeto.
+- **O cronômetro conta só enquanto a IA trabalha.** Ao responder, ele só volta se nenhum outro estiver ligado.
+- **Testes vêm desligados na worktree,** que nasce sem dependências, e ligados na pasta do projeto quando o app acha o comando.
+- **Se os testes mudarem arquivos,** o commit também pede confirmação na worktree, para não levar o que eles deixaram para trás.
+- **Todo commit feito pela tela confere os arquivos:** se mudaram depois da lista, é recusado.
+- **PR aberto ou mesclado só move o cartão na virada,** para um ajuste em andamento não voltar sozinho para a revisão. O quadro lê os PRs abertos
+  no máximo a cada 5 minutos, quando está à vista ou volta ao foco.
+- **Aprovar e concluir** já existe na conversa, de forma simples. A tela final é a etapa 3.
+- **O modelo da IA** passou a ser uma lista, aqui e nas outras telas que começam uma IA.
+- **Com IA de verdade** (Sonnet, projeto pequeno): quatro mensagens em duas conversas, cerca de US$ 0,22. Tarefa clara, ajuste, tarefa vaga e
+  confirmação do commit saíram como no desenho.
+- **Não verificado:** a janela real do app, a ida ao terminal e a volta, instalar dependências pela tela, Sail, PR de verdade e limite de uso no meio.
 
 **3. Fechar e guardar.** Tela final e o campo Resultado. Pronta quando o PR e o resumo continuam na tarefa depois de limpar o trabalho.
 

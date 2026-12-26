@@ -166,7 +166,7 @@ pub fn find_tool(name: &str) -> Option<Tool> {
 }
 
 /// O texto do PR é de terceiros: o Claude Code não pode anexar os arquivos citados com `@`.
-const NO_MENTIONS: [&str; 2] = ["CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_FILE_MENTIONS"];
+pub(crate) const NO_MENTIONS: [&str; 2] = ["CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_FILE_MENTIONS"];
 
 /// Segunda barreira (versões antigas e outras ferramentas): um espaço invisível depois
 /// de cada `@` faz o que vem a seguir não existir como caminho.
@@ -665,12 +665,12 @@ pub fn default_models(id: &str) -> Vec<&'static str> {
     match id {
         "claude-cli" => vec![
             "opus", "sonnet", "haiku", "fable",
-            "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
-            "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+            "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+            "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
             "claude-haiku-5-5", "claude-haiku-4-5",
             "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
         ],
-        "anthropic" => vec!["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+        "anthropic" => vec!["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"],
         _ => Vec::new(),
     }
 }

@@ -738,7 +738,7 @@ const CATALOG_EN = {
   "work.finding.other": "{n} things to fix",
   "work.dirty.one": "{n} uncommitted file does not go in the PR. Commits are made on the computer.",
   "work.dirty.other": "{n} uncommitted files do not go in the PR. Commits are made on the computer.",
-  "work.running": "ralph is working here. Reviewing and sending wait until it finishes.",
+  "work.running": "The AI is working here. Reviewing and sending wait until it finishes.",
   "work.send": "Send to PR #{number}",
   "work.prepare": "Prepare the PR",
   "work.allSent": "Everything is already in the PR.",

@@ -2,13 +2,14 @@
 import { stageOf, type Stage, type Step } from "./job";
 import type { AiSessionView } from "./AiSessionsTab";
 import { IconCheck, IconSparkles } from "./Icons";
+import { talkState } from "./talk";
 import { tr } from "./i18n";
 
 const STEPS: Step[] = ["working", "check", "you", "pull", "done"];
-const BAD = ["trial_failed", "tests_failed", "review_findings", "ci_failed", "changes_asked", "pull_closed", "folder_gone"];
+const BAD = ["trial_failed", "tests_failed", "review_findings", "ci_failed", "changes_asked", "pull_closed", "folder_gone", "talk_tests", "talk_commit", "talk_failed"];
 
 /** Etapas em que só resta esperar. */
-const QUIET = ["ai_working", "no_changes", "ci_running", "in_review", "draft"];
+const QUIET = ["ai_working", "talk_checking", "no_changes", "ci_running", "in_review", "draft"];
 
 export const tone = (s: Stage) => (BAD.includes(s.why) ? "bad" : s.step === "done" ? "ok" : QUIET.includes(s.why) ? "" : "now");
 
@@ -31,10 +32,11 @@ export default function WorkSteps({ stage, noPull = false }: { stage: Stage; noP
 /** A tarefa no quadro: em que etapa está o trabalho dela. Leva até ele. */
 export function WorkChip({ work, open }: { work: AiSessionView; open: () => void }) {
   const stage = stageOf(work);
+  const talk = stage.step === "pull" || stage.step === "done" ? null : work.work.talk;
   return (
-    <button type="button" className={"job-chip " + tone(stage)} title={tr.job.open} onClick={open}>
+    <button type="button" className={"job-chip " + tone(stage)} title={talk ? tr.job.next.talk : tr.job.open} onClick={open}>
       <IconSparkles size={12} />
-      <span><strong>{tr.job.step[stage.step]}:</strong> {tr.job.why[stage.why]}</span>
+      <span><strong>{talk ? talkState(talk) : tr.job.step[stage.step]}:</strong> {talk?.status === "done" && !talk.why ? tr.job.why.talk_done : tr.job.why[stage.why]}</span>
     </button>
   );
 }

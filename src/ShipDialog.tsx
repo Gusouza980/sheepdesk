@@ -29,7 +29,11 @@ export default function ShipDialog({ session, close, changed, sent }: { session:
   const [leaveOut, setLeaveOut] = useState(false);
   const [blocked, setBlocked] = useState(false);
 
-  const load = useCallback(() => workApi.plan(session.id).then((p) => {
+  /** Assina os arquivos sem commit que a tela mostra. */
+  const [token, setToken] = useState("");
+
+  const load = useCallback(() => workApi.plan(session.id).then(async (p) => {
+    if (p.dirty.length) setToken((await workApi.files(session.id)).token);
     setPlan(p);
     setLeaveOut(false);
   }, (e) => setError(String(e))), [session.id]);
@@ -94,7 +98,7 @@ export default function ShipDialog({ session, close, changed, sent }: { session:
             <span className="small">{tr.job.notGoingText}</span>
             <div className="row job-commit">
               <input className="grow" aria-label={tr.job.commitMessage} placeholder={tr.job.commitMessage} value={message ?? plan.title} disabled={!!busy} onChange={(e) => setMessage(e.target.value)} />
-              <button type="button" disabled={!!busy || !(message ?? plan.title).trim()} onClick={() => void act("commit", async () => { await workApi.commit(session.id, message ?? plan.title); changed(); await load(); })}>
+              <button type="button" disabled={!!busy || !(message ?? plan.title).trim()} onClick={() => void act("commit", async () => { await workApi.commit(session.id, message ?? plan.title, token); changed(); await load(); })}>
                 {busy === "commit" ? tr.job.committing : tr.job.commitAll}
               </button>
             </div>

@@ -6,6 +6,7 @@ import ConfigBackup from "./ConfigBackup";
 import Doctor from "./Doctor";
 import { IconCheck, IconCode, IconExternalLink, IconGitHub, IconGitLab, IconRefresh, IconSparkles, IconTerminal, IconX } from "./Icons";
 import { closeSession, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
+import { ALIASES, modelLabel } from "./ModelSelect";
 import { Screen } from "./TerminalsTab";
 import { language, tr } from "./i18n";
 
@@ -249,15 +250,6 @@ function effortsFor(provider: string, model: string): [string, string][] {
   }
 }
 
-/** "claude-opus-4-8" vira "Opus 4.8". */
-function modelLabel(id: string): string {
-  const match = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d+))?$/);
-  if (!match) return id;
-  const [, family, major, minor] = match;
-  return `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
-}
-
-const ALIASES: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable" };
 const CUSTOM_MODEL = "__custom__";
 
 /** A escolha de IA, modelo e esforço. Também é usada nas rotinas. */

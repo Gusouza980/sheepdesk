@@ -738,7 +738,7 @@ const CATALOG_PT = {
   "work.finding.other": "{n} pontos para corrigir",
   "work.dirty.one": "{n} arquivo sem commit não vai no PR. O commit é feito no computador.",
   "work.dirty.other": "{n} arquivos sem commit não vão no PR. O commit é feito no computador.",
-  "work.running": "O ralph está trabalhando aqui. Revisar e enviar ficam para quando ele terminar.",
+  "work.running": "A IA está trabalhando aqui. Revisar e enviar ficam para quando ela terminar.",
   "work.send": "Enviar ao PR #{number}",
   "work.prepare": "Preparar o PR",
   "work.allSent": "Tudo já está no PR.",

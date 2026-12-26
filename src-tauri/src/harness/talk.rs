@@ -7,16 +7,13 @@ use crate::work::IssueRef;
 use super::docs::{self, Step};
 use super::history;
 use crate::ai::Tool;
+use crate::claude_talk::{self as engine, Call, Lives, NO_TOOLS, SANDBOX};
+pub use crate::claude_talk::{as_answer, uuid, Activity, IDLE, INHERITED};
 use rusqlite::{params, Connection, Row};
 use serde::Serialize;
-use serde_json::Value;
-use std::collections::HashMap;
-use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS harness_talks (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, step TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', request TEXT NOT NULL DEFAULT '',
   session TEXT NOT NULL UNIQUE, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', pending TEXT NOT NULL DEFAULT '', cost REAL NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -24,20 +21,8 @@ CREATE INDEX IF NOT EXISTS harness_talks_of ON harness_talks (project_id, id);";
 /// Entraram depois: de onde veio o pedido da melhoria.
 const ADDED: [&str; 2] = ["task_id INTEGER", "issue TEXT"];
 
-/// Sem nenhum sinal por este tempo, a chamada é considerada travada. O texto chega aos poucos, então
-/// uma resposta longa não cai aqui.
-pub const IDLE: Duration = Duration::from_secs(10 * 60);
 /// Num comando composto a permissão não casa, e aqui não há a quem pedir.
 const ALONE: &str = "Run each plugin check script (check-*.sh) by itself, as one simple command, never joined with other commands: compound commands may be denied, and nobody can approve them here.";
-
-/// Depois da resposta, quanto esperar o processo sair sozinho.
-const LEAVE: Duration = Duration::from_secs(10);
-
-/// Só estas ficam de fora: publicam ou agendam coisas, e planejar não precisa disso.
-const NO_TOOLS: &str = "Artifact,ArtifactComments,ArtifactData,CronCreate,CronDelete";
-/// O app pode ter sido aberto de dentro de uma sessão do Claude Code.
-pub const INHERITED: &str = "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_MESSAGING_SOCKET; ";
-const SANDBOX: &str = r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"failIfUnavailable":true}}"#;
 
 fn err(e: rusqlite::Error) -> String {
     e.to_string()
@@ -107,13 +92,6 @@ pub fn get(db: &Connection, id: i64) -> Result<Talk, String> {
     db.query_row(&format!("SELECT {COLUMNS} FROM harness_talks WHERE id = ?1"), [id], row).map_err(|_| ts!("Esta conversa não existe mais.", "This conversation no longer exists.").into())
 }
 
-pub fn uuid() -> String {
-    let mut h = crate::investigate::random_hex(16);
-    h.replace_range(12..13, "4");
-    h.replace_range(16..17, "a");
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
-}
-
 pub fn create(db: &Connection, project: i64, step: Step, request: &str, message: &str) -> Result<i64, String> {
     let now = crate::now();
     db.execute(
@@ -127,12 +105,6 @@ pub fn create(db: &Connection, project: i64, step: Step, request: &str, message:
 pub fn set_origin(db: &Connection, id: i64, task: Option<i64>, issue: Option<&IssueRef>) -> Result<(), String> {
     let issue = issue.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
     db.execute("UPDATE harness_talks SET task_id = ?2, issue = ?3 WHERE id = ?1", params![id, task, issue]).map(|_| ()).map_err(err)
-}
-
-/// O Claude Code trata uma mensagem que começa com "/" como comando dele.
-pub fn as_answer(text: &str) -> String {
-    let text = text.trim();
-    if text.starts_with('/') { tr!("Resposta: {text}", "Answer: {text}") } else { text.into() }
 }
 
 // ---------------------------------------------------------------- a chamada
@@ -167,156 +139,6 @@ pub fn args(launch: &Launch, session: &str, resume: bool) -> Vec<String> {
     all.into_iter().map(String::from).collect()
 }
 
-fn command(launch: &Launch, session: &str, resume: bool) -> Command {
-    let script = format!("{}{INHERITED}exec \"$0\" \"$@\"", crate::ai::prelude());
-    let args = args(launch, session, resume);
-    let mut all = vec!["-lc", script.as_str(), launch.claude.path.as_str()];
-    all.extend(args.iter().map(String::as_str));
-    let mut command = launch.claude.runner.build(Some(&launch.dir), "bash", &all);
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    crate::ssh::die_with_app(&mut command);
-    command
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct Activity {
-    /// O texto que está chegando.
-    pub text: String,
-    /// A ferramenta em uso e o arquivo, quando há.
-    pub tool: String,
-    pub target: String,
-    pub started_at: i64,
-}
-
-#[derive(Default)]
-struct Live {
-    project: i64,
-    cancel: AtomicBool,
-    closing: AtomicBool,
-    activity: Mutex<Activity>,
-}
-
-struct End {
-    status: &'static str,
-    error: String,
-    cost: Option<f64>,
-}
-
-/// Uma linha do stream-json. Devolve o fim da resposta: se deu certo, o texto e o custo.
-fn follow(line: &str, root: &str, activity: &Mutex<Activity>, feature: &mut Option<String>) -> Option<(bool, String, Option<f64>)> {
-    let e: Value = serde_json::from_str(line).ok()?;
-    let own = e["parent_tool_use_id"].is_null();
-    match e["type"].as_str()? {
-        "stream_event" if own => {
-            if let Some(text) = e["event"]["delta"]["text"].as_str() {
-                let mut a = activity.lock().unwrap();
-                a.tool.clear();
-                a.text.push_str(text);
-            }
-        }
-        "assistant" => {
-            let mut a = activity.lock().unwrap();
-            if own {
-                // A mensagem completa já está no histórico.
-                a.text.clear();
-            }
-            for b in e["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
-                let input = &b["input"];
-                let raw = input["file_path"].as_str().or_else(|| input["description"].as_str()).unwrap_or("");
-                let rel = raw.strip_prefix(root).map(|r| r.trim_start_matches('/')).unwrap_or(raw);
-                a.tool = b["name"].as_str().unwrap_or("").into();
-                a.target = crate::ssh::cut(rel, 160);
-                if let Some((slug, _)) = rel.strip_prefix(".spec/features/").and_then(|r| r.split_once('/')) {
-                    if matches!(a.tool.as_str(), "Write" | "Edit") {
-                        feature.get_or_insert(slug.into());
-                    }
-                }
-            }
-        }
-        "result" => return Some((e["is_error"] != true && e["subtype"] == "success", e["result"].as_str().unwrap_or("").into(), e["total_cost_usd"].as_f64())),
-        _ => {}
-    }
-    None
-}
-
-fn exchange(launch: &Launch, session: &str, resume: bool, message: &str, live: &Live, feature: &mut Option<String>) -> End {
-    let fail = |error: String, cost| End { status: "failed", error, cost };
-    let mut child = match command(launch, session, resume).spawn() {
-        Ok(child) => child,
-        Err(e) => return fail(tr!("Não consegui abrir o Claude Code: {e}", "Could not open Claude Code: {e}"), None),
-    };
-    let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
-        crate::ai::kill(&mut child);
-        return fail(ts!("Não consegui falar com o Claude Code.", "Could not talk to Claude Code.").into(), None);
-    };
-    let text = message.to_string();
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(text.as_bytes());
-    });
-    let errors = Arc::new(Mutex::new(String::new()));
-    let kept = errors.clone();
-    std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stderr.take(64 * 1024)).lines().map_while(Result::ok) {
-            let mut all = kept.lock().unwrap();
-            all.push_str(&line);
-            all.push('\n');
-        }
-    });
-    let (send, lines) = mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        let mut reader = std::io::BufReader::new(stdout);
-        let mut bytes = Vec::new();
-        while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
-            if send.send(String::from_utf8_lossy(&bytes).into_owned()).is_err() {
-                break;
-            }
-            bytes.clear();
-        }
-    });
-
-    let mut heard = Instant::now();
-    let mut done = None;
-    let mut stop = None;
-    loop {
-        if live.cancel.load(Ordering::SeqCst) || live.closing.load(Ordering::SeqCst) {
-            let status = if live.closing.load(Ordering::SeqCst) { "interrupted" } else { "canceled" };
-            stop = Some(End { status, error: String::new(), cost: None });
-            break;
-        }
-        if done.is_some() && heard.elapsed() > LEAVE {
-            break;
-        }
-        if done.is_none() && heard.elapsed() > launch.idle {
-            stop = Some(fail(tr!("O Claude Code ficou {} minutos sem dar sinal e foi parado.", "Claude Code gave no sign for {} minutes and was stopped.", (launch.idle.as_secs() / 60).max(1)), None));
-            break;
-        }
-        match lines.recv_timeout(Duration::from_millis(100)) {
-            Ok(line) => {
-                if let Some(end) = follow(&line, &launch.dir, &live.activity, feature) {
-                    done = Some(end);
-                }
-                heard = Instant::now();
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    // Sempre pelo grupo: um comando que a IA deixou aberto não pode sobrar.
-    crate::ai::kill(&mut child);
-    if let Some((true, _, cost)) = done {
-        return End { status: "waiting", error: String::new(), cost };
-    }
-    if let Some(end) = stop {
-        return end;
-    }
-    let (text, cost) = done.map(|(_, text, cost)| (text, cost)).unwrap_or_default();
-    let detail = if text.trim().is_empty() { errors.lock().unwrap().clone() } else { text };
-    let detail = crate::ssh::cut(&crate::remote::redact(detail.trim()), 600);
-    fail(if detail.is_empty() { ts!("O Claude Code parou sem responder.", "Claude Code stopped without answering.").into() } else { detail }, cost)
-}
-
 // ---------------------------------------------------------------- as conversas em andamento
 
 type Db = Arc<Mutex<Connection>>;
@@ -325,26 +147,26 @@ pub type Notify = Arc<dyn Fn(&Talk) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct Talks {
-    live: Arc<Mutex<HashMap<i64, Arc<Live>>>>,
+    live: Lives<i64>,
 }
 
 impl Talks {
     pub fn any(&self) -> bool {
-        !self.live.lock().unwrap().is_empty()
+        self.live.any()
     }
 
     pub fn busy(&self, project: i64) -> bool {
-        self.live.lock().unwrap().values().any(|l| l.project == project)
+        self.live.busy(project)
     }
 
     pub fn activity(&self, id: i64) -> Option<Activity> {
-        self.live.lock().unwrap().get(&id).map(|l| l.activity.lock().unwrap().clone())
+        self.live.activity(&id)
     }
 
     /// Uma por projeto: as etapas mexem nos mesmos documentos.
     pub fn say(&self, db: &Db, launch: Launch, id: i64, message: String, notify: Notify) -> Result<(), String> {
         let (talk, live) = {
-            let mut all = self.live.lock().unwrap();
+            let mut all = self.live.lock();
             let db = db.lock().unwrap();
             let talk = get(&db, id)?;
             if talk.status == "terminal" {
@@ -354,7 +176,7 @@ impl Talks {
                 return Err(ts!("O Claude ainda está respondendo neste projeto. Espere ou cancele.", "Claude is still answering in this project. Wait or cancel.").into());
             }
             db.execute("UPDATE harness_talks SET status = 'running', error = '', pending = ?2, updated_at = ?3 WHERE id = ?1", params![id, message, crate::now()]).map_err(err)?;
-            let live = Arc::new(Live { project: talk.project_id, activity: Mutex::new(Activity { started_at: crate::now(), ..Default::default() }), ..Default::default() });
+            let live = engine::Live::new(talk.project_id);
             all.insert(id, live.clone());
             (talk, live)
         };
@@ -363,8 +185,15 @@ impl Talks {
             let root = PathBuf::from(&launch.dir);
             let before = docs::slugs(&root);
             let resume = history::file(&launch.home, &talk.session).is_some();
-            let mut feature = None;
-            let end = exchange(&launch, &talk.session, resume, &message, &live, &mut feature);
+            let mut feature: Option<String> = None;
+            let call = Call { claude: &launch.claude, dir: &launch.dir, args: args(&launch, &talk.session, resume), idle: launch.idle, no_mentions: false };
+            let end = engine::exchange(&call, &message, &live, &mut |tool, file| {
+                if let Some((slug, _)) = file.strip_prefix(".spec/features/").and_then(|r| r.split_once('/')) {
+                    if matches!(tool, "Write" | "Edit") {
+                        feature.get_or_insert(slug.into());
+                    }
+                }
+            });
             if talk.step == Step::Plan && talk.feature.is_empty() {
                 // Os subagentes também criam a pasta.
                 let mut new = docs::slugs(&root).into_iter().filter(|s| !before.contains(s));
@@ -374,7 +203,7 @@ impl Talks {
             }
             {
                 // Nesta ordem de travas, como em `say`.
-                let mut all = all.lock().unwrap();
+                let mut all = all.lock();
                 let db = db.lock().unwrap();
                 let _ = db.execute(
                     "UPDATE harness_talks SET status = ?2, error = ?3, cost = COALESCE(?4, cost), feature = COALESCE(?5, feature), pending = CASE WHEN ?2 = 'waiting' THEN '' ELSE pending END, updated_at = ?6 WHERE id = ?1",
@@ -391,26 +220,15 @@ impl Talks {
     }
 
     pub fn cancel(&self, id: i64) {
-        if let Some(live) = self.live.lock().unwrap().get(&id) {
-            live.cancel.store(true, Ordering::SeqCst);
-        }
+        self.live.cancel(&id);
     }
 
     pub fn cancel_project(&self, project: i64) {
-        for live in self.live.lock().unwrap().values().filter(|l| l.project == project) {
-            live.cancel.store(true, Ordering::SeqCst);
-        }
+        self.live.cancel_project(project);
     }
 
-    /// O app está saindo: espera as conversas pararem, para não deixar a IA rodando sozinha.
     pub fn shutdown(&self) {
-        for live in self.live.lock().unwrap().values() {
-            live.closing.store(true, Ordering::SeqCst);
-        }
-        let started = Instant::now();
-        while self.any() && started.elapsed() < Duration::from_secs(4) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        self.live.shutdown();
     }
 }
 

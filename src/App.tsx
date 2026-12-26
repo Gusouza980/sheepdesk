@@ -40,6 +40,7 @@ import { serversApi, type Server } from "./servers";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
 const TaskStart = lazy(() => import("./TaskStart"));
+const WorkTalk = lazy(() => import("./WorkTalk"));
 const DigestScreen = lazy(() => import("./DigestScreen"));
 const PlanningTab = lazy(() => import("./PlanningTab"));
 const GitTab = lazy(() => import("./GitTab"));
@@ -115,6 +116,7 @@ import {
   SheepLogo,
 } from "./Icons";
 import { useHarnessNotices } from "./harness";
+import { openTalk, useOpenTalk, useTalkNotices } from "./talk";
 import { useInboxCount } from "./inbox";
 import { decimal, isBackendMessage, language, tr } from "./i18n";
 
@@ -185,6 +187,8 @@ export default function App() {
   const names = useRef(new Map<number, string>());
   names.current = new Map(data?.projects.map((p) => [p.id, p.name]));
   useHarnessNotices(useCallback((id: number) => names.current.get(id) ?? "", []));
+  useTalkNotices();
+  const talking = useOpenTalk();
   /** Muda a cada clique no aviso ou num resultado do resumo. `run`: o resultado a abrir. */
   const [routinesHome, setRoutinesHome] = useState<{ n: number; run?: number }>({ n: 0 });
   const openRoutines = useCallback((run?: number) => {
@@ -1605,11 +1609,35 @@ export default function App() {
               openProject(id);
               setTab("plan");
             }}
+            talking={() => {
+              setTaskLaunching(null);
+              void store.reload();
+              void reload(true);
+            }}
             started={(id) => {
               setTaskLaunching(null);
               void store.reload();
               // A branch do projeto pode ter mudado.
               void reload(true);
+              openProject(id);
+              setTab("terminals");
+            }}
+          />
+        </Suspense>
+      )}
+
+      {talking && (
+        <Suspense fallback={null}>
+          <WorkTalk
+            key={talking}
+            id={talking}
+            close={() => openTalk(null)}
+            openWork={(s) => {
+              openTalk(null);
+              openAiHub("sessions", { projectId: s.project_id, open: s.id });
+            }}
+            goTerminals={(id) => {
+              openTalk(null);
               openProject(id);
               setTab("terminals");
             }}

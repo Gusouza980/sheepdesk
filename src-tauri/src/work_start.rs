@@ -3,7 +3,9 @@
 
 use crate::ai_sessions::{self as sessions, AiSessionRecord};
 use crate::git::Repo;
-use crate::harness::run::{main_branch, protected};
+use crate::harness::run::{main_branch, protected, sail, test_command};
+use crate::work::Steps;
+use crate::work_talk;
 use crate::{blocking, App};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -31,8 +33,16 @@ pub struct Flow {
     pub accept_full: bool,
     /// Contar o tempo na tarefa.
     pub timer: bool,
-    /// Levar o cartão para "em andamento".
+    /// Mover o cartão da tarefa junto com o trabalho.
     pub advance: bool,
+    /// Conversar no app, em vez de abrir no terminal.
+    pub talk: bool,
+    /// Ao terminar: rodar este comando e fazer o commit.
+    pub tests: bool,
+    pub test_cmd: String,
+    pub commit: bool,
+    /// Liberar os endereços de onde o projeto baixa dependências.
+    pub installs: bool,
 }
 
 /// A pasta do projeto, pronta para a IA.
@@ -86,6 +96,50 @@ pub fn prepare(repo: &Repo, locked: &[String], place: Place, branch: &str, base:
     Ok(Ready { branch: branch.into(), base: base.into(), start: String::new() })
 }
 
+/// A conversa no app tem as suas condições: aqui, antes de criar qualquer coisa.
+pub fn can_talk(agent: &str, mode: &str, flow: &Flow) -> Result<(), String> {
+    if agent.trim() != "claude" || mode.trim() != "default" {
+        return Err(ts!("A conversa no app é só com o Claude e com a proteção ligada. Nos outros casos, use o terminal.", "The conversation in the app is only with Claude and with the protection on. In other cases, use the terminal.").into());
+    }
+    if flow.test_cmd.contains(['\n', '\r', '\0']) || (flow.tests && flow.test_cmd.trim().is_empty()) {
+        return Err(ts!("Escreva o comando de teste em uma linha.", "Write the test command on one line.").into());
+    }
+    if !work_talk::supported() {
+        return Err(ts!("A proteção dos comandos não funciona neste computador. Comece pelo terminal.", "The command protection does not work on this computer. Start in the terminal.").into());
+    }
+    Ok(())
+}
+
+/// Guarda as escolhas e manda o pedido. A partir daqui o trabalho existe: um erro fica na conversa dele.
+pub fn talk(a: &App, s: &AiSessionRecord, flow: &Flow) -> Result<(), String> {
+    let host = sessions::host_dir_for_runner(a.repo(s.project_id)?.runner(), &s.worktree_path);
+    let code = crate::work::code_of(&sessions::open_worktree_repo(a.repo(s.project_id)?.runner(), &s.worktree_path)?, &host)?;
+    let domains = if flow.installs { work_talk::registries(std::path::Path::new(&host)) } else { Vec::new() };
+    let steps = Steps { tests: flow.tests, command: flow.test_cmd.trim().into(), commit: flow.commit, timer: flow.timer, domains };
+    let message = crate::claude_talk::as_answer(&s.prompt);
+    {
+        let db = a.db.lock().unwrap();
+        crate::work::change(&db, &s.id, |w| w.steps = Some(steps))?;
+        work_talk::create(&db, &s.id, &message, &code)?;
+    }
+    if let Err(e) = work_talk::say(a, &s.id, message) {
+        a.db.lock().unwrap().execute("UPDATE ai_session_talks SET status = 'failed', error = ?2 WHERE session_id = ?1", rusqlite::params![s.id, e]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// A IA de outra conversa está mexendo na pasta do projeto agora.
+pub fn no_talk(a: &App, project: i64, except: &str) -> Result<(), String> {
+    let Ok(repo) = a.repo(project) else { return Ok(()) };
+    let going = a.work_talks.of(project);
+    let db = a.db.lock().unwrap();
+    let found = going.iter().filter(|id| *id != except).filter_map(|id| sessions::get_session(&db, id).ok()).find(|s| sessions::at_home(&repo, &s.worktree_path));
+    match found {
+        Some(s) => Err(tr!("A IA de uma tarefa está trabalhando na pasta deste projeto, na branch `{}`. Espere ou cancele.", "The AI of a task is working in this project's folder, on branch `{}`. Wait or cancel.", s.branch)),
+        None => Ok(()),
+    }
+}
+
 /// O trabalho com terminal aberto na pasta do projeto, fora `except`.
 fn occupant(a: &App, project: i64, except: &str) -> Option<AiSessionRecord> {
     let open = a.terminals.works();
@@ -109,6 +163,7 @@ pub fn free(a: &App, project: i64, except: &str) -> Result<(), String> {
 }
 
 pub fn no_terminal(a: &App, project: i64, except: &str) -> Result<(), String> {
+    no_talk(a, project, except)?;
     match occupant(a, project, except) {
         Some(s) => Err(tr!("Já há uma IA com terminal aberto na pasta deste projeto, na branch `{}`. Termine e feche o terminal dela antes.", "There is already an AI with an open terminal in this project's folder, on branch `{}`. Finish and close its terminal first.", s.branch)),
         None => Ok(()),
@@ -141,6 +196,13 @@ pub struct FlowInfo {
     files: usize,
     /// Por que a pasta do projeto não pode ser usada agora.
     busy: Option<String>,
+    /// Dá para conversar com o Claude dentro do app.
+    talk: bool,
+    /// O comando de teste que o projeto parece ter.
+    test_cmd: String,
+    sail: bool,
+    /// De onde o projeto baixa dependências.
+    registries: Vec<String>,
 }
 
 #[tauri::command]
@@ -151,7 +213,8 @@ pub async fn ai_flow_info(app: State<'_, App>, project_id: i64) -> Result<FlowIn
         let head = repo.changes()?;
         let shared = protected(&repo, &locked, &head.branch);
         let branch = if head.branch.starts_with('(') { String::new() } else { head.branch };
-        Ok(FlowInfo { branch, shared, main: main_branch(&repo), files: head.files.len(), busy: free(&a, project_id, "").err() })
+        let root = std::path::PathBuf::from(sessions::host_dir_for_runner(repo.runner(), repo.dir()));
+        Ok(FlowInfo { talk: work_talk::supported(), test_cmd: test_command(&root), sail: sail(&root), registries: work_talk::registries(&root), branch, shared, main: main_branch(&repo), files: head.files.len(), busy: free(&a, project_id, "").err() })
     })
     .await
 }

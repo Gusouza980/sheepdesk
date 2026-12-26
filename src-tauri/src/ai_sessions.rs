@@ -24,6 +24,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 pub fn prepare(db: &Connection) -> Result<(), String> {
+    // As conversas nascem e somem com os trabalhos.
+    db.execute_batch(crate::work_talk::SCHEMA).map_err(err)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS ai_agent_sessions (
             id TEXT PRIMARY KEY,
@@ -678,6 +680,7 @@ pub(crate) fn delete_session_db(db: &Connection, id: &str) -> Result<(), String>
         .map_err(err)?;
     db.execute("DELETE FROM ai_session_work WHERE session_id = ?1", [id])
         .map_err(err)?;
+    crate::work_talk::forget(db, id)?;
     // Um erro que aponte para um trabalho apagado só deixa de mostrá-lo: não impede apagar.
     let _ = crate::errors::unlink_session(db, id);
     db.execute("DELETE FROM ai_agent_sessions WHERE id = ?1", [id])
@@ -802,10 +805,20 @@ pub(crate) fn at_hand(repo: &Repo, s: &AiSessionRecord) -> bool {
     worktree_exists_on_disk(repo.runner(), &s.worktree_path) && (!at_home(repo, &s.worktree_path) || repo.head().is_ok_and(|h| h.branch == s.branch))
 }
 
-/// O ralph está trabalhando nesta pasta: mexer agora entraria no commit dele.
+pub(crate) fn working() -> String {
+    ts!("A IA está trabalhando aqui agora. Espere ou cancele a resposta.", "The AI is working here right now. Wait or cancel the answer.").into()
+}
+
+/// O ralph ou a IA da conversa estão trabalhando nesta pasta: mexer agora se misturaria com o que fazem.
 pub(crate) fn idle(a: &App, s: &AiSessionRecord) -> Result<(), String> {
-    if a.harness_runs.busy(s.project_id) && a.repo(s.project_id).is_ok_and(|r| at_home(&r, &s.worktree_path)) {
-        return Err(crate::harness::running());
+    if a.work_talks.active(&s.id) {
+        return Err(working());
+    }
+    if a.repo(s.project_id).is_ok_and(|r| at_home(&r, &s.worktree_path)) {
+        if a.harness_runs.busy(s.project_id) {
+            return Err(crate::harness::running());
+        }
+        work_start::no_talk(a, s.project_id, &s.id)?;
     }
     Ok(())
 }
@@ -1030,6 +1043,9 @@ pub async fn ai_worktree_create_session(
     blocking(app, move |a| {
         let from_issue = issue.is_some() || task_id.is_some_and(|t| crate::tasks::from_issue(&a.db.lock().unwrap(), t));
         work_start::full_access(&permission_mode, from_issue, flow.accept_full)?;
+        if flow.talk {
+            work_start::can_talk(&agent, &permission_mode, &flow)?;
+        }
         let made = create_session_sync(
             &a,
             project_id,
@@ -1044,14 +1060,21 @@ pub async fn ai_worktree_create_session(
             &flow,
         )?;
         if let Some(task) = task_id {
+            let db = a.db.lock().unwrap();
             // O trabalho já existe: o cartão parado não é motivo para dizer que ele falhou.
-            let _ = crate::tasks::begin(&a.db.lock().unwrap(), task, flow.timer, flow.advance, now_unix());
+            let _ = crate::tasks::begin(&db, task, flow.timer, flow.advance, now_unix());
+            if flow.advance {
+                let _ = work::change(&db, &made.session.id, |w| w.advance = true).and_then(|_| crate::work_talk::card_starts(&db, &made.session.id, now_unix()));
+            }
         }
         if issue.is_some() {
             work::change(&a.db.lock().unwrap(), &made.session.id, |w| w.issue = issue)?;
         }
         if let Some(id) = error_id {
             crate::errors::link_session(&a.db.lock().unwrap(), id, &made.session.id)?;
+        }
+        if flow.talk {
+            work_start::talk(&a, &made.session, &flow)?;
         }
         Ok(made)
     })
@@ -1165,7 +1188,8 @@ fn view_of(a: &App, repo: Option<&Repo>, names: &HashMap<i64, String>, s: AiSess
     let runner = repo.map_or(Runner::Native, |r| r.runner().clone());
     let in_project = repo.is_some_and(|r| at_home(r, &s.worktree_path));
     let worktree_exists = repo.map_or_else(|| worktree_exists_on_disk(&runner, &s.worktree_path), |r| at_hand(r, &s));
-    let running = in_project && worktree_exists && a.harness_runs.busy(s.project_id);
+    let running = (in_project && worktree_exists && a.harness_runs.busy(s.project_id)) || a.work_talks.active(&s.id);
+    let inputs = work::Inputs { talk: inputs.talk.map(|t| crate::work_talk::settled(a, t)), ..inputs };
     let host = host_dir_for_runner(&runner, &s.worktree_path);
     let wt = worktree_exists.then(|| open_worktree_repo(&runner, &s.worktree_path).ok()).flatten();
     let compare = inputs.work.tests.is_some() || inputs.review.is_some() || inputs.work.trial.is_some();
@@ -1310,6 +1334,8 @@ fn merge_session_sync(a: &App, id: &str, remove_worktree: bool) -> Result<String
     if a.harness_runs.busy(session.project_id) {
         return Err(crate::harness::running());
     }
+    work_start::no_talk(a, session.project_id, "")?;
+    idle(a, &session)?;
     let home = at_home(&repo, &session.worktree_path);
     if at_hand(&repo, &session) {
         let wt_repo = open_worktree_repo(repo.runner(), &session.worktree_path)?;
@@ -1331,6 +1357,7 @@ fn merge_session_sync(a: &App, id: &str, remove_worktree: bool) -> Result<String
         let db = a.db.lock().unwrap();
         update_session_status_db(&db, &session.id, "merged", now_unix())?;
     }
+    a.card_goes(&session.id, crate::tasks::DONE);
 
     if remove_worktree && !home {
         // O merge já entrou: a falha ao remover é contada, sem fingir que o merge falhou.

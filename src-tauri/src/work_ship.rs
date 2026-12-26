@@ -237,10 +237,20 @@ pub async fn ai_work_refresh(app: State<'_, App>, ids: Vec<String>, max_age: i64
                     // Sem achar pela branch, o que já se sabia continua valendo.
                     let next = found.or_else(|| w.pull.clone().map(|p| PullRef { read_at: now, ..p }));
                     out.changed |= next != w.pull;
+                    // Só na virada: um ajuste em andamento num PR já aberto não volta para a revisão sozinho.
+                    let turned = next.as_ref().filter(|p| w.pull.as_ref().is_none_or(|old| old.state != p.state));
+                    let column = turned.and_then(|p| match p.state.as_str() {
+                        "merged" => Some(crate::tasks::DONE),
+                        "open" => Some(crate::tasks::REVIEW),
+                        _ => None,
+                    });
                     work::change(&a.db.lock().unwrap(), &id, |w| {
                         w.pull = next;
                         w.looked_at = now;
                     })?;
+                    if let Some(column) = column {
+                        a.card_goes(&id, column);
+                    }
                 }
                 Err(e) => out.errors.push((id, with_context(e, owner, name, source))),
             }
@@ -422,6 +432,7 @@ pub(crate) fn ship(a: &App, id: &str, token: &str, leave_out: bool, title: &str,
     let now = sessions::now_unix();
     let save = |p: PullRef| -> Result<PullRef, String> {
         work::change(&a.db.lock().unwrap(), id, |w| w.pull = Some(p.clone()))?;
+        a.card_goes(id, crate::tasks::REVIEW);
         Ok(p)
     };
     if let Some(p) = w.pull.filter(|p| p.state == "open") {

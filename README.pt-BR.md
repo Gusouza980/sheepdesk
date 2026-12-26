@@ -99,7 +99,7 @@ Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mu
 - **Limites das assinaturas** de Claude Code, Codex e Cursor: quanto já usou e quando reinicia
 - **Consumo e custos** por projeto, modelo, provedor e origem, com orçamentos
 - **Sessões em worktrees**: rode um agente numa branch isolada, veja o diff, rode os testes e então faça o merge ou abra o PR
-- **Trabalhar com IA** direto no cartão da tarefa: edite o pedido, escolha entre pasta separada, branch nova ou a branch atual, e veja o que vai acontecer antes de começar
+- **Trabalhar com IA** direto no cartão da tarefa: edite o pedido, escolha entre pasta separada, branch nova ou a branch atual, e veja o que vai acontecer antes de começar. Com o Claude, a conversa é no próprio app: ele avisa quando a IA termina ou precisa de você, roda os testes, prepara o commit e move o cartão
 - **Da tarefa ao PR**: comece por uma tarefa ou issue e acompanhe cada trabalho pelas verificações, a sua revisão, o PR e o merge. Você confirma o que é enviado, e limpar nunca joga fora trabalho não enviado sem perguntar
 - **Testar na prática**: abra o projeto na branch do trabalho, use no navegador e aprove, ou peça as mudanças à IA com as suas palavras
 - **Instruções e MCP** dos seus agentes em um lugar

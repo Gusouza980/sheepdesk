@@ -10,6 +10,7 @@ mod appimage;
 mod assistant;
 mod audit;
 mod awake;
+mod claude_talk;
 mod clone;
 mod compose_run;
 mod config_io;
@@ -68,6 +69,7 @@ mod work;
 mod work_clean;
 mod work_ship;
 mod work_start;
+mod work_talk;
 mod work_try;
 
 use awake::Awake;
@@ -121,6 +123,7 @@ struct App {
     routines: routines::Watch,
     harness: harness::Talks,
     harness_runs: harness::Runs,
+    work_talks: work_talk::WorkTalks,
 }
 
 #[derive(Serialize)]
@@ -427,6 +430,21 @@ impl App {
     }
 
     /// Atualiza a lista de commits da tarefa; sem a branch, mantém o que já estava guardado.
+    /// O trabalho avançou: o cartão da tarefa vai junto, se a pessoa deixou e não o moveu.
+    fn card_goes(&self, id: &str, to: i64) {
+        let task = {
+            let db = self.db.lock().unwrap();
+            if !work_talk::card_goes(&db, id, to, now()).unwrap_or(false) {
+                return;
+            }
+            ai_sessions::get_session(&db, id).ok().and_then(|s| s.task_id)
+        };
+        if let Some(task) = task.filter(|_| to == tasks::DONE) {
+            let _ = self.refresh_commits(task);
+        }
+        let _ = self.handle.emit("tasks-changed", ());
+    }
+
     fn refresh_commits(&self, task: i64) -> Result<(), String> {
         let (project, branch) = tasks::branch_of(&self.db.lock().unwrap(), task)?;
         let Some((branch, base)) = branch else { return Ok(()) };
@@ -497,6 +515,7 @@ async fn remove_project(app: State<'_, App>, id: i64) -> Result<(), String> {
         a.cache.lock().unwrap().remove(&id);
         a.remote.digest_forget_project(id);
         a.harness.cancel_project(id);
+        a.work_talks.cancel_project(id);
         a.harness_runs.stop(id);
         let db = a.db.lock().unwrap();
         db::remove(&db, id)?;
@@ -946,6 +965,9 @@ async fn term_open(
 ) -> Result<u32, String> {
     blocking(app, move |a| {
         if let Some(work) = &work {
+            if a.work_talks.active(work) {
+                return Err(ai_sessions::working());
+            }
             let s = ai_sessions::get_session(&a.db.lock().unwrap(), work)?;
             if a.repo(s.project_id).is_ok_and(|r| ai_sessions::at_home(&r, &s.worktree_path)) {
                 work_start::free(&a, s.project_id, work)?;
@@ -1382,6 +1404,7 @@ pub fn run() {
                 routines: Default::default(),
                 harness: Default::default(),
                 harness_runs: Default::default(),
+                work_talks: Default::default(),
             };
             remote::start(state.clone());
             servers::start(&state);
@@ -1398,7 +1421,7 @@ pub fn run() {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() || app.harness_runs.any() {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() || app.harness_runs.any() || app.work_talks.any() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1807,6 +1830,13 @@ pub fn run() {
             work::ai_session_resume,
             work::ai_session_open_editor,
             work_start::ai_flow_info,
+            work_talk::ai_talk,
+            work_talk::ai_talk_send,
+            work_talk::ai_talk_retry,
+            work_talk::ai_talk_cancel,
+            work_talk::ai_talk_terminal,
+            work::ai_session_commit_plan,
+            work::ai_work_one,
             work_clean::ai_session_loss,
             work_clean::ai_session_cleanup,
             work_ship::ai_work_refresh,
@@ -1899,6 +1929,7 @@ pub fn run() {
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 routines::shutdown(&state);
                 state.harness.shutdown();
+                state.work_talks.shutdown();
                 state.harness_runs.shutdown();
                 state.terminals.close_all();
                 logs::shutdown();

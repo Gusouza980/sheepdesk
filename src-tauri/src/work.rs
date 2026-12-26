@@ -4,11 +4,13 @@
 use crate::ai_sessions::{self as sessions, AiSessionRecord, WorktreeCrossReview};
 use crate::git::{FileChange, Repo};
 use crate::team_review::untrusted;
+use crate::work_talk::{self, Talk};
 use crate::{blocking, App};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::Mutex;
 use tauri::State;
 
 /// Um registro por sessão, em JSON: campos novos entram com `serde(default)` e os antigos continuam lidos.
@@ -94,6 +96,25 @@ pub struct Work {
     pub start: String,
     /// O arquivo de fases que o ralph executa neste trabalho.
     pub plan: String,
+    /// O que fazer quando a IA termina. Só nos trabalhos com conversa no app.
+    pub steps: Option<Steps>,
+    /// O cartão da tarefa anda junto com o trabalho.
+    pub advance: bool,
+    /// Onde o app deixou o cartão: fora dali, foi a pessoa que o moveu.
+    pub card: Option<i64>,
+}
+
+/// As escolhas de "Ao terminar".
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Steps {
+    pub tests: bool,
+    pub command: String,
+    pub commit: bool,
+    /// Contar o tempo enquanto a IA trabalha.
+    pub timer: bool,
+    /// Endereços liberados para instalar dependências.
+    pub domains: Vec<String>,
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -401,6 +422,9 @@ pub struct WorkView {
     pub plan: String,
     /// A branch já existia antes do trabalho: limpar não a apaga.
     pub borrowed: bool,
+    /// A conversa no app, quando o trabalho tem uma.
+    pub talk: Option<Talk>,
+    pub steps: Option<Steps>,
     pub stages: Stages,
 }
 
@@ -465,6 +489,10 @@ fn task_of(db: &Connection, id: Option<i64>) -> Option<(String, bool)> {
     db.query_row("SELECT title, status FROM tasks WHERE id = ?1", [id?], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == crate::tasks::DONE))).optional().ok()?
 }
 
+pub(crate) fn task_title(db: &Connection, id: Option<i64>) -> Option<String> {
+    task_of(db, id).map(|t| t.0)
+}
+
 /// Só o que pede correção conta: sugestões baixas não seguram o trabalho.
 pub(crate) fn actionable(review: &crate::review::Review) -> usize {
     review.findings.iter().filter(|f| matches!(f.severity.as_str(), "urgente" | "alto" | "medio")).count()
@@ -476,6 +504,7 @@ pub(crate) struct Inputs {
     pub task: Option<(String, bool)>,
     /// O projeto tem uma verificação própria configurada no playbook.
     pub playbook: bool,
+    pub talk: Option<Talk>,
 }
 
 pub(crate) fn inputs(db: &Connection, s: &AiSessionRecord) -> Result<Inputs, String> {
@@ -485,12 +514,13 @@ pub(crate) fn inputs(db: &Connection, s: &AiSessionRecord) -> Result<Inputs, Str
         review: sessions::get_cross_review_db(db, &s.id)?,
         task: task_of(db, s.task_id),
         playbook: !playbook.custom_command.trim().is_empty(),
+        talk: work_talk::find(db, &s.id)?,
     })
 }
 
 /// `team`: o que o pré-review da equipe diz desta branch, quando o projeto usa.
 pub(crate) fn view(s: &AiSessionRecord, i: Inputs, seen: &Seen, has_tests: bool, team: impl FnOnce() -> Option<&'static str>) -> WorkView {
-    let Inputs { work, review, task, playbook } = i;
+    let Inputs { work, review, task, playbook, talk } = i;
     let tests = match &work.tests {
         None if !has_tests => Mark::None,
         t => mark(t.as_ref().map(|t| t.ok), t.as_ref().map_or("", |t| t.code.as_str()), &seen.code),
@@ -521,6 +551,8 @@ pub(crate) fn view(s: &AiSessionRecord, i: Inputs, seen: &Seen, has_tests: bool,
         playbook,
         borrowed: !work.start.is_empty(),
         plan: work.plan,
+        talk,
+        steps: work.steps,
         stages,
     }
 }
@@ -536,12 +568,16 @@ pub(crate) fn tidy_output(raw: &str) -> String {
 
 /// Roda uma verificação e guarda o resultado com o código em que ele vale.
 pub(crate) fn checked<T>(a: &App, id: &str, repo: &Repo, host: &str, run: impl FnOnce() -> Result<T, String>, read: impl FnOnce(&T) -> Option<Check>) -> Result<T, String> {
+    checked_in(&a.db, id, repo, host, run, read)
+}
+
+pub(crate) fn checked_in<T>(db: &Mutex<Connection>, id: &str, repo: &Repo, host: &str, run: impl FnOnce() -> Result<T, String>, read: impl FnOnce(&T) -> Option<Check>) -> Result<T, String> {
     let before = code_of(repo, host).unwrap_or_default();
     let out = run()?;
     if let Some(check) = read(&out) {
         let moved = code_of(repo, host).unwrap_or_default() != before;
         let check = Check { output: tidy_output(&check.output), code: before, moved, at: sessions::now_unix(), ..check };
-        change(&a.db.lock().unwrap(), id, |w| w.tests = Some(check))?;
+        change(&db.lock().unwrap(), id, |w| w.tests = Some(check))?;
     }
     Ok(out)
 }
@@ -563,25 +599,65 @@ pub(crate) fn commit(repo: &Repo, host: &str, branch: &str, message: &str) -> Re
     Ok((before, if same { Some(repo.head_sha()?) } else { None }))
 }
 
+/// O commit de um trabalho, levando junto os resultados que valiam para o mesmo conteúdo.
+pub(crate) fn commit_work(db: &Mutex<Connection>, id: &str, repo: &Repo, host: &str, branch: &str, message: &str) -> Result<(), String> {
+    let (before, after) = commit(repo, host, branch, message)?;
+    let db = db.lock().unwrap();
+    let Some(after) = after else { return work_talk::committed(&db, id, "", "") };
+    change(&db, id, |w| {
+        if let Some(t) = w.tests.as_mut().filter(|t| t.code == before) {
+            t.code = after.clone();
+        }
+        if let Some(t) = w.trial.as_mut().filter(|t| t.code == before) {
+            t.code = after.clone();
+        }
+    })?;
+    work_talk::committed(&db, id, &before, &after)?;
+    db.execute("UPDATE ai_session_reviews SET code = ?3 WHERE session_id = ?1 AND code = ?2", params![id, before, after]).map(|_| ()).map_err(err)
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommitPlan {
+    pub files: Vec<String>,
+    /// Assina os arquivos mostrados, com o conteúdo de agora.
+    pub token: String,
+}
+
+pub(crate) fn commit_plan(repo: &Repo, host: &str) -> Result<CommitPlan, String> {
+    Ok(CommitPlan { token: code_of(repo, host)?, files: repo.changes()?.files.into_iter().map(|f| f.path).collect() })
+}
+
+/// Só faz o commit do que a pessoa viu.
+pub(crate) fn commit_seen(db: &Mutex<Connection>, id: &str, repo: &Repo, host: &str, branch: &str, message: &str, token: &str) -> Result<(), String> {
+    if code_of(repo, host)? != token {
+        return Err(ts!("Os arquivos mudaram desde que a lista foi mostrada. Nada foi para commit. Confira de novo.", "The files changed since the list was shown. Nothing was committed. Check again.").into());
+    }
+    commit_work(db, id, repo, host, branch, message)
+}
+
 #[tauri::command]
-pub async fn ai_session_commit(app: State<'_, App>, id: String, message: String) -> Result<(), String> {
+pub async fn ai_session_commit_plan(app: State<'_, App>, id: String) -> Result<CommitPlan, String> {
+    blocking(app, move |a| {
+        let (_, at) = sessions::resolve_session_worktree(&a, &id)?;
+        commit_plan(&crate::git::locate(&at)?, &at.host_dir)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_session_commit(app: State<'_, App>, id: String, message: String, token: String) -> Result<(), String> {
     blocking(app, move |a| {
         let (s, at) = sessions::resolve_session_worktree(&a, &id)?;
         sessions::idle(&a, &s)?;
-        let (before, after) = commit(&crate::git::locate(&at)?, &at.host_dir, &s.branch, &message)?;
-        let Some(after) = after else { return Ok(()) };
-        let db = a.db.lock().unwrap();
-        change(&db, &id, |w| {
-            if let Some(t) = w.tests.as_mut().filter(|t| t.code == before) {
-                t.code = after.clone();
-            }
-            if let Some(t) = w.trial.as_mut().filter(|t| t.code == before) {
-                t.code = after.clone();
-            }
-        })?;
-        db.execute("UPDATE ai_session_reviews SET code = ?3 WHERE session_id = ?1 AND code = ?2", params![id, before, after]).map(|_| ()).map_err(err)
+        commit_seen(&a.db, &id, &crate::git::locate(&at)?, &at.host_dir, &s.branch, &message, &token)
     })
     .await
+}
+
+/// Um trabalho só, para quem já sabe qual.
+#[tauri::command]
+pub async fn ai_work_one(app: State<'_, App>, id: String) -> Result<Option<sessions::AiSessionView>, String> {
+    blocking(app, move |a| Ok(sessions::views(&a, |s, _| s.id == id)?.into_iter().next())).await
 }
 
 // Começar ------------------------------------------------------------------------------------------

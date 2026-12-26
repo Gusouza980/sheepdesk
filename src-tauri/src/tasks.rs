@@ -7,6 +7,7 @@ use serde::Serialize;
 
 /// Colunas do kanban: 0 a fazer, 1 em andamento, 2 em revisão, 3 concluído.
 pub const DOING: i64 = 1;
+pub const REVIEW: i64 = 2;
 pub const DONE: i64 = 3;
 
 pub const SCHEMA: &str = "
@@ -227,6 +228,16 @@ pub fn stop_timer(db: &Connection, now: i64) -> Result<(), String> {
     db.execute("UPDATE time_entries SET ended_at = ?1 WHERE ended_at IS NULL", [now])
         .map(|_| ())
         .map_err(err)
+}
+
+/// Para o cronômetro só se ele está nesta tarefa.
+pub fn stop_timer_of(db: &Connection, id: i64, now: i64) -> Result<(), String> {
+    db.execute("UPDATE time_entries SET ended_at = ?2 WHERE task_id = ?1 AND ended_at IS NULL", params![id, now]).map(|_| ()).map_err(err)
+}
+
+/// A coluna em que o cartão está.
+pub fn status_of(db: &Connection, id: i64) -> Option<i64> {
+    db.query_row("SELECT status FROM tasks WHERE id = ?1", [id], |r| r.get(0)).optional().ok().flatten()
 }
 
 pub fn timer_running(db: &Connection) -> bool {

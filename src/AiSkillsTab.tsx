@@ -4,6 +4,7 @@ import type { Project } from "./api";
 import type { SettingsView } from "./ai";
 import { IconCheck, IconCopy, IconPlay, IconPlus, IconRefresh, IconRotateCcw, IconSparkles, IconTrash } from "./Icons";
 import Markdown from "./Markdown";
+import ModelSelect from "./ModelSelect";
 import { notify } from "./notifications";
 import { tr } from "./i18n";
 
@@ -430,19 +431,7 @@ export default function AiSkillsTab({ projects }: Props) {
                         </option>
                       ))}
                     </select>
-                    <input
-                      list="skill-test-models"
-                      className="mono small"
-                      style={{ width: 170 }}
-                      value={testModel}
-                      onChange={(e) => setTestModel(e.target.value)}
-                      placeholder={tr.common.defaultModel}
-                    />
-                    <datalist id="skill-test-models">
-                      {activeProviderModels.map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
+                    <ModelSelect provider={testProvider} value={testModel} change={setTestModel} label={tr.aiSessions.model} known={activeProviderModels} />
                   </>
                 )}
               </div>

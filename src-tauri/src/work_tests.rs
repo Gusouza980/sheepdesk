@@ -242,12 +242,12 @@ fn banco_antigo_abre_e_o_resultado_antigo_conta_como_desatualizado() {
     assert_eq!(load(&db, "s1").unwrap(), Work::default());
     let review = sessions::get_cross_review_db(&db, "s1").unwrap().expect("a revisão antiga continua lida");
     assert_eq!(review.code, "");
-    let i = Inputs { work: Work::default(), review: Some(review), task: None, playbook: false };
+    let i = Inputs { work: Work::default(), review: Some(review), task: None, playbook: false, talk: None };
     let seen = Seen { folder: true, ahead: 1, code: "abc".into(), ..Default::default() };
     let v = view(&s, i, &seen, false, || None);
     assert_eq!((v.tests, v.review, v.stages.off.why), (Mark::None, Mark::Stale, Why::ReviewStale));
     assert_eq!((v.title.as_str(), v.trial), ("pedido", Mark::Missing));
-    let tried = |code: &str| Inputs { work: Work { trial: Some(Trial { ok: false, notes: "botão azul".into(), code: code.into(), at: 1 }), ..Work::default() }, review: None, task: None, playbook: false };
+    let tried = |code: &str| Inputs { work: Work { trial: Some(Trial { ok: false, notes: "botão azul".into(), code: code.into(), at: 1 }), ..Work::default() }, review: None, task: None, playbook: false, talk: None };
     assert_eq!(view(&s, tried("abc"), &seen, false, || None).trial, Mark::Failed);
     assert_eq!(view(&s, tried("velho"), &seen, false, || None).trial, Mark::Stale);
     assert!(trial_text("botão azul").contains("botão azul"));
@@ -280,7 +280,7 @@ fn pre_review_da_equipe_vale_como_revisao_so_do_que_tem_commit() {
     sessions::prepare(&db).unwrap();
     db.execute_batch("INSERT INTO ai_agent_sessions (id, project_id, agent, model, branch, base_branch, worktree_path, prompt, permission_mode, status, created_at, updated_at) VALUES ('s1', 1, 'claude', 'm', 'b', 'main', '/wt', '', 'default', 'done', 1, 1)").unwrap();
     let s = sessions::get_session(&db, "s1").unwrap();
-    let i = || Inputs { work: Work::default(), review: None, task: None, playbook: false };
+    let i = || Inputs { work: Work::default(), review: None, task: None, playbook: false, talk: None };
     let seen = Seen { folder: true, ahead: 1, ..Default::default() };
     assert_eq!(view(&s, i(), &seen, false, || Some("ok")).review, Mark::Ok);
     assert_eq!(view(&s, i(), &seen, false, || Some("stale")).review, Mark::Missing);

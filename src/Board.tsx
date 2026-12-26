@@ -4,9 +4,10 @@ import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
 import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconSparkles, IconTasks, IconTrash } from "./Icons";
 import Empty from "./Empty";
-import type { InitialLaunch } from "./AiSessionsTab";
+import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
 import IssuesModal from "./IssuesModal";
 import { stageOf, taskLaunch, useTaskWorks } from "./job";
+import { openTalk } from "./talk";
 import { WorkChip } from "./WorkSteps";
 import { isoDate, locale, tr } from "./i18n";
 
@@ -115,6 +116,9 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
   const [dragging, setDragging] = useState<number | null>(null);
 
   const works = useTaskWorks();
+  /** A conversa abre por cima do quadro; com PR ou sem conversa, o que interessa está na Central de IAs. */
+  const openChip = (project: number, work: AiSessionView) =>
+    work.work.talk && !["pull", "done"].includes(stageOf(work).step) ? openTalk(work.id) : onStartWithAi?.({ projectId: project, open: work.id });
   const openWork = (task: number) => {
     const work = works.get(task);
     return !!work && stageOf(work).step !== "done";
@@ -306,7 +310,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                         </button>
                       )
                     )}
-                    {onStartWithAi && works.has(t.id) && <WorkChip work={works.get(t.id)!} open={() => onStartWithAi({ projectId: t.project_id, open: works.get(t.id)!.id })} />}
+                    {onStartWithAi && works.has(t.id) && <WorkChip work={works.get(t.id)!} open={() => openChip(t.project_id, works.get(t.id)!)} />}
                     {onStartWithAi && status < 3 && hasGit(t.project_id) && !openWork(t.id) && (
                       <button type="button" className="work-ai" onClick={() => onStartWithAi(taskLaunch(t))}>
                         <IconSparkles size={13} /> {tr.taskFlow.title}

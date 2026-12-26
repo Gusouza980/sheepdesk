@@ -6,7 +6,7 @@ import type { Project } from "./api";
 import { visitPlanning } from "./harness";
 import LaunchSession from "./LaunchSession";
 
-export default function TaskStart({ launch, projects, counting, close, openWork, openPlanning, started }: {
+export default function TaskStart({ launch, projects, counting, close, openWork, openPlanning, started, talking }: {
   launch: InitialLaunch;
   projects: Project[];
   counting?: string;
@@ -14,6 +14,8 @@ export default function TaskStart({ launch, projects, counting, close, openWork,
   openWork: (id: string) => void;
   openPlanning: (project: number) => void;
   started: (project: number) => void;
+  /** A conversa abriu por cima: a pessoa continua onde está. */
+  talking: () => void;
 }) {
   const [tools, setTools] = useState<AiCliInfo[] | null>(null);
   useEffect(() => {
@@ -34,6 +36,7 @@ export default function TaskStart({ launch, projects, counting, close, openWork,
         visitPlanning(projectId, { seed: { taskId, issue, about: about! } });
         openPlanning(projectId);
       }}
+      onTalk={talking}
       onLaunched={(_, project) => started(project)}
     />
   );

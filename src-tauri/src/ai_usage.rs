@@ -190,7 +190,7 @@ fn claude_rates(m: &str, prompt_tokens: u64) -> Option<(f64, f64, f64, f64)> {
             (10.0, 50.0, 1.00, 12.50)
         }
     } else if m.contains("opus") {
-        if m.contains("opus-5-5") || m == "opus" {
+        if has(&["opus-5-5", "opus-5-6"]) || m == "opus" {
             (4.0, 20.0, 0.20, 5.0)
         } else if has(&["opus-5", "opus-4-5", "opus-4-6", "opus-4-7", "opus-4-8"]) {
             (5.0, 25.0, 0.50, 6.25)
@@ -198,7 +198,7 @@ fn claude_rates(m: &str, prompt_tokens: u64) -> Option<(f64, f64, f64, f64)> {
             (15.0, 75.0, 1.50, 18.75)
         }
     } else if m.contains("sonnet") {
-        if m.contains("sonnet-5-5") || m == "sonnet" {
+        if has(&["sonnet-5-5", "sonnet-5-6"]) || m == "sonnet" {
             (2.0, 10.0, 0.10, 2.50)
         } else if m.contains("sonnet-5") {
             (2.0, 10.0, 0.20, 2.50)
@@ -1967,6 +1967,8 @@ mod tests {
         assert!(approx(estimate_cost_usd("claude-fable-5-2", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 58.20));
         assert!(approx(estimate_cost_usd("claude-haiku-4-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 7.35));
         assert!(approx(estimate_cost_usd("claude-opus-5-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 29.20));
+        assert!(approx(estimate_cost_usd("claude-opus-5-6", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 29.20));
+        assert!(approx(estimate_cost_usd("claude-sonnet-5-6", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 14.60));
         assert!(approx(estimate_cost_usd("claude-opus-5", 1_000_000, 0, 0, 0), 5.0));
         assert!(approx(estimate_cost_usd("claude-opus-4-1", 1_000_000, 0, 0, 0), 15.0));
         assert!(approx(estimate_cost_usd("claude-sonnet-5-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000), 14.60));

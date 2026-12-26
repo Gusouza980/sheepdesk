@@ -115,6 +115,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     db.execute_batch(crate::assistant::SCHEMA).map_err(err)?;
     crate::ai_usage::prepare(&db)?;
     crate::ai_sessions::prepare(&db)?;
+    crate::work_talk::prepare(&db)?;
     db.execute_batch(crate::skills::SCHEMA).map_err(err)?;
     db.execute_batch(crate::snippets::SCHEMA).map_err(err)?;
     db.execute_batch(crate::servers::SCHEMA).map_err(err)?;
@@ -173,6 +174,7 @@ pub fn remove(db: &Connection, id: i64) -> Result<(), String> {
     crate::updates::forget(db, id)?;
     crate::assistant::forget_project(db, id)?;
     crate::ai_usage::forget_project(db, id)?;
+    crate::work_talk::forget_project(db, id)?;
     crate::ai_sessions::forget_project(db, id)?;
     crate::skills::forget_project(db, id)?;
     crate::snippets::forget_project(db, id)?;
