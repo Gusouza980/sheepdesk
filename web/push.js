@@ -7,9 +7,9 @@
 
 const PUSH = (() => {
   // As chaves gravadas em push_subscriptions.prefs (códigos, não textos).
-  const TYPES = ["ia", "aprovacao", "pr_revisao", "resumo", "acesso_total"];
-  // O banco de antes do resumo recusa a preferência dele.
-  const types = () => TYPES.filter((key) => key !== "resumo" || DIGEST.supported());
+  const TYPES = ["ia", "aprovacao", "pr_revisao", "execucao", "resumo", "acesso_total"];
+  // O banco de antes do resumo (ou das execuções) recusa a preferência dele.
+  const types = () => TYPES.filter((key) => (key !== "resumo" || DIGEST.supported()) && (key !== "execucao" || schema.version >= 14));
   const KEY_RE = /^B[A-Za-z0-9_-]{86}$/;
   const AUTH_RE = /^[A-Za-z0-9_-]{22}$/;
 

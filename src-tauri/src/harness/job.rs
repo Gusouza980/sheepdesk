@@ -106,12 +106,15 @@ pub fn asked_by_ralph(first: &str) -> bool {
     first.starts_with("RALPH_VERIFY") || first.starts_with(pt!("Voce e um desenvolvedor senior "))
 }
 
+pub fn spent(a: &App, run: &Run, until: i64) -> Option<(u64, f64)> {
+    let dir: String = a.db.lock().unwrap().query_row("SELECT path FROM projects WHERE id = ?1", [run.project_id], |r| r.get(0)).ok()?;
+    Some(crate::ai_usage::spent_in(&dir, run.started_at, until, asked_by_ralph))
+}
+
 /// Lê o que as sessões desta execução gastaram e guarda: o histórico das IAs pode ser apagado depois.
 pub fn measure(a: &App, mut run: Run) -> Run {
     let Some(end) = run.ended_at else { return run };
-    let project = a.db.lock().unwrap().query_row("SELECT path FROM projects WHERE id = ?1", [run.project_id], |r| r.get::<_, String>(0));
-    let Ok(dir) = project else { return run };
-    let (tokens, cost) = crate::ai_usage::spent_in(&dir, run.started_at, end, asked_by_ralph);
+    let Some((tokens, cost)) = spent(a, &run, end) else { return run };
     (run.tokens, run.cost) = (Some(tokens as i64), Some(cost));
     let _ = run::set_spent(&a.db.lock().unwrap(), run.id, tokens, cost);
     run

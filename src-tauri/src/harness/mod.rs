@@ -5,6 +5,7 @@ mod docs;
 mod history;
 mod job;
 mod kit;
+pub(crate) mod phone;
 mod run;
 mod talk;
 #[cfg(all(test, target_os = "linux"))]
@@ -13,6 +14,7 @@ mod tests;
 mod run_tests;
 
 pub use history::claude_home;
+pub(crate) use run::Run;
 pub use run::Runs;
 pub use talk::Talks;
 
@@ -28,7 +30,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use run::{Options, Run};
+use run::Options;
 use talk::{Activity, Launch, Talk};
 use tauri::{Emitter, State as Managed};
 
@@ -41,6 +43,11 @@ fn add_columns(db: &Connection, table: &str, columns: &[&str]) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn sample_run() -> Run {
+    run::sample()
 }
 
 pub fn prepare(db: &Connection) -> Result<(), String> {
@@ -480,10 +487,12 @@ pub async fn harness_run_start(app: Managed<'_, App>, project: i64, path: String
         let launch = run::Launch { ralph, tools: Path::new(&tool.path).parent().map(Path::to_path_buf).unwrap_or_default(), logs: logs(&a), root: root.clone() };
         let handle = a.handle.clone();
         let back = a.clone();
+        let name = a.project(project).map(|p| p.name).unwrap_or_default();
         let notify: run::Notify = Arc::new(move |r: &Run, status: &str| {
             if r.ended_at.is_some() {
                 job::finish(&back, r);
             }
+            back.remote.run_news(r, status, &name);
             let _ = handle.emit("harness-run", RunChanged { project: r.project_id, path: r.path.clone(), status: status.into() });
         });
         a.harness_runs.start(&a.db, project, launch, notify, || {

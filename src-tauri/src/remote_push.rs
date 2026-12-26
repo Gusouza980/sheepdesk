@@ -28,6 +28,8 @@ pub(super) enum Kind {
     Aprovacao,
     PrRevisao,
     AcessoTotal,
+    /// Execução das fases: terminou, parou ou espera o limite de uso.
+    Execucao,
     /// Resumo do dia: só contagens.
     Resumo,
     Teste,
@@ -41,6 +43,7 @@ impl Kind {
             Kind::Aprovacao => "aprovacao",
             Kind::PrRevisao => "pr_revisao",
             Kind::AcessoTotal => "acesso_total",
+            Kind::Execucao => "execucao",
             Kind::Resumo => "resumo",
             Kind::Teste => "teste",
         }
@@ -51,6 +54,7 @@ impl Kind {
             Kind::Aprovacao => ts!("aprovação", "approval"),
             Kind::PrRevisao => ts!("PR pede revisão", "PR asks for review"),
             Kind::AcessoTotal => ts!("Acesso total", "Full access"),
+            Kind::Execucao => ts!("execução das fases", "phases run"),
             Kind::Resumo => ts!("resumo do dia", "daily summary"),
             Kind::Teste => ts!("teste", "test"),
         }
@@ -81,7 +85,7 @@ pub(super) fn valid_link(link: &str) -> bool {
             ai::valid_id(id)
                 && match tail.as_slice() {
                     [] => true,
-                    ["prs"] => true,
+                    ["prs"] | ["trabalhos"] => true,
                     ["pr", n, tab] => n.parse::<u32>().is_ok_and(|n| n >= 1) && matches!(*tab, "resumo" | "arquivos" | "review"),
                     ["tarefas", col] => matches!(*col, "a-fazer" | "andamento" | "revisao" | "concluido"),
                     _ => false,
@@ -282,7 +286,7 @@ impl Remote {
         Ok((ok.len(), gone))
     }
 
-    fn project_link(&self, local: i64, rest: &str) -> String {
+    pub(super) fn project_link(&self, local: i64, rest: &str) -> String {
         match self.config().projects.get(&local) {
             Some(uuid) => format!("#/p/{uuid}{rest}"),
             None => "#/".into(),
@@ -455,6 +459,7 @@ mod tests {
             pr: Default::default(),
             push: Default::default(),
             digest: Default::default(),
+            work: Default::default(),
             schema: Default::default(),
             mfa: Default::default(),
             epoch: Default::default(),
@@ -551,6 +556,25 @@ mod tests {
         remote.config.lock().unwrap().push = false;
         remote.push.recent.lock().unwrap().clear();
         assert!(remote.push_full("desligado").is_none());
+    }
+
+    #[test]
+    fn execucao_avisa_o_fim_e_a_espera_so_com_a_chave_ligada() {
+        let (remote, seen) = setup("execucao", json!({}), |_| 201);
+        let run = crate::harness::Run { project_id: 7, ..crate::harness::sample_run() };
+        assert!(remote.run_news(&run, "done", "loja").is_none(), "sem a chave do projeto, nada sai");
+        remote.config.lock().unwrap().work.insert(7);
+        for quiet in ["running", "phase", "stopped", "interrupted"] {
+            assert!(remote.run_news(&run, quiet, "loja").is_none(), "{quiet}");
+        }
+        remote.run_news(&run, "waiting", "loja").unwrap().join().unwrap();
+        assert!(remote.run_news(&run, "waiting", "loja").is_none(), "a espera não repete");
+        remote.run_news(&run, "done", "loja").unwrap().join().unwrap();
+        let sent = pushes(&seen);
+        assert_eq!(sent.len(), 2);
+        let last = decrypt(&sent[1].2);
+        assert_eq!((last["title"].as_str(), last["body"].as_str()), (Some("Execução das fases concluída"), Some("loja")));
+        assert_eq!(last["url"], format!("#/p/{PROJ}/trabalhos"));
     }
 
     #[test]

@@ -384,60 +384,63 @@ fn gather(a: &App, id: &str) -> Result<(AiSessionRecord, work::Work, Repo, Sendi
 /// O que será enviado, para confirmar. Não muda nada nem usa a rede.
 #[tauri::command]
 pub async fn ai_session_ship_plan(app: State<'_, App>, id: String) -> Result<Plan, String> {
-    blocking(app, move |a| {
-        let (s, w, repo, sending) = gather(&a, &id)?;
-        let task = work::inputs(&a.db.lock().unwrap(), &s)?.task.map(|t| t.0);
-        let (place, forge) = match a.forge_of(s.project_id) {
-            Ok((c, _, owner, name)) => (format!("{owner}/{name}"), c.label().to_string()),
-            Err(_) => (crate::remote::hide_secrets(&repo.remote_url().unwrap_or_default()), String::new()),
-        };
-        let changes = sending.commits.iter().rev().take(50).map(|c| format!("- {}", c.subject)).collect::<Vec<_>>().join("\n");
-        let closes = w.issue.as_ref().map(|i| closes(i.number));
-        let body = [changes, closes.clone().unwrap_or_default()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
-        Ok(Plan { title: title_for(&s, &w, task.as_deref(), &sending.commits), body, closes, place, forge, pull: w.pull.filter(|p| p.state == "open"), sending })
-    })
-    .await
+    blocking(app, move |a| plan(&a, &id)).await
+}
+
+pub(crate) fn plan(a: &App, id: &str) -> Result<Plan, String> {
+    let (s, w, repo, sending) = gather(a, id)?;
+    let task = work::inputs(&a.db.lock().unwrap(), &s)?.task.map(|t| t.0);
+    let (place, forge) = match a.forge_of(s.project_id) {
+        Ok((c, _, owner, name)) => (format!("{owner}/{name}"), c.label().to_string()),
+        Err(_) => (crate::remote::hide_secrets(&repo.remote_url().unwrap_or_default()), String::new()),
+    };
+    let changes = sending.commits.iter().rev().take(50).map(|c| format!("- {}", c.subject)).collect::<Vec<_>>().join("\n");
+    let closes = w.issue.as_ref().map(|i| closes(i.number));
+    let body = [changes, closes.clone().unwrap_or_default()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
+    Ok(Plan { title: title_for(&s, &w, task.as_deref(), &sending.commits), body, closes, place, forge, pull: w.pull.filter(|p| p.state == "open"), sending })
 }
 
 /// Envia a branch e abre o PR, ou só envia, se ele já está aberto. `token`: o que a tela mostrou.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn ai_session_ship(app: State<'_, App>, id: String, token: String, leave_out: bool, title: String, body: String, draft: bool) -> Result<PullRef, String> {
-    blocking(app, move |a| {
-        let (s, w, repo, sending) = gather(&a, &id)?;
-        sessions::idle(&a, &s)?;
-        confirm(&sending, &token, leave_out)?;
-        let now = sessions::now_unix();
-        let save = |p: PullRef| -> Result<PullRef, String> {
-            work::change(&a.db.lock().unwrap(), &id, |w| w.pull = Some(p.clone()))?;
-            Ok(p)
-        };
-        if let Some(p) = w.pull.filter(|p| p.state == "open") {
-            send(&repo, &sending)?;
-            // O CI e a revisão de antes eram do commit antigo: a tela lê de novo.
-            return save(PullRef { head_sha: sending.head_sha, ci: "unknown".into(), read_at: 0, ..p });
-        }
-        let (title, branch, base) = sessions::validate_pr_request(&title, &sending.branch, &sending.base)?;
-        let (client, _, owner, name) = a.forge_of(s.project_id)?;
-        if client.token().is_none() {
-            return Err(tr!("Conecte o {} em Configurações para abrir o PR.", "Connect {} in Settings to open the PR.", client.label()));
-        }
-        // Antes de enviar: um PR barrado pela equipe não deixa a branch no remoto pela metade.
-        if !draft {
-            a.check_pre_review(s.project_id, &branch, &base)?;
-        }
+    blocking(app, move |a| ship(&a, &id, &token, leave_out, &title, &body, draft)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ship(a: &App, id: &str, token: &str, leave_out: bool, title: &str, body: &str, draft: bool) -> Result<PullRef, String> {
+    let (s, w, repo, sending) = gather(a, id)?;
+    sessions::idle(a, &s)?;
+    confirm(&sending, token, leave_out)?;
+    let now = sessions::now_unix();
+    let save = |p: PullRef| -> Result<PullRef, String> {
+        work::change(&a.db.lock().unwrap(), id, |w| w.pull = Some(p.clone()))?;
+        Ok(p)
+    };
+    if let Some(p) = w.pull.filter(|p| p.state == "open") {
         send(&repo, &sending)?;
-        let look = Look::Branch(&branch, "");
-        if let Some(p) = read_pull(&client, &owner, &name, look, now).ok().flatten() {
-            return save(p);
-        }
-        let pull = a
-            .create_pull_for_branch(s.project_id, &branch, &base, &title, &body, draft)
-            .map_err(|e| tr!("A branch foi enviada, mas o PR não foi criado: {e}", "The branch was sent, but the PR was not created: {e}"))?;
-        let _ = a.share_pre_review(s.project_id, &branch);
-        save(PullRef { ci: "unknown".into(), read_at: 0, ..reference(client.provider_id(), &pull, false, now) })
-    })
-    .await
+        // O CI e a revisão de antes eram do commit antigo: a tela lê de novo.
+        return save(PullRef { head_sha: sending.head_sha, ci: "unknown".into(), read_at: 0, ..p });
+    }
+    let (title, branch, base) = sessions::validate_pr_request(title, &sending.branch, &sending.base)?;
+    let (client, _, owner, name) = a.forge_of(s.project_id)?;
+    if client.token().is_none() {
+        return Err(tr!("Conecte o {} em Configurações para abrir o PR.", "Connect {} in Settings to open the PR.", client.label()));
+    }
+    // Antes de enviar: um PR barrado pela equipe não deixa a branch no remoto pela metade.
+    if !draft {
+        a.check_pre_review(s.project_id, &branch, &base)?;
+    }
+    send(&repo, &sending)?;
+    let look = Look::Branch(&branch, "");
+    if let Some(p) = read_pull(&client, &owner, &name, look, now).ok().flatten() {
+        return save(p);
+    }
+    let pull = a
+        .create_pull_for_branch(s.project_id, &branch, &base, &title, body, draft)
+        .map_err(|e| tr!("A branch foi enviada, mas o PR não foi criado: {e}", "The branch was sent, but the PR was not created: {e}"))?;
+    let _ = a.share_pre_review(s.project_id, &branch);
+    save(PullRef { ci: "unknown".into(), read_at: 0, ..reference(client.provider_id(), &pull, false, now) })
 }
 
 /// Alguma execução falhou? Usado para achar os logs do PR.

@@ -133,7 +133,7 @@ Para code review, resumo de PR, explicação de erros e mensagem de commit você
 ### 🛰️ Servidores online e celular
 
 - **Servidores por SSH, somente leitura**: logs (inclusive pastas de log diários), status, arquivos, banco e investigação por IA
-- **Pelo celular**: serviços, Git, pedidos à IA, PRs e code review, tarefas, resumo do dia e avisos, com verificação em duas etapas opcional
+- **Pelo celular**: serviços, Git, pedidos à IA, PRs e code review, execuções das fases e trabalhos da IA, tarefas, resumo do dia e avisos, com verificação em duas etapas opcional
 
 ## É para você?
 

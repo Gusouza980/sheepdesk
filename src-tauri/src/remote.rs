@@ -21,6 +21,8 @@ pub(crate) use full::HIDDEN;
 mod pr;
 #[path = "remote_push.rs"]
 mod push;
+#[path = "remote_work.rs"]
+pub(crate) mod works;
 #[path = "remote_mfa.rs"]
 pub(crate) mod mfa;
 #[path = "remote_digest.rs"]
@@ -73,6 +75,8 @@ struct Config {
     pr: BTreeSet<i64>,
     /// Entre os com PRs liberados, os que deixam criar e mover tarefas pelo celular.
     tasks: BTreeSet<i64>,
+    /// Entre os com PRs liberados, os que deixam acompanhar e parar execuções, e revisar e enviar trabalhos.
+    work: BTreeSet<i64>,
     /// Avisos no celular com o app fechado (Web Push), enviados por este computador.
     push: bool,
 }
@@ -99,6 +103,8 @@ pub struct Remote {
     full: full::State,
     /// PRs e code review pelo celular: pedidos em execução e contagens do cartão.
     pr: pr::State,
+    /// Trabalhos pelo celular: o consumo já lido das execuções.
+    work: works::Spent,
     /// Avisos no celular: o que já foi avisado, o teto por hora e quantos aparelhos.
     push: push::State,
     /// Resumo do dia: o que está em andamento e o que a IA fez.
@@ -304,6 +310,7 @@ impl Remote {
             in_flight: Default::default(),
             full: Default::default(),
             pr: Default::default(),
+            work: Default::default(),
             push: Default::default(),
             digest: Default::default(),
             schema: Default::default(),
@@ -568,6 +575,10 @@ fn publish_services(app: &App, remote: &Remote) -> Result<(), String> {
         if config.tasks.contains(&project.id) && config.pr.contains(&project.id) {
             body["tasks_enabled"] = json!(true);
         }
+        if config.work.contains(&project.id) && config.pr.contains(&project.id) {
+            body["work_enabled"] = json!(true);
+            body["work_info"] = remote.work_info(app, project.id);
+        }
         remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
     Ok(())
@@ -738,6 +749,7 @@ pub struct Status {
     ai: Vec<i64>,
     pr: Vec<i64>,
     tasks: Vec<i64>,
+    work: Vec<i64>,
     /// Avisos no celular ligados neste computador, e quantos aparelhos recebem (contado na batida).
     push: bool,
     push_devices: Option<usize>,
@@ -777,6 +789,7 @@ fn status_of(remote: &Remote) -> Status {
         ai: config.ai.iter().copied().collect(),
         pr: config.pr.iter().copied().collect(),
         tasks: config.tasks.iter().copied().collect(),
+        work: config.work.iter().copied().collect(),
         push: config.push,
         push_devices: *remote.push.devices.lock().unwrap(),
         error: remote.error.lock().unwrap().clone(),
@@ -1009,6 +1022,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                     c.ai_full.remove(&id);
                     c.pr.remove(&id);
                     c.tasks.remove(&id);
+                    c.work.remove(&id);
                 })?;
                 remote.digest_clear();
                 remote.cancel_pr(Some(id));
@@ -1111,6 +1125,7 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
             } else {
                 c.pr.remove(&id);
                 c.tasks.remove(&id);
+                c.work.remove(&id);
             }
         })?;
         if allowed {
@@ -1122,6 +1137,7 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
             remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "pr_enabled": false, "pr_info": null }))?;
             // Sem PRs, também não há tarefas pelo celular (a coluna pode não existir num servidor antigo).
             let _ = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "tasks_enabled": false }));
+            let _ = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "work_enabled": false, "work_info": null }));
             remote.rest("DELETE", &format!("pr_requests?project_id=eq.{uuid}"), Value::Null)?;
         }
         let what = on_off(allowed);
@@ -1451,6 +1467,7 @@ mod tests {
             in_flight: Default::default(),
             full: Default::default(),
             pr: Default::default(),
+            work: Default::default(),
             push: Default::default(),
             digest: Default::default(),
             schema: Default::default(),

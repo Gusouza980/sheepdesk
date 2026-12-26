@@ -214,6 +214,16 @@ If the project you were using belonged to someone else, follow this guide from t
 
 Without the SQL, everything you had keeps working: only the digest on your phone and the morning notification are unavailable. The digest on the computer doesn't depend on Supabase.
 
+### From database version 13 to 14 (runs and work)
+
+1. In the app, under **Remote access**, click **Copy update SQL** and run it in the SQL Editor (it's the `supabase/migrations/20261231000000_trabalhos_no_celular.sql` file).
+2. Deploy the new PWA.
+3. In the app, for each project that already allows PRs, check **Follow runs and work**. It's off by default.
+
+Your phone can then show how the phases are going and their usage, stop a run, review a work with another AI, and open its PR. It also notifies you when a run finishes, fails, or waits for the usage limit. Starting a run stays on the computer only, because in it the AI has full access to the computer.
+
+Without the SQL, everything you had keeps working: only this part is unavailable.
+
 ## For developers
 
 - A new migration in `supabase/migrations/` must recreate `sheepdesk_schema_version()` with the next number, be added to `MIGRATIONS` (`src-tauri/src/remote_server.rs`), and bump `SCHEMA` in `web/app.js`. A test checks all three.

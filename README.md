@@ -133,7 +133,7 @@ For code reviews, PR summaries, error explanations, and commit messages, you cho
 ### 🛰️ Remote servers and your phone
 
 - **Servers over SSH, read-only**: logs (including daily log folders), status, files, database, and AI investigation
-- **From your phone**: services, Git, AI requests, PRs and code review, tasks, the daily digest, and notifications, with optional two-step verification
+- **From your phone**: services, Git, AI requests, PRs and code review, phase runs and AI work, tasks, the daily digest, and notifications, with optional two-step verification
 
 ## Is it for you?
 

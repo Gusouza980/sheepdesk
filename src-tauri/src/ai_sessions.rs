@@ -1589,107 +1589,107 @@ pub async fn ai_session_cross_review(
     reviewer_effort: Option<String>,
     skill_id: Option<String>,
 ) -> Result<WorktreeCrossReview, String> {
-    blocking(app, move |a| {
-        let clean_provider = reviewer_provider.trim().to_string();
-        let _ = ai::provider(&clean_provider)?;
-        let clean_model = validate_model(&reviewer_model)?;
-        let clean_effort = reviewer_effort.unwrap_or_default().trim().to_string();
+    blocking(app, move |a| cross_review(&a, &id, &reviewer_provider, &reviewer_model, &reviewer_effort.unwrap_or_default(), skill_id.as_deref(), &AtomicBool::new(false))).await
+}
 
-        let (session, location) = resolve_session_worktree(&a, &id)?;
-        let project = a.project(session.project_id)?;
-        let wt_repo = git::locate(&location)?;
-        let code = work::code_of(&wt_repo, &location.host_dir)?;
-        let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session)?;
+pub(crate) fn cross_review(a: &App, id: &str, provider: &str, model: &str, effort: &str, skill_id: Option<&str>, cancel: &AtomicBool) -> Result<WorktreeCrossReview, String> {
+    let clean_provider = provider.trim().to_string();
+    let _ = ai::provider(&clean_provider)?;
+    let clean_model = validate_model(model)?;
+    let clean_effort = effort.trim().to_string();
 
-        if diff.trim().is_empty() && files.is_empty() {
-            return Err(ts!("Este worktree não possui alterações em relação à branch base para revisar.", "This worktree has no changes to review against the base branch.").into());
-        }
+    let (session, location) = resolve_session_worktree(a, id)?;
+    let project = a.project(session.project_id)?;
+    let wt_repo = git::locate(&location)?;
+    let code = work::code_of(&wt_repo, &location.host_dir)?;
+    let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session)?;
 
-        let settings = a.settings()?;
-        let skill_text = {
-            let db = a.db.lock().unwrap();
-            crate::skills::resolve_by_id_or_kind(
-                &db,
-                &settings,
-                Some(session.project_id),
-                skill_id.as_deref(),
-                "worktree_review",
-            )?
-        };
+    if diff.trim().is_empty() && files.is_empty() {
+        return Err(ts!("Este worktree não possui alterações em relação à branch base para revisar.", "This worktree has no changes to review against the base branch.").into());
+    }
 
-        let files_summary: String = files
-            .iter()
-            .map(|f| format!("- {} ({})", f.path, f.code))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let commits_summary: String = commits
-            .iter()
-            .take(20)
-            .map(|c| format!("- {} {}", &c.hash[..c.hash.len().min(8)], c.subject))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let diff_slice: String = diff.chars().take(review::BATCH).collect();
-
-        let rendered_skill = crate::skills::render_template(
-            &skill_text,
-            &[
-                ("project", &project.name),
-                ("branch", &session.branch),
-                ("base_branch", &session.base_branch),
-                ("agent", &session.agent),
-                ("files", if files_summary.is_empty() { ts!("(nenhum)", "(none)") } else { &files_summary }),
-                ("diff", if diff_slice.is_empty() { ts!("(vazio)", "(empty)") } else { &diff_slice }),
-            ],
-        );
-
-        let system = format!("{rendered_skill}\n\n{}\n\n{}", review::REVIEW_FORMAT, review::GUARD);
-        let user_prompt = tr!(
-            "Projeto: {}\nAgente autor no worktree: {}\nBranch: {} -> {}\nTarefa inicial: {}\n\n## Commits no worktree\n{}\n\n## Arquivos alterados\n{}\n\n## Diff completo\n{}", "Project: {}\nAuthor agent in the worktree: {}\nBranch: {} -> {}\nInitial task: {}\n\n## Commits in the worktree\n{}\n\n## Changed files\n{}\n\n## Full diff\n{}",
-            project.name,
-            session.agent,
-            session.base_branch,
-            session.branch,
-            if session.prompt.trim().is_empty() { ts!("(não informada)", "(not provided)") } else { session.prompt.trim() },
-            if commits_summary.is_empty() { ts!("(ainda sem commits — mudanças locais)", "(no commits yet — local changes)") } else { &commits_summary },
-            if files_summary.is_empty() { ts!("(nenhum)", "(none)") } else { &files_summary },
-            diff_slice
-        );
-
-        let context = a.ai_context(&settings);
-        let cancel = AtomicBool::new(false);
-        let fb = settings
-            .fallback_enabled
-            .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
-        let answer = crate::ai_usage::ask_tracked(
-            &a.db,
+    let settings = a.settings()?;
+    let skill_text = {
+        let db = a.db.lock().unwrap();
+        crate::skills::resolve_by_id_or_kind(
+            &db,
+            &settings,
             Some(session.project_id),
-            &clean_provider,
-            &clean_model,
-            &clean_effort,
+            skill_id,
             "worktree_review",
-            &system,
-            &user_prompt,
-            &context,
-            &cancel,
-            &mut |_| {},
-            fb,
-        )?;
+        )?
+    };
 
-        let review = review::combine(&[answer]);
-        let fix_prompt = build_cross_review_fix_prompt(&review, &session);
-        let result = WorktreeCrossReview {
-            session_id: session.id,
-            reviewer_provider: clean_provider,
-            reviewer_model: clean_model,
-            review,
-            fix_prompt,
-            created_at: now_unix(),
-            code,
-        };
-        save_cross_review_db(&a.db.lock().unwrap(), &result)?;
-        Ok(result)
-    })
-    .await
+    let files_summary: String = files
+        .iter()
+        .map(|f| format!("- {} ({})", f.path, f.code))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let commits_summary: String = commits
+        .iter()
+        .take(20)
+        .map(|c| format!("- {} {}", &c.hash[..c.hash.len().min(8)], c.subject))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let diff_slice: String = diff.chars().take(review::BATCH).collect();
+
+    let rendered_skill = crate::skills::render_template(
+        &skill_text,
+        &[
+            ("project", &project.name),
+            ("branch", &session.branch),
+            ("base_branch", &session.base_branch),
+            ("agent", &session.agent),
+            ("files", if files_summary.is_empty() { ts!("(nenhum)", "(none)") } else { &files_summary }),
+            ("diff", if diff_slice.is_empty() { ts!("(vazio)", "(empty)") } else { &diff_slice }),
+        ],
+    );
+
+    let system = format!("{rendered_skill}\n\n{}\n\n{}", review::REVIEW_FORMAT, review::GUARD);
+    let user_prompt = tr!(
+        "Projeto: {}\nAgente autor no worktree: {}\nBranch: {} -> {}\nTarefa inicial: {}\n\n## Commits no worktree\n{}\n\n## Arquivos alterados\n{}\n\n## Diff completo\n{}", "Project: {}\nAuthor agent in the worktree: {}\nBranch: {} -> {}\nInitial task: {}\n\n## Commits in the worktree\n{}\n\n## Changed files\n{}\n\n## Full diff\n{}",
+        project.name,
+        session.agent,
+        session.base_branch,
+        session.branch,
+        if session.prompt.trim().is_empty() { ts!("(não informada)", "(not provided)") } else { session.prompt.trim() },
+        if commits_summary.is_empty() { ts!("(ainda sem commits — mudanças locais)", "(no commits yet — local changes)") } else { &commits_summary },
+        if files_summary.is_empty() { ts!("(nenhum)", "(none)") } else { &files_summary },
+        diff_slice
+    );
+
+    let context = a.ai_context(&settings);
+    let fb = settings
+        .fallback_enabled
+        .then_some((settings.fallback.provider.as_str(), settings.fallback.model.as_str()));
+    let answer = crate::ai_usage::ask_tracked(
+        &a.db,
+        Some(session.project_id),
+        &clean_provider,
+        &clean_model,
+        &clean_effort,
+        "worktree_review",
+        &system,
+        &user_prompt,
+        &context,
+        cancel,
+        &mut |_| {},
+        fb,
+    )?;
+
+    let review = review::combine(&[answer]);
+    let fix_prompt = build_cross_review_fix_prompt(&review, &session);
+    let result = WorktreeCrossReview {
+        session_id: session.id,
+        reviewer_provider: clean_provider,
+        reviewer_model: clean_model,
+        review,
+        fix_prompt,
+        created_at: now_unix(),
+        code,
+    };
+    save_cross_review_db(&a.db.lock().unwrap(), &result)?;
+    Ok(result)
 }
 
 #[cfg(test)]

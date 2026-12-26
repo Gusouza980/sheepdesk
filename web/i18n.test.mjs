@@ -101,10 +101,10 @@ test("toda chave usada existe, e toda chave existente é usada", () => {
 });
 
 // Textos que valem nos dois idiomas, ou que não são texto de tela.
-const NEUTRAL = new Set(["SheepDesk", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "PR", "PRs", "CI", "Git"]);
+const NEUTRAL = new Set(["SheepDesk", "Issue", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "PR", "PRs", "CI", "Git"]);
 const PORTUGUESE = /[áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ]|\b(?:não|nao|para|você|voce|com|sem|uma?|dos?|das?|nos?|nas?|pelo|pela|este|esta|esse|essa|foi|mais|abrir|fechar|enviar|voltar|cancelar|tentar|parar|computador|projeto|tarefas?|pedido|celular|aviso|hoje|ontem|agora|nenhum[a]?)\b/i;
 // Códigos em português gravados no banco, em rotas, em chaves do aparelho ou em classes do CSS.
-const CODES = /^(?:#\/p\/|\/?tarefas\/|\/resumo|sheepdesk-[a-z-]+|a-fazer|:opcoes-tarefa|ontem|sem|[a-z]+:[a-z-]*|(?:nt|pr|sem|dg):.*|urgente|alto|medio|baixo|celular)$/;
+const CODES = /^(?:#\/p\/|\/?tarefas\/|\/resumo|sheepdesk-[a-z-]+|a-fazer|:tarefas-fase|:trabalhos-prontos|:opcoes-tarefa|ontem|sem|[a-z]+:[a-z-]*|(?:nt|pr|sem|dg):.*|urgente|alto|medio|baixo|celular)$/;
 
 test("nenhum texto em português fora do catálogo", () => {
   const left = [];

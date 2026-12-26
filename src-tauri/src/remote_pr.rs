@@ -8,6 +8,7 @@
 //! Submódulo de `remote`: usa o login, a fila e as permissões de lá.
 
 use super::ai::valid_id;
+use super::works::WorkAction;
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -61,7 +62,7 @@ fn valid_date(text: &str) -> bool {
 }
 
 /// Texto livre do celular: sem caracteres de controle (menos quebra de linha e tab no que permite).
-fn clean_text(text: &str, max: usize, lines: bool) -> Result<String, String> {
+pub(super) fn clean_text(text: &str, max: usize, lines: bool) -> Result<String, String> {
     let text = text.trim();
     if text.chars().count() > max {
         return Err(tr!("Texto grande demais (máximo de {max} caracteres).", "Text too long (at most {max} characters)."));
@@ -93,6 +94,7 @@ pub(super) enum PrAction {
     ProjectTasks,
     TaskCreate(NewTask),
     TaskMove { id: i64, column: i64 },
+    Work(WorkAction),
 }
 
 impl PrAction {
@@ -100,6 +102,9 @@ impl PrAction {
     fn parse(kind: &str, params: &Value) -> Result<Self, String> {
         if !(params.is_object() || params.is_null()) {
             return Err(ts!("Pedido inválido", "Invalid request").into());
+        }
+        if let Some(work) = WorkAction::parse(kind, params) {
+            return work.map(PrAction::Work);
         }
         let number = || -> Result<u64, String> {
             params["number"].as_u64().filter(|n| (1..=NUMBER_MAX).contains(n)).ok_or_else(|| ts!("Número de PR inválido", "Invalid PR number").to_string())
@@ -180,7 +185,7 @@ impl PrAction {
 
 /// Caminho de arquivo do PR: só serve para achar o arquivo na lista que o GitHub/GitLab
 /// devolve; nunca vira caminho no disco. Mesmo assim, nada de controle, absoluto ou `..`.
-fn valid_path(path: &str) -> bool {
+pub(super) fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && path.chars().count() <= PATH_MAX
         && !path.starts_with('/')
@@ -195,7 +200,7 @@ fn redact_value(value: &mut Value) {
         Value::Array(list) => list.iter_mut().for_each(redact_value),
         Value::Object(map) => {
             for (key, v) in map.iter_mut() {
-                if !matches!(key.as_str(), "url" | "head_sha" | "path" | "previous" | "file" | "head" | "base" | "repository" | "target") {
+                if !matches!(key.as_str(), "url" | "id" | "token" | "head_sha" | "path" | "previous" | "file" | "head" | "base" | "repository" | "target") {
                     redact_value(v);
                 }
             }
@@ -214,6 +219,7 @@ pub(super) trait PrHost: Clone + Send + Sync + 'static {
     fn project_tasks(&self, local: i64) -> Result<Value, String>;
     fn task_create(&self, local: i64, task: &NewTask) -> Result<Value, String>;
     fn task_move(&self, local: i64, id: i64, column: i64) -> Result<Value, String>;
+    fn work(&self, local: i64, action: &WorkAction, cancel: &AtomicBool) -> Result<Value, String>;
     /// Nome do projeto, para o registro de auditoria.
     fn name(&self, local: i64) -> String {
         tr!("projeto {local}", "project {local}")
@@ -247,6 +253,9 @@ impl PrHost for App {
     }
     fn task_move(&self, local: i64, id: i64, column: i64) -> Result<Value, String> {
         self.remote_task_move(local, id, column)
+    }
+    fn work(&self, local: i64, action: &WorkAction, cancel: &AtomicBool) -> Result<Value, String> {
+        self.remote_work(local, action, cancel)
     }
     fn name(&self, local: i64) -> String {
         self.project(local).map(|p| p.name).unwrap_or_else(|_| tr!("projeto {local}", "project {local}"))
@@ -312,6 +321,9 @@ impl Remote {
         if writes_tasks && !config.tasks.contains(&local) {
             return fail(ts!("Criar e mover tarefas pelo celular não está liberado para este projeto neste computador", "Creating and moving tasks from the phone is not allowed for this project on this computer"));
         }
+        if matches!(action, PrAction::Work(_)) && !config.work.contains(&local) {
+            return fail(ts!("Acompanhar execuções e trabalhos pelo celular não está liberado para este projeto neste computador", "Following runs and work from the phone is not allowed for this project on this computer"));
+        }
         if let PrAction::TaskCreate(_) = action {
             let now = full::now();
             let mut created = self.pr.created.lock().unwrap();
@@ -333,7 +345,20 @@ impl Remote {
             PrAction::Diff(n, path) => host.pr_diff(local, *n, path),
             PrAction::Review(n) => {
                 self.audit(&name, ts!("PR pelo celular", "PR from the phone"), &tr!("Code review do PR #{n}", "Code review of PR #{n}"), ts!("iniciado", "started"), on_phone());
-                self.watch_review(host, &request.id, local, *n, cancel.clone())
+                let (host, n, cancel) = (host.clone(), *n, cancel.clone());
+                self.watch(&request.id, cancel.clone(), move |progress| host.pr_review(local, n, progress, cancel))
+            }
+            PrAction::Work(work) => {
+                let result = if matches!(work, WorkAction::Review(_)) {
+                    let (host, work, cancel) = (host.clone(), work.clone(), cancel.clone());
+                    self.watch(&request.id, cancel.clone(), move |_| host.work(local, &work, &cancel))
+                } else {
+                    host.work(local, work, &cancel)
+                };
+                if let Some(what) = work.audit() {
+                    self.audit(&name, ts!("trabalhos pelo celular", "work from the phone"), &what, if result.is_ok() { ts!("feito", "done") } else { ts!("falhou", "failed") }, on_phone());
+                }
+                result
             }
             PrAction::Tasks(n, indexes) => host.pr_tasks(local, *n, indexes),
             PrAction::Comment { number, indexes, body, repeat } => {
@@ -377,12 +402,12 @@ impl Remote {
 
     /// Roda o review numa thread e, enquanto isso, conta o andamento ao celular e
     /// atende o "Cancelar" de lá.
-    fn watch_review<H: PrHost>(&self, host: &H, id: &str, local: i64, number: u64, cancel: Arc<AtomicBool>) -> Result<Value, String> {
+    fn watch(&self, id: &str, cancel: Arc<AtomicBool>, run: impl FnOnce(&dyn Fn(&str)) -> Result<Value, String> + Send + 'static) -> Result<Value, String> {
         let latest: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some(ts!("Começando o code review", "Starting the code review").into())));
         let worker = {
-            let (host, latest, cancel) = (host.clone(), latest.clone(), cancel.clone());
+            let latest = latest.clone();
             std::thread::spawn(move || {
-                host.pr_review(local, number, &|stage| *latest.lock().unwrap() = Some(stage.chars().take(300).collect()), cancel)
+                run(&|stage| *latest.lock().unwrap() = Some(stage.chars().take(300).collect()))
             })
         };
         let mut reported: Option<String> = None;
@@ -530,6 +555,10 @@ mod tests {
             }
             Ok(json!({ "moved": id }))
         }
+        fn work(&self, local: i64, action: &WorkAction, _: &AtomicBool) -> Result<Value, String> {
+            self.calls.lock().unwrap().push(format!("work {local} {action:?}"));
+            Ok(json!({ "ship": { "token": "0123456789abcdef0123456789abcdef" }, "patch": "+ghp_abcdefghijklmnopqrstuvwxyz0123456789" }))
+        }
     }
 
     /// Supabase falso: entrega `claim` na fila, responde ao "cancelar?" e anota o que recebe.
@@ -595,6 +624,7 @@ mod tests {
             pr: Default::default(),
             push: Default::default(),
             digest: Default::default(),
+            work: Default::default(),
             schema: Default::default(),
             mfa: Default::default(),
             epoch: Default::default(),
@@ -800,6 +830,39 @@ mod tests {
         let (base, seen) = server(claim("task_move", json!({ "id": 404, "column": 0 })), false);
         remote_tasks(base).poll_pr(&host).unwrap().unwrap().join().unwrap();
         assert!(seen.lock().unwrap().join("\n").contains("outro projeto"));
+    }
+
+    #[test]
+    fn trabalhos_so_com_a_chave_propria_e_o_que_muda_algo_fica_na_auditoria() {
+        let host = Fake::default();
+        let ship = json!({ "id": "ai-1-2", "token": "0123456789abcdef", "title": "Título", "body": "corpo secreto", "draft": true, "leave_out": false });
+        // Os PRs liberados não bastam.
+        for (kind, params) in [("works", json!({})), ("run_stop", json!({ "run": 3 })), ("work_ship", ship.clone())] {
+            assert!(run(kind, params, &host, true).contains("não está liberado"), "{kind}");
+        }
+        assert!(host.calls.lock().unwrap().is_empty());
+        let go = |kind: &str, params: Value| {
+            let (base, seen) = server(claim(kind, params), false);
+            let r = remote(base, true);
+            r.config.lock().unwrap().work.insert(7);
+            r.poll_pr(&host).unwrap().unwrap().join().unwrap();
+            let all = seen.lock().unwrap().join("\n");
+            all
+        };
+        let seen = go("work", json!({ "id": "ai-1-2" }));
+        assert!(seen.contains("0123456789abcdef0123456789abcdef"), "a assinatura do envio chega inteira: {seen}");
+        assert!(!seen.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"), "{seen}");
+        for (kind, params) in [("work_ship", ship), ("work_review", json!({ "id": "ai-1-2" })), ("run_stop", json!({ "run": 3 }))] {
+            assert!(go(kind, params).contains(r#""status":"done""#), "{kind}");
+        }
+        // Começar uma execução não existe pelo celular.
+        assert!(go("run_start", json!({ "run": 3 })).contains("Pedido inválido"));
+        assert_eq!(host.calls.lock().unwrap().len(), 4);
+        let audit = std::fs::read_to_string(remote(String::new(), true).audit_file()).unwrap_or_default();
+        for line in ["Enviar o trabalho ai-1-2 para o PR\tfeito\tcelular", "Revisar o trabalho ai-1-2 com outra IA\tfeito\tcelular", "Parar a execução 3\tfeito\tcelular"] {
+            assert!(audit.contains(line), "{line}: {audit}");
+        }
+        assert!(!audit.contains("corpo secreto"));
     }
 
     #[test]

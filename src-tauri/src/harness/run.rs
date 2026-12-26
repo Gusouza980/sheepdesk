@@ -824,3 +824,12 @@ pub fn shelve(repo: &Repo, run: &Run, seen: &[String]) -> Result<(), String> {
     same(repo, run, seen)?;
     repo.stash_save(&tr!("SheepDesk: sobra da execução {}", "SheepDesk: leftover from run {}", run.id), true).map(|_| ())
 }
+
+#[cfg(test)]
+pub(super) fn sample() -> Run {
+    Run {
+        id: 7, project_id: 1, path: ".spec/init/project-phases.md".into(), plan: String::new(), engine: "claude".into(), model: String::new(), first: 2, last: 0, test_cmd: String::new(),
+        branch: "feat/fases".into(), start_commit: String::new(), end_commit: String::new(), done: BTreeSet::new(), status: "running".into(), reason: String::new(), started_at: 100, ended_at: None,
+        work: "ai-1-1".into(), tested: false, tokens: None, cost: None, base: String::new(),
+    }
+}

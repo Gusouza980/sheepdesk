@@ -214,6 +214,16 @@ Se o projeto que você usava era de outra pessoa, siga o guia desde o início co
 
 Sem o SQL, tudo o que existia continua funcionando: só o resumo no celular e o aviso das manhãs ficam indisponíveis. O resumo no computador não depende do Supabase.
 
+### Da versão 13 do banco para a 14 (execuções e trabalhos)
+
+1. No app, em **Acesso remoto**, clique em **Copiar SQL de atualização** e rode no SQL Editor (é o arquivo `supabase/migrations/20261231000000_trabalhos_no_celular.sql`).
+2. Publique a PWA nova.
+3. No app, em cada projeto que já tem os PRs liberados, marque **Acompanhar execuções e trabalhos**. Vem desligado.
+
+O celular passa a mostrar o andamento das fases e o consumo, parar uma execução, revisar um trabalho com outra IA e abrir o PR dele. Também avisa quando a execução termina, falha ou espera o limite de uso. Começar uma execução continua só no computador, porque nela a IA tem acesso total a ele.
+
+Sem o SQL, tudo o que você já tinha continua funcionando: só essa parte fica indisponível.
+
 ## Para quem desenvolve
 
 - Uma migração nova em `supabase/migrations/` precisa recriar `sheepdesk_schema_version()` com o próximo número, entrar em `MIGRATIONS` (`src-tauri/src/remote_server.rs`) e subir `SCHEMA` em `web/app.js`. Um teste confere os três.

@@ -19,6 +19,10 @@ const PR = (() => {
     if (m && +m[2] >= 1) return { name: "pr", pid: m[1], number: +m[2], tab: TABS.includes(m[3]) ? m[3] : "resumo" };
     m = h.match(/^p\/([\w-]{1,64})\/tarefas(?:\/([\w-]+))?$/);
     if (m) return { name: "tasks", pid: m[1], col: Math.max(0, COLS.indexOf(m[2])) };
+    m = h.match(/^p\/([\w-]{1,64})\/trabalhos$/);
+    if (m) return { name: "works", pid: m[1] };
+    m = h.match(/^p\/([\w-]{1,64})\/trabalho\/([\w-]{1,100})(?:\/(\w+))?$/);
+    if (m) return { name: "work", pid: m[1], id: m[2], tab: WORKS.TABS.includes(m[3]) ? m[3] : "resumo" };
     // #/p/<projeto>: a tela inicial, com o cartão do projeto à vista (links dos avisos).
     m = h.match(/^p\/([\w-]{1,64})$/);
     if (m) return { name: "home", focus: m[1] };
@@ -26,6 +30,8 @@ const PR = (() => {
   }
   const hashOf = (r) => r.name === "digest" ? "#/resumo" : r.name === "prs" ? `#/p/${r.pid}/prs`
     : r.name === "pr" ? `#/p/${r.pid}/pr/${r.number}/${r.tab}`
+    : r.name === "works" ? `#/p/${r.pid}/trabalhos`
+    : r.name === "work" ? `#/p/${r.pid}/trabalho/${r.id}/${r.tab}`
     : r.name === "tasks" ? `#/p/${r.pid}/tarefas/${COLS[r.col]}` : "#/";
 
   let route = parse(location.hash);
@@ -33,7 +39,7 @@ const PR = (() => {
   // Quantas telas foram empilhadas por este carregamento da página (para o Voltar).
   let depth = 0;
   let homeY = 0;
-  const sameScreen = (a, b) => a.name === b.name && a.pid === b.pid && a.number === b.number;
+  const sameScreen = (a, b) => a.name === b.name && a.pid === b.pid && a.number === b.number && a.id === b.id;
 
   function go(next) {
     if (route.name === "home") homeY = scrollY;
@@ -378,8 +384,9 @@ const PR = (() => {
     };
     return el("div", { className: "sum-links" }, [
       row(`sum:prs:${project.id}`, "pr", msg("pr.listTitle"), prMeta, () => go({ name: "prs", pid: project.id })),
+      project.work_enabled ? row(`sum:works:${project.id}`, "spark", msg("work.title"), WORKS.summary(project), () => go({ name: "works", pid: project.id })) : null,
       row(`sum:tasks:${project.id}`, "tasks", msg("task.title"), taskMeta, () => go({ name: "tasks", pid: project.id, col: t && !t[1] && t[0] ? 0 : 1 })),
-    ]);
+    ].filter(Boolean));
   }
 
   // ---------------- Lista de PRs ----------------
@@ -510,13 +517,14 @@ const PR = (() => {
     return out;
   }
 
-  function filesTab(w, d) {
-    const files = d.files || [];
+  const filesTab = (w, d) => fileList(d.files || [], d.files_total, (f) => openDiff(w, d, f));
+
+  function fileList(files, total, open) {
     if (!files.length) return el("p", { className: "muted", textContent: msg("pr.noFiles") });
     const list = el("ul", { className: "file-list in-card", attrs: { role: "list" } }, files.map((f) => {
       const [letter, name, cls] = codeOf(f.code);
       const cut = f.path.lastIndexOf("/");
-      const b = el("button", { type: "button", className: "file-row", attrs: { "aria-haspopup": "dialog" }, onclick: () => openDiff(w, d, f) }, [
+      const b = el("button", { type: "button", className: "file-row", attrs: { "aria-haspopup": "dialog" }, onclick: () => open(f) }, [
         el("span", { className: `code ${cls}`, textContent: letter, title: name, attrs: { "aria-label": name } }),
         el("span", { className: "file-name" }, [
           el("span", { className: "base", textContent: f.path.slice(cut + 1) }),
@@ -528,17 +536,20 @@ const PR = (() => {
       b.dataset.key = `file:${f.path}`;
       return el("li", {}, [b]);
     }));
-    return el("div", { className: "stack" }, [list, d.files_total > files.length ? el("p", { className: "hint", textContent: msg("pr.showingFiles", { n: fmt(files.length), total: fmt(d.files_total) }) }) : null]);
+    return el("div", { className: "stack" }, [list, total > files.length ? el("p", { className: "hint", textContent: msg("pr.showingFiles", { n: fmt(files.length), total: fmt(total) }) }) : null]);
   }
 
   // O diff de um arquivo, buscado só quando aberto, na mesma folha dos diffs da IA.
   function openDiff(w, d, f, line = null) {
     const pid = route.pid, number = route.number;
-    const key = `diff:${pid}:${number}:${d.pull.head_sha}:${f.path}`;
+    diffSheet(w, `diff:${pid}:${number}:${d.pull.head_sha}:${f.path}`, "diff", { number, path: f.path }, f, line);
+  }
+
+  function diffSheet(w, key, kind, params, f, line) {
     const fetchIt = (force) => {
       const e = cache.get(key);
       if (!force && e && e.status !== "failed" && e.status !== "expired") return;
-      ask(w.project, "diff", { number, path: f.path }, key).catch((err) => cache.set(key, { status: "failed", error: err.message })).finally(refreshSheet);
+      ask(w.project, kind, params, key).catch((err) => cache.set(key, { status: "failed", error: err.message })).finally(refreshSheet);
     };
     fetchIt(false);
     const cut = f.path.lastIndexOf("/");
@@ -586,11 +597,13 @@ const PR = (() => {
     }, { button, ok: msg("review.asked") });
   }
 
-  function cancelReview(e, button) {
+  const cancelReview = (e, button) => cancelAsk(e, `review:${route.pid}`, button);
+
+  function cancelAsk(e, key, button) {
     act(async () => {
       const done = await rest(`pr_requests?id=eq.${e.id}&status=eq.pending`, "PATCH", { status: "cancelled" });
       if (!done.length) await rest(`pr_requests?id=eq.${e.id}&status=eq.running`, "PATCH", { cancel_requested: true });
-      cache.set(`review:${route.pid}`, { ...e, cancel_requested: true });
+      cache.set(key, { ...e, cancel_requested: true });
       schedule(300);
     }, { button, ok: msg("common.cancelAsked") });
   }
@@ -1368,6 +1381,28 @@ const PR = (() => {
     ]);
   }
 
+  // ---------------- O que works.js usa daqui ----------------
+
+  const isWork = (r) => r.name === "works" || r.name === "work";
+  const live = (e) => LIVE.includes(e?.status) && !expired(e);
+  const kit = {
+    cache, ask, load, where, refresh, go, swap, topbar, updated, failure, offline, extLink, md, sevName, fileList, diffSheet, live, cancel: cancelAsk,
+    busy: (e) => !!e && (e.status === "loading" || live(e)),
+    expire: (key) => { const e = cache.get(key); if (e) e.at = 0; },
+    // Um pedido longo feito em outra visita: acha e volta a acompanhar.
+    resume(pid, kind, key, done) {
+      if (cache.has(key)) return;
+      cache.set(key, { status: "loading" });
+      lastOf(pid, kind).then((row) => {
+        if (!row) { cache.set(key, { status: "none" }); return; }
+        adopt(key, row);
+        const w = waiting.get(row.id);
+        if (w && !w.done) { w.done = done; schedule(300); }
+        refresh();
+      }).catch(() => cache.delete(key));
+    },
+  };
+
   // ---------------- Desenho ----------------
 
   let lastScreen = "";
@@ -1376,9 +1411,9 @@ const PR = (() => {
     if (route.name === "digest") return DIGEST.snapshot() + Math.floor(Date.now() / 30000);
     const r = route;
     const pick = (k) => cache.get(k);
-    const keys = r.name === "prs" ? [`list:${r.pid}`] : r.name === "pr" ? [detailKey(), `review:${r.pid}`, `list:${r.pid}`] : [`tasks:${r.pid}`];
+    const keys = isWork(r) ? WORKS.keys(r) : r.name === "prs" ? [`list:${r.pid}`] : r.name === "pr" ? [detailKey(), `review:${r.pid}`, `list:${r.pid}`] : [`tasks:${r.pid}`];
     const proj = where(r.pid)?.project;
-    return JSON.stringify([hashOf(r), keys.map(pick), [...selected()], [...(hiddenLevels.get(selKey()) || [])], filters.get(r.pid), where(r.pid)?.on, proj?.pr_enabled, proj?.tasks_enabled, proj?.ai_enabled,
+    return JSON.stringify([hashOf(r), keys.map(pick), [...selected()], [...(hiddenLevels.get(selKey()) || [])], filters.get(r.pid), where(r.pid)?.on, proj?.pr_enabled, proj?.tasks_enabled, proj?.ai_enabled, isWork(r) ? WORKS.snapshot(proj) : null,
       proj?.ai_tasks?.[0], (proj?.ai_sessions?.[0] || {}).status, taskOps.get(r.pid), Math.floor(Date.now() / 30000)]);
   }
 
@@ -1402,6 +1437,9 @@ const PR = (() => {
         : [topbar(msg("common.loading"), null, null), el("p", { className: "muted loading pad-y", textContent: msg("common.loading") })];
     } else if (!w.project.pr_enabled) {
       nodes = [topbar(w.project.name, null, null), el("div", { className: "screen-body" }, [empty(msg("pr.offTitle"), msg("pr.offText"))])];
+    } else if (isWork(route)) {
+      nodes = w.project.work_enabled ? WORKS.screen(kit, w, route)
+        : [topbar(w.project.name, null, null), el("div", { className: "screen-body" }, [empty(msg("work.offTitle"), msg("work.offText"))])];
     } else nodes = route.name === "prs" ? listScreen(w) : route.name === "pr" ? prScreen(w) : tasksScreen(w);
     root.replaceChildren(...nodes);
     scrollTo(0, y);
@@ -1435,7 +1473,8 @@ const PR = (() => {
   function kick(maxAge = FRESH) {
     const w = where(route.pid);
     if (!w || !w.project.pr_enabled) return;
-    if (route.name === "prs") load(route.pid, "list", `list:${route.pid}`, {}, "", false, maxAge);
+    if (isWork(route)) { if (w.project.work_enabled) WORKS.kick(kit, w, route, maxAge); }
+    else if (route.name === "prs") load(route.pid, "list", `list:${route.pid}`, {}, "", false, maxAge);
     else if (route.name === "tasks") load(route.pid, "project_tasks", `tasks:${route.pid}`, {}, "", false, maxAge);
     else if (route.name === "pr") {
       load(route.pid, "detail", detailKey(), { number: route.number }, `&params->>number=eq.${route.number}`, false, maxAge);
@@ -1468,7 +1507,7 @@ const PR = (() => {
   }
 
   function signedOut() {
-    cache.clear(); waiting.clear(); selection.clear(); hiddenLevels.clear(); filters.clear(); taskOps.clear();
+    cache.clear(); waiting.clear(); selection.clear(); hiddenLevels.clear(); filters.clear(); taskOps.clear(); WORKS.clear();
     clearTimeout(pollTimer);
     if (route.name !== "home") { history.replaceState(null, "", "#/"); route = { name: "home" }; }
     $("screen").hidden = true;

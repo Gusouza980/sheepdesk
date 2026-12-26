@@ -8,7 +8,7 @@ const URL_BASE = CONFIG.url || "", KEY = CONFIG.key || "";
 const READY = !!(URL_BASE && KEY);
 const STORE = "sheepdesk-session";
 // A versão do banco que esta página espera (um teste do app confere com as migrações).
-const SCHEMA = 13;
+const SCHEMA = 14;
 
 let session = savedSession();
 let timer, refreshing, sending = false, lastPaint = "", latest = [];
@@ -1129,7 +1129,7 @@ async function tick() {
   try {
     await checkSchema();
     const machines = await rest(
-      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_modes,pr_enabled,pr_info,tasks_enabled,ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at,mode,commands,turn,pr_fix,fix_info),ai_sessions(id,status,prompt,progress,error,jailed,interrupt_requested,end_requested,expires_at,mode,ask,branch,files,summary,last_result,turn,turn_started_at,turn_ended_at,updated_at),ai_approvals(id,tool,summary,status,expires_at,task_id,session_id),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
+      "machines?select=id,name,last_seen,remote_projects(id,machine_id,name,services,logs_enabled,git,ai_enabled,ai_info,ai_modes,pr_enabled,pr_info,tasks_enabled," + (schema.version >= 14 ? "work_enabled,work_info," : "") + "ai_tasks(id,status,request,progress,summary,files,branch,pr_url,error,cancel_requested,expires_at,updated_at,mode,commands,turn,pr_fix,fix_info),ai_sessions(id,status,prompt,progress,error,jailed,interrupt_requested,end_requested,expires_at,mode,ask,branch,files,summary,last_result,turn,turn_started_at,turn_ended_at,updated_at),ai_approvals(id,tool,summary,status,expires_at,task_id,session_id),commands(id,action,service,status,progress,result,cancel_requested,expires_at))" +
       "&order=last_seen.desc&remote_projects.order=name&remote_projects.commands.order=created_at.desc&remote_projects.commands.limit=1&remote_projects.ai_tasks.order=created_at.desc&remote_projects.ai_tasks.limit=1" +
       "&remote_projects.ai_sessions.order=created_at.desc&remote_projects.ai_sessions.limit=1&remote_projects.ai_approvals.status=eq.pending&remote_projects.ai_approvals.order=created_at.asc");
     await loadTalks(machines).catch(() => {});

@@ -1448,6 +1448,7 @@ pub fn run() {
             remote::remote_set_ai,
             remote::remote_set_pr,
             remote::remote_set_tasks,
+            remote::works::remote_set_work,
             remote::remote_set_push,
             remote::remote_push_test,
             remote::remote_push_clear,
