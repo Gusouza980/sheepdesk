@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
-import type { Task } from "./api";
+import type { Task, TaskResult } from "./api";
 import { notify, notifyAway } from "./notifications";
 import { agentLabel } from "./sessionInfo";
 import { aiSessionById, openTerminal, type Shell } from "./terminals";
@@ -49,6 +49,8 @@ export type WorkView = {
   plan: string;
   /** A conversa no app, quando o trabalho tem uma. */
   talk: WorkTalk | null;
+  /** O que já foi guardado na tarefa. */
+  kept: TaskResult;
   /** A branch já existia antes do trabalho. */
   borrowed: boolean;
   stages: { off: Stage; working: Stage; waiting: Stage };

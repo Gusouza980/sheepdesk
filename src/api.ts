@@ -123,7 +123,10 @@ export type Task = {
   origin?: string | null;
   /** A issue de onde foi importada. Continua aqui se o texto for editado. */
   issue?: { number: number; title: string; url: string } | null;
+  /** O que a pessoa guardou do trabalho feito. */
+  result: TaskResult;
 };
+export type TaskResult = { pulls: { provider: string; number: number; title: string; url: string; state: "open" | "closed" | "merged" }[]; summary: string };
 export type Editor = { id: string; name: string };
 export type Commit = { hash: string; author: string; date: string; subject: string };
 export type ProfileScript = { project_id: number; label: string; command: string; shell: string; service: string | null };
@@ -208,6 +211,10 @@ export const api = {
   deleteTask: (id: number) => invoke<void>("delete_task", { id }),
   startTimer: (id: number) => invoke<void>("start_timer", { id }),
   stopTimer: () => invoke<void>("stop_timer"),
+  taskResultSummary: (id: number, text: string) => invoke<void>("task_result_summary", { id, text }),
+  /** O PR deste trabalho vai para a tarefa dele. */
+  taskResultPull: (session: string) => invoke<void>("task_result_pull", { session }),
+  taskResultRemovePull: (id: number, url: string) => invoke<void>("task_result_remove_pull", { id, url }),
   setTaskTime: (id: number, seconds: number) => invoke<void>("set_task_time", { id, seconds }),
   startTaskBranch: (id: number, name: string, base: string) => invoke<void>("start_task_branch", { id, name, base }),
   refreshTaskCommits: (id: number) => invoke<void>("refresh_task_commits", { id }),

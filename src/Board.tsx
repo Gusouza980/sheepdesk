@@ -1,8 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState } from "react";
 import { SEVERITY_NAMES } from "./ai";
 import { api, GitBranch, Project, Task } from "./api";
-import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconSparkles, IconTasks, IconTrash } from "./Icons";
+import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPause, IconPlay, IconPlus, IconPullRequest, IconSparkles, IconTasks, IconTrash, IconX } from "./Icons";
 import Empty from "./Empty";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
 import IssuesModal from "./IssuesModal";
@@ -278,6 +279,7 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                           {due.label}
                         </span>
                       )}
+                      {t.result.pulls.map((p) => <PullPill key={p.url} pull={p} />)}
                     </div>
                     <div className="row small muted">
                       <span className="grow wrap">
@@ -482,6 +484,15 @@ function CreateTask({
   );
 }
 
+/** Um PR guardado na tarefa. */
+function PullPill({ pull: p }: { pull: Task["result"]["pulls"][number] }) {
+  return (
+    <button type="button" className={"pull-pill is-" + p.state} title={`${p.title} (${tr.taskResult.states[p.state]})`} aria-label={tr.taskResult.open(p.number)} onClick={() => void openUrl(p.url)}>
+      <IconPullRequest size={11} />#{p.number}
+    </button>
+  );
+}
+
 function EditTask({ task, projects, store, close }: { task: Task; projects: Project[]; store: Props["store"]; close: () => void }) {
   const [title, setTitle] = useState(task.title);
   const [notes, setNotes] = useState(task.notes);
@@ -490,6 +501,10 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
   const initial = Math.round(task.seconds / 60);
   const [minutes, setMinutes] = useState(String(initial));
   const [confirming, setConfirming] = useState(false);
+  const [summary, setSummary] = useState(task.result.summary);
+  // Tirar um PR só vale ao salvar, como o resto da janela.
+  const [gone, setGone] = useState<string[]>([]);
+  const pulls = task.result.pulls.filter((p) => !gone.includes(p.url));
 
   useEffect(() => {
     if (task.branch) store.change(() => api.refreshTaskCommits(task.id));
@@ -499,6 +514,8 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
     e.preventDefault();
     await store.change(async () => {
       await api.updateTask(task.id, projectId, title, notes, dueDate || null);
+      for (const url of gone) await api.taskResultRemovePull(task.id, url);
+      if (summary.trim() !== task.result.summary) await api.taskResultSummary(task.id, summary);
       // Só ajusta o tempo se o campo mudou, para não arredondar os segundos.
       if (Number(minutes) !== initial) await api.setTaskTime(task.id, Number(minutes) * 60);
     });
@@ -544,6 +561,20 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
           {task.running_since ? tr.tasks.timeLoggedInMinutesPauseTimer : tr.tasks.timeLoggedInMinutes}
           <input type="number" min={0} step={1} disabled={!!task.running_since} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
         </label>
+        {(pulls.length > 0 || task.result.summary) && (
+          <fieldset className="task-result">
+            <legend>{tr.taskResult.title}</legend>
+            {pulls.map((p) => (
+              <div key={p.url} className="row small">
+                <PullPill pull={p} />
+                <span className="grow wrap">{p.title}</span>
+                <span className="muted">{tr.taskResult.states[p.state]}</span>
+                <button type="button" className="ghost" title={tr.taskResult.removePull(p.number)} aria-label={tr.taskResult.removePull(p.number)} onClick={() => setGone([...gone, p.url])}><IconX size={13} /></button>
+              </div>
+            ))}
+            {task.result.summary && <label>{tr.taskResult.summary}<textarea rows={6} value={summary} placeholder={tr.taskResult.placeholder} onChange={(e) => setSummary(e.target.value)} /></label>}
+          </fieldset>
+        )}
         {task.branch && (
           <div className="commits">
             <div className="muted small mono">⎇ {task.branch}</div>

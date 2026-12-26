@@ -210,7 +210,7 @@ export type WorktreeCrossReview = {
 };
 
 type SessionStatusFilter = "all" | "active" | "ready" | "done";
-type ReviewModalTab = "diff" | "tests" | "cross-review";
+export type ReviewModalTab = "diff" | "tests" | "cross-review";
 type TestCaseStatusFilter = "all" | "passed" | "failed" | "skipped";
 
 type Props = {
@@ -967,7 +967,7 @@ function pickDifferentProvider(agent: string, providers: SettingsView["providers
   return providers[0]?.id ?? "codex-cli";
 }
 
-function ReviewWorktreeModal({
+export function ReviewWorktreeModal({
   session,
   initialTab,
   close,

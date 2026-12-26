@@ -13,7 +13,7 @@ use crate::{blocking, App};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use tauri::State;
+use tauri::{Emitter, State};
 
 // Ler o PR -----------------------------------------------------------------------------------------
 
@@ -239,17 +239,21 @@ pub async fn ai_work_refresh(app: State<'_, App>, ids: Vec<String>, max_age: i64
                     out.changed |= next != w.pull;
                     // Só na virada: um ajuste em andamento num PR já aberto não volta para a revisão sozinho.
                     let turned = next.as_ref().filter(|p| w.pull.as_ref().is_none_or(|old| old.state != p.state));
-                    let column = turned.and_then(|p| match p.state.as_str() {
+                    let column = turned.as_ref().and_then(|p| match p.state.as_str() {
                         "merged" => Some(crate::tasks::DONE),
                         "open" => Some(crate::tasks::REVIEW),
                         _ => None,
                     });
+                    let turned = turned.is_some();
                     work::change(&a.db.lock().unwrap(), &id, |w| {
                         w.pull = next;
                         w.looked_at = now;
                     })?;
                     if let Some(column) = column {
                         a.card_goes(&id, column);
+                    }
+                    if turned {
+                        let _ = a.handle.emit("tasks-changed", ());
                     }
                 }
                 Err(e) => out.errors.push((id, with_context(e, owner, name, source))),

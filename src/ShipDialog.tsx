@@ -6,6 +6,8 @@ import { Dialog } from "./LibraryDialogs";
 import { notify } from "./notifications";
 import { Failed } from "./OrgFlow";
 import PreReview from "./PreReview";
+import { hasTask, pullKept } from "./TaskKeep";
+import { api } from "./api";
 import { type Mark, type Plan, type PullRef, workApi } from "./job";
 import { tr } from "./i18n";
 
@@ -28,6 +30,7 @@ export default function ShipDialog({ session, close, changed, sent }: { session:
   const [draft, setDraft] = useState(false);
   const [leaveOut, setLeaveOut] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [keep, setKeep] = useState(() => localStorage.getItem("job.keepPull") !== "no");
 
   /** Assina os arquivos sem commit que a tela mostra. */
   const [token, setToken] = useState("");
@@ -69,11 +72,14 @@ export default function ShipDialog({ session, close, changed, sent }: { session:
   const closing = !!closes && shownBody.includes(closes);
   const toggle = () => setBody(closing ? shownBody.replace(closes!, "").trimEnd() : `${shownBody.trimEnd()}\n\n${closes}`.trimStart());
   const w = session.work;
+  const mayKeep = hasTask(session) && !(pull && pullKept(session));
   const ready = plan.commits.length > 0 && !plan.behind && (!plan.dirty.length || leaveOut) && (pull || (shownTitle.trim() && (draft || !blocked)));
 
   const ship = () => act("ship", async () => {
     const p = await workApi.ship(session.id, plan.token, leaveOut, shownTitle, shownBody, draft);
     notify(pull ? tr.job.updated(p.number) : tr.job.opened(p.number), p.title, "success");
+    // O PR já saiu: não conseguir guardar o link não pode parecer que o envio falhou.
+    if (mayKeep && keep) await api.taskResultPull(session.id).catch((e) => notify(tr.taskResult.savePull(p.number), String(e), "danger"));
     sent(p);
   });
 
@@ -130,6 +136,7 @@ export default function ShipDialog({ session, close, changed, sent }: { session:
             </div>
           </>
         )}
+        {mayKeep && <label className="check small"><input type="checkbox" checked={keep} disabled={!!busy} onChange={(e) => { setKeep(e.target.checked); localStorage.setItem("job.keepPull", e.target.checked ? "yes" : "no"); }} />{tr.taskResult.savePullToo}</label>}
       </div>
       <div className="row end">
         <button type="button" className="ghost" disabled={!!busy} onClick={close}>{tr.common.cancel}</button>

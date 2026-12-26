@@ -1,16 +1,21 @@
 // A conversa de um trabalho, por cima da tela em que a pessoa está, com o que falta decidir ao lado.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { AiSessionView } from "./AiSessionsTab";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { AiSessionView, ReviewModalTab } from "./AiSessionsTab";
 import { api } from "./api";
 import CommitDialog from "./CommitDialog";
 import { draftOf, keepDraft } from "./harness";
-import { IconAlert, IconCheck, IconRotateCcw, IconSparkles, IconStop, IconTerminal, IconX } from "./Icons";
-import { stageOf, workApi } from "./job";
+import { IconAlert, IconCheck, IconPlay, IconPullRequest, IconRotateCcw, IconSparkles, IconStop, IconTerminal, IconX } from "./Icons";
+import { type FixSource, refreshPulls, stageOf, workApi } from "./job";
 import Markdown from "./Markdown";
 import { notify } from "./notifications";
+import ShipDialog from "./ShipDialog";
 import { talkApi, talkInTerminal, talkState, type WorkTalkView } from "./talk";
-import { aiSessionById, focusAiSession, getVersion, subscribe } from "./terminals";
+import TaskKeep, { hasTask } from "./TaskKeep";
+import { aiSessionById, closeSession, focusAiSession, getVersion, select, subscribe, trySession } from "./terminals";
+import TryDialog from "./TryDialog";
 import { decimal, tr } from "./i18n";
+
+const ReviewWorktreeModal = lazy(() => import("./AiSessionsTab").then((m) => ({ default: m.ReviewWorktreeModal })));
 
 const SHOWN = 12;
 const elapsed = (seconds: number) => `${Math.floor(Math.max(0, seconds) / 60)}:${String(Math.floor(Math.max(0, seconds) % 60)).padStart(2, "0")}`;
@@ -28,7 +33,8 @@ export default function WorkTalk({ id, close, openWork, goTerminals }: {
   const [text, setText] = useState(() => draftOf(draft));
   const [busy, setBusy] = useState(false);
   const [canceling, setCanceling] = useState(false);
-  const [committing, setCommitting] = useState(false);
+  /** A janela aberta por cima desta. */
+  const [over, setOver] = useState<"" | "commit" | "ship" | "try" | "keep" | ReviewModalTab>("");
   const [output, setOutput] = useState(false);
   const [error, setError] = useState("");
   const [, tick] = useState(0);
@@ -73,13 +79,13 @@ export default function WorkTalk({ id, close, openWork, goTerminals }: {
   }, [view]);
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== "Escape" || committing || e.defaultPrevented) return;
+      if (e.key !== "Escape" || over || e.defaultPrevented) return;
       e.preventDefault();
       close();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [close, committing]);
+  }, [close, over]);
 
   const type = (value: string) => {
     setText(value);
@@ -104,8 +110,9 @@ export default function WorkTalk({ id, close, openWork, goTerminals }: {
     following.current = true;
     if (await act(() => talkApi.send(id, text))) type("");
   }
-  async function askFix() {
-    const request = await workApi.fixText(id, "tests").catch((e) => void setError(String(e)));
+  /** O pedido vai para o campo: a pessoa lê antes de enviar. */
+  async function askFix(source: FixSource) {
+    const request = await workApi.fixText(id, source).catch((e) => void setError(String(e)));
     if (!request) return;
     type(text.trim() ? `${text.trimEnd()}\n\n${request}` : request);
     field.current?.focus();
@@ -127,7 +134,15 @@ export default function WorkTalk({ id, close, openWork, goTerminals }: {
   const w = work?.work;
   const pull = w?.pull?.state === "open";
   const inPlace = !!work && work.branch === work.base_branch;
-  const canFinish = !!work && !running && !inTerminal && work.task_id != null && w?.task_title !== null && !w?.task_done;
+  const canFinish = !!work && !running && !inTerminal && hasTask(work) && !w?.task_done;
+  const changed = !!work && work.ahead_commits + work.changed_files > 0;
+  const canShip = changed && !inPlace && w?.pull?.state !== "merged" && (!pull || w!.unsent > 0 || work!.changed_files > 0);
+  const settled = talk?.status === "done" && !talk.why;
+  const back = () => {
+    setOver("");
+    void load();
+    void loadWork();
+  };
   const label = tr.workTalk.title;
 
   return (
@@ -212,8 +227,8 @@ export default function WorkTalk({ id, close, openWork, goTerminals }: {
                         {talk!.pending ? tr.workTalk.retry : tr.workTalk.continue}
                       </button>
                     )}
-                    {talk!.why === "tests" && view.history && <button type="button" disabled={busy} onClick={() => void askFix()}>{tr.workTalk.askFix}</button>}
-                    {talk!.why === "confirm" && <button type="button" className="primary" onClick={() => setCommitting(true)}>{tr.workTalk.commit}</button>}
+                    {talk!.why === "tests" && view.history && <button type="button" disabled={busy} onClick={() => void askFix("tests")}>{tr.workTalk.askFix}</button>}
+                    {talk!.why === "confirm" && <button type="button" className="primary" onClick={() => setOver("commit")}>{tr.workTalk.commit}</button>}
                   </div>
                 )}
                 {!view.history && !running && !unsent && <div className="banner warning small">{tr.workTalk.gone}</div>}
@@ -267,6 +282,7 @@ export default function WorkTalk({ id, close, openWork, goTerminals }: {
                       {files.length > SHOWN && <li className="muted">{tr.workTalk.moreFiles(files.length - SHOWN)}</li>}
                     </ul>
                   ) : <p className="small muted">{tr.workTalk.noFiles}</p>}
+                  {changed && <button type="button" className="ghost" onClick={() => setOver("diff")}>{tr.workTalk.changes}</button>}
                   {work.ahead_commits > 0 && !pull && <p className="small muted">{tr.workTalk.commits(work.ahead_commits, work.branch)}</p>}
                 </div>
               )}
@@ -278,11 +294,24 @@ export default function WorkTalk({ id, close, openWork, goTerminals }: {
                   {output && <pre className="ci-log-pre mono small">{w.check.output}</pre>}
                 </div>
               )}
+              {work && !running && hasTask(work) && (talk!.summary || changed || w!.pull) && (
+                <div>
+                  <h3>{tr.taskResult.keep}</h3>
+                  <TaskKeep session={work} changed={() => void loadWork()} opened={(open) => setOver(open ? "keep" : "")} />
+                </div>
+              )}
               {work && !running && (
                 <div className="wt-end">
-                  <button type="button" title={tr.workTalk.openWorkHint} onClick={() => openWork(work)}>{tr.workTalk.openWork}</button>
+                  <h3>{tr.workTalk.next}</h3>
+                  {changed && !inTerminal && (
+                    <div className="wt-pair">
+                      <button type="button" onClick={() => setOver("try")}><IconPlay size={13} />{tr.job.tryOut}</button>
+                      <button type="button" onClick={() => setOver("cross-review")}>{tr.job.next.review}</button>
+                    </div>
+                  )}
+                  {canShip && !inTerminal && <button type="button" className={settled ? "primary" : ""} onClick={() => setOver("ship")}><IconPullRequest size={14} />{pull ? tr.job.sendTitle(w!.pull!.number) : tr.job.shipTitle}</button>}
                   {canFinish && (
-                    <button type="button" className={!pull && talk!.status === "done" && !talk!.why ? "primary" : ""} disabled={busy} onClick={() => void finish(work)}>
+                    <button type="button" className={!pull && !canShip && settled ? "primary" : ""} disabled={busy} onClick={() => void finish(work)}>
                       <IconCheck size={14} />
                       {pull ? tr.workTalk.approveNow : tr.workTalk.approve}
                     </button>
@@ -293,23 +322,45 @@ export default function WorkTalk({ id, close, openWork, goTerminals }: {
                     </p>
                   )}
                   {w?.task_done && <p className="small muted">{tr.workTalk.taskDone}</p>}
+                  <button type="button" className="ghost" title={tr.workTalk.openWorkHint} onClick={() => openWork(work)}>{tr.workTalk.openWork}</button>
                 </div>
               )}
             </section>
           </div>
         )}
       </div>
-      {committing && work && (
+      {over && over !== "keep" && work && (
         <div onClick={(e) => e.stopPropagation()}>
-          <CommitDialog
-            session={work}
-            close={() => setCommitting(false)}
-            done={() => {
-              setCommitting(false);
-              void load();
-              void loadWork();
-            }}
-          />
+          {over === "commit" ? (
+            <CommitDialog session={work} close={() => setOver("")} done={back} />
+          ) : over === "ship" ? (
+            <ShipDialog session={work} close={back} changed={() => void loadWork()} sent={() => { back(); void refreshPulls([id], 0).then(loadWork, () => {}); }} />
+          ) : over === "try" ? (
+            <TryDialog
+              session={work}
+              close={back}
+              showTerminal={() => {
+                const terminal = trySession(id);
+                if (terminal) select(terminal);
+                goTerminals(work.project_id);
+              }}
+              saved={(ask) => { back(); if (ask) void askFix("trial"); }}
+            />
+          ) : (
+            <Suspense fallback={null}>
+              <ReviewWorktreeModal
+                session={work}
+                initialTab={over}
+                close={back}
+                onSendFix={(source) => { back(); void askFix(source); }}
+                onMerged={() => {
+                  const open = aiSessionById(id);
+                  if (open) closeSession(open);
+                  back();
+                }}
+              />
+            </Suspense>
+          )}
         </div>
       )}
     </div>

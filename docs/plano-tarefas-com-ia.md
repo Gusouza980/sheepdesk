@@ -1,7 +1,7 @@
 # Trabalhar numa tarefa com IA
 
 Da tarefa, pedir que a IA faça o trabalho, escolhendo antes como ele será feito, e guardar na própria tarefa o que saiu dali. As
-etapas 1 e 2 estão prontas; falta a 3.
+três etapas estão prontas.
 
 ## O que já existe
 
@@ -189,7 +189,17 @@ Como ficou, e o que mudou em relação ao desenho:
   confirmação do commit saíram como no desenho.
 - **Não verificado:** a janela real do app, a ida ao terminal e a volta, instalar dependências pela tela, Sail, PR de verdade e limite de uso no meio.
 
-**3. Fechar e guardar.** Tela final e o campo Resultado. Pronta quando o PR e o resumo continuam na tarefa depois de limpar o trabalho.
+**3. Fechar e guardar (feita).** Tela final e o campo Resultado. Pronta quando o PR e o resumo continuam na tarefa depois de limpar o trabalho.
+
+Como ficou, e o que mudou em relação ao desenho:
+- **A tela final é a própria conversa,** ao lado das mensagens: resumo, mudanças, testes, o que guardar e o próximo passo. O PR, o teste na prática e a
+  revisão por outra IA abrem por cima dela, com as janelas que já existiam. O que elas pedem para corrigir vai para o campo de resposta, sem enviar.
+- **Guardar também existe na Central de IAs,** para os trabalhos feitos no terminal. Sem conversa não há resumo da IA, e a pessoa escreve o texto.
+- **Salvar o PR ao abri-lo** vem marcado e lembra a última escolha. Se guardar o link falhar, o PR já saiu, e o aviso diz só isso.
+- **O estado do PR acompanha o do trabalho** só se a pessoa guardou aquele PR. Depois da limpeza, fica o último estado lido.
+- **O resumo salvo não muda sozinho** quando a IA faz um ajuste: a janela oferece trocá-lo pelo atual.
+- **Dados:** `task_result.rs` e a coluna `tasks.result`. Segredos reconhecidos saem antes de gravar.
+- **Não verificado:** a janela real do app e um PR de verdade.
 
 Cada etapa é útil sozinha e ganha seu commit.
 

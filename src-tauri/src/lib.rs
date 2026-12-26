@@ -56,6 +56,7 @@ mod skills;
 mod snippets;
 mod sqlguard;
 mod ssh;
+mod task_result;
 mod tasks;
 mod team_review;
 mod terminal;
@@ -1721,6 +1722,9 @@ pub fn run() {
             start_timer,
             stop_timer,
             set_task_time,
+            task_result::task_result_summary,
+            task_result::task_result_pull,
+            task_result::task_result_remove_pull,
             start_task_branch,
             refresh_task_commits,
             all_updates,

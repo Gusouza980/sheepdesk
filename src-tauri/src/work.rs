@@ -129,7 +129,15 @@ pub fn load(db: &Connection, id: &str) -> Result<Work, String> {
 /// Lê, muda e grava sem soltar o banco no meio. Sem a sessão, não grava nada.
 pub fn change(db: &Connection, id: &str, edit: impl FnOnce(&mut Work)) -> Result<(), String> {
     let mut work = load(db, id)?;
+    let before = work.pull.clone();
     edit(&mut work);
+    // O PR guardado na tarefa acompanha o do trabalho. Uma tarefa apagada não impede nada aqui.
+    if let Some(pull) = work.pull.as_ref().filter(|p| before.as_ref() != Some(p)) {
+        let task = db.query_row("SELECT task_id FROM ai_agent_sessions WHERE id = ?1", [id], |r| r.get::<_, Option<i64>>(0)).optional().ok().flatten().flatten();
+        if let Some(task) = task {
+            let _ = crate::task_result::follow(db, task, pull);
+        }
+    }
     let data = serde_json::to_string(&work).map_err(|e| e.to_string())?;
     db.execute(
         "INSERT OR REPLACE INTO ai_session_work (session_id, data) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM ai_agent_sessions WHERE id = ?1)",
@@ -424,6 +432,8 @@ pub struct WorkView {
     pub borrowed: bool,
     /// A conversa no app, quando o trabalho tem uma.
     pub talk: Option<Talk>,
+    /// O que a pessoa já guardou na tarefa deste trabalho.
+    pub kept: crate::task_result::TaskResult,
     pub steps: Option<Steps>,
     pub stages: Stages,
 }
@@ -505,6 +515,7 @@ pub(crate) struct Inputs {
     /// O projeto tem uma verificação própria configurada no playbook.
     pub playbook: bool,
     pub talk: Option<Talk>,
+    pub kept: crate::task_result::TaskResult,
 }
 
 pub(crate) fn inputs(db: &Connection, s: &AiSessionRecord) -> Result<Inputs, String> {
@@ -515,12 +526,13 @@ pub(crate) fn inputs(db: &Connection, s: &AiSessionRecord) -> Result<Inputs, Str
         task: task_of(db, s.task_id),
         playbook: !playbook.custom_command.trim().is_empty(),
         talk: work_talk::find(db, &s.id)?,
+        kept: s.task_id.and_then(|t| crate::task_result::get(db, t).ok()).unwrap_or_default(),
     })
 }
 
 /// `team`: o que o pré-review da equipe diz desta branch, quando o projeto usa.
 pub(crate) fn view(s: &AiSessionRecord, i: Inputs, seen: &Seen, has_tests: bool, team: impl FnOnce() -> Option<&'static str>) -> WorkView {
-    let Inputs { work, review, task, playbook, talk } = i;
+    let Inputs { work, review, task, playbook, talk, kept } = i;
     let tests = match &work.tests {
         None if !has_tests => Mark::None,
         t => mark(t.as_ref().map(|t| t.ok), t.as_ref().map_or("", |t| t.code.as_str()), &seen.code),
@@ -552,6 +564,7 @@ pub(crate) fn view(s: &AiSessionRecord, i: Inputs, seen: &Seen, has_tests: bool,
         borrowed: !work.start.is_empty(),
         plan: work.plan,
         talk,
+        kept,
         steps: work.steps,
         stages,
     }

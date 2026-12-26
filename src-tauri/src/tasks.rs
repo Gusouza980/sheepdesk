@@ -1,6 +1,7 @@
 //! Tarefas, ordem no kanban e tempo registrado.
 
 use crate::git::Commit;
+use crate::task_result::TaskResult;
 use crate::work::IssueRef;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -30,7 +31,7 @@ pub const SCHEMA: &str = "
 /// Cria as tabelas e acrescenta colunas que bancos de versões anteriores não têm.
 pub fn prepare(db: &Connection) -> Result<(), String> {
     db.execute_batch(SCHEMA).map_err(err)?;
-    for column in ["branch", "base", "commits", "priority", "due_date", "origin"] {
+    for column in ["branch", "base", "commits", "priority", "due_date", "origin", "result"] {
         match db.execute(&format!("ALTER TABLE tasks ADD COLUMN {column} TEXT"), []) {
             Err(e) if !e.to_string().contains("duplicate column") => return Err(err(e)),
             _ => {}
@@ -91,6 +92,8 @@ pub struct Task {
     pub origin: Option<String>,
     /// A issue de onde a tarefa foi importada.
     pub issue: Option<IssueRef>,
+    /// O que a pessoa guardou do trabalho feito: PRs e resumo.
+    pub result: TaskResult,
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -103,7 +106,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
             "SELECT t.id, t.project_id, t.title, t.notes, t.status,
                     COALESCE(SUM(e.ended_at - e.started_at), 0),
                     MAX(CASE WHEN e.ended_at IS NULL THEN e.started_at END),
-                    t.completed_at, t.branch, t.commits, t.priority, t.due_date, t.origin, t.issue
+                    t.completed_at, t.branch, t.commits, t.priority, t.due_date, t.origin, t.issue, t.result
              FROM tasks t LEFT JOIN time_entries e ON e.task_id = t.id
              GROUP BY t.id ORDER BY t.status, t.position, t.id",
         )
@@ -125,6 +128,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
                 due_date: r.get(11)?,
                 origin: r.get(12)?,
                 issue: r.get::<_, Option<String>>(13)?.and_then(|j| serde_json::from_str(&j).ok()),
+                result: r.get::<_, Option<String>>(14)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             })
         })
         .map_err(err)?;

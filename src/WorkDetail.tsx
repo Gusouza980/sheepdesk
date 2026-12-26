@@ -7,6 +7,7 @@ import { IconAlert, IconArrowLeft, IconCheck, IconClock, IconCode, IconExternalL
 import { notify } from "./notifications";
 import { agentLabel, formatTimestamp, permissionInfo } from "./sessionInfo";
 import { type FixSource, live, type Next, stageOf, workApi } from "./job";
+import TaskKeep, { hasTask, keptText } from "./TaskKeep";
 import WorkSteps, { tone } from "./WorkSteps";
 import { tr } from "./i18n";
 
@@ -167,6 +168,7 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
             <Line tone={TONE[pull.review]} name={tr.job.people} action={<button type="button" className="ghost" onClick={() => act.fix("comments")}>{tr.job.comments}</button>}>{tr.job.peopleState[pull.review]}</Line>
           </>
         )}
+        {hasTask(s) && <Line tone={w.kept.pulls.length || w.kept.summary ? "ok" : "off"} name={tr.taskResult.keep} action={<TaskKeep session={s} changed={act.reload} />}>{keptText(s)}</Line>}
       </ul>
 
       <div className="row wrap job-tools">

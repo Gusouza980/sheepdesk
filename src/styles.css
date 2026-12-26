@@ -7970,3 +7970,15 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .wt-state.is-running, .wt-state.is-checking, .wt-state.is-done { color: var(--accent); border-color: var(--accent-border); }
 .wt-state.is-waiting { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
 .wt-state.is-failed { color: var(--danger); border-color: var(--danger); }
+.wt-side > div > .row { min-height: 24px; }
+.wt-end .ghost { font-weight: 500; }
+.wt-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+.wt-pair button { padding-inline: 8px; white-space: normal; }
+
+/* O que ficou guardado na tarefa */
+.task .pull-pill, .pull-pill { display: inline-flex; align-items: center; gap: 4px; width: auto; min-height: 0; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; border: 1px solid var(--line2); background: var(--deep); color: var(--text-2); }
+.pull-pill.is-open { color: var(--accent); border-color: var(--accent-border); }
+.pull-pill:hover { background: var(--panel-3); }
+.task-result { max-height: none; overflow: visible; flex: none; display: flex; flex-direction: column; gap: 8px; }
+.task-result .row { flex-wrap: nowrap; }
+.job-lines .row > .row { flex: none; }
