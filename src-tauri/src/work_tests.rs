@@ -33,7 +33,9 @@ impl Lab {
         let root = std::env::temp_dir().join(format!("sheepdesk-work-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        // No Windows vem com `\\?\`, que nem o git nem o app usam.
+        let real = root.canonicalize().unwrap().to_string_lossy().into_owned();
+        let root = PathBuf::from(real.strip_prefix(r"\\?\").unwrap_or(&real));
         git(&root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
         git(&root, &["init", "-q", "-b", "main", "app"]);
         let app = root.join("app");

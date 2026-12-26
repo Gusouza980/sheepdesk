@@ -71,7 +71,7 @@ fn trocar_de_branch_nunca_perde_trabalho() {
     fs::write(dir.join("origem/a.txt"), "um\n").unwrap();
     run("origem", &["add", "."]);
     run("origem", &["commit", "-qm", "um"]);
-    Runner::Native.run(Some(dir.to_str().unwrap()), "git", &["clone", "-q", "origem", "copia"]).unwrap();
+    Runner::Native.run(Some(dir.to_str().unwrap()), "git", &["clone", "-q", "-c", "core.autocrlf=false", "origem", "copia"]).unwrap();
     run("origem", &["switch", "-qc", "feat/x"]);
     let text = dir.join("copia").to_string_lossy().into_owned();
     let repo = crate::git::locate(&Location { runner: Runner::Native, exec_dir: text.clone(), host_dir: text }).unwrap().at_root().unwrap().unwrap();

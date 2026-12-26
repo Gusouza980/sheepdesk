@@ -677,7 +677,8 @@ fn a_auditoria_so_consulta() {
         seen.lock().unwrap().push(std::iter::once(c.get_program()).chain(c.get_args()).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" "));
         Err("não roda no teste".into())
     });
-    let seen = seen.into_inner().unwrap();
+    // No Windows são `npm.cmd` e `composer.bat`.
+    let seen: Vec<String> = seen.into_inner().unwrap().into_iter().map(|c| c.replace(".cmd ", " ").replace(".bat ", " ")).collect();
     assert_eq!(seen.len(), 2);
     assert!(seen[0].ends_with(" audit --json") || seen[0] == "npm audit --json", "{seen:?}");
     assert!(seen[1].ends_with("composer audit --format=json"), "{seen:?}");
