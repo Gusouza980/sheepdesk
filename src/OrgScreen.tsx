@@ -4,7 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { InitialLaunch } from "./AiSessionsTab";
 import type { Project } from "./api";
 import { IconRefresh } from "./Icons";
-import Library from "./Library";
+import Library from "./LibraryScreen";
 import OrgEntry from "./OrgEntry";
 import { NameField } from "./OrgFields";
 import { InviteDialog, OrgInvites, OrgMembers, OrgTeams } from "./OrgPeople";

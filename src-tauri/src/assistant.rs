@@ -3540,7 +3540,8 @@ pub(crate) mod tests {
     #[test]
     fn token_do_gitlab_nao_vai_para_servidor_desconhecido() {
         let dir = std::env::temp_dir().join(format!("sheepdesk-assist-glhost-{}", std::process::id()));
-        let secrets = crate::secrets::Secrets::new("dev.sheepdesk.test".into(), dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = crate::secrets::Secrets::new("dev.sheepdesk.test-arquivo".into(), dir);
         secrets.set(GITLAB, "glpat-geral").unwrap();
         secrets.set("gitlab:group:acme", "glpat-grupo").unwrap();
         let configured = "gitlab.acme.test";
