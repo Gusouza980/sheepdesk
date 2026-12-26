@@ -18,6 +18,7 @@ import { http } from "./messages/http";
 import { inbox } from "./messages/inbox";
 import { infra } from "./messages/infra";
 import { job } from "./messages/job";
+import { taskFlow } from "./messages/taskFlow";
 import { library } from "./messages/library";
 import { logs } from "./messages/logs";
 import { online } from "./messages/online";
@@ -63,6 +64,7 @@ export const tr = {
   inbox,
   infra,
   job,
+  taskFlow,
   library,
   logs,
   online,

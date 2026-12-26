@@ -33,6 +33,7 @@ import LaunchSession from "./LaunchSession";
 import { onAnyRunChanged, visitPlanning } from "./harness";
 import SendBackDialog from "./SendBackDialog";
 import { AGENTS, agentLabel, formatTimestamp, PERMISSION_MODES } from "./sessionInfo";
+import CommitDialog from "./CommitDialog";
 import ShipDialog from "./ShipDialog";
 import { type FixSource, type IssueRef, live, needsYou, refreshPulls, stageOf, type WorkView } from "./job";
 import TryDialog from "./TryDialog";
@@ -293,6 +294,7 @@ export default function AiSessionsTab({
 
   const [openId, setOpenId] = useState<string | null>(null);
   const [shipping, setShipping] = useState<string | null>(null);
+  const [committing, setCommitting] = useState<string | null>(null);
   const [trying, setTrying] = useState<string | null>(null);
   const [fixing, setFixing] = useState<{ id: string; source: FixSource } | null>(null);
   const [reading, setReading] = useState(false);
@@ -497,6 +499,7 @@ export default function AiSessionsTab({
   const opened = byId(openId);
   const toShip = byId(shipping);
   const toTry = byId(trying);
+  const toCommit = byId(committing);
   const toFix = byId(fixing?.id ?? null);
 
   return (
@@ -515,6 +518,7 @@ export default function AiSessionsTab({
             look: (initialTab) => setReviewState({ session: opened, initialTab }),
             playbook: () => void runPlaybookForSession(opened, true),
             ship: () => setShipping(opened.id),
+            commit: () => setCommitting(opened.id),
             tryOut: () => setTrying(opened.id),
             fix: (source) => setFixing({ id: opened.id, source }),
             clean: () => setCleanupSession(opened),
@@ -759,6 +763,17 @@ export default function AiSessionsTab({
 
       <OtherWorktrees projectFilter={projectFilter} refreshKey={refreshKey} onFocusTerminal={onFocusTerminal} />
         </>
+      )}
+
+      {toCommit && (
+        <CommitDialog
+          session={toCommit}
+          close={() => setCommitting(null)}
+          done={() => {
+            setCommitting(null);
+            void loadAll();
+          }}
+        />
       )}
 
       {toShip && (
@@ -1382,7 +1397,7 @@ function ReviewWorktreeModal({
             ) : null}
 
             <div className="row" style={{ flexWrap: "wrap" }}>
-              {session.in_project ? <span className="small muted grow">{tr.job.mergeHere(session.base_branch)}</span> : <label className="check grow">
+              {session.branch === session.base_branch ? <span className="grow" /> : session.in_project ? <span className="small muted grow">{tr.job.mergeHere(session.base_branch)}</span> : <label className="check grow">
                 <input
                   type="checkbox"
                   checked={removeWorktree}
@@ -1397,6 +1412,7 @@ function ReviewWorktreeModal({
               <button
                 type="button"
                 className="primary"
+                hidden={session.branch === session.base_branch}
                 disabled={loading || merging || session.status === "merged"}
                 onClick={handleMerge}
               >

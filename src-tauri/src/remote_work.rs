@@ -182,7 +182,9 @@ fn letter(patch: &str) -> &'static str {
 /// O que o PR levaria: só o que tem commit, contra a base.
 fn branch_diff(a: &App, s: &sessions::AiSessionRecord) -> Result<Vec<(String, u32, u32, String)>, String> {
     let repo = a.repo(s.project_id)?;
-    Ok(split_diff(&repo.diff_branch(s.base_branch.strip_prefix("origin/").unwrap_or(&s.base_branch), &s.branch)?))
+    let start = if work::in_place(s) { work::load(&a.db.lock().unwrap(), &s.id)?.start } else { String::new() };
+    let base = work::since(s, &start);
+    Ok(split_diff(&repo.diff_branch(base.strip_prefix("origin/").unwrap_or(base), &s.branch)?))
 }
 
 /// O trabalho, só se for deste projeto: um projeto liberado não abre os outros.

@@ -12,11 +12,13 @@ const QUIET = ["ai_working", "no_changes", "ci_running", "in_review", "draft"];
 
 export const tone = (s: Stage) => (BAD.includes(s.why) ? "bad" : s.step === "done" ? "ok" : QUIET.includes(s.why) ? "" : "now");
 
-export default function WorkSteps({ stage }: { stage: Stage }) {
-  const at = STEPS.indexOf(stage.step);
+/** `noPull`: feito direto na branch de destino, onde não há PR. */
+export default function WorkSteps({ stage, noPull = false }: { stage: Stage; noPull?: boolean }) {
+  const steps = STEPS.filter((s) => s !== "pull" || !noPull);
+  const at = steps.indexOf(stage.step);
   return (
     <ol className="job-steps" aria-label={tr.job.steps}>
-      {STEPS.map((step, i) => (
+      {steps.map((step, i) => (
         <li key={step} className={i < at || stage.step === "done" ? "past" : i === at ? "at " + tone(stage) : ""} aria-current={i === at ? "step" : undefined}>
           <span className="job-dot">{(i < at || stage.step === "done") && <IconCheck size={10} />}</span>
           <span className="job-step-name">{tr.job.step[step]}</span>

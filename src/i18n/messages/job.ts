@@ -268,6 +268,8 @@ export const job = Object.assign(messages(
       in_review: "O PR espera revisão.",
       pull_merged: "O PR foi mesclado.",
       merged_here: "A branch foi mesclada neste computador.",
+      in_place: "Tudo verificado, e o commit já está na branch.",
+      in_place_uncommitted: "Tudo verificado. Falta fazer o commit.",
     }, {
       ai_working: "The AI is working.",
       ai_waiting: "The AI is waiting for your reply in the terminal.",
@@ -294,6 +296,8 @@ export const job = Object.assign(messages(
       in_review: "The PR is waiting for review.",
       pull_merged: "The PR was merged.",
       merged_here: "The branch was merged on this computer.",
+      in_place: "Everything is checked, and the commit is on the branch.",
+      in_place_uncommitted: "Everything is checked. It still needs a commit.",
     }),
   next: messages({
       terminal: "Abrir terminal",
@@ -303,6 +307,7 @@ export const job = Object.assign(messages(
       review: "Revisar com outra IA",
       fix_review: "Pedir correção à IA",
       ship: "Preparar o PR",
+      commit: "Fazer commit",
       send: "Enviar ao PR",
       fix_ci: "Pedir correção à IA",
       fix_comments: "Pedir correção à IA",
@@ -318,6 +323,7 @@ export const job = Object.assign(messages(
       review: "Review with another AI",
       fix_review: "Ask the AI to fix it",
       ship: "Prepare the PR",
+      commit: "Commit",
       send: "Send to the PR",
       fix_ci: "Ask the AI to fix it",
       fix_comments: "Ask the AI to fix it",

@@ -17,6 +17,8 @@ export type WorkActions = {
   look: (tab: "diff" | "tests" | "cross-review") => void;
   playbook: () => void;
   ship: () => void;
+  /** Só o commit, no trabalho feito direto na branch de destino. */
+  commit: () => void;
   /** Abre o projeto na branch do trabalho. */
   tryOut: () => void;
   fix: (source: FixSource) => void;
@@ -78,6 +80,7 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
     review: () => act.look("cross-review"),
     fix_review: () => act.fix("review"),
     ship: act.ship,
+    commit: act.commit,
     send: act.ship,
     fix_ci: () => act.fix("ci"),
     fix_comments: () => act.fix("comments"),
@@ -88,7 +91,9 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
   };
   const next: Next = stage.next === "finish" && !canFinish ? "clean" : stage.next;
   // As verificações avisam, mas não prendem ninguém.
-  const mayShip = (stage.step === "check" || stage.why === "pull_closed") && s.ahead_commits + s.changed_files > 0;
+  const inPlace = s.branch === s.base_branch;
+  const early = inPlace && stage.step === "check";
+  const mayShip = !inPlace && (stage.step === "check" || stage.why === "pull_closed") && s.ahead_commits + s.changed_files > 0;
 
   return (
     <div className="job-detail">
@@ -102,10 +107,10 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
 
       <header>
         <h2>{w.title}</h2>
-        <p className="muted small">{s.project_name} · {agentLabel(s.agent)}{s.model && ` (${s.model})`} · {permissionInfo(s.permission_mode).badge} · <span className="mono">{s.base_branch} → {s.branch}</span></p>
+        <p className="muted small">{s.project_name} · {agentLabel(s.agent)}{s.model && ` (${s.model})`} · {permissionInfo(s.permission_mode).badge} · <span className="mono">{inPlace ? s.branch : `${s.base_branch} → ${s.branch}`}</span></p>
       </header>
 
-      <WorkSteps stage={stage} />
+      <WorkSteps stage={stage} noPull={inPlace} />
 
       <div className={"job-next " + tone(stage)}>
         <div className="grow">
@@ -113,6 +118,8 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
           {state === "waiting" && stage.why !== "ai_waiting" && <div className="small muted">{tr.job.waitingToo}</div>}
         </div>
         {mayShip && <button type="button" className="ghost" onClick={act.ship}>{tr.job.shipAnyway}</button>}
+        {early && s.changed_files > 0 && <button type="button" className="ghost" onClick={act.commit}>{tr.job.next.commit}</button>}
+        {early && !s.changed_files && canFinish && <button type="button" className="ghost" onClick={() => void finish()}>{tr.job.next.finish}</button>}
         {stage.step === "done" && next === "finish" && <button type="button" onClick={act.clean}><IconTrash size={14} />{tr.job.clean}</button>}
         <button type="button" className="primary" disabled={running} onClick={run[next]}>{running && <span className="spinner" />}{next === "terminal" && run.terminal === act.run ? tr.harnessRun.open : tr.job.next[next]}</button>
       </div>
@@ -150,9 +157,9 @@ export default function WorkDetail({ session: s, act, close, refreshing, running
           {w.review === "failed" ? tr.job.findings(w.findings) : tr.job.reviewMark[w.review]}
           {w.review_at && <> · {formatTimestamp(w.review_at)}</>}
         </Line>
-        <Line tone={pull ? TONE[pull.state] : "off"} name={tr.job.pull} action={pull?.url && <button type="button" className="ghost" onClick={() => void openUrl(pull.url)}><IconExternalLink size={13} />#{pull.number}</button>}>
+        {!inPlace && <Line tone={pull ? TONE[pull.state] : "off"} name={tr.job.pull} action={pull?.url && <button type="button" className="ghost" onClick={() => void openUrl(pull.url)}><IconExternalLink size={13} />#{pull.number}</button>}>
           {pull ? <>{tr.job.pullState[pull.state]}{pull.draft && ` · ${tr.common.draft}`} · {pull.title}</> : tr.job.pullNone}
-        </Line>
+        </Line>}
         {pull?.state === "open" && (
           <>
             <Line tone={TONE[pull.ci]} name={tr.job.ci} action={pull.ci === "failed" && <button type="button" className="ghost" onClick={() => act.fix("ci")}>{tr.job.next.fix_ci}</button>}>{tr.job.ciState[pull.ci]}</Line>

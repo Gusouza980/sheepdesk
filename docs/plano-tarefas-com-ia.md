@@ -157,8 +157,18 @@ app diria que nada mudou.
 
 **0. Provar com IA de verdade (feita).** O bloco final funciona e o caminho da etapa 2 fica como está. Veja "Resultado da etapa 0".
 
-**1. Começar do cartão.** Botão, tela com pedido e fluxo, os três lugares de trabalho e as preferências. A IA ainda abre no terminal. Pronta quando
+**1. Começar do cartão (feita).** Botão, tela com pedido e fluxo, os três lugares de trabalho e as preferências. A IA ainda abre no terminal. Pronta quando
 uma tarefa pode ser feita na `main`, numa branch ou numa worktree, e o trabalho mostra as mudanças certas nos três.
+
+Como ficou, e o que mudou em relação ao desenho:
+- **O cartão já vai para Em andamento ao começar,** se a opção estiver ligada. O resto do movimento fica para as etapas 2 e 3.
+- **"Ao terminar" ainda não aparece na tela:** com a IA no terminal, o app não sabe quando ela acabou. Entra na etapa 2.
+- **Branch atual que é a principal ou protegida:** a tela do trabalho troca o PR por **Fazer commit**, e a limpeza não oferece apagar a branch.
+- **Uma IA por vez na pasta do projeto** vale enquanto o terminal dela está aberto, mesmo que já tenha terminado. O ralph também espera por ele.
+- **Acesso total recusado para issues** vale também quando se começa direto da lista de issues, não só do cartão.
+- **As escolhas por projeto** ficam guardadas na tela (`localStorage`), e não no banco.
+- **Limite:** na branch atual, as mudanças são contadas desde o commit de partida. Commits de outras pessoas trazidos depois entram na conta.
+- **Não verificado:** a janela real do app e o Windows.
 
 **2. Conversa e estados.** Motor comum, conversa a partir do cartão, estados, avisos, os passos ao terminar e o cartão que anda sozinho. Pronta quando o app diz a verdade
 sobre o estado mesmo com queda, cancelamento e app fechado no meio.

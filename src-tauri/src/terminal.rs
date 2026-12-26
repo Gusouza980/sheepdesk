@@ -73,6 +73,8 @@ pub fn spec(
 }
 
 struct Session {
+    /// O trabalho de IA que este terminal atende.
+    work: Option<String>,
     master: Box<dyn MasterPty + Send>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
@@ -90,7 +92,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
 
 impl Terminals {
     /// A saída chega ao `output` como bytes; um `null` avisa que o processo terminou.
-    pub fn open(&self, spec: Spec, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, String> {
+    pub fn open(&self, spec: Spec, work: Option<String>, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, String> {
         let text = |e: &dyn std::fmt::Display| tr!("Não foi possível abrir o terminal: {e}", "Could not open the terminal: {e}");
         let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| text(&e))?;
         let mut cmd = CommandBuilder::new(&spec.program);
@@ -115,7 +117,7 @@ impl Terminals {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         self.sessions.lock().unwrap().insert(
             id,
-            Session { writer: Arc::new(Mutex::new(writer)), killer: child.clone_killer(), master: pair.master },
+            Session { work, writer: Arc::new(Mutex::new(writer)), killer: child.clone_killer(), master: pair.master },
         );
 
         std::thread::spawn(move || {
@@ -160,6 +162,11 @@ impl Terminals {
     pub fn close_all(&self) {
         let ids: Vec<u32> = self.sessions.lock().unwrap().keys().copied().collect();
         ids.into_iter().for_each(|id| self.close(id));
+    }
+
+    /// Os trabalhos com terminal aberto.
+    pub fn works(&self) -> Vec<String> {
+        self.sessions.lock().unwrap().values().filter_map(|s| s.work.clone()).collect()
     }
 
     pub fn any(&self) -> bool {

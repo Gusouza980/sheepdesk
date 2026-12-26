@@ -10,6 +10,7 @@ use crate::git::{self, Commit, FileChange, Repo};
 use crate::review::{self, Review};
 use crate::runner::{Location, Runner};
 use crate::work::{self, IssueRef, Work};
+use crate::work_start::{self, Flow, Place};
 use crate::work_clean::{clean, clean_session, session_loss, Target};
 use crate::{blocking, App};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -917,6 +918,33 @@ pub async fn ai_cli_tools(app: State<'_, App>) -> Result<Vec<AiCliInfo>, String>
     .await
 }
 
+/// A pasta à parte da branch. Se já existe, é usada como está.
+fn add_worktree(repo: &Repo, branch: &str, base_branch: &str) -> Result<String, String> {
+    let wt_path = safe_worktree_path(repo.dir(), branch)?;
+    let existing_worktrees = repo.worktree_list().unwrap_or_default();
+    let already_exists = existing_worktrees
+        .iter()
+        .any(|wt| paths_match(&wt.path, &wt_path))
+        || worktree_exists_on_disk(repo.runner(), &wt_path);
+
+    if !already_exists {
+        ensure_worktree_parent(repo.runner(), &wt_path);
+        let branch_exists = repo.rev(branch).is_ok();
+        if branch_exists {
+            repo.worktree_add(&wt_path, branch, false, None)?;
+        } else if let Err(first_err) =
+            repo.worktree_add(&wt_path, branch, true, Some(base_branch))
+        {
+            if first_err.contains("already exists") {
+                repo.worktree_add(&wt_path, branch, false, None)?;
+            } else {
+                return Err(first_err);
+            }
+        }
+    }
+    Ok(wt_path)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_session_sync(
     a: &App,
@@ -929,6 +957,7 @@ fn create_session_sync(
     permission_mode: &str,
     task_id: Option<i64>,
     arena_id: Option<String>,
+    flow: &Flow,
 ) -> Result<LaunchSessionResult, String> {
     let agent = agent.trim().to_string();
     let permission_mode = permission_mode.trim().to_string();
@@ -939,29 +968,15 @@ fn create_session_sync(
     let launch_command = build_launch_command(&agent, &model, &permission_mode, &prompt_clean)?;
 
     let repo = a.repo(project_id)?;
-    let wt_path = safe_worktree_path(repo.dir(), &branch)?;
-
-    let existing_worktrees = repo.worktree_list().unwrap_or_default();
-    let already_exists = existing_worktrees
-        .iter()
-        .any(|wt| paths_match(&wt.path, &wt_path))
-        || worktree_exists_on_disk(repo.runner(), &wt_path);
-
-    if !already_exists {
-        ensure_worktree_parent(repo.runner(), &wt_path);
-        let branch_exists = repo.rev(&branch).is_ok();
-        if branch_exists {
-            repo.worktree_add(&wt_path, &branch, false, None)?;
-        } else if let Err(first_err) =
-            repo.worktree_add(&wt_path, &branch, true, Some(&base_branch))
-        {
-            if first_err.contains("already exists") {
-                repo.worktree_add(&wt_path, &branch, false, None)?;
-            } else {
-                return Err(first_err);
-            }
-        }
-    }
+    let (branch, base_branch, wt_path, start) = if flow.place == Place::Worktree {
+        let path = add_worktree(&repo, &branch, &base_branch)?;
+        (branch, base_branch, path, String::new())
+    } else {
+        work_start::free(a, project_id, "")?;
+        let locked = crate::db::locked_branches(&a.db.lock().unwrap(), project_id)?;
+        let ready = work_start::prepare(&repo, &locked, flow.place, &branch, &base_branch, flow.accept_main)?;
+        (ready.branch, ready.base, repo.dir().to_string(), ready.start)
+    };
 
     let now = now_unix();
     let session = AiSessionRecord {
@@ -984,6 +999,9 @@ fn create_session_sync(
     {
         let db = a.db.lock().unwrap();
         insert_session(&db, &session)?;
+        if !start.is_empty() {
+            work::change(&db, &session.id, |w| w.start = start)?;
+        }
     }
 
     Ok(LaunchSessionResult {
@@ -1007,8 +1025,11 @@ pub async fn ai_worktree_create_session(
     task_id: Option<i64>,
     issue: Option<IssueRef>,
     error_id: Option<i64>,
+    flow: Flow,
 ) -> Result<LaunchSessionResult, String> {
     blocking(app, move |a| {
+        let from_issue = issue.is_some() || task_id.is_some_and(|t| crate::tasks::from_issue(&a.db.lock().unwrap(), t));
+        work_start::full_access(&permission_mode, from_issue, flow.accept_full)?;
         let made = create_session_sync(
             &a,
             project_id,
@@ -1020,7 +1041,12 @@ pub async fn ai_worktree_create_session(
             &permission_mode,
             task_id,
             None,
+            &flow,
         )?;
+        if let Some(task) = task_id {
+            // O trabalho já existe: o cartão parado não é motivo para dizer que ele falhou.
+            let _ = crate::tasks::begin(&a.db.lock().unwrap(), task, flow.timer, flow.advance, now_unix());
+        }
         if issue.is_some() {
             work::change(&a.db.lock().unwrap(), &made.session.id, |w| w.issue = issue)?;
         }
@@ -1066,6 +1092,7 @@ pub async fn ai_arena_launch(
             &permission_mode,
             None,
             Some(arena_id.clone()),
+            &Flow::default(),
         )?;
         let session_b = match create_session_sync(
             &a,
@@ -1078,6 +1105,7 @@ pub async fn ai_arena_launch(
             &permission_mode,
             None,
             Some(arena_id.clone()),
+            &Flow::default(),
         ) {
             Ok(res) => res,
             Err(e) => {
@@ -1192,19 +1220,21 @@ pub async fn ai_session_update_status(
     .await
 }
 
-fn collect_worktree_diff(
+pub(crate) fn collect_worktree_diff(
     wt_repo: &Repo,
     session: &AiSessionRecord,
+    start: &str,
 ) -> Result<(Vec<FileChange>, String, Vec<Commit>), String> {
+    let base = work::since(session, start);
     let files = wt_repo.status()?.head.files;
     let commits = wt_repo
-        .between(&session.base_branch, &session.branch)
+        .between(base, &session.branch)
         .unwrap_or_default();
 
     let mut chunks: Vec<String> = Vec::new();
     let mut total_bytes = 0usize;
 
-    let branch_diff = wt_repo.diff_range(&session.base_branch).unwrap_or_default();
+    let branch_diff = wt_repo.diff_range(base).unwrap_or_default();
     if !branch_diff.trim().is_empty() {
         total_bytes += branch_diff.len();
         chunks.push(branch_diff);
@@ -1249,7 +1279,8 @@ pub async fn ai_session_diff(app: State<'_, App>, id: String) -> Result<Worktree
     blocking(app, move |a| {
         let (session, location) = resolve_session_worktree(&a, &id)?;
         let wt_repo = git::locate(&location)?;
-        let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session)?;
+        let start = work::load(&a.db.lock().unwrap(), &session.id)?.start;
+        let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session, &start)?;
 
         Ok(WorktreeReview {
             session_id: session.id,
@@ -1272,6 +1303,9 @@ fn merge_session_sync(a: &App, id: &str, remove_worktree: bool) -> Result<String
     let base_branch = validate_branch_name(&session.base_branch, ts!("Branch base", "Base branch"))?;
 
     let repo = a.repo(session.project_id)?;
+    if work::in_place(&session) {
+        return Err(tr!("Este trabalho foi feito direto em `{branch}`: não há o que mesclar.", "This work was done directly on `{branch}`: there is nothing to merge."));
+    }
     // O merge troca a branch da pasta do projeto, seja de quem for o trabalho.
     if a.harness_runs.busy(session.project_id) {
         return Err(crate::harness::running());
@@ -1602,7 +1636,8 @@ pub(crate) fn cross_review(a: &App, id: &str, provider: &str, model: &str, effor
     let project = a.project(session.project_id)?;
     let wt_repo = git::locate(&location)?;
     let code = work::code_of(&wt_repo, &location.host_dir)?;
-    let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session)?;
+    let start = work::load(&a.db.lock().unwrap(), &session.id)?.start;
+    let (files, diff, commits) = collect_worktree_diff(&wt_repo, &session, &start)?;
 
     if diff.trim().is_empty() && files.is_empty() {
         return Err(ts!("Este worktree não possui alterações em relação à branch base para revisar.", "This worktree has no changes to review against the base branch.").into());

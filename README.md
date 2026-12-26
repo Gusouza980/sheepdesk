@@ -99,6 +99,7 @@ It runs on your machine, uses the Docker and Git you already have, and doesn't r
 - **Subscription limits** for Claude Code, Codex, and Cursor: how much you've used and when it resets
 - **Usage and costs** by project, model, provider, and source, with budgets
 - **Worktree sessions**: run an agent on an isolated branch, see the diff, run the tests, then merge or open the PR
+- **Work with AI** right from the task card: edit the request, choose a separate folder, a new branch or the current one, and see what will happen before it starts
 - **From task to PR**: start from a task or issue and follow each piece of work through checks, your review, the PR and the merge. You confirm what is sent, and cleaning up never throws away unsent work without asking
 - **Try it out**: open the project on the work's branch, use it in the browser, and approve it, or ask the AI for changes in your own words
 - Your agents' **instructions and MCP** in one place

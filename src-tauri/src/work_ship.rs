@@ -190,6 +190,10 @@ pub async fn ai_work_refresh(app: State<'_, App>, ids: Vec<String>, max_age: i64
                     Err(_) => continue,
                 }
             };
+            // Um PR que saia da `main` não é deste trabalho.
+            if work::in_place(&s) {
+                continue;
+            }
             let last = w.pull.as_ref().map_or(0, |p| p.read_at).max(w.looked_at);
             if w.pull.as_ref().is_some_and(|p| p.state == "merged") || (max_age > 0 && now - last < max_age) {
                 continue;
@@ -374,6 +378,9 @@ fn gather(a: &App, id: &str) -> Result<(AiSessionRecord, work::Work, Repo, Sendi
         let db = a.db.lock().unwrap();
         (sessions::get_session(&db, id)?, work::load(&db, id)?)
     };
+    if work::in_place(&s) {
+        return Err(tr!("Este trabalho foi feito direto em `{}`: não há PR a abrir.", "This work was done directly on `{}`: there is no PR to open.", s.branch));
+    }
     let repo = a.repo(s.project_id)?;
     let wt = sessions::at_hand(&repo, &s).then(|| sessions::open_worktree_repo(repo.runner(), &s.worktree_path)).transpose()?;
     let open = w.pull.as_ref().filter(|p| p.state == "open");

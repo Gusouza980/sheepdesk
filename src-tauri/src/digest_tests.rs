@@ -12,7 +12,7 @@ pub(crate) fn project(id: i64, name: &str) -> db::Project {
 }
 
 fn task(id: i64, project_id: i64, title: &str, status: i64, due: Option<&str>) -> tasks::Task {
-    tasks::Task { id, project_id, title: title.into(), notes: String::new(), status, seconds: 0, running_since: None, completed_at: None, branch: None, commits: Vec::new(), priority: None, due_date: due.map(Into::into), origin: None }
+    tasks::Task { id, project_id, title: title.into(), notes: String::new(), status, seconds: 0, running_since: None, completed_at: None, branch: None, commits: Vec::new(), priority: None, due_date: due.map(Into::into), origin: None, issue: None }
 }
 
 fn commit(author: &str, email: &str, at: i64, subject: &str) -> Activity {

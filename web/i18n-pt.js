@@ -799,6 +799,8 @@ const CATALOG_PT = {
   "work.why.in_review": "O PR espera revisão.",
   "work.why.pull_merged": "O PR foi mesclado.",
   "work.why.merged_here": "A branch foi mesclada neste computador.",
+  "work.why.in_place": "Tudo verificado, e o commit já está na branch.",
+  "work.why.in_place_uncommitted": "Tudo verificado. Falta fazer o commit, no computador.",
   "work.mark.ok": "Passou",
   "work.mark.failed": "Falhou",
   "work.mark.stale": "Desatualizado",

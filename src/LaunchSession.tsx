@@ -8,6 +8,7 @@ import { notify } from "./notifications";
 import { AGENTS, agentLabel, PERMISSION_MODES, permissionInfo, slugify, suggestBranchName } from "./sessionInfo";
 import { openTerminal } from "./terminals";
 import { stageOf, workApi } from "./job";
+import { blockedPlace, keepFlow, keptFlow, type Place, PlacePicker, Steps, useFlowInfo } from "./TaskFlow";
 import { tr } from "./i18n";
 
 export default function LaunchSession({
@@ -17,6 +18,7 @@ export default function LaunchSession({
   close,
   openWork,
   onPlan,
+  counting,
   onLaunched,
 }: {
   projects: Project[];
@@ -26,6 +28,8 @@ export default function LaunchSession({
   openWork: (id: string) => void;
   /** Em vez de começar já, dividir a tarefa ou a issue em fases no Planejamento. */
   onPlan?: () => void;
+  /** O título de outra tarefa com o cronômetro ligado. */
+  counting?: string;
   onLaunched: (ptyKey: number, projectId: number) => void;
 }) {
   const initialProject = projects.find((p) => p.id === initial.projectId) ?? projects[0];
@@ -33,14 +37,23 @@ export default function LaunchSession({
   /** O pedido fala de um projeto: ele não troca, e o texto ganha mais espaço. */
   const fixed = !!about || initial.errorId != null || !!initial.routine;
   const defaultAgent = cliTools.find((c) => c.available)?.id ?? "claude";
+  /** Começa numa tarefa: a pessoa escolhe o fluxo, e o projeto lembra dele. */
+  const task = initial.taskId != null;
+  const [kept] = useState(() => (task ? keptFlow(initial.projectId) : {}));
 
   const [projectId, setProjectId] = useState<number>(initialProject?.id ?? 0);
-  const [agent, setAgent] = useState<string>(defaultAgent);
-  const [model, setModel] = useState("");
+  const [agent, setAgent] = useState<string>(kept.agent ?? defaultAgent);
+  const [model, setModel] = useState(kept.model ?? "");
   const [baseBranch, setBaseBranch] = useState(initial.base || initialProject?.branch || "main");
   const [branch, setBranch] = useState(() => initial.branch || (issue ? `feat/${issue.number}-${slugify(issue.title)}` : suggestBranchName(initial.prompt ?? about?.title)));
-  const [branchEdited, setBranchEdited] = useState(Boolean(initial.branch || issue));
-  const [permissionMode, setPermissionMode] = useState<"plan" | "default" | "auto">("default");
+  const [branchEdited, setBranchEdited] = useState(Boolean(initial.branch || issue || task));
+  const [permissionMode, setPermissionMode] = useState<"plan" | "default" | "auto">(issue && kept.mode === "auto" ? "default" : kept.mode ?? "default");
+  const [fullAccepted, setFullAccepted] = useState(false);
+  // A branch da tarefa já aberta no projeto não cabe em outra pasta.
+  const [place, setPlace] = useState<Place>(task && initial.branch && initial.branch === initialProject?.branch ? "current" : kept.place ?? "worktree");
+  const [mainAccepted, setMainAccepted] = useState(false);
+  const [timer, setTimer] = useState(kept.timer ?? true);
+  const [advance, setAdvance] = useState(kept.advance ?? true);
   const [prompt, setPrompt] = useState(initial.prompt ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -53,6 +66,14 @@ export default function LaunchSession({
     workApi.prompt(projectId, about.title, about.body, issue ?? null).then((text) => on && setPrompt((old) => old || text), (e) => on && setError(String(e)));
     return () => void (on = false);
   }, []);
+  const { info, failed } = useFlowInfo(projectId, task);
+  const here = task && place === "current";
+  const usedBranch = here ? info?.branch ?? "" : branch.trim();
+  const full = permissionMode === "auto";
+  // Trocar de branch lá fora desfaz o aceite: ele era para outra.
+  useEffect(() => setMainAccepted(false), [info?.branch, place]);
+  const ready = !task || (!!prompt.trim() && !!usedBranch && !failed && (place === "worktree" || !!info) && !blockedPlace(place, info) && (!here || !info?.shared || mainAccepted));
+
   useEffect(() => {
     if (initial.taskId == null && !issue) return;
     let on = true;
@@ -90,7 +111,7 @@ export default function LaunchSession({
       setError(tr.aiSessions.selectAProject);
       return;
     }
-    if (!branch.trim() || !baseBranch.trim()) {
+    if (!usedBranch || !baseBranch.trim()) {
       setError(tr.aiSessions.enterBaseBranchAndNameOf);
       return;
     }
@@ -101,14 +122,16 @@ export default function LaunchSession({
         projectId,
         agent,
         model: model.trim(),
-        branch: branch.trim(),
+        branch: usedBranch,
         baseBranch: baseBranch.trim(),
         prompt: prompt.trim(),
         permissionMode,
         taskId: initial.taskId ?? null,
         issue: issue ?? null,
         errorId: initial.errorId ?? null,
+        flow: { place: task ? place : "worktree", accept_main: mainAccepted, accept_full: fullAccepted, timer: task && timer, advance: task && advance },
       });
+      if (task) keepFlow(projectId, { place, agent, model: model.trim(), mode: permissionMode, timer, advance });
 
       const pty = openTerminal({
         projectId: res.session.project_id,
@@ -130,18 +153,41 @@ export default function LaunchSession({
 
   const selectedPerm = permissionInfo(permissionMode);
 
+  const request = (
+    <label>
+      {task ? tr.taskFlow.request : tr.aiSessions.taskInitialPrompt}
+      <textarea
+        rows={fixed ? 9 : 4}
+        value={prompt}
+        disabled={busy}
+        onChange={(e) => handlePromptChange(e.target.value)}
+        placeholder={tr.aiSessions.describeWhatAgentShouldBuildOr}
+      />
+      {task && <span className="muted small">{tr.taskFlow.requestHint}</span>}
+      {issue && <span className="muted small">{tr.job.fromIssue}</span>}
+    </label>
+  );
+  const name = agentLabel(agent);
+  const steps = [
+    here ? tr.taskFlow.stepCurrent(usedBranch || "…") : tr.taskFlow[place === "branch" ? "stepBranch" : "stepWorktree"](usedBranch || "…", baseBranch.trim() || "…"),
+    advance && tr.taskFlow.stepAdvance,
+    timer && tr.taskFlow.stepTimer,
+    tr.taskFlow[full ? "stepAiFull" : permissionMode === "plan" ? "stepAiPlan" : "stepAi"](name),
+    tr.taskFlow.stepEnd,
+  ].filter((x): x is string => !!x);
+
   return (
     <div className="overlay" onClick={() => !busy && close()}>
       <form
-        className="modal wide"
+        className={"modal wide" + (task ? " flow-modal" : "")}
         role="dialog"
-        aria-label={tr.aiSessions.newAiSessionInWorktree}
+        aria-label={task ? tr.taskFlow.title : tr.aiSessions.newAiSessionInWorktree}
         onClick={(e) => e.stopPropagation()}
         onSubmit={submit}
       >
         <div className="row">
           <IconSparkles size={18} />
-          <h2 className="grow">{tr.aiSessions.newIsolatedWorktreeSession}</h2>
+          <h2 className="grow">{task ? tr.taskFlow.title : tr.aiSessions.newIsolatedWorktreeSession}</h2>
           <button type="button" className="ghost" disabled={busy} aria-label={tr.common.close} onClick={close}>
             <IconX size={16} />
           </button>
@@ -172,10 +218,12 @@ export default function LaunchSession({
           </div>
         )}
 
+        {task && request}
+
         <div className="row" style={{ alignItems: "stretch" }}>
           <label className="grow">
             {tr.common.project}
-            <select value={projectId} disabled={busy || fixed} onChange={(e) => handleProjectChange(Number(e.target.value))}>
+            <select value={projectId} disabled={busy || fixed || task} onChange={(e) => handleProjectChange(Number(e.target.value))}>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -201,7 +249,10 @@ export default function LaunchSession({
           </label>
         </div>
 
+        {task && <PlacePicker place={place} setPlace={setPlace} info={info} failed={failed} busy={busy} accepted={mainAccepted} setAccepted={setMainAccepted} />}
+
         <div className="row" style={{ alignItems: "stretch" }}>
+          {!here && <>
           <label className="grow">
             {tr.common.baseBranch}
             <input
@@ -228,6 +279,7 @@ export default function LaunchSession({
               placeholder={tr.aiSessions.aiFeatMyTask}
             />
           </label>
+          </>}
 
           <label className="grow">
             {tr.aiSessions.modelOptional}
@@ -241,43 +293,47 @@ export default function LaunchSession({
           </label>
         </div>
 
-        <label>
+        <div className="flow-mode">
           {tr.aiSessions.permissionMode}
           <div className="row">
-            {PERMISSION_MODES.map((m) => (
+            {PERMISSION_MODES.filter((m) => m.id !== "auto" || !issue).map((m) => (
               <button
                 key={m.id}
                 type="button"
                 disabled={busy}
                 className={"pick" + (permissionMode === m.id ? " active" : "")}
-                onClick={() => setPermissionMode(m.id)}
+                onClick={() => { setPermissionMode(m.id); setFullAccepted(false); }}
               >
-                {m.label}
+                {m.id === "auto" && task ? tr.taskFlow.fullLabel : m.label}
               </button>
             ))}
           </div>
-          {selectedPerm.hint && <span className="muted small">{selectedPerm.hint}</span>}
-        </label>
+          {selectedPerm.hint && <span className="muted small">{full ? tr.taskFlow.fullHint : selectedPerm.hint}</span>}
+          {issue && <span className="muted small">{tr.taskFlow.issueFull}</span>}
+        </div>
+        {full && <div className="banner warning small"><label className="check"><input type="checkbox" checked={fullAccepted} disabled={busy} onChange={(e) => setFullAccepted(e.target.checked)} />{tr.taskFlow.acceptFull}</label></div>}
 
-        <label>
-          {tr.aiSessions.taskInitialPrompt}
-          <textarea
-            rows={fixed ? 9 : 4}
-            value={prompt}
-            disabled={busy}
-            onChange={(e) => handlePromptChange(e.target.value)}
-            placeholder={tr.aiSessions.describeWhatAgentShouldBuildOr}
-          />
-          {issue && <span className="muted small">{tr.job.fromIssue}</span>}
-        </label>
+        {!task && request}
+
+        {task && (
+          <>
+            <div className="flow-mode">
+              {tr.taskFlow.onTask}
+              <label className="check"><input type="checkbox" checked={advance} disabled={busy} onChange={(e) => setAdvance(e.target.checked)} />{tr.taskFlow.advance}</label>
+              <label className="check"><input type="checkbox" checked={timer} disabled={busy} onChange={(e) => setTimer(e.target.checked)} />{tr.taskFlow.timer}</label>
+              {timer && counting && <span className="muted small">{tr.taskFlow.timerSwap(counting)}</span>}
+            </div>
+            <Steps steps={steps} />
+          </>
+        )}
 
         <div className="row" style={{ justifyContent: "flex-end" }}>
           <button type="button" className="ghost" disabled={busy} onClick={close}>
             {tr.common.cancel}
           </button>
-          <button type="submit" className="primary" disabled={busy}>
+          <button type="submit" className="primary" disabled={busy || !ready || (full && !fullAccepted)}>
             {busy ? <span className="spinner" /> : <IconTerminal size={14} />}
-            {busy ? tr.aiSessions.creatingWorktree : tr.aiSessions.createWorktreeAndStart}
+            {task ? (busy ? tr.taskFlow.starting : tr.taskFlow.start) : busy ? tr.aiSessions.creatingWorktree : tr.aiSessions.createWorktreeAndStart}
           </button>
         </div>
       </form>

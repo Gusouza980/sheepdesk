@@ -90,6 +90,8 @@ pub struct Work {
     pub trial: Option<Trial>,
     /// Quando se procurou por um PR desta branch.
     pub looked_at: i64,
+    /// O commit de partida, quando o trabalho é na branch em que o projeto já estava: a base não diz o que mudou.
+    pub start: String,
     /// O arquivo de fases que o ralph executa neste trabalho.
     pub plan: String,
 }
@@ -114,6 +116,16 @@ pub fn change(db: &Connection, id: &str, edit: impl FnOnce(&mut Work)) -> Result
     )
     .map(|_| ())
     .map_err(err)
+}
+
+/// De onde se conta o que este trabalho mudou.
+pub(crate) fn since<'a>(s: &'a AiSessionRecord, start: &'a str) -> &'a str {
+    if start.is_empty() { &s.base_branch } else { start }
+}
+
+/// Feito direto na branch de destino: não há PR nem merge.
+pub(crate) fn in_place(s: &AiSessionRecord) -> bool {
+    s.branch == s.base_branch
 }
 
 // Em qual código vale ------------------------------------------------------------------------------
@@ -227,6 +239,9 @@ pub enum Why {
     InReview,
     PullMerged,
     MergedHere,
+    /// Feito direto na branch de destino, com commit.
+    InPlace,
+    InPlaceUncommitted,
 }
 
 /// A próxima ação em destaque.
@@ -240,6 +255,8 @@ pub enum Next {
     Review,
     FixReview,
     Ship,
+    /// Só o commit: não há PR a abrir.
+    Commit,
     Send,
     FixCi,
     FixComments,
@@ -273,6 +290,8 @@ pub struct Facts<'a> {
     pub review: Mark,
     /// Só a recusa muda a etapa: testar na prática é opcional.
     pub trial: Mark,
+    /// Sem PR nem merge: a branch já é a de destino.
+    pub in_place: bool,
     pub pull: Option<&'a PullRef>,
 }
 
@@ -311,7 +330,7 @@ pub fn stage(f: &Facts, live: Live) -> Stage {
         return at(Step::Done, Why::MergedHere, Next::Finish);
     }
     if !f.folder {
-        return at(Step::You, if f.home { Why::BranchAway } else { Why::FolderGone }, if f.ahead > 0 { Next::Ship } else { Next::Clean });
+        return at(Step::You, if f.home { Why::BranchAway } else { Why::FolderGone }, if f.ahead > 0 && !f.in_place { Next::Ship } else { Next::Clean });
     }
     if live == Live::Working {
         return at(Step::Working, Why::AiWorking, Next::Terminal);
@@ -332,6 +351,8 @@ pub fn stage(f: &Facts, live: Live) -> Stage {
         (_, Mark::Failed) => at(Step::Check, Why::ReviewFindings, Next::FixReview),
         (_, Mark::Stale) => at(Step::Check, Why::ReviewStale, Next::Review),
         (_, Mark::Missing) => at(Step::Check, Why::ReviewMissing, Next::Review),
+        _ if f.in_place && f.files > 0 => at(Step::You, Why::InPlaceUncommitted, Next::Commit),
+        _ if f.in_place => at(Step::Done, Why::InPlace, Next::Finish),
         _ if f.files > 0 => at(Step::You, Why::Uncommitted, Next::Ship),
         _ => at(Step::You, Why::Ready, Next::Ship),
     }
@@ -378,6 +399,8 @@ pub struct WorkView {
     pub playbook: bool,
     /// O arquivo de fases, quando quem trabalha aqui é o ralph.
     pub plan: String,
+    /// A branch já existia antes do trabalho: limpar não a apaga.
+    pub borrowed: bool,
     pub stages: Stages,
 }
 
@@ -421,7 +444,7 @@ pub(crate) fn see(project: Option<&Repo>, folder: Option<(&Repo, &str)>, s: &AiS
         }
     }
     if let Ok(Some(head)) = repo.branch_sha(&s.branch) {
-        out.ahead = repo.only_in(&head, &[&s.base_branch]).map_or(0, |c| c.len());
+        out.ahead = repo.only_in(&head, &[since(s, &work.start)]).map_or(0, |c| c.len());
         out.unsent = if out.ahead > 0 { unsent(repo, &head, work.pull.as_ref()) } else { 0 };
     }
     out
@@ -479,7 +502,7 @@ pub(crate) fn view(s: &AiSessionRecord, i: Inputs, seen: &Seen, has_tests: bool,
         reviewed = Mark::Ok;
     }
     let trial = mark(work.trial.as_ref().map(|t| t.ok), work.trial.as_ref().map_or("", |t| t.code.as_str()), &seen.code);
-    let facts = Facts { folder: seen.folder, home: seen.home, files: seen.files, ahead: seen.ahead, unsent: seen.unsent, merged_here: s.status == "merged", tests, review: reviewed, trial, pull: work.pull.as_ref() };
+    let facts = Facts { folder: seen.folder, home: seen.home, files: seen.files, ahead: seen.ahead, unsent: seen.unsent, merged_here: s.status == "merged", in_place: in_place(s), tests, review: reviewed, trial, pull: work.pull.as_ref() };
     let stages = Stages { off: stage(&facts, Live::Off), working: stage(&facts, Live::Working), waiting: stage(&facts, Live::Waiting) };
     WorkView {
         title: title_of(s, &work, task.as_ref().map(|t| t.0.as_str())),
@@ -496,6 +519,7 @@ pub(crate) fn view(s: &AiSessionRecord, i: Inputs, seen: &Seen, has_tests: bool,
         pull: work.pull,
         unsent: seen.unsent,
         playbook,
+        borrowed: !work.start.is_empty(),
         plan: work.plan,
         stages,
     }

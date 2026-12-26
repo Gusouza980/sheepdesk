@@ -102,7 +102,7 @@ fn pull(state: &str) -> PullRef {
 }
 
 fn facts<'a>() -> Facts<'a> {
-    Facts { folder: true, home: false, files: 0, ahead: 2, unsent: 2, merged_here: false, tests: Mark::Ok, review: Mark::Ok, trial: Mark::Missing, pull: None }
+    Facts { folder: true, home: false, files: 0, ahead: 2, unsent: 2, merged_here: false, in_place: false, tests: Mark::Ok, review: Mark::Ok, trial: Mark::Missing, pull: None }
 }
 
 fn at(f: Facts, live: Live) -> (Step, Why, Next) {

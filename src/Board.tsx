@@ -6,7 +6,7 @@ import { IconCalendar, IconCheck, IconClock, IconGitBranch, IconGitHub, IconPaus
 import Empty from "./Empty";
 import type { InitialLaunch } from "./AiSessionsTab";
 import IssuesModal from "./IssuesModal";
-import { taskLaunch, useTaskWorks } from "./job";
+import { stageOf, taskLaunch, useTaskWorks } from "./job";
 import { WorkChip } from "./WorkSteps";
 import { isoDate, locale, tr } from "./i18n";
 
@@ -115,6 +115,10 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
   const [dragging, setDragging] = useState<number | null>(null);
 
   const works = useTaskWorks();
+  const openWork = (task: number) => {
+    const work = works.get(task);
+    return !!work && stageOf(work).step !== "done";
+  };
 
   const scope = project?.id ?? filter;
   const shown = store.tasks.filter((t) => !scope || t.project_id === scope);
@@ -303,6 +307,11 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                       )
                     )}
                     {onStartWithAi && works.has(t.id) && <WorkChip work={works.get(t.id)!} open={() => onStartWithAi({ projectId: t.project_id, open: works.get(t.id)!.id })} />}
+                    {onStartWithAi && status < 3 && hasGit(t.project_id) && !openWork(t.id) && (
+                      <button type="button" className="work-ai" onClick={() => onStartWithAi(taskLaunch(t))}>
+                        <IconSparkles size={13} /> {tr.taskFlow.title}
+                      </button>
+                    )}
                     <div className="row actions">
                       {t.running_since ? (
                         <button className="pause grow" onClick={() => store.change(api.stopTimer)}>
@@ -323,15 +332,13 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
                           <button aria-label={tr.tasks.moveToNextColumn} onClick={() => move(t.id, status + 1)}>
                             →
                           </button>
-                          {onStartWithAi && hasGit(t.project_id) && (
+                          {onStartWithAi && hasGit(t.project_id) && openWork(t.id) && (
                             <button
                               type="button"
                               className="pick"
-                              title={tr.tasks.startTaskWithAiAgentIn}
-                              onClick={() => {
-                                if (!t.running_since) void store.change(() => api.startTimer(t.id));
-                                onStartWithAi(taskLaunch(t));
-                              }}
+                              title={tr.taskFlow.another}
+                              aria-label={tr.taskFlow.another}
+                              onClick={() => onStartWithAi(taskLaunch(t))}
                             >
                               <IconSparkles size={13} />
                             </button>

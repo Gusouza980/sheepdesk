@@ -141,6 +141,14 @@ pub(crate) fn clean(repo: &Repo, t: &Target, folder: bool, branch: bool, accept:
     Ok(())
 }
 
+/// A branch que já existia antes do trabalho não é dele.
+pub(crate) fn keeps(work: &Work, branch: bool) -> Result<(), String> {
+    if branch && !work.start.is_empty() {
+        return Err(ts!("Esta branch já existia antes do trabalho, e a limpeza não a apaga. Nada foi apagado.", "This branch already existed before the work, and cleaning up does not delete it. Nothing was deleted.").into());
+    }
+    Ok(())
+}
+
 fn target(a: &App, id: &str) -> Result<(AiSessionRecord, Work), String> {
     let db = a.db.lock().unwrap();
     Ok((sessions::get_session(&db, id)?, crate::work::load(&db, id)?))
@@ -150,6 +158,7 @@ fn target(a: &App, id: &str) -> Result<(AiSessionRecord, Work), String> {
 pub(crate) fn clean_session(a: &App, id: &str, folder: bool, branch: bool, accept: Option<&str>) -> Result<(), String> {
     let (s, work) = target(a, id)?;
     sessions::idle(a, &s)?;
+    keeps(&work, branch)?;
     if folder || branch {
         clean(&a.repo(s.project_id)?, &Target::of(&s, &work), folder, branch, accept)?;
     }
@@ -161,6 +170,7 @@ pub(crate) fn session_loss(a: &App, id: &str, folder: bool, branch: bool) -> Res
     if !folder && !branch {
         return Ok(Loss::default());
     }
+    keeps(&work, branch)?;
     loss(&a.repo(s.project_id)?, &Target::of(&s, &work), folder, branch)
 }
 

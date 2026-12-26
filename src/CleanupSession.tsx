@@ -132,7 +132,7 @@ export default function CleanupSession({
           {tr.aiSessions.removeWorktree}{session.worktree_exists ? tr.aiSessions.isolatedFolderOnDisk : tr.aiSessions.alreadyMissing})
         </label>}
 
-        <label className="check">
+        {session.work.borrowed ? <p className="muted small" style={{ margin: 0 }}>{tr.taskFlow.cleanKeeps(session.branch)}</p> : <label className="check">
           <input
             type="checkbox"
             checked={deleteBranch}
@@ -140,7 +140,7 @@ export default function CleanupSession({
             onChange={(e) => setDeleteBranch(e.target.checked)}
           />
           {tr.aiSessions.deleteBranch(session.branch)}
-        </label>
+        </label>}
 
         {(removeWorktree || deleteBranch) && <LossBox loss={loss} accepted={accepted} setAccepted={setAccepted} busy={busy} failed={!!error} keepsBranch={!deleteBranch} />}
 

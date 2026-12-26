@@ -799,6 +799,8 @@ const CATALOG_EN = {
   "work.why.in_review": "The PR is waiting for review.",
   "work.why.pull_merged": "The PR was merged.",
   "work.why.merged_here": "The branch was merged on this computer.",
+  "work.why.in_place": "Everything is checked, and the commit is on the branch.",
+  "work.why.in_place_uncommitted": "Everything is checked. It still needs a commit, on the computer.",
   "work.mark.ok": "Passed",
   "work.mark.failed": "Failed",
   "work.mark.stale": "Out of date",

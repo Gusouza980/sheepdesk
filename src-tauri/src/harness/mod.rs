@@ -6,7 +6,7 @@ mod history;
 mod job;
 mod kit;
 pub(crate) mod phone;
-mod run;
+pub(crate) mod run;
 mod security;
 mod talk;
 #[cfg(all(test, target_os = "linux"))]
@@ -547,6 +547,7 @@ pub async fn harness_run_start(app: Managed<'_, App>, project: i64, path: String
             if a.harness.busy(project) {
                 return Err(ts!("O Claude ainda está respondendo neste projeto. Espere ou cancele.", "Claude is still answering in this project. Wait or cancel.").into());
             }
+            crate::work_start::no_terminal(&a, project, "")?;
             let repo = repo(&location)?;
             if path == security::SURFACE {
                 return run::ready_audit(&root, &repo, security::sandbox_state(&root, &plugin).0, &options);

@@ -39,6 +39,7 @@ import { dismissToast, notify, notifyAway, useToasts } from "./notifications";
 import { serversApi, type Server } from "./servers";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
+const TaskStart = lazy(() => import("./TaskStart"));
 const DigestScreen = lazy(() => import("./DigestScreen"));
 const PlanningTab = lazy(() => import("./PlanningTab"));
 const GitTab = lazy(() => import("./GitTab"));
@@ -218,6 +219,7 @@ export default function App() {
   }, [reloadServers]);
   const [aiHubTab, setAiHubTab] = useState<AiHubTab>("sessions");
   const [aiLaunch, setAiLaunch] = useState<InitialLaunch | null>(null);
+  const [taskLaunching, setTaskLaunching] = useState<InitialLaunch | null>(null);
   const [snippets, setSnippets] = useState<SnippetItem[]>([]);
   const [activeSnippet, setActiveSnippet] = useState<SnippetItem | null>(null);
   const cloneJob = useCloneJob();
@@ -588,6 +590,8 @@ export default function App() {
     setScreen(null);
     setSelected(id);
   };
+  /** Uma tarefa começa ali mesmo, sobre o quadro; o resto passa pela Central de IAs. */
+  const startWithAi = (launch: InitialLaunch) => (launch.taskId != null && launch.about && !launch.open ? setTaskLaunching(launch) : openAiHub("sessions", launch));
   const openAiHub = (nextTab: AiHubTab = "sessions", launch: InitialLaunch | null = null) => {
     setAiHubTab(nextTab);
     if (launch) setAiLaunch(launch);
@@ -1293,7 +1297,7 @@ export default function App() {
               onGit={() => reload(true)}
               addProject={() => setAdding(true)}
               openSettings={() => setScreen("settings")}
-              onStartWithAi={(launch) => openAiHub("sessions", launch)}
+              onStartWithAi={startWithAi}
             />
           )}
 
@@ -1548,7 +1552,7 @@ export default function App() {
               setTab={setTab}
               openSettings={() => setScreen("settings")}
               onFixCiWithAi={(launch) => openAiHub("sessions", launch)}
-              onStartWithAi={(launch) => openAiHub("sessions", launch)}
+              onStartWithAi={startWithAi}
               projects={data!.projects}
               servers={servers.filter((s) => s.project_ids.includes(project.id))}
               serversBlocked={serversBlocked}
@@ -1583,6 +1587,34 @@ export default function App() {
 
       {explaining && (
         <Explain request={explaining} openSettings={() => setScreen("settings")} close={() => setExplaining(null)} />
+      )}
+
+      {taskLaunching && data && (
+        <Suspense fallback={null}>
+          <TaskStart
+            launch={taskLaunching}
+            projects={data.projects}
+            counting={store.running && store.running.id !== taskLaunching.taskId ? store.running.title : undefined}
+            close={() => setTaskLaunching(null)}
+            openWork={(id) => {
+              setTaskLaunching(null);
+              openAiHub("sessions", { projectId: taskLaunching.projectId, open: id });
+            }}
+            openPlanning={(id) => {
+              setTaskLaunching(null);
+              openProject(id);
+              setTab("plan");
+            }}
+            started={(id) => {
+              setTaskLaunching(null);
+              void store.reload();
+              // A branch do projeto pode ter mudado.
+              void reload(true);
+              openProject(id);
+              setTab("terminals");
+            }}
+          />
+        </Suspense>
       )}
 
       {adding && (

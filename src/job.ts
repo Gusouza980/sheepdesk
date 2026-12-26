@@ -45,6 +45,8 @@ export type WorkView = {
   playbook: boolean;
   /** O arquivo de fases, quando quem trabalha é o ralph. */
   plan: string;
+  /** A branch já existia antes do trabalho. */
+  borrowed: boolean;
   stages: { off: Stage; working: Stage; waiting: Stage };
 };
 export type Launch = { label: string; command: string; shell: Shell; service: string | null };
@@ -114,17 +116,18 @@ export async function refreshPulls(ids: string[], maxAge: number) {
   return out;
 }
 
-/** O começo de um trabalho a partir de uma tarefa. As importadas de uma issue voltam a apontar para ela. */
+/** O começo de um trabalho a partir de uma tarefa. As importadas de uma issue apontam para ela. */
 export function taskLaunch(t: Task): InitialLaunch {
-  const title = t.title.match(/^#(\d+):\s*(.+)$/);
-  const link = (t.notes ?? "").match(/^Issue: (https?:\/\/\S+)\s*/);
-  const issue = title && link ? { number: Number(title[1]), title: title[2], url: link[1] } : undefined;
+  const issue = t.issue ?? undefined;
+  const notes = t.notes ?? "";
+  // O número e o link vão à parte no pedido.
+  const title = issue ? t.title.replace(new RegExp(`^#${issue.number}:\\s*`), "") : t.title;
   return {
     projectId: t.project_id,
     branch: t.branch ?? undefined,
     taskId: t.id,
     issue,
-    about: { title: issue?.title ?? t.title, body: issue ? t.notes!.slice(link![0].length) : (t.notes ?? "") },
+    about: { title, body: issue ? notes.replace(/^Issue: https?:\/\/\S+\s*/, "") : notes },
   };
 }
 

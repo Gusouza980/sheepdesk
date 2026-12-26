@@ -344,7 +344,7 @@ pub fn sail(root: &Path) -> bool {
 }
 
 /// A branch em que o resto do projeto se junta. Vazia se não há como saber.
-fn main_branch(repo: &Repo) -> String {
+pub(crate) fn main_branch(repo: &Repo) -> String {
     let there = |b: &str| matches!(repo.branch_sha(b), Ok(Some(_)));
     match repo.main_ref() {
         Some(far) => Some(far.trim_start_matches("origin/").to_string()).filter(|b| there(b)).unwrap_or(far),

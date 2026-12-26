@@ -121,6 +121,8 @@ export type Task = {
   due_date: string | null;
   /** "celular" quando foi criada pelo celular. */
   origin?: string | null;
+  /** A issue de onde foi importada. Continua aqui se o texto for editado. */
+  issue?: { number: number; title: string; url: string } | null;
 };
 export type Editor = { id: string; name: string };
 export type Commit = { hash: string; author: string; date: string; subject: string };

@@ -67,6 +67,7 @@ mod webpush;
 mod work;
 mod work_clean;
 mod work_ship;
+mod work_start;
 mod work_try;
 
 use awake::Awake;
@@ -938,11 +939,18 @@ async fn term_open(
     shell: String,
     service: Option<String>,
     cwd: Option<String>,
+    work: Option<String>,
     cols: u16,
     rows: u16,
     on_output: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     blocking(app, move |a| {
+        if let Some(work) = &work {
+            let s = ai_sessions::get_session(&a.db.lock().unwrap(), work)?;
+            if a.repo(s.project_id).is_ok_and(|r| ai_sessions::at_home(&r, &s.worktree_path)) {
+                work_start::free(&a, s.project_id, work)?;
+            }
+        }
         let location = match cwd.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
             Some(dir) => {
                 if cfg!(windows) && dir.starts_with('/') {
@@ -973,7 +981,7 @@ async fn term_open(
         }
         let env = if shell == "container" { sail::env(&location) } else { Vec::new() };
         let spec = terminal::spec(&location, &shell, service.as_deref(), &env, runner::default_distro)?;
-        a.terminals.open(spec, cols, rows, on_output)
+        a.terminals.open(spec, work, cols, rows, on_output)
     })
     .await
 }
@@ -1798,6 +1806,7 @@ pub fn run() {
             work::ai_session_fix_text,
             work::ai_session_resume,
             work::ai_session_open_editor,
+            work_start::ai_flow_info,
             work_clean::ai_session_loss,
             work_clean::ai_session_cleanup,
             work_ship::ai_work_refresh,

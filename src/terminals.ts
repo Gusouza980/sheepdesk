@@ -216,6 +216,7 @@ export function openTerminal(options: {
             shell: options.shell,
             service: options.service ?? null,
             cwd: options.cwd ?? null,
+            work: options.aiSessionId ?? null,
             cols: term.cols,
             rows: term.rows,
             onOutput: output,

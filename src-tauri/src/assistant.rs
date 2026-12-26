@@ -1173,7 +1173,7 @@ pub async fn ai_login(
                 cwd: None,
             },
         };
-        a.terminals.open(spec, cols, rows, on_output)
+        a.terminals.open(spec, None, cols, rows, on_output)
     })
     .await
 }
@@ -2890,6 +2890,7 @@ pub async fn import_github_issue(
             parts.push(body.trim().chars().take(4000).collect());
         }
         let notes = parts.join("\n\n");
+        let issue = crate::work::IssueRef { number, title: clean_title.into(), url: url.trim().into() };
 
         if create_branch {
             let repo = a.repo(id)?;
@@ -2906,10 +2907,13 @@ pub async fn import_github_issue(
             let db = a.db.lock().unwrap();
             let task_id = tasks::add(&db, id, &task_title, &notes, None)?;
             tasks::set_branch(&db, task_id, &branch_name, &start)?;
+            tasks::set_issue(&db, task_id, &issue)?;
             Ok(task_id)
         } else {
             let db = a.db.lock().unwrap();
-            tasks::add(&db, id, &task_title, &notes, None)
+            let task_id = tasks::add(&db, id, &task_title, &notes, None)?;
+            tasks::set_issue(&db, task_id, &issue)?;
+            Ok(task_id)
         }
     })
     .await

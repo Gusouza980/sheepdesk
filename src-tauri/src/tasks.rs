@@ -1,6 +1,7 @@
 //! Tarefas, ordem no kanban e tempo registrado.
 
 use crate::git::Commit;
+use crate::work::IssueRef;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -34,7 +35,37 @@ pub fn prepare(db: &Connection) -> Result<(), String> {
             _ => {}
         }
     }
-    Ok(())
+    match db.execute("ALTER TABLE tasks ADD COLUMN issue TEXT", []) {
+        Ok(_) => find_issues(db),
+        Err(e) if e.to_string().contains("duplicate column") => Ok(()),
+        Err(e) => Err(err(e)),
+    }
+}
+
+/// Antes desta coluna, só o formato do texto dizia que a tarefa veio de uma issue. Roda uma vez.
+fn find_issues(db: &Connection) -> Result<(), String> {
+    let found: Vec<(i64, IssueRef)> = {
+        let mut stmt = db.prepare("SELECT id, title, notes FROM tasks WHERE title LIKE '#%' AND notes LIKE 'Issue: http%'").map_err(err)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(err)?;
+        rows.filter_map(Result::ok).filter_map(|(id, title, notes)| Some((id, issue_in(&title, &notes)?))).collect()
+    };
+    found.iter().try_for_each(|(id, issue)| set_issue(db, *id, issue))
+}
+
+fn issue_in(title: &str, notes: &str) -> Option<IssueRef> {
+    let (number, title) = title.strip_prefix('#')?.split_once(':')?;
+    let url = notes.strip_prefix("Issue: ")?.split_whitespace().next()?;
+    Some(IssueRef { number: number.parse().ok()?, title: title.trim().into(), url: url.into() })
+}
+
+/// Guarda de que issue a tarefa veio: editar o texto não muda quem o escreveu.
+pub fn set_issue(db: &Connection, id: i64, issue: &IssueRef) -> Result<(), String> {
+    let json = serde_json::to_string(issue).map_err(|e| e.to_string())?;
+    db.execute("UPDATE tasks SET issue = ?2 WHERE id = ?1", params![id, json]).map(|_| ()).map_err(err)
+}
+
+pub fn from_issue(db: &Connection, id: i64) -> bool {
+    db.query_row("SELECT issue IS NOT NULL FROM tasks WHERE id = ?1", [id], |r| r.get(0)).unwrap_or(false)
 }
 
 #[derive(Debug, Serialize)]
@@ -57,6 +88,8 @@ pub struct Task {
     pub due_date: Option<String>,
     /// De onde veio, quando não foi do app ("celular").
     pub origin: Option<String>,
+    /// A issue de onde a tarefa foi importada.
+    pub issue: Option<IssueRef>,
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -69,7 +102,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
             "SELECT t.id, t.project_id, t.title, t.notes, t.status,
                     COALESCE(SUM(e.ended_at - e.started_at), 0),
                     MAX(CASE WHEN e.ended_at IS NULL THEN e.started_at END),
-                    t.completed_at, t.branch, t.commits, t.priority, t.due_date, t.origin
+                    t.completed_at, t.branch, t.commits, t.priority, t.due_date, t.origin, t.issue
              FROM tasks t LEFT JOIN time_entries e ON e.task_id = t.id
              GROUP BY t.id ORDER BY t.status, t.position, t.id",
         )
@@ -90,6 +123,7 @@ pub fn list(db: &Connection) -> Result<Vec<Task>, String> {
                 priority: r.get(10)?,
                 due_date: r.get(11)?,
                 origin: r.get(12)?,
+                issue: r.get::<_, Option<String>>(13)?.and_then(|j| serde_json::from_str(&j).ok()),
             })
         })
         .map_err(err)?;
@@ -207,6 +241,20 @@ pub fn start_timer(db: &Connection, id: i64, now: i64) -> Result<(), String> {
     if status == 0 || status == DONE {
         move_to(db, id, DOING, None, now)?;
     }
+    run_timer(db, id, now)
+}
+
+/// Uma IA começou a trabalhar na tarefa. Sem `advance`, o cartão fica onde está.
+pub fn begin(db: &Connection, id: i64, timer: bool, advance: bool, now: i64) -> Result<(), String> {
+    let status: i64 = db.query_row("SELECT status FROM tasks WHERE id = ?1", [id], |r| r.get(0)).map_err(err)?;
+    if advance && status != DOING {
+        move_to(db, id, DOING, None, now)?;
+    }
+    let counting = db.query_row("SELECT 1 FROM time_entries WHERE task_id = ?1 AND ended_at IS NULL", [id], |_| Ok(())).optional().map_err(err)?.is_some();
+    if timer && !counting { run_timer(db, id, now) } else { Ok(()) }
+}
+
+fn run_timer(db: &Connection, id: i64, now: i64) -> Result<(), String> {
     stop_timer(db, now)?;
     db.execute("INSERT INTO time_entries (task_id, started_at) VALUES (?1, ?2)", params![id, now])
         .map(|_| ())
@@ -333,5 +381,43 @@ mod tests {
         assert_eq!(titles(&db, 0), ["c"]);
         delete(&db, c).unwrap();
         assert!(list(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_issue_fica_na_tarefa_mesmo_editada() {
+        let db = Connection::open_in_memory().unwrap();
+        // Um banco de antes da coluna.
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO tasks (id, project_id, title, notes) VALUES
+             (1, 1, '#12: Corrigir login', 'Issue: https://example.com/12\n\nTexto de fora'),
+             (2, 1, '#1 da lista', 'Issue: https://example.com/1'), (3, 1, 'minha', 'Issue: https://example.com/3')",
+        )
+        .unwrap();
+        prepare(&db).unwrap();
+        let of = |id| list(&db).unwrap().into_iter().find(|t| t.id == id).unwrap().issue;
+        assert_eq!(of(1), Some(IssueRef { number: 12, title: "Corrigir login".into(), url: "https://example.com/12".into() }));
+        assert_eq!((of(2), of(3)), (None, None));
+        update(&db, 1, 1, "Outro título", "outro texto", None).unwrap();
+        prepare(&db).unwrap();
+        assert!(from_issue(&db, 1) && !from_issue(&db, 3) && !from_issue(&db, 99));
+    }
+
+    #[test]
+    fn o_cartao_anda_quando_a_ia_comeca() {
+        let db = Connection::open_in_memory().unwrap();
+        prepare(&db).unwrap();
+        let (a, b) = (add(&db, 1, "a", "", None).unwrap(), add(&db, 1, "b", "", None).unwrap());
+        let of = |id| list(&db).unwrap().into_iter().find(|t| t.id == id).map(|t| (t.status, t.running_since)).unwrap();
+        begin(&db, a, false, false, 10).unwrap();
+        assert_eq!(of(a), (0, None));
+        begin(&db, a, true, false, 10).unwrap();
+        assert_eq!(of(a), (0, Some(10)));
+        // Já contando: não recomeça.
+        begin(&db, a, true, true, 20).unwrap();
+        assert_eq!(of(a), (DOING, Some(10)));
+        move_to(&db, b, 2, None, 30).unwrap();
+        begin(&db, b, true, true, 40).unwrap();
+        assert_eq!((of(b), of(a)), ((DOING, Some(40)), (DOING, None)));
     }
 }
