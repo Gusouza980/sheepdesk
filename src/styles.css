@@ -8008,6 +8008,11 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .q-names > label { min-width: 160px; }
 .q-limits input { width: 130px; }
 .q-used { padding-bottom: 8px; }
+.q-group { margin: 0 0 6px; font-size: 13px; }
+.q-reply { display: flex; align-items: flex-end; gap: 8px; margin-top: 8px; }
+.q-reply textarea { flex: 1; min-width: 0; }
+.q-list .check { margin-top: 6px; }
+.q-list + button { margin-top: 10px; }
 .flow-steps p { margin: 0; }
 .flow-steps p + p { margin-top: 6px; }
 .q-end { justify-content: flex-end; }

@@ -9,9 +9,10 @@ use crate::quota::Quota;
 use crate::work::{self, IssueRef};
 use crate::work_start::{self, Flow, Place};
 use crate::work_talk::{self, Talk};
-use crate::{ai_usage, blocking, claude_talk, tasks, App};
+use crate::{ai_usage, blocking, claude_talk, task_result, tasks, App};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
@@ -167,12 +168,15 @@ pub struct Item {
     pub why: String,
     pub summary: String,
     pub cost: f64,
+    /// Quanto a IA e os testes trabalharam nela.
+    pub seconds: i64,
+    /// A tarefa já tem um resumo guardado. `None`: ela foi apagada.
+    pub kept: Option<bool>,
     #[serde(skip)]
     unpriced: bool,
     #[serde(skip)]
     created_at: i64,
     /// A conversa ainda existe: limpar o trabalho a apaga.
-    #[serde(skip)]
     talk: bool,
 }
 
@@ -206,13 +210,27 @@ pub fn prepare(db: &Connection) -> Result<(), String> {
         )
         .map_err(err)?;
     }
+    if db.prepare("SELECT seconds FROM ai_queue_items").is_err() {
+        db.execute_batch(
+            "ALTER TABLE ai_queue_items ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE ai_queue_items ADD COLUMN turn_at INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(err)?;
+    }
+    // Com o app fechado no meio não se sabe até quando ela trabalhou: esse trecho fica sem contar.
+    db.execute("UPDATE ai_queue_items SET turn_at = 0", []).map_err(err)?;
     // A que esperava a cota também não volta sozinha: abrir o app não pode começar trabalho.
     db.execute("UPDATE ai_queue SET auto = 0 WHERE status = 'paused'", []).map_err(err)?;
     db.execute("UPDATE ai_queue SET status = 'paused', why = 'closed', error = '' WHERE status = 'running'", []).map(|_| ()).map_err(err)
 }
 
 fn current(db: &Connection) -> Result<Option<Queue>, String> {
-    db.query_row("SELECT id, status, why, error, max_task, max_total, max_quota, max_minutes, auto, until, extra_ok FROM ai_queue WHERE status <> 'closed' ORDER BY id DESC LIMIT 1", [], |r| {
+    Ok(latest(db)?.filter(|q| q.status != "closed"))
+}
+
+/// A mais recente, mesmo que a pessoa já a tenha encerrado.
+fn latest(db: &Connection) -> Result<Option<Queue>, String> {
+    db.query_row("SELECT id, status, why, error, max_task, max_total, max_quota, max_minutes, auto, until, extra_ok FROM ai_queue ORDER BY id DESC LIMIT 1", [], |r| {
         Ok(Queue { id: r.get(0)?, status: r.get(1)?, why: r.get(2)?, error: r.get(3)?, limits: Limits { max_task: r.get(4)?, max_total: r.get(5)?, max_quota: r.get(6)?, max_minutes: r.get(7)?, auto: r.get(8)? }, until: r.get(9)?, extra_ok: r.get(10)? })
     })
     .optional()
@@ -223,8 +241,8 @@ fn items(db: &Connection, queue: i64) -> Result<Vec<Item>, String> {
     let mut stmt = db
         .prepare(
             "SELECT i.id, i.project_id, i.task_id, i.title, i.notes, i.model, i.prompt, i.branch, i.base, i.flow, i.state, i.note, i.error, i.retry, i.session_id,
-                    COALESCE(t.status, i.last_status), COALESCE(t.why, i.last_why), COALESCE(t.summary, i.summary), COALESCE(t.cost, i.cost), COALESCE(t.unpriced, i.unpriced), i.created_at, t.session_id IS NOT NULL, i.forgiven
-             FROM ai_queue_items i LEFT JOIN ai_session_talks t ON t.session_id = i.session_id WHERE i.queue = ?1 ORDER BY i.pos, i.id",
+                    COALESCE(t.status, i.last_status), COALESCE(t.why, i.last_why), COALESCE(t.summary, i.summary), COALESCE(t.cost, i.cost), COALESCE(t.unpriced, i.unpriced), i.created_at, t.session_id IS NOT NULL, i.forgiven, i.seconds, k.id IS NOT NULL, k.result
+             FROM ai_queue_items i LEFT JOIN ai_session_talks t ON t.session_id = i.session_id LEFT JOIN tasks k ON k.id = i.task_id WHERE i.queue = ?1 ORDER BY i.pos, i.id",
         )
         .map_err(err)?;
     let rows = stmt
@@ -253,6 +271,8 @@ fn items(db: &Connection, queue: i64) -> Result<Vec<Item>, String> {
                 created_at: r.get(20)?,
                 talk: r.get(21)?,
                 forgiven: r.get(22)?,
+                seconds: r.get(23)?,
+                kept: r.get::<_, bool>(24)?.then_some(r.get::<_, Option<String>>(25)?.and_then(|j| serde_json::from_str::<task_result::TaskResult>(&j).ok()).is_some_and(|t| !t.summary.is_empty())),
             })
         })
         .map_err(err)?;
@@ -442,11 +462,15 @@ fn begin(h: &impl Host, queue: &Queue, item: &Item, left: f64) -> Result<bool, S
     Ok(true)
 }
 
-/// Guarda como a conversa parou: o trabalho pode ser limpo depois, e a fila ainda precisa contar.
-fn remember(db: &Connection, t: &Talk) -> Result<bool, String> {
+/// Guarda como a conversa está: o trabalho pode ser limpo depois, e a fila ainda precisa contar. `true`: é da
+/// fila e parou.
+fn remember(db: &Connection, t: &Talk, now: i64) -> Result<bool, String> {
+    if matches!(t.status.as_str(), "running" | "checking") {
+        return db.execute("UPDATE ai_queue_items SET turn_at = ?2 WHERE session_id = ?1 AND turn_at = 0", params![t.session_id, now]).map(|_| false).map_err(err);
+    }
     db.execute(
-        "UPDATE ai_queue_items SET last_status = ?2, last_why = ?3, summary = ?4, cost = ?5, unpriced = ?6 WHERE session_id = ?1",
-        params![t.session_id, t.status, t.why, t.summary, t.cost, t.unpriced],
+        "UPDATE ai_queue_items SET seconds = seconds + CASE WHEN turn_at > 0 THEN MAX(?7 - turn_at, 0) ELSE 0 END, turn_at = 0, last_status = ?2, last_why = ?3, summary = ?4, cost = ?5, unpriced = ?6 WHERE session_id = ?1",
+        params![t.session_id, t.status, t.why, t.summary, t.cost, t.unpriced, now],
     )
     .map(|n| n > 0)
     .map_err(err)
@@ -454,13 +478,11 @@ fn remember(db: &Connection, t: &Talk) -> Result<bool, String> {
 
 /// Uma conversa mudou de estado. Se é da fila e parou, a próxima pode começar.
 pub fn talked(a: &App, t: &Talk) {
-    if matches!(t.status.as_str(), "running" | "checking") {
-        let _ = a.handle.emit("task-queue", ());
-        return;
-    }
-    let ours = remember(&a.db.lock().unwrap(), t).unwrap_or(false);
-    if ours {
+    let stopped = remember(&a.db.lock().unwrap(), t, crate::now()).unwrap_or(false);
+    if stopped {
         go_on(a);
+    } else {
+        let _ = a.handle.emit("task-queue", ());
     }
 }
 
@@ -605,7 +627,7 @@ impl From<&New> for Item {
         Item {
             id: 0, project_id: n.project_id, task_id: n.task_id, title: n.title.clone(), notes: n.notes.clone(), model: n.model.clone(), prompt: n.prompt.clone(),
             branch: n.branch.trim().into(), base: n.base.trim().into(), flow: n.flow.clone(), state: "waiting".into(), note: String::new(), error: String::new(), retry: false, forgiven: false,
-            session_id: None, status: String::new(), why: String::new(), summary: String::new(), cost: 0.0, unpriced: false, created_at: 0, talk: false,
+            session_id: None, status: String::new(), why: String::new(), summary: String::new(), cost: 0.0, seconds: 0, kept: None, unpriced: false, created_at: 0, talk: false,
         }
     }
 }
@@ -764,18 +786,70 @@ pub struct View {
     items: Vec<Item>,
 }
 
-pub fn view(db: &Connection) -> Result<Option<View>, String> {
-    let Some(queue) = current(db)? else { return Ok(None) };
+#[cfg(test)]
+fn view(db: &Connection) -> Result<Option<View>, String> {
+    current(db)?.map(|q| view_of(db, q)).transpose()
+}
+
+fn view_of(db: &Connection, queue: Queue) -> Result<View, String> {
     let items = items(db, queue.id)?;
-    Ok(Some(View { cost: items.iter().map(|i| i.cost).sum(), queue, items }))
+    Ok(View { cost: items.iter().map(|i| i.cost).sum(), queue, items })
+}
+
+/// Tarefas que mexeram nos mesmos arquivos: juntar uma pode dar conflito na outra.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Overlap {
+    items: Vec<i64>,
+    files: Vec<String>,
+}
+
+/// `all`: cada tarefa, o projeto dela e o que ela mudou.
+fn overlaps(all: &[(i64, i64, Vec<String>)]) -> Vec<Overlap> {
+    let mut by_file: BTreeMap<(i64, &str), Vec<i64>> = BTreeMap::new();
+    for (item, project, files) in all {
+        for f in files {
+            by_file.entry((*project, f)).or_default().push(*item);
+        }
+    }
+    let mut groups: BTreeMap<Vec<i64>, Vec<String>> = BTreeMap::new();
+    for ((_, file), items) in by_file.into_iter().filter(|(_, items)| items.len() > 1) {
+        groups.entry(items).or_default().push(file.into());
+    }
+    groups.into_iter().map(|(items, files)| Overlap { items, files }).collect()
+}
+
+/// Lê as pastas que ainda existem. O que já foi mesclado na base não conta mais.
+pub fn shared_files(h: &impl Host) -> Result<Vec<Overlap>, String> {
+    let works = {
+        let db = h.db().lock().unwrap();
+        let Some(queue) = latest(&db)? else { return Ok(Vec::new()) };
+        items(&db, queue.id)?.into_iter().filter(|i| i.talk).filter_map(|i| Some((i.id, i.project_id, sessions::get_session(&db, i.session_id.as_deref()?).ok()?))).collect::<Vec<_>>()
+    };
+    let mut all = Vec::new();
+    for (item, project, s) in works {
+        // Uma pasta que não dá para ler só fica fora do aviso.
+        let Ok(repo) = h.repo(project) else { continue };
+        if let Ok(files) = Repo::at(repo.runner().clone(), s.worktree_path).touched(&s.base_branch) {
+            all.push((item, project, files));
+        }
+    }
+    Ok(overlaps(&all))
+}
+
+/// Guarda nas tarefas o resumo que a IA deu, só nas que terminaram e ainda não têm um: o que a pessoa
+/// escreveu não é trocado. Devolve quantos guardou.
+pub fn keep(db: &Connection, chosen: &[i64]) -> Result<usize, String> {
+    let Some(queue) = latest(db)? else { return Ok(0) };
+    let tx = db.unchecked_transaction().map_err(err)?;
+    let mut n = 0;
+    for i in items(&tx, queue.id)?.iter().filter(|i| chosen.contains(&i.id) && i.status == "done" && i.kept == Some(false) && !i.summary.trim().is_empty()) {
+        task_result::save_summary(&tx, i.task_id, &i.summary)?;
+        n += 1;
+    }
+    tx.commit().map(|_| n).map_err(err)
 }
 
 // Comandos -----------------------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn task_queue(app: State<'_, App>) -> Result<Option<View>, String> {
-    blocking(app, |a| view(&a.db.lock().unwrap())).await
-}
 
 /// Devolve o que impede cada tarefa. Com algum problema, nenhuma entra.
 #[tauri::command]
@@ -847,6 +921,31 @@ pub async fn task_queue_limits(app: State<'_, App>, limits: Limits) -> Result<()
 #[tauri::command]
 pub async fn task_queue_close(app: State<'_, App>) -> Result<(), String> {
     blocking(app, |a| close(&a, &a.task_queue).map(|_| a.told())).await
+}
+
+/// A última fila, também depois de encerrada.
+#[tauri::command]
+pub async fn task_queue_last(app: State<'_, App>) -> Result<Option<View>, String> {
+    blocking(app, |a| {
+        let db = a.db.lock().unwrap();
+        latest(&db)?.map(|q| view_of(&db, q)).transpose()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn task_queue_overlaps(app: State<'_, App>) -> Result<Vec<Overlap>, String> {
+    blocking(app, |a| shared_files(&a)).await
+}
+
+#[tauri::command]
+pub async fn task_queue_keep(app: State<'_, App>, items: Vec<i64>) -> Result<usize, String> {
+    blocking(app, move |a| {
+        let n = keep(&a.db.lock().unwrap(), &items)?;
+        a.told();
+        Ok(n)
+    })
+    .await
 }
 
 /// Quanto da cota já foi usado, para a pessoa escolher os limites.

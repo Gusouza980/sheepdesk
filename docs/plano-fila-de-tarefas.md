@@ -1,7 +1,7 @@
 # Fila de tarefas para a IA
 
 Marcar várias tarefas, conferir o pedido de cada uma e deixar a IA fazer uma após a outra, cada uma na sua pasta separada. No fim, um resumo diz o
-que ficou pronto, o que falhou e o que espera a pessoa. **Etapas 0, 1 e 2 feitas;** falta o resumo do fim (3).
+que ficou pronto, o que falhou e o que espera a pessoa. **Etapas 0 a 3 feitas;** falta usar a fila na janela real do app.
 
 **Depende das etapas 2 e 3 de [plano-tarefas-com-ia.md](plano-tarefas-com-ia.md) usadas na janela real do app.** A fila repete em cada tarefa o que
 elas fazem, inclusive um defeito que tenham.
@@ -151,7 +151,7 @@ uma falha no meio chega ao fim sem ninguém tocar nela. Veja "Resultado da etapa
 **2. Pausas e retomada (feita).** Cota e uso extra, orçamento, limite de tempo, avisos e app fechado no meio. Pronta quando a fila nunca repete nem perde uma
 tarefa, seja qual for a hora em que parou. Veja "Resultado da etapa 2".
 
-**3. O resumo do fim.** Prontas, perguntas e falhas numa tela só, com o aviso de arquivos em comum.
+**3. O resumo do fim (feita).** Prontas, perguntas e falhas numa tela só, com o aviso de arquivos em comum. Veja "Resultado da etapa 3".
 
 Os tetos entram já na etapa 1: sem eles, a fila não deveria rodar.
 
@@ -245,6 +245,20 @@ A leitura da cota está em `quota.rs`; as pausas, em `task_queue.rs`.
 teto logo no começo, a cota não veio, como na etapa 0.
 
 **Não provado:** cota esgotada, renovação e uso extra de verdade (só com a IA falsa), uma tarefa passando de uma hora e a fila na janela real do app.
+
+## Resultado da etapa 3
+
+A janela da fila e o resumo são a mesma tela (`QueueWindow` em `TaskQueue.tsx`), com as tarefas separadas por situação. Serve também no meio da fila.
+
+- **Precisam de você:** a resposta vai dali mesmo, sem abrir a conversa.
+- **Prontas para revisar:** resumo, testes e PR à vista. **Conferir** abre a conversa por cima, com os botões da tela final; ao fechá-la, a pessoa volta ao resumo.
+- **Pararam:** o motivo e **Tentar de novo**. Com teste reprovado, o caminho é a conversa, que pede a correção à IA.
+- **Arquivos em comum:** lidos das pastas que ainda existem, contra a base de cada trabalho. Depois do merge de uma na base local, o aviso some.
+- **Guardar os resumos:** de uma vez, só nas prontas e marcadas. Uma tarefa que já tem resumo não é trocada.
+- **Tempo:** o de trabalho da IA e dos testes, somando as respostas. O trecho em que o app fechou no meio não conta.
+- **Última fila:** depois de encerrada, o resumo continua num botão do quadro, até outra fila começar.
+
+**Não provado:** a fila na janela real do app.
 
 ## Fora desta versão
 

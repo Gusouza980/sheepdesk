@@ -1,9 +1,11 @@
 // A fila da IA sobre o quadro: a faixa com o andamento e a janela com cada tarefa.
 import { useEffect, useState } from "react";
+import type { AiSessionView } from "./AiSessionsTab";
 import type { Project } from "./api";
-import { IconAlert, IconCheck, IconPause, IconPlay, IconSparkles, IconStop, IconTrash, IconX } from "./Icons";
-import { type Queue, type QueueItem, type QueueLimits, type Quota, counts, LEAST, queueApi, reason, stuck, working } from "./queue";
-import { openTalk, talkState, type WorkTalk } from "./talk";
+import { IconAlert, IconCheck, IconPause, IconPlay, IconSparkles, IconStop, IconTasks, IconTrash, IconX } from "./Icons";
+import { notify } from "./notifications";
+import { type Overlap, type Queue, type QueueItem, type QueueLimits, type Quota, counts, LEAST, queueApi, reason, stuck, working } from "./queue";
+import { openTalk, talkApi, talkState, useOpenTalk, type WorkTalk } from "./talk";
 import { decimal, list, tr } from "./i18n";
 
 const LIMITS = "task-queue:limits";
@@ -95,6 +97,7 @@ function Controls({ queue, busy, act }: { queue: Queue; busy: boolean; act: (job
 function headline(q: Queue) {
   const at = q.items.find(working);
   if (q.status === "done") return tr.taskQueue.ended;
+  if (q.status === "closed") return tr.taskQueue.last;
   if (at) return q.status === "paused" ? tr.taskQueue.pausing(at.title) : tr.taskQueue.working(q.items.filter((i) => i.state !== "waiting").length, q.items.length, at.title);
   return q.status === "paused" ? tr.taskQueue.pausedNow : tr.taskQueue.between;
 }
@@ -114,7 +117,7 @@ export function QueueBar({ queue, projects }: { queue: Queue; projects: Project[
           <div className="small muted">{[why, counts(queue), spending(queue)].filter(Boolean).join(" · ")}</div>
           {error && <div role="alert" className="error small">{error}</div>}
         </div>
-        <button type="button" onClick={() => setOpen(true)}>{tr.taskQueue.see}</button>
+        <button type="button" className={queue.status === "done" ? "primary" : ""} onClick={() => setOpen(true)}>{queue.status === "done" ? tr.taskQueue.seeEnd : tr.taskQueue.see}</button>
         <Controls queue={queue} busy={busy} act={act} />
       </section>
       {open && <QueueWindow queue={queue} projects={projects} close={() => setOpen(false)} />}
@@ -138,23 +141,96 @@ function stateOf(i: QueueItem): { label: string; tone: string; text: string } {
 
 const fields = (q: Queue): Limits => ({ task: decimal(q.max_task, 2), total: decimal(q.max_total, 2), minutes: String(q.max_minutes), quota: q.max_quota, auto: q.auto });
 
-function QueueWindow({ queue, projects, close }: { queue: Queue; projects: Project[]; close: () => void }) {
+function spell(seconds: number) {
+  const minutes = Math.round(seconds / 60);
+  return seconds < 60 ? `${seconds} s` : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")}`;
+}
+
+/** Na ordem em que a pessoa precisa olhar. */
+const GROUPS = ["working", "you", "ready", "failed", "waiting", "out"] as const;
+type Group = (typeof GROUPS)[number];
+function groupOf(i: QueueItem): Group {
+  if (i.state === "waiting" || i.state === "out") return i.state;
+  if (working(i)) return "working";
+  return i.status === "done" && !i.why ? "ready" : ["waiting", "terminal", "done"].includes(i.status) ? "you" : "failed";
+}
+
+type Acts = ReturnType<typeof useActs>;
+
+/** Responder sem sair do resumo. */
+function Reply({ item: i, busy, act }: { item: QueueItem } & Pick<Acts, "busy" | "act">) {
+  const [text, setText] = useState("");
+  const send = () => void act(() => talkApi.send(i.session_id!, text)).then((ok) => ok && setText(""));
+  return (
+    <div className="q-reply">
+      <textarea
+        rows={2}
+        aria-label={`${tr.workTalk.placeholder}: ${i.title}`}
+        placeholder={tr.workTalk.placeholder}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || busy || !text.trim()) return;
+          e.preventDefault();
+          send();
+        }}
+      />
+      <button type="button" disabled={busy || !text.trim()} onClick={send}>{tr.harness.send}</button>
+    </div>
+  );
+}
+
+/** Os testes, o PR e o que a pessoa já decidiu, quando o trabalho ainda existe. */
+function facts(w: AiSessionView | undefined) {
+  if (!w) return "";
+  const { check, tests, pull, task_done } = w.work;
+  return [
+    check && `${tr.workTalk.tests}: ${tr.job.mark[tests].toLowerCase()}`,
+    pull && `PR #${pull.number}: ${tr.job.pullState[pull.state as keyof typeof tr.job.pullState]?.toLowerCase() ?? pull.state}`,
+    task_done && tr.taskQueue.approved,
+  ].filter(Boolean).join(" · ");
+}
+
+export function QueueWindow({ queue, projects, close }: { queue: Queue; projects: Project[]; close: () => void }) {
   const { busy, error, act } = useActs();
+  const talking = useOpenTalk();
   const [limits, setLimits] = useState<Limits>(() => fields(queue));
   // O app também muda os limites: continuar perto do fim da cota libera a sobra.
   useEffect(() => setLimits(fields(queue)), [queue.max_task, queue.max_total, queue.max_quota, queue.max_minutes, queue.auto]);
+  const [works, setWorks] = useState<Map<string, AiSessionView>>(new Map());
+  const [shared, setShared] = useState<Overlap[]>([]);
+  /** Resumos que a pessoa desmarcou. */
+  const [skip, setSkip] = useState<number[]>([]);
   const read = readLimits(limits);
   const changed = !!read && (Object.keys(read) as (keyof QueueLimits)[]).some((k) => read[k] !== queue[k]);
   const waiting = queue.items.filter((i) => i.state === "waiting");
+  const over = queue.status === "done" || queue.status === "closed";
+  const seconds = queue.items.reduce((sum, i) => sum + i.seconds, 0);
+
+  // Ao voltar de uma conversa a pessoa pode ter aprovado, aberto o PR ou limpado o trabalho.
+  useEffect(() => {
+    if (talking) return;
+    let on = true;
+    const ids = queue.items.filter((i) => i.talk && !working(i)).map((i) => i.session_id!);
+    void Promise.all(ids.map((id) => talkApi.work(id).catch(() => null))).then((all) => on && setWorks(new Map(all.filter((w): w is AiSessionView => !!w).map((w) => [w.id, w]))));
+    queueApi.overlaps().then((all) => on && setShared(all), () => {});
+    return () => void (on = false);
+  }, [queue, talking]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // Com uma conversa por cima, a tecla é dela.
+      if (e.key !== "Escape" || e.defaultPrevented || talking) return;
       e.preventDefault();
       close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  }, [close, talking]);
+
+  const canKeep = (i: QueueItem) => groupOf(i) === "ready" && i.kept === false && !!i.summary.trim();
+  const toKeep = queue.items.filter((i) => canKeep(i) && !skip.includes(i.id)).map((i) => i.id);
+  const title = (id: number) => queue.items.find((i) => i.id === id)?.title ?? "";
+
   return (
     <div className="overlay" onClick={close}>
       <div className="modal wide q-window" role="dialog" aria-modal="true" aria-label={tr.taskQueue.title} onClick={(e) => e.stopPropagation()}>
@@ -163,42 +239,70 @@ function QueueWindow({ queue, projects, close }: { queue: Queue; projects: Proje
           <h2 className="grow">{headline(queue)}</h2>
           <button type="button" className="ghost" aria-label={tr.common.close} onClick={close}><IconX size={16} /></button>
         </div>
-        <p className="small muted">{[reason(queue), counts(queue), spending(queue)].filter(Boolean).join(" · ")}</p>
+        <p className="small muted">{[reason(queue), counts(queue), spending(queue), seconds > 0 && tr.taskQueue.time(spell(seconds))].filter(Boolean).join(" · ")}</p>
         {error && <div role="alert" className="error small wrap">{error}</div>}
-        <ol className="q-list">
-          {queue.items.map((i) => {
-            const s = stateOf(i);
-            const at = waiting.indexOf(i);
-            return (
-              <li key={i.id}>
-                <div className="grow">
-                  <div className="row">
-                    <strong className="wrap">{i.title}</strong>
-                    {s.label && <span className={"wt-state " + s.tone}>{s.label}</span>}
-                  </div>
-                  <div className="small muted wrap">{projects.find((p) => p.id === i.project_id)?.name} · <span className="mono">{i.branch}</span>{i.cost > 0 && ` · US$ ${decimal(i.cost, 2)}`}</div>
-                  {s.text && <div className="small wrap q-text">{s.text}</div>}
-                </div>
-                {i.state === "waiting" && (
-                  <>
-                    <button type="button" className="ghost" title={tr.taskQueue.up} aria-label={`${tr.taskQueue.up}: ${i.title}`} disabled={busy || at === 0} onClick={() => void act(() => queueApi.move(i.id, true))}>↑</button>
-                    <button type="button" className="ghost" title={tr.taskQueue.down} aria-label={`${tr.taskQueue.down}: ${i.title}`} disabled={busy || at === waiting.length - 1} onClick={() => void act(() => queueApi.move(i.id, false))}>↓</button>
-                    <button type="button" className="ghost" title={tr.taskQueue.remove} aria-label={`${tr.taskQueue.remove}: ${i.title}`} disabled={busy} onClick={() => void act(() => queueApi.remove(i.id))}><IconTrash size={14} /></button>
-                  </>
-                )}
-                {queue.status === "paused" && stuck(i) && <button type="button" className="ghost" disabled={busy} onClick={() => void act(() => queueApi.remove(i.id))}>{tr.taskQueue.giveUp}</button>}
-                {i.session_id && <button type="button" onClick={() => { close(); openTalk(i.session_id); }}>{tr.taskQueue.open}</button>}
-              </li>
-            );
-          })}
-        </ol>
-        {queue.status !== "done" && (
+        {shared.map((o) => (
+          <div key={o.items.join()} className="banner warning small" role="status">
+            <IconAlert size={15} />
+            <div className="grow wrap">
+              <strong>{tr.taskQueue.shared(list(o.items.map((id) => `“${title(id)}”`)))}</strong>
+              <div>{tr.taskQueue.sharedText}</div>
+              <div className="mono">{o.files.slice(0, 5).join(", ")}{o.files.length > 5 && ` +${o.files.length - 5}`}</div>
+            </div>
+          </div>
+        ))}
+        {GROUPS.map((group) => {
+          const items = queue.items.filter((i) => groupOf(i) === group);
+          return items.length > 0 && (
+            <section key={group}>
+              <h3 className="q-group">{tr.taskQueue.groups[group]}</h3>
+              <ol className="q-list">
+                {items.map((i) => {
+                  const s = stateOf(i);
+                  const at = waiting.indexOf(i);
+                  const said = i.talk ? facts(works.get(i.session_id!)) : i.session_id ? tr.taskQueue.cleaned : "";
+                  return (
+                    <li key={i.id}>
+                      <div className="grow">
+                        <div className="row">
+                          <strong className="wrap">{i.title}</strong>
+                          {s.label && group !== "ready" && group !== "waiting" && <span className={"wt-state " + s.tone}>{s.label}</span>}
+                        </div>
+                        <div className="small muted wrap">{projects.find((p) => p.id === i.project_id)?.name} · <span className="mono">{i.branch}</span>{i.cost > 0 && ` · US$ ${decimal(i.cost, 2)}`}{i.seconds > 0 && ` · ${spell(i.seconds)}`}</div>
+                        {said && <div className="small muted wrap">{said}</div>}
+                        {s.text && <div className="small wrap q-text">{s.text}</div>}
+                        {group === "you" && i.talk && i.status === "waiting" && <Reply item={i} busy={busy} act={act} />}
+                        {canKeep(i) && <label className="check small"><input type="checkbox" checked={!skip.includes(i.id)} disabled={busy} onChange={(e) => setSkip((all) => (e.target.checked ? all.filter((id) => id !== i.id) : [...all, i.id]))} />{tr.taskQueue.keepThis}</label>}
+                        {group === "ready" && i.kept && <div className="small muted">{tr.taskQueue.keptAlready}</div>}
+                      </div>
+                      {group === "waiting" && !over && (
+                        <>
+                          <button type="button" className="ghost" title={tr.taskQueue.up} aria-label={`${tr.taskQueue.up}: ${i.title}`} disabled={busy || at === 0} onClick={() => void act(() => queueApi.move(i.id, true))}>↑</button>
+                          <button type="button" className="ghost" title={tr.taskQueue.down} aria-label={`${tr.taskQueue.down}: ${i.title}`} disabled={busy || at === waiting.length - 1} onClick={() => void act(() => queueApi.move(i.id, false))}>↓</button>
+                          <button type="button" className="ghost" title={tr.taskQueue.remove} aria-label={`${tr.taskQueue.remove}: ${i.title}`} disabled={busy} onClick={() => void act(() => queueApi.remove(i.id))}><IconTrash size={14} /></button>
+                        </>
+                      )}
+                      {queue.status === "paused" && stuck(i) && <button type="button" className="ghost" disabled={busy} onClick={() => void act(() => queueApi.remove(i.id))}>{tr.taskQueue.giveUp}</button>}
+                      {/* A que parou por um problema geral volta com o Continuar da fila. */}
+                      {group === "failed" && i.talk && i.why !== "tests" && (over || i.state === "left" || !stuck(i)) && <button type="button" disabled={busy} onClick={() => void act(() => talkApi.retry(i.session_id!))}>{tr.workTalk.retry}</button>}
+                      {i.talk && <button type="button" className={group === "ready" ? "primary" : ""} onClick={() => openTalk(i.session_id)}>{group === "ready" ? tr.taskQueue.check : tr.taskQueue.open}</button>}
+                    </li>
+                  );
+                })}
+              </ol>
+              {group === "ready" && items.some(canKeep) && (
+                <button type="button" disabled={busy || !toKeep.length} onClick={() => void act(async () => notify(tr.taskQueue.keptNow(await queueApi.keep(toKeep)), "", "success"))}><IconTasks size={14} />{tr.taskQueue.keep(toKeep.length)}</button>
+              )}
+            </section>
+          );
+        })}
+        {!over && (
           <>
             <LimitFields limits={limits} set={setLimits} busy={busy} />
             {changed && <div><button type="button" disabled={busy} onClick={() => void act(() => queueApi.limits(read)).then((ok) => ok && keepLimits(limits))}>{tr.taskQueue.saveLimits}</button></div>}
           </>
         )}
-        <div className="row q-end"><Controls queue={queue} busy={busy} act={act} /></div>
+        {queue.status !== "closed" && <div className="row q-end"><Controls queue={queue} busy={busy} act={act} /></div>}
       </div>
     </div>
   );

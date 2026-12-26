@@ -103,7 +103,8 @@ impl Host for Lab {
         };
         let lab = self.clone();
         let notify: Notify = Arc::new(move |t: &Talk| {
-            if !matches!(t.status.as_str(), "running" | "checking") && remember(&lab.0.db.lock().unwrap(), t).unwrap() {
+            let stopped = remember(&lab.0.db.lock().unwrap(), t, crate::now()).unwrap();
+            if stopped {
                 lab.go();
             }
         });
@@ -646,6 +647,58 @@ fn a_ordem_e_a_da_pessoa_e_o_cronometro_dela_continua() {
     assert_eq!(lab.calls().iter().map(|c| c.rsplit('|').next().unwrap().to_string()).collect::<Vec<_>>(), ["c", "b", "d"]);
     assert!(lab.db(|db| tasks::list(db).unwrap()).iter().find(|t| t.id == mine.task_id).unwrap().running_since.is_some());
     assert!(remove(&lab, &lab.0.gate, ids[2]).is_err());
+}
+
+#[test]
+fn o_resumo_mostra_os_arquivos_em_comum() {
+    let lab = Lab::new();
+    // Cada "feito" muda `mudou.txt`; a pergunta não muda nada.
+    lab.run(&["um", "pergunta", "dois", "estoura"]);
+    let ids: Vec<i64> = lab.items().iter().map(|i| i.id).collect();
+    assert_eq!(shared_files(&lab).unwrap(), [Overlap { items: vec![ids[0], ids[2]], files: vec!["mudou.txt".into()] }]);
+    // Depois do merge de uma, não há mais duas esperando.
+    git(&lab.dir(), &["merge", "-q", "--ff-only", &lab.items()[0].branch]);
+    assert_eq!(shared_files(&lab).unwrap(), []);
+    // Encerrada, ainda dá para vê-la.
+    close(&lab, &lab.0.gate).unwrap();
+    assert!(lab.db(|db| view(db).unwrap()).is_none());
+    assert_eq!(lab.db(|db| latest(db).unwrap()).unwrap().status, "closed");
+    assert_eq!(overlaps(&[(1, 1, vec!["a".into()]), (2, 2, vec!["a".into()])]), [], "projetos diferentes");
+}
+
+#[test]
+fn guardar_os_resumos_nao_troca_o_que_a_pessoa_escreveu() {
+    let lab = Lab::new();
+    let new = lab.run(&["um", "dois", "pergunta", "tres", "apagada"]);
+    lab.db(|db| {
+        task_result::save_summary(db, new[1].task_id, "meu texto").unwrap();
+        tasks::delete(db, new[4].task_id).unwrap();
+    });
+    let ids: Vec<i64> = lab.items().iter().map(|i| i.id).collect();
+    assert_eq!(lab.items().iter().map(|i| i.kept).collect::<Vec<_>>(), [Some(false), Some(true), Some(false), Some(false), None]);
+    // A quarta não foi marcada; a pergunta não terminou.
+    assert_eq!(lab.db(|db| keep(db, &[ids[0], ids[1], ids[2], ids[4]]).unwrap()), 1);
+    let kept = |n: usize| lab.db(|db| task_result::get(db, new[n].task_id).unwrap()).summary;
+    assert_eq!((kept(0).as_str(), kept(1).as_str(), kept(2).as_str(), kept(3).as_str()), ("feito", "meu texto", "", ""));
+}
+
+#[test]
+fn o_tempo_soma_as_respostas_e_ignora_a_queda() {
+    let lab = Lab::new();
+    lab.run(&["um"]);
+    let i = lab.items().remove(0);
+    let base = i.seconds;
+    let talk = |status: &str| Talk { status: status.into(), ..lab.db(|db| work_talk::get(db, i.session_id.as_deref().unwrap()).unwrap()) };
+    let see = |status: &str, now| {
+        let t = talk(status);
+        lab.db(|db| remember(db, &t, now).unwrap())
+    };
+    assert!(!see("running", 1000) && !see("checking", 1040) && see("done", 1050));
+    assert_eq!(lab.items()[0].seconds, base + 50);
+    see("running", 2000);
+    lab.db(|db| prepare(db).unwrap());
+    see("interrupted", 9000);
+    assert_eq!(lab.items()[0].seconds, base + 50);
 }
 
 #[test]

@@ -10,7 +10,7 @@ import IssuesModal from "./IssuesModal";
 import { stageOf, taskLaunch, useTaskWorks } from "./job";
 import { MOST, queueWorks, useQueue } from "./queue";
 import QueueSetup from "./QueueSetup";
-import { QueueBar } from "./TaskQueue";
+import { QueueBar, QueueWindow } from "./TaskQueue";
 import { openTalk } from "./talk";
 import { WorkChip } from "./WorkSteps";
 import { isoDate, locale, tr } from "./i18n";
@@ -128,7 +128,8 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
     return !!work && stageOf(work).step !== "done";
   };
 
-  const { queue, reload: reloadQueue } = useQueue();
+  const { queue, last: lastQueue, reload: reloadQueue } = useQueue();
+  const [pastOpen, setPastOpen] = useState(false);
   /** As tarefas marcadas para a fila, na ordem em que foram marcadas. `null`: não está escolhendo. */
   const [picking, setPicking] = useState<number[] | null>(null);
   const [checking, setChecking] = useState(false);
@@ -247,12 +248,14 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
             {lineOpen ? tr.taskQueue.add : tr.taskQueue.pick}
           </button>
         )}
+        {!queue && lastQueue && !picking && <button type="button" className="ghost" onClick={() => setPastOpen(true)}>{tr.taskQueue.last}</button>}
         <span className="pill">
           <IconClock size={12} className="ok" />
           <span className="mono">{clock(shown.reduce((sum, t) => sum + elapsed(t), 0))}</span>
         </span>
       </form>
 
+      {pastOpen && !queue && lastQueue && <QueueWindow key={lastQueue.id} queue={lastQueue} projects={projects} close={() => setPastOpen(false)} />}
       {queue && <QueueBar key={queue.id} queue={queue} projects={projects} />}
       {picking && (
         <section className="q-bar" aria-label={tr.taskQueue.title}>

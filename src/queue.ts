@@ -28,13 +28,22 @@ export type QueueItem = {
   why: WorkTalk["why"];
   summary: string;
   cost: number;
+  /** Quanto a IA e os testes trabalharam nela. */
+  seconds: number;
+  /** A tarefa já tem um resumo guardado. `null`: ela foi apagada. */
+  kept: boolean | null;
+  /** A conversa ainda existe. */
+  talk: boolean;
 };
+/** Tarefas que mexeram nos mesmos arquivos. */
+export type Overlap = { items: number[]; files: string[] };
 /** Os limites que a pessoa escolhe. `max_quota`: em %, 100 é só parar quando a cota acaba. */
 export type QueueLimits = { max_task: number; max_total: number; max_quota: number; max_minutes: number; auto: boolean };
 export type Quota = { windows: { kind: "five_hour" | "seven_day"; percent: number; resets_at: number }[]; extra: boolean };
 export type Queue = QueueLimits & {
   id: number;
-  status: "running" | "paused" | "done";
+  /** closed: a pessoa já encerrou, e só o resumo ainda pode ser visto. */
+  status: "running" | "paused" | "done" | "closed";
   why: "" | keyof typeof tr.taskQueue.why;
   error: string;
   /** Quando a cota renova, em segundos. Zero: não se sabe. */
@@ -45,7 +54,6 @@ export type Queue = QueueLimits & {
 export type NewItem = { project_id: number; task_id: number; title: string; notes: string; model: string; prompt: string; branch: string; base: string; flow: Flow };
 
 export const queueApi = {
-  view: () => invoke<Queue | null>("task_queue"),
   add: (items: NewItem[], limits: QueueLimits) => invoke<{ task_id: number; text: string }[]>("task_queue_add", { items, limits }),
   pause: () => invoke<void>("task_queue_pause"),
   stop: () => invoke<void>("task_queue_stop"),
@@ -55,6 +63,9 @@ export const queueApi = {
   limits: (limits: QueueLimits) => invoke<void>("task_queue_limits", { limits }),
   quota: () => invoke<Quota | null>("task_queue_quota"),
   close: () => invoke<void>("task_queue_close"),
+  last: () => invoke<Queue | null>("task_queue_last"),
+  overlaps: () => invoke<Overlap[]>("task_queue_overlaps"),
+  keep: (items: number[]) => invoke<number>("task_queue_keep", { items }),
 };
 
 export const working = (i: QueueItem) => i.state === "started" && (i.status === "running" || i.status === "checking");
@@ -87,14 +98,15 @@ export function reason(q: Queue) {
 }
 
 export function useQueue() {
-  const [queue, setQueue] = useState<Queue | null>(null);
-  const load = useCallback(() => queueApi.view().then(setQueue, () => {}), []);
+  /** A mais recente, mesmo encerrada. */
+  const [last, setLast] = useState<Queue | null>(null);
+  const load = useCallback(() => queueApi.last().then(setLast, () => {}), []);
   useEffect(() => {
     void load();
     const off = listen("task-queue", () => void load()).catch(() => () => {});
     return () => void off.then((f) => f());
   }, [load]);
-  return { queue, reload: load };
+  return { queue: last?.status === "closed" ? null : last, last, reload: load };
 }
 
 /** Avisa quando a fila acaba ou para sozinha. Quem pausou já sabe. */
