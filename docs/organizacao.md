@@ -202,11 +202,39 @@ depois. O progresso fica só aqui: a equipe não vê quem fez o quê. Cada açã
 
 - **Código:** clone, depois de ver o endereço, ou ligue a pasta que já tem. São aceitos só endereços HTTPS e SSH, e o token
   só vai para servidores que você configurou.
+- **Configurações:** aparece quando alguém publicou os arquivos do projeto. Veja [Configurações da equipe](#configurações-da-equipe).
 - **Arquivo `.env`:** preencha o que falta e veja a prévia. O app só acrescenta: valor que já existe fica como está. Ele avisa
-  se o Git não ignora o arquivo. Os valores não saem do computador.
+  se o Git não ignora o arquivo. O que você preenche aqui não sai do computador.
 - **Containers:** aparece só em projeto com Docker Compose. O app mostra o comando, os serviços e os arquivos antes de subir.
   Subir executa código do repositório; faça isso só se confia nele.
 - **Skills da equipe** e **primeiros passos** vêm do kit.
+
+## Configurações da equipe
+Quem já trabalha no projeto publica os arquivos de configuração (`.env`, `config/local.json`, `.npmrc`, um certificado de teste), e
+quem chega os recebe prontos. Use só para desenvolvimento: não publique credencial de produção.
+
+**Publicar**, em **Projetos e skills › Skills › Kit dos projetos**. Podem publicar administradores, tech leads e quem lidera o time do projeto.
+1. Escolha os arquivos. O app sugere os que o Git ignora, e nenhum vem marcado. Arquivo que já está no repositório não entra.
+2. Diga o que é **pessoal**. Em `.env`, é por variável; nos outros, selecione o trecho. O valor pessoal não sai do computador: quem
+   chega vê o nome e a sua dica.
+3. Leia exatamente o que sai, veja quem vai abrir e publique. O app avisa se um valor pessoal aparece também em outro arquivo.
+
+**Receber**, em **Entrar no time**.
+1. Clique em **Pedir liberação** e passe o código que aparece a quem vai liberar, por chamada ou mensagem.
+2. Essa pessoa abre o kit do projeto, compara o código e libera. É uma vez por computador e projeto.
+3. Na primeira vez, você também compara o código de quem liberou. Os dois lados se conferem: sem isso, quem controla o banco poderia se
+   passar por um deles.
+4. Preencha os valores pessoais, escolha os arquivos, veja a prévia e grave. No `.env`, o que você já tem fica. Outro arquivo que já
+   existe só é trocado se você pedir. A última gravação pode ser desfeita por 30 dias.
+
+- **O que o banco guarda:** o conteúdo e os nomes dos arquivos encriptados. A chave que abre nunca vai para ele.
+- **Precisa do cofre do sistema** (chaveiro no Linux, Gerenciador de Credenciais no Windows). Sem ele, o recurso não funciona
+  naquele computador.
+- **Tenha pelo menos duas pessoas liberadas que possam publicar.** Se todas perderem as chaves, ninguém recupera o conteúdo: publique de
+  novo a partir da pasta de alguém. Computador formatado pede liberação outra vez.
+- **Alguém saiu?** A pessoa perde o acesso às configurações guardadas, mas o que ela já baixou continua com ela. Troque os
+  valores nos serviços e publique uma versão nova.
+- **"Pode executar"** marca arquivos que fazem programas rodarem algo. É uma pista, não garantia: leia antes de aceitar.
 
 ## Tarefas da equipe
 Em **Colaboração › Tarefas** ficam as issues abertas do GitHub e do GitLab dos projetos que você vê, com responsável e PR ligado.
@@ -284,13 +312,15 @@ Usuário, chave, senha e texto de conexão não têm campo e nunca vão para o b
   recusada: só quem a publicou e quem decide.
 - **Quem vê o projeto:** também o modelo do `.env`, os primeiros passos, os ambientes, os servidores e os incidentes, com o nome de quem
   os abriu, é responsável ou escreveu neles. Quem sai da organização some deles, e o texto fica.
+- **Quem vê o projeto:** que há configurações publicadas, a data, o tamanho e quem publicou. O conteúdo, só os computadores liberados.
+- **Quem publica no projeto:** o nome e o código dos computadores que pediram ou têm liberação.
 - **Quem enviou e quem recebeu:** a passagem de bastão e as respostas. Os outros administradores e tech leads não veem, a
   menos que ela tenha ido para os líderes.
 - **O time, administradores e tech leads:** os dailies do time.
-- **Dono do projeto Supabase:** o banco inteiro.
+- **Dono do projeto Supabase:** o banco inteiro. Das Configurações da equipe, ele vê tudo menos o conteúdo e os nomes dos arquivos.
 - **Nunca enviado:** quanto tempo ou IA cada um usa, quais skills cada um instalou, o progresso em Entrar no time, o que cada um viu ou
   desligou nos avisos, pastas, código, valores do
-  `.env`, conversas com a IA, terminais, bancos, os servidores que cada um usa, com que usuário e chave, e se importou algum. Os avisos de
+  `.env` (a menos que alguém os publique, encriptados, nas Configurações da equipe), conversas com a IA, terminais, bancos, os servidores que cada um usa, com que usuário e chave, e se importou algum. Os avisos de
   colisão com o seu trabalho. Tarefas, commits, trechos de log e resumos de conversa só saem se a própria pessoa os puser em um
   daily, em uma passagem de bastão ou em um incidente.
 
@@ -343,6 +373,8 @@ essas telas mostram só um aviso.
 A **versão 5** acrescenta Tarefas, Falta publicar, Servidores e Incidentes. Sem ela, essas telas mostram só um aviso. Colisões e
 Métricas não dependem do banco.
 
+A **versão 6** acrescenta as Configurações da equipe. Sem ela, o kit mostra só um aviso.
+
 No Supabase do próprio servidor, o SQL Editor pode usar um papel diferente do que criou as tabelas. O SQL troca para o
 dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o mesmo SQL no terminal do banco
 (`supabase-db`), com `psql -U PAPEL -d postgres`.
@@ -360,6 +392,8 @@ dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o 
   o projeto apaga também os ambientes, os servidores e os incidentes dele, com as soluções.
   Quem sai da organização leva junto o que escreveu em passagens e dailies.
 - Por pessoa, até 100 passagens de bastão guardadas; por projeto, até 200 variáveis no modelo do `.env`.
+- Configurações da equipe: até 50 arquivos por versão, 1 MB cada e 4 MB ao todo; ficam as 5 últimas versões. Até 10 computadores por
+  pessoa.
 - Até 10 ambientes por projeto, 200 servidores e 2.000 incidentes por organização, e 200 itens por linha do tempo.
 - As tarefas mostram até 300 issues abertas por projeto. O GitHub informa no máximo 100 arquivos por PR na comparação de colisões.
 - Daily, tarefa e incidente novos não geram aviso.

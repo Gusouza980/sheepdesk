@@ -100,7 +100,7 @@ pub struct FileState {
     pub problem: String,
 }
 
-fn empty(value: &str) -> bool {
+pub fn empty(value: &str) -> bool {
     let v = value.trim();
     v.is_empty() || v.starts_with('#') || v == "\"\"" || v == "''"
 }
@@ -170,7 +170,7 @@ pub fn lacking(root: &Path, model: &[Var]) -> Vec<(String, String)> {
     out
 }
 
-fn unquote(value: &str) -> String {
+pub fn unquote(value: &str) -> String {
     let v = value.trim();
     let inside = |q: char| v.len() >= 2 && v.starts_with(q) && v.ends_with(q);
     if inside('"') || inside('\'') { v[1..v.len() - 1].to_string() } else { v.to_string() }
@@ -193,7 +193,7 @@ pub fn git_state(location: &Location, file: &str) -> &'static str {
 }
 
 /// Escreve um valor de um jeito que o dotenv, o Compose e o shell leem igual.
-fn quoted(value: &str) -> String {
+pub fn quoted(value: &str) -> String {
     if value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./:@%+,=-".contains(&b)) {
         value.into()
     } else if !value.contains('\'') && !value.contains('\\') {

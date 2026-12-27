@@ -11,6 +11,7 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ("20261228000000_skills", include_str!("../../../supabase-org/migrations/20261228000000_skills.sql")),
     ("20261229000000_teamwork", include_str!("../../../supabase-org/migrations/20261229000000_teamwork.sql")),
     ("20261230000000_delivery", include_str!("../../../supabase-org/migrations/20261230000000_delivery.sql")),
+    ("20270103000000_configs", include_str!("../../../supabase-org/migrations/20270103000000_configs.sql")),
 ];
 
 /// A versão do banco da organização que este app conhece.
@@ -125,6 +126,16 @@ pub(super) fn text_of(message: &str) -> Option<String> {
             "bad_days" => ts!("A validade do convite é de 1 a 30 dias.", "The invitation can be valid for 1 to 30 days."),
             "bad_repo" => ts!("O banco não aceitou o endereço deste repositório.", "The database did not accept this repository's address."),
             "name_taken" => ts!("Já existe um com esse nome.", "There is already one with that name."),
+            "device_unknown" => ts!("Este computador não está registrado na organização. Registre-o de novo.", "This computer is not registered in the organization. Register it again."),
+            "bad_device" => ts!("O banco não aceitou as chaves deste computador.", "The database did not accept this computer's keys."),
+            "too_many_devices" => ts!("Você já tem 10 computadores registrados. Tire um que não usa mais.", "You already have 10 registered computers. Remove one you no longer use."),
+            "cannot_release" => ts!("Esta pessoa não vê o projeto. Inclua-a no time antes.", "This person does not see the project. Add them to the team first."),
+            "config_moved" => ts!("Há uma versão mais nova destas configurações. Atualize e tente de novo.", "There is a newer version of these settings. Refresh and try again."),
+            "bad_config" => ts!("O banco não aceitou estas configurações.", "The database did not accept these settings."),
+            "no_config" => ts!("Este projeto não tem configurações da equipe.", "This project has no team settings."),
+            "already_released" => ts!("Este computador já está liberado.", "This computer is already released."),
+            "not_released" => ts!("Este computador não abre a versão atual. Outra pessoa precisa liberar.", "This computer cannot open the current version. Someone else needs to release it."),
+            "not_requested" => ts!("Este computador não tem um pedido em aberto.", "This computer has no open request."),
             "bad_settings" => ts!("O banco não aceitou essa configuração de revisão.", "The database did not accept this review setting."),
             "bad_rule" => ts!("A regra precisa ter de 1 a 600 letras.", "The rule must have 1 to 600 characters."),
             "too_many_rules" => ts!("A organização já tem 200 regras. Apague ou junte algumas: com regras demais, a IA segue pior todas elas.", "The organization already has 200 rules. Delete or merge some: with too many, the AI follows all of them worse."),

@@ -24,6 +24,8 @@ Montagem: [organizacao.md](organizacao.md).
 3. **O dev vê o que sai da máquina dele.** Nada é compartilhado por padrão fora dos projetos da equipe, e há uma
    tela "O que a equipe vê sobre mim".
 4. **Credenciais não se compartilham.** Token do Git, chave SSH, chave de API e senha de banco são de cada pessoa.
+   As credenciais de desenvolvimento que o time já divide podem ir, encriptadas, nas
+   [Configurações da equipe](plano-configuracoes-da-equipe.md).
 5. **Sem a organização, o app é o mesmo de hoje.** Sem internet, mostra o último estado lido.
 
 ## Para times em geral

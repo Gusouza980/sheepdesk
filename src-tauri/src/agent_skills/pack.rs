@@ -63,7 +63,13 @@ fn is_junk(name: &str) -> bool {
 pub fn safe_path(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let Some((name, folders)) = parts.split_last() else { return false };
-    (1..=240).contains(&path.len()) && parts.len() <= MAX_FOLDERS && parts.iter().all(|p| safe_part(p)) && !files::is_secret(name) && !folders.iter().any(|f| files::is_secret_dir(f))
+    portable(path) && !files::is_secret(name) && !folders.iter().any(|f| files::is_secret_dir(f))
+}
+
+/// Um caminho relativo que serve em Linux e Windows, sem sair da pasta nem entrar no `.git`. Não diz nada
+/// sobre segredos: quem publica skills usa `safe_path`.
+pub fn portable(path: &str) -> bool {
+    (1..=240).contains(&path.len()) && path.split('/').count() <= MAX_FOLDERS && path.split('/').all(safe_part)
 }
 
 fn safe_part(part: &str) -> bool {

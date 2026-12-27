@@ -106,6 +106,19 @@ export function OrgYou({ status, view, role, busy, act, run, onError }: OrgProps
                 </ul>
               </div>
             )}
+            {about.computers && about.configs && (
+              <div className="org-wide">
+                <h3>{tr.configs.about} <span className="muted">({tr.configs.aboutWho})</span></h3>
+                {about.computers.length + about.configs.length === 0 && <p className="muted small org-p">{tr.configs.aboutEmpty}</p>}
+                <ul className="team-plain small">
+                  {about.computers.map((c) => (
+                    <li key={c.id}>{tr.configs.aboutComputer(c.name, when(c.at))} <button type="button" className="ghost" disabled={busy} onClick={() => window.confirm(tr.configs.aboutRemoveConfirm(c.name)) && void run("org_config_remove_device", { device: c.id })}>{tr.configs.aboutRemove}</button></li>
+                  ))}
+                  {about.configs.map((c) => <li key={`${c.project}:${c.number}`}>{tr.configs.aboutPublished(c.project, c.number, when(c.at))}</li>)}
+                </ul>
+                <p className="muted small org-p">{tr.configs.aboutContent}</p>
+              </div>
+            )}
             {about.dailies && (
               <div className="org-wide">
                 <h3>{tr.work.aboutDaily} <span className="muted">({tr.work.aboutDailyWho})</span></h3>

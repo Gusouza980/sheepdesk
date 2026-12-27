@@ -5,6 +5,7 @@ import { aiSettings } from "./messages/aiSettings";
 import { aiUsage } from "./messages/aiUsage";
 import { app } from "./messages/app";
 import { common } from "./messages/common";
+import { configs } from "./messages/configs";
 import { database } from "./messages/database";
 import { digest } from "./messages/digest";
 import { errors } from "./messages/errors";
@@ -54,6 +55,7 @@ export const tr = {
   aiUsage,
   app,
   common,
+  configs,
   database,
   digest,
   env,

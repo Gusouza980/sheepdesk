@@ -39,7 +39,7 @@ const GROUPS: { id: string; name: () => string; tabs: Tab[] }[] = [
   { id: "you", name: () => tr.inbox.groupYou, tabs: ["you", "settings"] },
 ];
 /** Aonde ir dentro da organização. `n` recomeça a aba com o item já aberto. */
-type Target = Pick<InboxItem, "kind" | "project" | "target">;
+type Target = Pick<InboxItem, "project" | "target"> & { kind: InboxItem["kind"] | "config" };
 type Place = { tab: Tab; n: number; item?: Target };
 type Props = {
   /** Muda quando a pessoa clica em uma notificação: volta para a caixa. */
@@ -213,6 +213,8 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
   const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.flatMap((id) => tabs.find((t) => t.id === id) ?? []) }));
   const group = groups.find((g) => g.tabs.some((t) => t.id === shown))!;
   const start = place.item;
+  // Quem publica precisa saber que alguém espera, em qualquer aba.
+  const asked = view.projects.map((p) => ({ p, n: view.configs?.publishes.includes(p.id) ? view.configs.requests.filter((r) => r.project_id === p.id).length : 0 })).filter((x) => x.n > 0);
   function go(tab: Tab, item?: Target) {
     const to = GROUPS.find((g) => g.tabs.includes(tab))!.id;
     setLast((l) => ({ ...l, [to]: tab }));
@@ -235,6 +237,12 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
           <button type="button" onClick={() => go("settings")}>{tr.org.tabSettings}</button>
         </div>
       )}
+      {asked.map(({ p, n }) => (
+        <div key={p.id} className="banner info small">
+          <span className="grow">{tr.configs.requestsBanner(n, p.name)}</span>
+          <button type="button" onClick={() => go("skills", { kind: "config", project: p.id, target: "" })}>{tr.configs.seeRequests}</button>
+        </div>
+      ))}
       {status.schema.state === "newer" && <div className="banner info small">{tr.org.schemaNewer(status.schema.version, status.schema_required)}</div>}
 
       <div className="row between org-head">
@@ -289,9 +297,9 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
         {shown === "servers" && <OrgServers {...props} local={local} openServers={openServers} />}
         {shown === "handoffs" && <OrgHandoffs {...props} start={start?.target} projects={projects} local={local} setStatus={setStatus} openProject={openProject} startWithAi={startWithAi} goJoin={() => go("join")} />}
         {shown === "daily" && <OrgDaily {...props} />}
-        {shown === "join" && <OrgJoin {...props} start={start?.project} projects={projects} local={local} openProject={openProject} changed={changed} onError={setError} />}
+        {shown === "join" && <OrgJoin {...props} setStatus={setStatus} start={start?.project} projects={projects} local={local} openProject={openProject} changed={changed} onError={setError} />}
         {shown === "rules" && <TeamRules {...props} />}
-        {shown === "skills" && <Library {...props} start={start && { version: start.target, update: start.kind === "skill_update" }} local={local} setStatus={setStatus} onError={setError} />}
+        {shown === "skills" && <Library {...props} start={start && start.kind !== "config" ? { version: start.target, update: start.kind === "skill_update" } : undefined} kit={start?.kind === "config" ? start.project : undefined} local={local} setStatus={setStatus} onError={setError} />}
         {shown === "members" && <OrgMembers {...props} invite={() => setInviting(true)} />}
         {shown === "teams" && <OrgTeams {...props} />}
         {shown === "projects" && <OrgProjects {...props} projects={projects} openProject={openProject} changed={changed} onError={setError} />}

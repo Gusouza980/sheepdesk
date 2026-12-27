@@ -203,11 +203,39 @@ come back later. The progress stays here: the team doesn't see who did what. Eve
 
 - **Code:** clone, after seeing the address, or link the folder you already have. Only HTTPS and SSH addresses are accepted,
   and the token only goes to servers you set up.
+- **Settings:** shows up when someone published the project's files. See [Team settings](#team-settings).
 - **`.env` file:** fill in what is missing and see the preview. The app only adds: a value that already exists stays as it is.
-  It warns you if Git does not ignore the file. The values don't leave the computer.
+  It warns you if Git does not ignore the file. What you fill in here doesn't leave the computer.
 - **Containers:** shows up only in projects with Docker Compose. The app shows the command, services, and files before
   starting. Starting runs code from the repository; do it only if you trust it.
 - **Team skills** and **first steps** come from the kit.
+
+## Team settings
+Someone who already works on the project publishes its configuration files (`.env`, `config/local.json`, `.npmrc`, a test
+certificate), and whoever joins gets them ready. For development only: don't publish production credentials.
+
+**Publish**, in **Projects and skills › Skills › Project kits**. Administrators, tech leads, and whoever leads the project's team can publish.
+1. Choose the files. The app suggests the ones Git ignores, and none is selected for you. A file already in the repository can't go in.
+2. Say what is **personal**. In a `.env`, it is per variable; in other files, select the text. A personal value doesn't leave the
+   computer: whoever joins sees the name and your hint.
+3. Read exactly what leaves, see who will open it, and publish. The app warns you if a personal value also appears in another file.
+
+**Receive**, in **Join the team**.
+1. Click **Ask to be released** and give the code on the screen to whoever will release you, by call or message.
+2. That person opens the project's kit, compares the code, and releases you. It is once per computer and project.
+3. The first time, you also compare the code of whoever released you. Both sides check each other: without that, whoever controls the
+   database could pose as one of them.
+4. Fill in the personal values, choose the files, see the preview, and write. In the `.env`, what you already have stays. Any other
+   file that already exists is replaced only if you ask. The last write can be undone for 30 days.
+
+- **What the database stores:** the content and file names, encrypted. The key that opens them never goes there.
+- **Needs the system keychain** (keyring on Linux, Credential Manager on Windows). Without it, the feature doesn't work on that
+  computer.
+- **Have at least two released people who can publish.** If all of them lose their keys, nobody recovers the content: publish again
+  from someone's folder. A formatted computer has to ask again.
+- **Someone left?** They lose access to the stored settings, but what they already downloaded stays with them. Replace the values in
+  each service and publish a new version.
+- **"Can run code"** marks files that make programs run something. It is a hint, not a guarantee: read before accepting.
 
 ## Team tasks
 **Collaboration › Tasks** lists the open GitHub and GitLab issues of the projects you can see, with assignee and linked PR. They are
@@ -289,13 +317,16 @@ User, key, password, and connection string have no field and never go to the org
   approval or was rejected: only its publisher and whoever decides.
 - **Whoever sees the project:** also the `.env` template, the first steps, the environments, the servers, and the incidents, with the
   name of who opened them, is responsible, or wrote in them. When someone leaves, their name goes away and the text stays.
+- **Whoever sees the project:** that there are published settings, their date, size, and who published them. The content, only released
+  computers.
+- **Whoever publishes in the project:** the name and code of the computers that asked for or have a release.
 - **The sender and the recipient:** the handoff and its replies. Other administrators and tech leads don't see it, unless it was
   sent to the leads.
 - **The team, administrators, and tech leads:** the team's dailies.
-- **Supabase project owner:** the whole database.
+- **Supabase project owner:** the whole database. For Team settings, everything except the content and the file names.
 - **Never sent:** how much time or AI each person uses, which skills each person installed, the progress in Join the team, what each
   person saw or turned off in alerts, folders,
-  code, `.env` values, AI conversations, terminals, databases, which servers each person uses, with
+  code, `.env` values (unless someone publishes them, encrypted, in Team settings), AI conversations, terminals, databases, which servers each person uses, with
   which user and key, and whether they imported one. Collision warnings with your work. Tasks, commits, log excerpts, and
   conversation summaries leave only if the person puts them in a daily, a handoff, or an incident.
 
@@ -348,6 +379,8 @@ only a notice.
 **Version 5** adds Tasks, To publish, Servers, and Incidents. Without it, those screens show only a notice. Collisions and Metrics
 don't depend on the database.
 
+**Version 6** adds Team settings. Without it, the kit shows only a notice.
+
 On your own Supabase server, the SQL Editor may use a different role from the one that created the tables. The SQL switches
 to the owner by itself. If it can't, it says which role that is and changes nothing: run the same SQL in the database
 terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
@@ -365,6 +398,7 @@ terminal (`supabase-db`), with `psql -U ROLE -d postgres`.
 - Deleting a team or project deletes the skills published only for it, its handoffs and, for a team, its dailies. When someone
   leaves the organization, what they wrote in handoffs and dailies goes with them.
 - Per person, up to 100 stored handoffs; per project, up to 200 variables in the `.env` template.
+- Team settings: up to 50 files per version, 1 MB each and 4 MB in total; the last 5 versions are kept. Up to 10 computers per person.
 - Up to 10 environments per project, 200 servers and 2,000 incidents per organization, and 200 items per timeline.
 - Tasks show up to 300 open issues per project. GitHub reports at most 100 files per PR for the collision comparison.
 - A new daily, task, or incident does not trigger an alert.

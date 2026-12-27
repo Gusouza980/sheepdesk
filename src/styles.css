@@ -7568,6 +7568,17 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .work-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: 13px; line-height: 1.55; }
 .work-text.mono { font-size: 12px; }
 .work-address { display: block; padding: 8px 12px; background: var(--deep); border: 1px solid var(--line); border-radius: var(--r-md); font-size: 12.5px; overflow-wrap: anywhere; user-select: text; }
+.cfg-code { align-self: flex-start; padding: 8px 12px; border: 1px solid var(--line2); border-radius: var(--r-md); background: var(--deep); font-size: 16px; user-select: all; }
+.row .cfg-code { padding: 2px 8px; font-size: 13px; }
+.cfg-file { display: flex; flex-direction: column; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.cfg-file:empty { display: none; }
+.cfg-value { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 90px; overflow: auto; }
+.cfg-var { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.cfg-var > .grow { flex: 1 1 200px; }
+.cfg-var > input { flex: 1 1 200px; min-width: 0; }
+.cfg-lines { padding: 0 14px; border-top: 1px solid var(--line); }
+textarea.mono.cfg-text { font-family: var(--mono, monospace); width: 100%; resize: vertical; white-space: pre; overflow: auto; font-size: 12.5px; line-height: 1.6; }
+.modal .cfg-note { display: grid; grid-template-columns: minmax(120px, 1fr) 2fr; gap: 10px; align-items: center; }
 .work-actions { flex-wrap: wrap; }
 .work-project .org-steps { margin-top: 14px; }
 .work-project .org-step .org-steps, .work-project .org-step ul { margin: 0; }

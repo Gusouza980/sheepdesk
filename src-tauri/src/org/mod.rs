@@ -8,6 +8,10 @@
 
 pub mod alerts;
 pub mod collide;
+mod config_disk;
+mod config_files;
+mod config_seal;
+pub mod configs;
 pub mod daily;
 pub mod deploys;
 mod envmodel;
@@ -41,11 +45,18 @@ use std::time::{Duration, Instant};
 use tauri::State;
 
 pub use alerts::SCHEMA as ALERTS_SCHEMA;
+pub use config_disk::UNDO_SCHEMA as CONFIG_UNDO_SCHEMA;
+pub use config_seal::SCHEMA as CONFIG_SCHEMA;
 pub use library::SCHEMA as LIBRARY_SCHEMA;
 pub use links::SCHEMA as LINKS_SCHEMA;
 pub use onboard::SCHEMA as PROGRESS_SCHEMA;
-pub use links::forget_project;
 pub use standards::{local_of, project_of, release_review, save_pre_review, team_projects, Policy, TeamProject};
+
+/// O projeto saiu do SheepDesk (o SQLite reaproveita ids).
+pub fn forget_project(db: &rusqlite::Connection, id: i64) -> Result<(), String> {
+    links::forget_project(db, id)?;
+    config_disk::forget_undo(db, id)
+}
 
 const TOKEN: &str = "org-refresh-token";
 pub const SAME_PROJECT: Msg = msg!("O acesso remoto pessoal e a organização não podem usar o mesmo projeto Supabase: quem administra a organização leria os seus dados pessoais. Use um projeto para cada um.", "Personal remote access and the organization cannot use the same Supabase project: whoever manages the organization would be able to read your personal data. Use one project for each.");
@@ -144,6 +155,8 @@ pub struct Org {
     offline: Arc<Mutex<Option<String>>>,
     /// Uma operação de rede por vez: uma leitura lenta não grava por cima de uma saída da conta.
     gate: Arc<Mutex<()>>,
+    /// A última versão das configurações da equipe baixada: (qual, resposta do banco). Encriptada.
+    configs: Arc<Mutex<Option<(String, Arc<Value>)>>>,
     /// O que os avisos já leram nesta execução.
     pub watch: alerts::Watch,
 }
@@ -240,6 +253,7 @@ impl Org {
             schema: Default::default(),
             offline: Default::default(),
             gate: Default::default(),
+            configs: Default::default(),
             watch: Default::default(),
         }
     }
@@ -322,6 +336,7 @@ impl Org {
 
     fn clear_view(&self) {
         *self.view.lock().unwrap() = View::default();
+        *self.configs.lock().unwrap() = None;
         let _ = std::fs::remove_file(&self.cache);
     }
 
@@ -443,6 +458,10 @@ impl Org {
             // A versão 5: tarefas, ambientes, servidores e incidentes.
             if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(..=4))) {
                 snapshot["delivery"] = self.rpc("sheepdesk_org_delivery_state", json!({ "p_org": org.id }))?;
+            }
+            // A versão 6: configurações da equipe. Só quem publicou o quê e quem foi liberado.
+            if let Some(snapshot) = view.snapshot.as_mut().filter(|_| !matches!(schema, server::Schema::Outdated(..=5))) {
+                snapshot["configs"] = self.rpc("sheepdesk_org_config_state", json!({ "p_org": org.id }))?;
             }
             if org.role == "admin" {
                 view.admin = Some(self.rpc("sheepdesk_org_admin_info", json!({ "p_org": org.id }))?);

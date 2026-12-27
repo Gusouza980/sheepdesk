@@ -31,7 +31,7 @@ pub struct Entry {
     files: Vec<FileState>,
     docker: bool,
     steps: Vec<Step>,
-    /// O que a pessoa já marcou: `hidden`, `env`, `containers`, `kit` ou o id de um passo.
+    /// O que a pessoa já marcou: `hidden`, `env`, `containers`, `kit`, `config:<versão>` ou o id de um passo.
     done: Vec<String>,
 }
 
@@ -57,7 +57,8 @@ fn marks(db: &Connection, (server, org): &(String, String), project: &str) -> Re
 
 fn mark(db: &Connection, (server, org): &(String, String), project: &str, step: &str, done: bool) -> Result<(), String> {
     let id = step.strip_prefix("step:").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    if !id && !["hidden", "env", "containers", "kit"].contains(&step) {
+    let config = step.strip_prefix("config:").is_some_and(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+    if !id && !config && !["hidden", "env", "containers", "kit"].contains(&step) {
         return Err(ts!("Passo desconhecido", "Unknown step").into());
     }
     let sql = if done { "INSERT OR IGNORE INTO org_progress (server, org, project, step) VALUES (?1, ?2, ?3, ?4)" } else { "DELETE FROM org_progress WHERE server = ?1 AND org = ?2 AND project = ?3 AND step = ?4" };
@@ -66,6 +67,17 @@ fn mark(db: &Connection, (server, org): &(String, String), project: &str, step: 
 
 fn scope(a: &App) -> Result<(String, String), String> {
     Ok((a.org.server()?.url, a.org.org_id()?))
+}
+
+/// As configurações da equipe, nesta versão, já estão na pasta. Uma versão nova volta a ficar por fazer.
+pub(super) fn applied(a: &App, project: &str, number: u32) -> Result<(), String> {
+    not_applied(a, project)?;
+    mark(&a.db.lock().unwrap(), &scope(a)?, project, &format!("config:{number}"), true)
+}
+
+pub(super) fn not_applied(a: &App, project: &str) -> Result<(), String> {
+    let (server, org) = scope(a)?;
+    a.db.lock().unwrap().execute("DELETE FROM org_progress WHERE server = ?1 AND org = ?2 AND project = ?3 AND step LIKE 'config:%'", params![server, org, project]).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Os passos que faltam marcar, para quem usa a lista deste projeto (já marcou algum). `None`: a pessoa
@@ -143,7 +155,7 @@ fn folder(a: &App, project: &str) -> Result<i64, String> {
     links::local(a, &[(project.id, project.key)])?.first().filter(|l| !l.differs()).and_then(links::Local::linked).ok_or_else(|| ts!("Ligue primeiro uma pasta deste computador ao projeto.", "First link a folder on this computer to the project.").into())
 }
 
-fn place(a: &App, project: &str) -> Result<(i64, crate::runner::Location), String> {
+pub(super) fn place(a: &App, project: &str) -> Result<(i64, crate::runner::Location), String> {
     let id = folder(a, project)?;
     Ok((id, crate::runner::resolve(&a.project(id)?.path)?))
 }
@@ -273,7 +285,8 @@ mod tests {
         assert!(marks(&db, &two, "p").unwrap().is_empty() && marks(&db, &one, "q").unwrap().is_empty());
         mark(&db, &one, "p", "env", false).unwrap();
         assert_eq!(marks(&db, &one, "p").unwrap(), [list[0].id.clone()]);
-        assert!(mark(&db, &one, "p", "outra coisa", true).is_err());
+        assert!(["outra coisa", "config:", "config:x", "config:1 "].iter().all(|s| mark(&db, &one, "p", s, true).is_err()));
+        mark(&db, &one, "p", "config:12", true).unwrap();
         assert_ne!(steps("Ler o README novo")[0].id, list[1].id, "passo reescrito volta a ficar por fazer");
         assert_eq!(steps("a\u{202e}b")[0].text, "a⟦U+202E⟧b");
     }

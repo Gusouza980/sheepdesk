@@ -11,10 +11,11 @@ import type { OrgProps } from "./OrgPeople";
 import type { Local, OrgStatus } from "./org";
 import { when } from "./org";
 import ProjectStart from "./ProjectStart";
+import TeamConfigs from "./TeamConfigs";
 import { canSetStandards } from "./team";
 import { tr } from "./i18n";
 
-type Props = OrgProps & { local: Local[]; setStatus: (s: OrgStatus) => void; onError: (text: string) => void; /** A versão a conferir (ou a instalar) ao entrar. */ start?: { version: string; update: boolean } };
+type Props = OrgProps & { local: Local[]; setStatus: (s: OrgStatus) => void; onError: (text: string) => void; /** A versão a conferir (ou a instalar) ao entrar. */ start?: { version: string; update: boolean }; /** Abre no kit deste projeto. */ kit?: string };
 type Opened =
   | { kind: "publish" }
   | { kind: "review"; skill: LibrarySkill; version: SkillVersion }
@@ -23,7 +24,7 @@ type Opened =
 
 export default function Library(props: Props) {
   const { view, busy, onError } = props;
-  const [mode, setMode] = useState<"library" | "kit">("library");
+  const [mode, setMode] = useState<"library" | "kit">(props.kit ? "kit" : "library");
   const [here, setHere] = useState<LocalLibrary | null>(null);
   const [opened, setOpened] = useState<Opened | null>(() => {
     const skill = props.start && !props.start.update ? view.skills?.skills.find((s) => s.versions.some((v) => v.id === props.start!.version)) : undefined;
@@ -285,7 +286,7 @@ function Kit(p: Shared & { folders: Map<string, number> }) {
   const { view, busy, act } = p;
   const library = view.skills!;
   // Primeiro os que a pessoa tem aqui.
-  const [project, setProject] = useState(() => view.projects.find((x) => p.folders.has(x.id))?.id ?? view.projects[0]?.id ?? "");
+  const [project, setProject] = useState(() => view.projects.find((x) => x.id === p.kit)?.id ?? view.projects.find((x) => p.folders.has(x.id))?.id ?? view.projects[0]?.id ?? "");
   const [adding, setAdding] = useState("");
   const [rules, setRules] = useState<Partial<Record<RulesFile, RulesPlan | string>>>({});
   const [file, setFile] = useState<RulesFile | null>(null);
@@ -388,6 +389,7 @@ function Kit(p: Shared & { folders: Map<string, number> }) {
           </ul>
         )}
       </section>
+      <TeamConfigs key={`configs:${project}`} view={view} project={project} hasFolder={folder !== null} setStatus={p.setStatus} />
       <ProjectStart key={project} view={view} project={project} edits={edits} busy={busy} hasFolder={folder !== null} setStatus={p.setStatus} />
       {file && <RulesFileDialog project={project} file={file} close={(changed) => { setFile(null); if (changed) readRules(); }} />}
     </>

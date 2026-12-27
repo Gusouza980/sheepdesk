@@ -199,7 +199,7 @@ export const org = messages(
     aboutMfa: "Se a verificação em duas etapas está ativa (só administradores).",
     aboutOwner: "Quem é dono do projeto Supabase enxerga o banco inteiro, inclusive o e-mail da conta e quando você entrou pela última vez.",
     aboutNever: "O que nunca é enviado",
-    aboutNeverList: "Pastas e projetos do seu computador, código, valores do .env, tempo, conversas com a IA, terminais, bancos, quando você está trabalhando, os servidores que você usa, o seu usuário, chave e senha deles, e se você importou algum do time. Os avisos de colisão são calculados aqui e ninguém mais vê. As métricas são do time e não têm número por pessoa. Tarefas, commits, trechos de log e resumos de conversa só saem se você mesmo os colocar em um daily, em uma passagem de bastão ou em um incidente, depois de ver o texto.",
+    aboutNeverList: "Pastas e projetos do seu computador, código, valores do .env (a menos que você os publique, encriptados, nas Configurações da equipe), tempo, conversas com a IA, terminais, bancos, quando você está trabalhando, os servidores que você usa, o seu usuário, chave e senha deles, e se você importou algum do time. Os avisos de colisão são calculados aqui e ninguém mais vê. As métricas são do time e não têm número por pessoa. Tarefas, commits, trechos de log e resumos de conversa só saem se você mesmo os colocar em um daily, em uma passagem de bastão ou em um incidente, depois de ver o texto.",
     account: "Sua conta",
     changePassword: "Trocar senha",
     currentPassword: "Senha atual",
@@ -229,7 +229,7 @@ export const org = messages(
     activityEmpty: "Nada registrado ainda.",
     activityHelp: "As 200 ações administrativas mais recentes. O registro é feito pelo banco e ninguém o altera pelo app.",
     bySql: "SQL Editor",
-    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean; version?: number; skill?: string; pending?: boolean; approval?: string; name?: string; sha?: string; mode?: string; host?: string }) => {
+    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean; version?: number; skill?: string; pending?: boolean; approval?: string; name?: string; sha?: string; mode?: string; host?: string; project?: string; number?: number; device?: string }) => {
       const role = (r?: string) => (r === "admin" ? "administrador" : r === "lead" ? "tech lead" : r === "dev" ? "desenvolvedor" : (r ?? ""));
       switch (event) {
         case "org.created": return `${who} criou a organização ${target}`;
@@ -278,6 +278,15 @@ export const org = messages(
         case "server.updated": return `${who} editou o servidor ${target} (${d.from ? `de ${d.from} para ` : ""}${d.host})`;
         case "server.deleted": return `${who} tirou o servidor ${target} do cadastro`;
         case "incident.deleted": return `${who} excluiu o incidente "${target}"`;
+        case "device.added": return `${who} registrou o computador ${target} para as configurações da equipe`;
+        case "device.removed": return `${who} tirou o computador ${target}`;
+        case "config.published": return `${who} publicou as configurações do projeto ${target}, versão ${d.number}`;
+        case "config.deleted": return `${who} excluiu as configurações do projeto ${target}, versão ${d.number}`;
+        case "config.requested": return `${who} pediu liberação das configurações do projeto ${target}`;
+        case "config.released": return `${who} liberou as configurações do projeto ${d.project} para ${target} (${d.device})`;
+        case "config.revoked": return `${who} tirou o acesso de ${target} (${d.device}) às configurações do projeto ${d.project}`;
+        case "config.publisher_added": return `${who} deixou ${target} publicar configurações do projeto ${d.project}`;
+        case "config.publisher_removed": return `${who} deixou de permitir que ${target} publique configurações do projeto ${d.project}`;
         default: return `${who}: ${event} ${target}`;
       }
     },
@@ -471,7 +480,7 @@ export const org = messages(
     aboutMfa: "Whether two-step verification is on (administrators only).",
     aboutOwner: "Whoever owns the Supabase project can see the whole database, including the account's email and when you last signed in.",
     aboutNever: "What is never sent",
-    aboutNeverList: "Folders and projects on your computer, code, .env values, time, AI conversations, terminals, databases, when you are working, the servers you use, your user, key and password for them, and whether you imported one from the team. Collision warnings are computed here and nobody else sees them. Metrics belong to the team and have no number per person. Tasks, commits, log excerpts and conversation summaries leave only if you put them in a daily, a handoff or an incident yourself, after seeing the text.",
+    aboutNeverList: "Folders and projects on your computer, code, .env values (unless you publish them, encrypted, in Team settings), time, AI conversations, terminals, databases, when you are working, the servers you use, your user, key and password for them, and whether you imported one from the team. Collision warnings are computed here and nobody else sees them. Metrics belong to the team and have no number per person. Tasks, commits, log excerpts and conversation summaries leave only if you put them in a daily, a handoff or an incident yourself, after seeing the text.",
     account: "Your account",
     changePassword: "Change password",
     currentPassword: "Current password",
@@ -547,6 +556,15 @@ export const org = messages(
         case "server.updated": return `${who} edited the server ${target} (${d.from ? `from ${d.from} to ` : ""}${d.host})`;
         case "server.deleted": return `${who} removed the server ${target} from the list`;
         case "incident.deleted": return `${who} deleted the incident "${target}"`;
+        case "device.added": return `${who} registered the computer ${target} for the team settings`;
+        case "device.removed": return `${who} removed the computer ${target}`;
+        case "config.published": return `${who} published the settings of the project ${target}, version ${d.number}`;
+        case "config.deleted": return `${who} deleted the settings of the project ${target}, version ${d.number}`;
+        case "config.requested": return `${who} asked to be released for the settings of the project ${target}`;
+        case "config.released": return `${who} released the settings of the project ${d.project} for ${target} (${d.device})`;
+        case "config.revoked": return `${who} removed the access of ${target} (${d.device}) to the settings of the project ${d.project}`;
+        case "config.publisher_added": return `${who} let ${target} publish settings for the project ${d.project}`;
+        case "config.publisher_removed": return `${who} no longer lets ${target} publish settings for the project ${d.project}`;
         default: return `${who}: ${event} ${target}`;
       }
     },

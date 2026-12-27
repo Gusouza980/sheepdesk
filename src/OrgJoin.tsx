@@ -1,6 +1,9 @@
 // "Entrar no time": o que falta em cada projeto neste computador. Cada ação é um clique da pessoa.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type Project } from "./api";
+import { Code } from "./ConfigParts";
+import ConfigPull from "./ConfigPull";
+import { configsApi, type ConfigOverview, type ConfigSummary } from "./configs";
 import { IconAlert, IconCheck, IconDownload, IconEye, IconPlay, IconPlug } from "./Icons";
 import { kitRows, libraryApi, type Job, type LocalLibrary } from "./library";
 import { Dialog, InstallDialog } from "./LibraryDialogs";
@@ -8,19 +11,20 @@ import { notify } from "./notifications";
 import type { OrgProps } from "./OrgPeople";
 import { LinkDialog } from "./OrgProjects";
 import { CloneDialog, CloneProgress, startClone, useCloneJob } from "./Repos";
-import { orgApi, type Local, type TeamProject } from "./org";
+import { orgApi, type Local, type OrgStatus, type TeamProject } from "./org";
 import { workApi, type Containers, type EnvFileState, type EnvPlan, type JoinEntry } from "./work";
 import { tr } from "./i18n";
 
-type Props = OrgProps & { projects: Project[]; local: Local[]; openProject: (id: number) => void; changed: () => void; onError: (text: string) => void; /** O projeto a mostrar aberto ao entrar. */ start?: string };
+type Props = OrgProps & { projects: Project[]; local: Local[]; setStatus: (s: OrgStatus) => void; openProject: (id: number) => void; changed: () => void; onError: (text: string) => void; /** O projeto a mostrar aberto ao entrar. */ start?: string };
 type Opened =
-  | { kind: "clone" | "link" | "containers"; project: TeamProject }
+  | { kind: "clone" | "link" | "containers" | "configs"; project: TeamProject }
   | { kind: "env"; project: TeamProject; file: EnvFileState }
   | { kind: "install"; jobs: Job[]; folder: number | null };
 
 export default function OrgJoin(props: Props) {
   const { view, projects, local, onError } = props;
   const [entries, setEntries] = useState<JoinEntry[] | null>(null);
+  const [configs, setConfigs] = useState<ConfigOverview | null>(null);
   const [skills, setSkills] = useState<LocalLibrary | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const clone = useCloneJob();
@@ -30,7 +34,8 @@ export default function OrgJoin(props: Props) {
     if (!ready) return;
     workApi.join().then(setEntries, (e) => onError(String(e)));
     if (view.skills) libraryApi.local().then(setSkills, () => {});
-  }, [ready, view.skills, onError]);
+    if (view.configs) configsApi.overview().then(setConfigs, (e) => onError(String(e)));
+  }, [ready, view.skills, view.configs, onError]);
   useEffect(reload, [reload, view.work, projects, local]);
 
   if (!ready) return <div className="banner warning small"><span className="grow">{tr.work.needsUpdate}</span></div>;
@@ -52,7 +57,7 @@ export default function OrgJoin(props: Props) {
       <p className="muted small org-p lib-help">{tr.work.joinHelp}</p>
       {clone && <CloneProgress job={clone} openProject={props.openProject} />}
       {active.map(({ p, e }) => (
-        <ProjectCard key={p.id} {...props} project={p} entry={e} skills={skills} cloning={!!clone?.running} open={setOpened} mark={(step, on) => mark(p.id, step, on)} link={(id) => void link(p.id, id, false)} />
+        <ProjectCard key={p.id} {...props} project={p} entry={e} skills={skills} configs={configs?.projects.find((c) => c.project === p.id)} code={configs?.code ?? ""} vault={configs?.vault ?? ""} reload={reload} cloning={!!clone?.running} open={setOpened} mark={(step, on) => mark(p.id, step, on)} link={(id) => void link(p.id, id, false)} />
       ))}
       {skipped.length > 0 && (
         <details className="work-skipped">
@@ -92,6 +97,9 @@ export default function OrgJoin(props: Props) {
         <LinkDialog project={opened.project} projects={projects} matches={local.find((l) => l.project === opened.project.id)?.matches ?? []} close={() => setOpened(null)} link={(id, force) => void link(opened.project.id, id, force)} />
       )}
       {opened?.kind === "env" && <EnvDialog project={opened.project.id} file={opened.file} close={(changed) => (changed ? done() : setOpened(null))} />}
+      {opened?.kind === "configs" && (
+        <ConfigPull view={view} project={opened.project.id} close={(changed) => (changed ? done() : setOpened(null))} same={(number) => { mark(opened.project.id, `config:${number}`, true); setOpened(null); }} />
+      )}
       {opened?.kind === "containers" && <ContainersDialog project={opened.project} close={(started) => { if (started) mark(opened.project.id, "containers", true); if (started) done(); else setOpened(null); }} />}
       {opened?.kind === "install" && skills && <InstallDialog jobs={opened.jobs} folder={opened.folder} targets={skills.targets} close={(changed) => { setOpened(null); if (changed) reload(); }} />}
     </div>
@@ -100,7 +108,7 @@ export default function OrgJoin(props: Props) {
 
 type Step = { id: string; title: string; ok: boolean; body: ReactNode };
 
-function ProjectCard(p: Props & { project: TeamProject; entry: JoinEntry; skills: LocalLibrary | null; cloning: boolean; open: (o: Opened) => void; mark: (step: string, on: boolean) => void; link: (id: number) => void }) {
+function ProjectCard(p: Props & { project: TeamProject; entry: JoinEntry; skills: LocalLibrary | null; configs?: ConfigSummary; code: string; vault: string; reload: () => void; cloning: boolean; open: (o: Opened) => void; mark: (step: string, on: boolean) => void; link: (id: number) => void }) {
   const { project, entry, view, projects } = p;
   const [expanded, setExpanded] = useState<boolean | null>(p.start === project.id ? true : null);
   const card = useRef<HTMLElement>(null);
@@ -137,6 +145,11 @@ function ProjectCard(p: Props & { project: TeamProject; entry: JoinEntry; skills
       </>
     ),
   }];
+  const settings = p.configs;
+  if (settings && settings.number > 0) {
+    const ok = marked(`config:${settings.number}`);
+    steps.push({ id: "configs", title: tr.configs.step, ok, body: <Settings {...p} settings={settings} here={here} ok={ok} older={entry.done.some((d) => d.startsWith("config:"))} mark={<Mark step={`config:${settings.number}`} />} /> });
+  }
   if (here && entry.files.length > 0) {
     const ok = entry.files.every((f) => !f.problem && f.missing.length === 0 && f.exists);
     steps.push({
@@ -240,6 +253,45 @@ function ProjectCard(p: Props & { project: TeamProject; entry: JoinEntry; skills
         </ol>
       )}
     </section>
+  );
+}
+
+/** O passo das configurações da equipe: pedir, esperar, gravar. */
+function Settings({ view, project, settings, code, vault, here, ok, older, mark, open, reload, setStatus, onError }: Props & { project: TeamProject; settings: ConfigSummary; code: string; vault: string; here: boolean; ok: boolean; older: boolean; mark: ReactNode; open: (o: Opened) => void; reload: () => void }) {
+  const [busy, setBusy] = useState(false);
+  async function run(work: () => Promise<void>) {
+    setBusy(true);
+    try {
+      await work();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const own = settings.requests.find((r) => r.here);
+  const undo = () => run(async () => {
+    const left = (await configsApi.undo(project.id)).filter((w) => w.error);
+    if (left.length) onError(left.map((w) => tr.configs.undoLeft(w.path, w.error)).join("\n"));
+    else notify(tr.configs.undone, undefined, "success");
+    reload();
+  });
+  return (
+    <>
+      {vault && !ok && <p className="small lib-warn">{vault}</p>}
+      {!(vault && settings.mine === "none") && <p className="muted small">
+        {ok ? tr.configs.stepDone(settings.number) : settings.mine === "requested" ? tr.configs.stepWaiting(view.members.find((m) => m.user_id === settings.author)?.name ?? "") : [older && tr.configs.stepNew(settings.number), settings.mine === "released" ? tr.configs.stepReady : tr.configs.stepText].filter(Boolean).join(" ")}
+      </p>}
+      {!ok && settings.mine === "requested" && <><Code code={code} /><p className="muted small">{tr.configs.stepMeanwhile}</p></>}
+      {settings.mine === "released" && !here && <p className="muted small">{tr.configs.stepNeedsFolder}</p>}
+      <div className="row work-actions">
+        {settings.mine === "none" && !vault && <button type="button" disabled={busy} onClick={() => void run(async () => setStatus(await configsApi.request(project.id)))}>{busy ? tr.configs.asking : tr.configs.ask}</button>}
+        {settings.mine === "requested" && own && <button type="button" className="ghost" disabled={busy} onClick={() => void run(async () => setStatus(await configsApi.revoke(project.id, own.device)))}>{tr.configs.cancelAsk}</button>}
+        {settings.mine === "released" && here && <button type="button" className={ok ? "ghost" : ""} disabled={busy} onClick={() => open({ kind: "configs", project })}><IconEye size={14} />{ok ? tr.configs.openAgain : tr.configs.open}</button>}
+        {settings.undo.length > 0 && here && <button type="button" className="ghost" disabled={busy} onClick={() => window.confirm(tr.configs.undoConfirm(settings.undo.join(", "))) && void undo()}>{tr.configs.undo}</button>}
+        {mark}
+      </div>
+    </>
   );
 }
 

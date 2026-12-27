@@ -61,6 +61,15 @@ impl Secrets {
         self.entry(name).ok().and_then(|e| e.get_password().ok()).filter(|v| !v.is_empty())
     }
 
+    /// Como `get_vault`, mas separa "não existe" de "o cofre não respondeu".
+    pub fn find_vault(&self, name: &str) -> Result<Option<String>, String> {
+        match self.entry(name)?.get_password() {
+            Ok(v) => Ok(Some(v).filter(|v| !v.is_empty())),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     pub fn delete(&self, name: &str) -> Result<(), String> {
         if let Ok(entry) = self.entry(name) {
             match entry.delete_credential() {

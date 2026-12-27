@@ -27,12 +27,13 @@ fn psql_with(connection: &str, sql: &str) -> Result<String, String> {
 }
 
 const PASSWORD: &str = "Senha-de-teste-local-9!";
-const TABLES: [&str; 27] = [
+const TABLES: [&str; 33] = [
     "organizations", "org_members", "org_teams", "org_team_members", "org_projects", "org_project_teams", "org_invites", "org_audit",
     "org_review_settings", "org_rules", "org_review_claims", "org_pre_reviews",
     "org_skill_settings", "org_skills", "org_skill_versions", "org_skill_files", "org_kit_skills",
     "org_kit_env", "org_kit_steps", "org_handoffs", "org_handoff_replies", "org_dailies",
     "org_task_settings", "org_environments", "org_servers", "org_incidents", "org_incident_notes",
+    "org_devices", "org_config_publishers", "org_config_versions", "org_config_contents", "org_config_requests", "org_config_grants",
 ];
 
 /// Volta ao projeto vazio.
@@ -335,11 +336,11 @@ fn isolamento_completo() {
             assert_eq!(ana.raw("POST", &format!("rpc/{name}"), args).1["code"], "42501", "o gancho é só do Auth");
         }
     }
-    assert_eq!(seen, 60);
-    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok", "host_ok", "log_dirs_ok", "purge_incidents", "require_incident", "check_owner", "fold"] {
+    assert_eq!(seen, 70);
+    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok", "host_ok", "log_dirs_ok", "purge_incidents", "require_incident", "check_owner", "fold", "key_ok", "from_base64", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices", "require_config", "require_device", "keep_grant", "empty_config"] {
         assert_eq!(ana.raw("POST", &format!("rpc/{name}"), json!({})).0, 404, "{name}");
         let schema = psql(&format!("select bool_or(has_function_privilege('authenticated', p.oid, 'execute')) from pg_proc p where p.pronamespace = 'sheepdesk_org'::regnamespace and p.proname = '{name}'")).unwrap();
-        assert_eq!(schema == "t", ["orgs", "managed_skills", "my_handoffs", "fold"].contains(&name), "{name}");
+        assert_eq!(schema == "t", ["orgs", "managed_skills", "my_handoffs", "fold", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices"].contains(&name), "{name}");
     }
 
     // Papéis: ninguém se promove -----------------------------------------------------------------------
@@ -1566,4 +1567,388 @@ fn upgrade_and_deliver() {
     psql_with("PSQL_OTHER", &format!("insert into public.org_incidents (org_id, project_id, title, severity) select '{}', '{open}', 'n', 'low' from generate_series(1, 2000)", ana.org_id())).unwrap();
     said(incident(&edu, &open, json!({})), "too_many_incidents");
     created(incident(&zeca, &theirs, json!({})));
+}
+
+/// Um computador registrado: as chaves e o id no banco.
+struct Computer {
+    keys: seal::Keys,
+    id: String,
+}
+
+use super::config_seal as seal;
+use crate::httpclient::base64_encode as b64;
+
+fn bytes(v: &Value) -> Vec<u8> {
+    crate::webpush::b64url_decode(v.as_str().unwrap()).unwrap()
+}
+
+fn person_device(org: &str, v: &Value) -> seal::Device {
+    seal::Device::parse(org, v["user_id"].as_str().unwrap(), &bytes(&v["receive_key"]), &bytes(&v["sign_key"])).unwrap()
+}
+
+#[test]
+#[ignore]
+fn configuracoes_da_equipe_e_atualizacao_da_versao_5() {
+    for first in ["PSQL", "PSQL_OTHER"] {
+        wipe();
+        let old = server::MIGRATIONS[..5].iter().map(|m| m.1).collect::<Vec<_>>().join("\n");
+        psql_with(first, &format!("begin;\n{old}\ncommit;\nnotify pgrst, 'reload schema';")).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(server::schema(&Person::server()).unwrap(), server::Schema::Outdated(5));
+        upgrade_and_configure();
+    }
+}
+
+fn upgrade_and_configure() {
+    let created = |r: Result<Value, String>| r.unwrap().as_str().unwrap().to_string();
+    let team = |p: &Person, name: &str| created(p.act(Action::SaveTeam { team: None, name: name.into() }));
+    let (ana, zeca) = (Person::found("ana", "Equipe"), Person::found("zeca", "Outra"));
+    let (red, blue) = (team(&ana, "Vermelho"), team(&ana, "Azul"));
+    let (bia, davi) = (ana.bring("bia", "dev", Some(&red), "lead"), ana.bring("davi", "dev", Some(&blue), "dev"));
+    let (edu, fabi) = (ana.bring("edu", "lead", None, "dev"), ana.bring("fabi", "dev", Some(&red), "dev"));
+    let api = created(ana.act(project("Api", "https://github.com/time/api", false, &[&red])));
+    let theirs = created(zeca.act(project("Deles", "https://github.com/outra/x", true, &[])));
+
+    // App novo, banco na versão 5: tudo o que havia segue, e atualizar não muda nenhum dado.
+    ana.org.refresh().unwrap();
+    assert!(ana.org.status().view.unwrap()["delivery"].is_object());
+    let dump = || TABLES[..27].iter().map(|t| psql_with("PSQL_OTHER", &format!("select jsonb_agg(to_jsonb(t) order by t::text) from public.{t} t")).unwrap()).collect::<Vec<_>>();
+    let before = dump();
+    for _ in 0..2 {
+        assert!(psql_with("PSQL_OTHER", &server::schema_sql()).unwrap().contains(&format!("\"version\": {}", server::SCHEMA)));
+    }
+    assert_eq!(dump(), before, "nenhum dado mudou");
+    let owners = psql("select count(distinct o) from (select tableowner o from pg_tables where schemaname = 'public' and (tablename like 'org\\_%' or tablename = 'organizations') union select pg_get_userbyid(proowner) from pg_proc where proname like 'sheepdesk_org%' or pronamespace = 'sheepdesk_org'::regnamespace) x").unwrap();
+    assert_eq!(owners, "1", "um dono só");
+    std::thread::sleep(Duration::from_secs(2));
+
+    let rpc = |p: &Person, name: &str, mut args: Value| {
+        if args["p_org"].is_null() {
+            args["p_org"] = json!(p.org_id());
+        }
+        p.org.rpc(&format!("sheepdesk_org_{name}"), args).map_err(Fail::text)
+    };
+    let state = |p: &Person, part: &str| rpc(p, "config_state", json!({})).unwrap()[part].as_array().unwrap().clone();
+    for p in [&ana, &bia, &davi, &edu, &fabi, &zeca] {
+        p.org.refresh().unwrap();
+        assert!(["devices", "versions", "requests", "grants", "publishers"].iter().all(|k| state(p, k).is_empty()), "{}", p.name);
+    }
+    for (p, publishes) in [(&ana, true), (&edu, true), (&bia, true), (&fabi, false), (&davi, false), (&zeca, false)] {
+        assert_eq!(state(p, "publishes").contains(&json!(api)), publishes, "{}", p.name);
+    }
+
+    // Computadores -------------------------------------------------------------------------------------
+    let add = |p: &Person, name: &str, receive: &[u8], sign: &[u8]| rpc(p, "add_device", json!({ "p_name": name, "p_receive_key": b64(receive), "p_sign_key": b64(sign) }));
+    let register = |p: &Person| {
+        let keys = seal::Keys::generate(&p.org_id(), &p.id());
+        let id = created(add(p, &format!("pc-{}", p.name), keys.device().receive_key(), keys.device().sign_key()));
+        assert_eq!(created(add(p, "de novo", keys.device().receive_key(), keys.device().sign_key())), id, "registrar de novo não duplica");
+        Computer { keys, id }
+    };
+    let (a, b, e, f) = (register(&ana), register(&bia), register(&edu), register(&fabi));
+    let (d, z) = (register(&davi), register(&zeca));
+    said(add(&davi, "roubado", a.keys.device().receive_key(), a.keys.device().sign_key()), "bad_device");
+    for (receive, sign) in [(&[4u8; 64][..], d.keys.device().sign_key()), (&[5u8; 65][..], &[4u8; 65][..]), (&[][..], &[][..])] {
+        said(add(&davi, "x", receive, sign), "bad_device");
+    }
+    said(rpc(&davi, "add_device", json!({ "p_name": "x", "p_receive_key": "não é base64", "p_sign_key": null })), "bad_device");
+    assert_eq!(state(&fabi, "devices").len(), 1, "cada um vê só os próprios");
+    assert_eq!(state(&ana, "devices").len(), 1, "nem quem administra vê o computador de quem não pediu nada");
+
+    // Publicar ----------------------------------------------------------------------------------------------
+    let send = |p: &Person, c: &Computer, project: &str, number: u32, text: &[u8], to: &[&Computer]| {
+        let place = seal::Place { org: p.org_id(), project: project.into(), number };
+        let devices: Vec<_> = to.iter().map(|t| t.keys.device().clone()).collect();
+        let (version, grants) = seal::publish(&c.keys, &place, text, &devices).unwrap();
+        let ids = to.iter().map(|t| &t.id).chain([&c.id]);
+        let grants: Vec<Value> = grants.iter().zip(ids).map(|((_, g), id)| json!({ "device": id, "wrapped": b64(&g.wrapped), "signature": b64(&g.signature) })).collect();
+        json!({ "p_project": project, "p_device": c.id, "p_number": number, "p_content": b64(&version.content), "p_signature": b64(&version.signature), "p_grants": grants })
+    };
+    const SECRET: &str = "DB_PASSWORD=senha-de-teste em config/local.php";
+    let publish = |p: &Person, args: Value| rpc(p, "publish_config", args);
+    said(publish(&fabi, send(&fabi, &f, &api, 1, SECRET.as_bytes(), &[])), "forbidden");
+    said(publish(&davi, send(&davi, &d, &api, 1, SECRET.as_bytes(), &[])), "not_found");
+    said(publish(&zeca, send(&zeca, &z, &api, 1, SECRET.as_bytes(), &[])), "not_found");
+    said(publish(&bia, send(&bia, &a, &api, 1, SECRET.as_bytes(), &[])), "device_unknown");
+    said(publish(&bia, send(&bia, &b, &api, 2, SECRET.as_bytes(), &[])), "config_moved");
+    said(publish(&bia, send(&bia, &b, &api, 1, SECRET.as_bytes(), &[&d])), "cannot_release");
+    // O app recusa um computador de outra organização antes de encriptar; aqui, quem não usa o app tenta.
+    let forged = Computer { keys: seal::Keys::generate(&bia.org_id(), &zeca.id()), id: z.id.clone() };
+    said(publish(&bia, send(&bia, &b, &api, 1, SECRET.as_bytes(), &[&forged])), "cannot_release");
+    said(publish(&bia, send(&bia, &b, &api, 1, SECRET.as_bytes(), &[&a, &a])), "already_released");
+    for change in [json!({ "p_grants": [] }), json!({ "p_grants": null }), json!({ "p_grants": [{ "device": "x" }] }), json!({ "p_grants": [{ "device": b.id, "wrapped": "AA==", "signature": "AA==" }] }), json!({ "p_content": "!" }), json!({ "p_content": null }), json!({ "p_signature": "AA==" })] {
+        let mut args = send(&bia, &b, &api, 1, SECRET.as_bytes(), &[]);
+        args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        said(publish(&bia, args), "bad_config");
+    }
+    said(rpc(&fabi, "request_config", json!({ "p_project": api, "p_device": f.id })), "no_config");
+    publish(&bia, send(&bia, &b, &api, 1, SECRET.as_bytes(), &[])).unwrap();
+    // O dono do banco não acha nem o conteúdo nem o nome dos arquivos.
+    for table in TABLES {
+        let all = psql_with("PSQL_OTHER", &format!("select coalesce(jsonb_agg(to_jsonb(t)), '[]') from public.{table} t")).unwrap();
+        for part in ["senha-de-teste", "DB_PASSWORD", "local.php"] {
+            let hex: String = part.bytes().map(|b| format!("{b:02x}")).collect();
+            assert!(!all.contains(part) && !all.contains(&hex), "{table} tem {part}");
+        }
+    }
+
+    // Antes de liberar, ninguém lê os bytes, nem quem administra ------------------------------------------------
+    let read = |p: &Person, number: u32| rpc(p, "config", json!({ "p_project": api, "p_number": number })).unwrap();
+    for p in [&ana, &edu, &fabi, &davi, &zeca] {
+        assert!(read(p, 1).is_null() && p.rows("org_config_contents").is_empty(), "{}", p.name);
+    }
+    assert_eq!(state(&fabi, "versions").len(), 1, "quem vê o projeto sabe que há configurações");
+    assert!(state(&davi, "versions").is_empty() && state(&zeca, "versions").is_empty());
+
+    // Pedir e liberar ----------------------------------------------------------------------------------------
+    let ask = |p: &Person, c: &Computer| rpc(p, "request_config", json!({ "p_project": api, "p_device": c.id }));
+    let fetch = |p: &Person, c: &Computer, number: u32| {
+        let v = read(p, number);
+        let version = seal::Version { place: seal::Place { org: p.org_id(), project: api.clone(), number }, author: person_device(&p.org_id(), &v["author"]), content: bytes(&v["content"]), signature: bytes(&v["signature"]) };
+        let g = v["grants"].as_array().unwrap().iter().find(|g| g["device_id"] == c.id.as_str()).unwrap().clone();
+        (version, seal::Grant { by: person_device(&p.org_id(), &g["by"]), wrapped: bytes(&g["wrapped"]), signature: bytes(&g["signature"]) })
+    };
+    let local = |_: ()| { let db = rusqlite::Connection::open_in_memory().unwrap(); db.execute_batch(seal::SCHEMA).unwrap(); db };
+    let (db_b, db_f) = (local(()), local(()));
+    let (trust_b, trust_f) = (seal::Trust { db: &db_b, server: "x", account: "bia" }, seal::Trust { db: &db_f, server: "x", account: "fabi" });
+    said(ask(&davi, &d), "not_found");
+    said(ask(&fabi, &a), "device_unknown");
+    let (version, mine) = fetch(&bia, &b, 1);
+    let release = |p: &Person, by: &Computer, to: &Computer, number: u32| {
+        let g = seal::release(&b.keys, &trust_b, &version, &mine, to.keys.device()).unwrap();
+        rpc(p, "release_config", json!({ "p_project": api, "p_number": number, "p_device": to.id, "p_by": by.id, "p_wrapped": b64(&g.wrapped), "p_signature": b64(&g.signature) }))
+    };
+    said(release(&bia, &b, &f, 1), "not_requested");
+    ask(&fabi, &f).unwrap();
+    ask(&fabi, &f).unwrap();
+    // Quem publica vê o pedido, e o computador de quem pediu com as chaves certas.
+    let seen = state(&bia, "devices").into_iter().find(|x| x["id"] == f.id.as_str()).unwrap();
+    assert_eq!(person_device(&bia.org_id(), &seen).code(), f.keys.device().code());
+    assert!(state(&bia, "requests").len() == 1 && state(&edu, "requests").len() == 1 && state(&davi, "requests").is_empty());
+    said(release(&fabi, &f, &f, 1), "forbidden");
+    said(release(&ana, &a, &f, 1), "not_released");
+    said(release(&bia, &a, &f, 1), "device_unknown");
+    said(release(&bia, &b, &f, 2), "config_moved");
+    release(&bia, &b, &f, 1).unwrap();
+    said(release(&bia, &b, &f, 1), "not_requested");
+    said(ask(&fabi, &f), "already_released");
+    assert!(state(&bia, "requests").is_empty());
+    // De ponta a ponta: o que a Bia publicou é o que a Fabi abre, depois de confirmar o código.
+    let (v, g) = fetch(&fabi, &f, 1);
+    assert!(matches!(seal::open(&f.keys, &trust_f, &v, &g), Err(seal::Refusal::Unknown(_))));
+    trust_f.confirm(b.keys.device()).unwrap();
+    assert_eq!(&*seal::open(&f.keys, &trust_f, &v, &g).unwrap(), SECRET.as_bytes());
+    assert_eq!(read(&fabi, 1)["grants"].as_array().unwrap().len(), 1, "só a liberação do próprio computador");
+
+    // Desenvolvedor autorizado a publicar -------------------------------------------------------------------------
+    let allow = |p: &Person, user: &Person, on: bool| rpc(p, "set_config_publisher", json!({ "p_project": api, "p_user": user.id(), "p_allowed": on }));
+    said(allow(&fabi, &fabi, true), "forbidden");
+    said(allow(&bia, &davi, true), "cannot_release");
+    said(allow(&bia, &zeca, true), "not_found");
+    said(allow(&zeca, &zeca, true), "not_found");
+    allow(&bia, &fabi, true).unwrap();
+    said(allow(&fabi, &fabi, false), "forbidden");
+    publish(&fabi, send(&fabi, &f, &api, 2, b"dois", &[&b, &e])).unwrap();
+    said(publish(&bia, send(&bia, &b, &api, 2, b"dois", &[])), "config_moved");
+    allow(&bia, &fabi, false).unwrap();
+    said(publish(&fabi, send(&fabi, &f, &api, 3, b"tres", &[])), "forbidden");
+
+    // Quem publica sai do time e depois da organização: perde a leitura, e a assinatura segue conferível -------------
+    bia.act(Action::SetTeamMember { team: red.clone(), user: fabi.id(), role: None }).unwrap();
+    assert!(read(&fabi, 2).is_null() && fabi.rows("org_config_contents").is_empty() && fabi.rows("org_config_grants").is_empty(), "a liberação antiga não vale fora do time");
+    assert!(state(&bia, "grants").iter().any(|g| g["device_id"] == f.id.as_str() && g["eligible"] == false));
+    said(publish(&bia, send(&bia, &b, &api, 3, b"tres", &[&f])), "cannot_release");
+    ana.act(Action::RemoveMember { user: fabi.id() }).unwrap();
+    assert_eq!(psql(&format!("select count(*) from public.org_config_grants where device_id = '{}'", f.id)).unwrap(), "0");
+    let (v, g) = fetch(&bia, &b, 2);
+    trust_b.confirm(f.keys.device()).unwrap();
+    assert_eq!(&*seal::open(&b.keys, &trust_b, &v, &g).unwrap(), b"dois");
+
+    // Revogar, excluir e o limite de versões ------------------------------------------------------------------------
+    let revoke = |p: &Person, c: &Computer| rpc(p, "revoke_config", json!({ "p_project": api, "p_device": c.id }));
+    said(revoke(&davi, &e), "not_found");
+    said(revoke(&bia, &z), "not_found");
+    revoke(&bia, &e).unwrap();
+    said(revoke(&bia, &e), "not_found");
+    assert!(read(&edu, 2).is_null());
+    for n in 3..=7 {
+        publish(&bia, send(&bia, &b, &api, n, b"mais uma", &[])).unwrap();
+    }
+    assert_eq!(psql("select string_agg(number::text, ',' order by number) from public.org_config_contents").unwrap(), "3,4,5,6,7");
+    assert_eq!(psql("select count(*) || ' ' || count(removed_at) from public.org_config_versions").unwrap(), "7 2", "a linha da versão fica");
+    let delete = |p: &Person, n: u32| rpc(p, "delete_config", json!({ "p_project": api, "p_number": n }));
+    said(delete(&davi, 7), "not_found");
+    said(delete(&zeca, 7), "not_found");
+    delete(&bia, 7).unwrap();
+    said(delete(&bia, 7), "not_found");
+    assert!(read(&bia, 7).is_null());
+    said(publish(&bia, send(&bia, &b, &api, 7, b"de novo", &[])), "config_moved");
+    publish(&bia, send(&bia, &b, &api, 8, b"oito", &[])).unwrap();
+    // O maior pacote aceito passa inteiro.
+    let large = vec![7u8; 4 * 1024 * 1024 + 128 * 1024];
+    publish(&bia, send(&bia, &b, &api, 9, &large, &[])).unwrap();
+    let (v, g) = fetch(&bia, &b, 9);
+    assert_eq!(&*seal::open(&b.keys, &trust_b, &v, &g).unwrap(), &large);
+    said(publish(&bia, send(&bia, &b, &api, 10, &vec![7u8; 4_400_000], &[])), "bad_config");
+
+    // Fora do app: nada se grava direto, e outra organização não vê nada.
+    for table in &TABLES[27..] {
+        assert!(zeca.rows(table).iter().all(|r| r["org_id"] == zeca.org_id().as_str()), "{table}");
+        for method in ["POST", "PATCH", "DELETE"] {
+            let (status, body) = ana.raw(method, &format!("{table}?org_id=eq.{}", ana.org_id()), json!({ "org_id": ana.org_id() }));
+            assert!(status == 403 || status == 401, "{method} {table}: {status} {body}");
+        }
+    }
+    said(rpc(&zeca, "publish_config", { let mut x = send(&zeca, &z, &api, 10, b"x", &[]); x["p_org"] = json!(ana.org_id()); x }), "not_member");
+    assert_eq!(rpc(&zeca, "config_state", json!({ "p_org": ana.org_id() })).unwrap()["versions"], json!([]));
+    publish(&zeca, send(&zeca, &z, &theirs, 1, b"deles", &[])).unwrap();
+
+    // Computadores: tirar leva as liberações junto.
+    said(rpc(&davi, "remove_device", json!({ "p_device": b.id })), "not_found");
+    said(rpc(&zeca, "remove_device", json!({ "p_device": b.id })), "not_found");
+    rpc(&ana, "remove_device", json!({ "p_device": b.id })).unwrap();
+    assert!(read(&bia, 9).is_null());
+    for _ in 0..9 {
+        register(&davi);
+    }
+    let extra = seal::Keys::generate(&davi.org_id(), &davi.id());
+    said(add(&davi, "onze", extra.device().receive_key(), extra.device().sign_key()), "too_many_devices");
+
+    // O que aparece na atividade e em "O que a equipe vê sobre você".
+    let events = ana.values("org_audit", "event");
+    for e in ["device.added", "device.removed", "config.published", "config.requested", "config.released", "config.revoked", "config.deleted", "config.publisher_added", "config.publisher_removed"] {
+        assert!(events.contains(e), "{e}");
+    }
+    let about = rpc(&bia, "about_me", json!({})).unwrap();
+    assert!(about["computers"] == json!([]) && about["configs"].as_array().unwrap().len() == 8 && about["incidents"].is_array(), "{about}");
+}
+
+/// Uma máquina: a conta, as chaves, o banco local e a pasta do projeto.
+struct Machine<'a> {
+    p: &'a Person,
+    me: configs::Me,
+    db: Mutex<rusqlite::Connection>,
+    at: crate::runner::Location,
+}
+
+impl<'a> Machine<'a> {
+    fn new(p: &'a Person, name: &str) -> Self {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(seal::SCHEMA).unwrap();
+        db.execute_batch(config_disk::UNDO_SCHEMA).unwrap();
+        let dir = p.dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Command::new("git").arg("init").arg("-q").current_dir(&dir).status().unwrap().success());
+        std::fs::write(dir.join(".gitignore"), ".env\nconfig/local.json\n").unwrap();
+        let dir = dir.to_string_lossy().into_owned();
+        let me = configs::Me { server: Person::server().url, org: p.org_id(), user: p.id(), keys: seal::Keys::generate(&p.org_id(), &p.id()) };
+        Machine { p, me, db: Mutex::new(db), at: crate::runner::Location { runner: crate::runner::Runner::Native, exec_dir: dir.clone(), host_dir: dir } }
+    }
+
+    fn file(&self, path: &str) -> PathBuf {
+        Path::new(&self.at.host_dir).join(path)
+    }
+
+    fn sending(&self, project: &str, files: &[config_disk::Selected], skip: &[String]) -> Result<configs::Sending, String> {
+        configs::sending(&self.p.org, &self.db, &self.me, project, |last| config_disk::build(&self.at, files, last), skip)
+    }
+
+    fn publish(&self, project: &str, files: &[config_disk::Selected]) -> Result<(), String> {
+        let s = self.sending(project, files, &[])?;
+        configs::publish(&self.p.org, &self.db, &self.me, project, &s, &s.plan.token)
+    }
+
+    fn look(&self, project: &str) -> configs::Seen {
+        configs::look(&self.p.org, &self.db, &self.me, project).unwrap()
+    }
+
+    /// O pedido desta máquina: (id do computador, código).
+    fn request(&self, project: &str) -> (String, String) {
+        configs::request(&self.p.org, &self.me, project).unwrap();
+        let state = self.p.org.rpc("sheepdesk_org_config_state", json!({ "p_org": self.p.org_id() })).map_err(Fail::text).unwrap();
+        let id = state["requests"].as_array().unwrap().iter().find(|r| r["project_id"] == project).unwrap()["device_id"].as_str().unwrap().to_string();
+        (id, self.me.keys.device().code())
+    }
+
+    fn release(&self, project: &str, (id, code): &(String, String)) -> Result<Option<configs::Confirm>, String> {
+        configs::release(&self.p.org, &self.db, &self.me, project, id, code)
+    }
+
+    fn confirm(&self, project: &str, code: &str) -> Result<(), String> {
+        configs::confirm(&self.p.org, &self.db, &self.me, project, code)
+    }
+}
+
+/// O que as telas fazem, com duas pastas: quem publica, quem chega e quem libera depois.
+#[test]
+#[ignore]
+fn configuracoes_da_equipe_de_ponta_a_ponta() {
+    wipe();
+    psql_with("PSQL_OTHER", &server::schema_sql()).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let created = |r: Result<Value, String>| r.unwrap().as_str().unwrap().to_string();
+    let ana = Person::found("ana", "Equipe");
+    let red = created(ana.act(Action::SaveTeam { team: None, name: "Vermelho".into() }));
+    let (edu, fabi) = (ana.bring("edu", "lead", None, "dev"), ana.bring("fabi", "dev", Some(&red), "dev"));
+    let api = created(ana.act(project("Api", "https://github.com/time/api", false, &[&red])));
+    let (a, e, f) = (Machine::new(&ana, "a"), Machine::new(&edu, "e"), Machine::new(&fabi, "f"));
+    let env = |notes: &[&str]| -> config_disk::Selected { serde_json::from_value(json!({ "path": ".env", "personal": notes.iter().map(|n| json!({ "name": n, "note": "peça no portal" })).collect::<Vec<_>>() })).unwrap() };
+    let conf = || -> config_disk::Selected { serde_json::from_value(json!({ "path": "config/local.json" })).unwrap() };
+
+    assert!(matches!(f.look(&api), configs::Seen::Nothing));
+    std::fs::write(a.file(".env"), "DB=time\nTOKEN=so-da-ana\n").unwrap();
+    std::fs::create_dir_all(a.file("config")).unwrap();
+    std::fs::write(a.file("config/local.json"), "{ \"chave\": \"da-equipe\" }\n").unwrap();
+    let old = a.sending(&api, &[env(&["TOKEN"])], &[]).unwrap();
+    a.publish(&api, &[env(&["TOKEN"]), conf()]).unwrap();
+    assert!(configs::publish(&ana.org, &a.db, &a.me, &api, &old, "outra prévia").is_err());
+    said(configs::publish(&ana.org, &a.db, &a.me, &api, &old, &old.plan.token), "config_moved");
+
+    // Quem chega pede, e só o código comparado libera.
+    assert!(matches!(f.look(&api), configs::Seen::Closed));
+    let asked = f.request(&api);
+    assert!(a.release(&api, &(asked.0.clone(), e.me.keys.device().code())).is_err());
+    assert!(e.release(&api, &asked).is_err(), "quem não abre não libera");
+    assert!(a.release(&api, &asked).unwrap().is_none());
+    let configs::Seen::Ask(who) = f.look(&api) else { panic!("precisa confirmar quem liberou") };
+    assert_eq!((who.user.as_str(), who.code.as_str()), (ana.id().as_str(), a.me.keys.device().code().as_str()));
+    assert!(f.confirm(&api, &e.me.keys.device().code()).is_err());
+    f.confirm(&api, &who.code).unwrap();
+
+    let configs::Seen::Open(o) = f.look(&api) else { panic!("liberado e confirmado") };
+    let values = [("TOKEN".to_string(), "da-fabi".to_string())].into();
+    let plan = config_disk::plan(&f.at, &o.package, &o.hash, None, &values).unwrap();
+    let done = config_disk::write(&f.db.lock().unwrap(), 1, &f.at, &plan, &plan.token, &[]).unwrap();
+    assert!(done.len() == 2 && done.iter().all(|w| w.error.is_empty()), "{done:?}");
+    assert_eq!(std::fs::read_to_string(f.file(".env")).unwrap(), "DB=time\nTOKEN=da-fabi\n");
+    assert_eq!(std::fs::read(f.file("config/local.json")).unwrap(), std::fs::read(a.file("config/local.json")).unwrap());
+
+    // Outra pessoa libera e publica. Quem já tinha acesso continua, depois de confirmado o novo autor.
+    let asked = e.request(&api);
+    a.release(&api, &asked).unwrap();
+    let s = e.sending(&api, &[conf()], &[]);
+    assert!(s.is_err(), "o arquivo não existe na pasta do Edu");
+    std::fs::write(e.file(".env"), "DB=novo\nTOKEN=do-edu\n").unwrap();
+    let s = e.sending(&api, &[env(&[])], &[]).unwrap();
+    assert!(!s.plan.compared && s.plan.receivers.iter().any(|r| r.problem == "unknown"), "sem confirmar a Ana, não aceita a lista do banco");
+    e.confirm(&api, &a.me.keys.device().code()).unwrap();
+    let s = e.sending(&api, &[env(&[])], &[]).unwrap();
+    assert!(s.plan.compared && s.plan.dropped == ["config/local.json"] && s.plan.receivers.len() == 2 && s.plan.receivers.iter().all(|r| r.problem.is_empty()));
+    assert!(s.plan.notices.iter().any(|n| n.kind == "lost" && n.name == "TOKEN"), "avisa que o pessoal iria para a equipe");
+    e.publish(&api, &[env(&["TOKEN"])]).unwrap();
+    let configs::Seen::Ask(who) = f.look(&api) else { panic!("novo autor") };
+    f.confirm(&api, &who.code).unwrap();
+    let configs::Seen::Open(o) = f.look(&api) else { panic!() };
+    let plan = config_disk::plan(&f.at, &o.package, &o.hash, None, &Default::default()).unwrap();
+    assert_eq!(plan.files[0].view.lines.iter().map(|l| l.state).collect::<Vec<_>>(), ["differs", "kept"]);
+    assert_eq!(plan.files[0].view.lines[0].team, "novo");
+
+    // Um computador que o banco inclui por conta própria não entra na próxima versão.
+    let spy = seal::Keys::generate(&edu.org_id(), &fabi.id());
+    psql_with("PSQL_OTHER", &format!("update public.org_devices set receive_key = decode('{}', 'base64'), sign_key = decode('{}', 'base64') where user_id = '{}'", b64(spy.device().receive_key()), b64(spy.device().sign_key()), fabi.id())).unwrap();
+    let s = e.sending(&api, &[env(&["TOKEN"])], &[]).unwrap();
+    assert_eq!(s.plan.receivers.iter().find(|r| r.user == fabi.id()).unwrap().problem, "tampered");
+    // E um banco que esconde a última versão não consegue uma publicação por cima.
+    psql_with("PSQL_OTHER", "delete from public.org_config_versions where number = 2").unwrap();
+    assert!(e.sending(&api, &[env(&["TOKEN"])], &[]).is_err());
 }

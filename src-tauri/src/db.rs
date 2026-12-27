@@ -124,6 +124,8 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     db.execute_batch(crate::org::LINKS_SCHEMA).map_err(err)?;
     db.execute_batch(crate::org::LIBRARY_SCHEMA).map_err(err)?;
     db.execute_batch(crate::org::PROGRESS_SCHEMA).map_err(err)?;
+    db.execute_batch(crate::org::CONFIG_SCHEMA).map_err(err)?;
+    db.execute_batch(crate::org::CONFIG_UNDO_SCHEMA).map_err(err)?;
     db.execute_batch(crate::org::ALERTS_SCHEMA).map_err(err)?;
     db.execute_batch(crate::team_review::SCHEMA).map_err(err)?;
     db.execute_batch(crate::errors::SCHEMA).map_err(err)?;
