@@ -5,7 +5,7 @@ import { locale, tr } from "./i18n";
 
 type LimitWindow = { label: string; used_percent: number; resets_at: number | null };
 
-type ProviderLimits = {
+export type ProviderLimits = {
   id: string;
   name: string;
   plan: string | null;
@@ -14,7 +14,7 @@ type ProviderLimits = {
   error: string | null;
 };
 
-function formatMoment(epochSecs: number): string {
+export function formatMoment(epochSecs: number): string {
   const date = new Date(epochSecs * 1000);
   const time = date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
   if (date.toDateString() === new Date().toDateString()) return tr.aiUsage.todayAt(time);

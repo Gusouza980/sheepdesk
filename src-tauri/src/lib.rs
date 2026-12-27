@@ -1226,6 +1226,11 @@ async fn stop_timer(app: State<'_, App>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn time_by_day(app: State<'_, App>, bounds: Vec<i64>) -> Result<Vec<tasks::DayTime>, String> {
+    with_db(app, move |db| tasks::time_by_day(db, &bounds, now())).await
+}
+
+#[tauri::command]
 async fn set_task_time(app: State<'_, App>, id: i64, seconds: i64) -> Result<(), String> {
     with_db(app, move |db| tasks::set_time(db, id, seconds, now())).await
 }
@@ -1727,6 +1732,7 @@ pub fn run() {
             start_timer,
             stop_timer,
             set_task_time,
+            time_by_day,
             task_queue::task_queue_add,
             task_queue::task_queue_pause,
             task_queue::task_queue_stop,

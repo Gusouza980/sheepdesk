@@ -211,6 +211,8 @@ export const api = {
   deleteTask: (id: number) => invoke<void>("delete_task", { id }),
   startTimer: (id: number) => invoke<void>("start_timer", { id }),
   stopTimer: () => invoke<void>("stop_timer"),
+  /** Segundos registrados por dia e projeto. `bounds`: o início de cada dia e o fim do último, em segundos. */
+  timeByDay: (bounds: number[]) => invoke<{ day: number; project_id: number; seconds: number }[]>("time_by_day", { bounds }),
   taskResultSummary: (id: number, text: string) => invoke<void>("task_result_summary", { id, text }),
   /** O PR deste trabalho vai para a tarefa dele. */
   taskResultPull: (session: string) => invoke<void>("task_result_pull", { session }),
