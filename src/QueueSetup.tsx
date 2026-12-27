@@ -36,7 +36,7 @@ export default function QueueSetup({ tasks, projects, adding, close, started }: 
         return {
           task,
           on: !issue,
-          prompt: await workApi.prompt(task.project_id, about!.title, about!.body, issue ?? null),
+          prompt: await workApi.prompt(task.project_id, about!.title, about!.body, issue ?? null, task.id),
           branch: issue ? `feat/${issue.number}-${slugify(issue.title)}` : suggestBranchName(task.title),
           base: projects.find((p) => p.id === task.project_id)?.branch || info.main || "main",
           model: kept.agent && kept.agent !== "claude" ? "" : kept.model ?? "",

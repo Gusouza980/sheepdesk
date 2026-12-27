@@ -726,11 +726,11 @@ pub fn plan_text(title: &str, body: &str, issue: Option<&IssueRef>) -> String {
 }
 
 #[tauri::command]
-pub async fn ai_work_prompt(app: State<'_, App>, project_id: i64, title: String, body: String, issue: Option<IssueRef>) -> Result<String, String> {
+pub async fn ai_work_prompt(app: State<'_, App>, project_id: i64, title: String, body: String, issue: Option<IssueRef>, task_id: Option<i64>) -> Result<String, String> {
     blocking(app, move |a| {
         // Sem conseguir ler a equipe, começa sem as regras: elas são um extra.
         let rules = crate::org::project_of(&a, project_id).ok().flatten().map(|p| p.rules).unwrap_or_default();
-        Ok(start_text(&title, &body, issue.as_ref(), &rules))
+        Ok(start_text(&title, &body, issue.as_ref(), &rules) + &task_id.map(|t| crate::task_images::text(&a.data_dir, t)).unwrap_or_default())
     })
     .await
 }

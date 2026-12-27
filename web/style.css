@@ -586,3 +586,5 @@ main > .dg-entry { margin-bottom: -8px; }
 .dg-line.faint { color: var(--faint); }
 .dg-missing .disc-title { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg-missing .disc-meta { display: none; }
+
+.ask-card { padding: 14px; border: 1px solid var(--warn-border, #6b5524); border-radius: 12px; }

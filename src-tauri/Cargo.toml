@@ -5,7 +5,7 @@ edition = "2021"
 
 [lib]
 name = "sheepdesk_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -24,6 +24,10 @@ keyring = "4"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tauri-plugin-opener = "2"
+# O atalho do sistema que abre a anotação rápida.
+tauri-plugin-global-shortcut = "2"
+# O retrato da tela na anotação. Já vem com o Tauri (ícone da bandeja).
+png = "0.18"
 # Web Push (RFC 8291 + VAPID/RFC 8292) só com primitivas em Rust puro: nada nativo a mais no .deb.
 p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
@@ -40,7 +44,9 @@ yaml-rust2 = { version = "0.13", default-features = false }
 libc = "0.2"
 # Notificações com clique pelo D-Bus. Já vem com o Tauri (instância única, abrir links).
 zbus = "5"
+# Fotografar a tela. Já vem com o atalho do sistema.
+x11rb = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 # Notificações com clique. É a mesma versão que o Tauri já usa.
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Gdi"] }

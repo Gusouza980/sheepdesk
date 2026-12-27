@@ -12,7 +12,7 @@ import AddProject from "./AddProject";
 import AppVersion from "./AppVersion";
 import Empty from "./Empty";
 import Welcome, { useWelcome, type WelcomePlace } from "./Welcome";
-import { SideBrand, SideLink, SideProject, SideSearch, SideTools, useRail, type SideItem } from "./Sidebar";
+import { SideBrand, SideLink, SideProjects, SideSearch, SideTools, useRail, type SideItem } from "./Sidebar";
 import EditorButton from "./EditorButton";
 import HealthChecks from "./HealthChecks";
 import InfraTab, { useInfraOverview } from "./InfraTab";
@@ -25,16 +25,17 @@ import Explain, { ExplainRequest } from "./Explain";
 import DatabaseTab, { useDbServices } from "./Database";
 import Board, { clock, elapsed, useTasks } from "./Board";
 import CommandPalette, { PaletteAction } from "./CommandPalette";
-import OverviewCockpit from "./OverviewCockpit";
+import OverviewCockpit, { usage, type Attention } from "./OverviewCockpit";
 import Sparkline from "./Sparkline";
 import type { DigestItem } from "./DigestScreen";
 import type { AiHubTab } from "./AiHub";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
-import { useErrorCount } from "./errors";
+import { offerWatch, useErrorCount } from "./errors";
 import { useRoutineCount } from "./routines";
 import { needsAnswer, stageOf } from "./job";
 import type { SnippetItem } from "./SnippetsModal";
 import type { ActiveTunnel } from "./TunnelModal";
+import type { VoiceCmd } from "./voice";
 import { dismissToast, notify, notifyAway, useToasts } from "./notifications";
 import { serversApi, type Server } from "./servers";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
@@ -81,6 +82,7 @@ import {
   IconColumns,
   IconCommand,
   IconCpu,
+  IconEdit,
   IconDatabase,
   IconEnv,
   IconExternalLink,
@@ -94,6 +96,7 @@ import {
   IconServer,
   IconSettings,
   IconOverview,
+  IconMic,
   IconPause,
   IconPlay,
   IconPlug,
@@ -118,8 +121,9 @@ import {
 import { useHarnessNotices } from "./harness";
 import { openTalk, useOpenTalk, useTalkNotices } from "./talk";
 import { useQueueNotices } from "./queue";
+import { usePrepNotices } from "./TaskPrep";
 import { useInboxCount } from "./inbox";
-import { decimal, isBackendMessage, language, tr } from "./i18n";
+import { isBackendMessage, language, tr } from "./i18n";
 
 const portUrl = (port: number, label?: PortLabel) => `http://localhost:${port}${label?.path ?? ""}`;
 
@@ -190,6 +194,7 @@ export default function App() {
   useHarnessNotices(useCallback((id: number) => names.current.get(id) ?? "", []));
   useTalkNotices();
   useQueueNotices();
+  usePrepNotices();
   const talking = useOpenTalk();
   /** Muda a cada clique no aviso ou num resultado do resumo. `run`: o resultado a abrir. */
   const [routinesHome, setRoutinesHome] = useState<{ n: number; run?: number }>({ n: 0 });
@@ -230,13 +235,7 @@ export default function App() {
   const [activeSnippet, setActiveSnippet] = useState<SnippetItem | null>(null);
   const cloneJob = useCloneJob();
   const [explaining, setExplaining] = useState<ExplainRequest | null>(null);
-  const [projectQuery, setProjectQuery] = useState("");
   const [rail, setRail] = useRail();
-  const collapse = (value: boolean) => {
-    // O filtro some junto com o campo: senão, projetos ficariam escondidos sem explicação.
-    if (value) setProjectQuery("");
-    setRail(value);
-  };
   const [stoppingPorts, setStoppingPorts] = useState<Set<string>>(new Set());
   const [stats, setStats] = useState<Record<string, ServiceStat>>({});
   const [statsHistory, setStatsHistory] = useState<Record<string, { cpu: number[]; memPct: number[] }>>({});
@@ -462,8 +461,9 @@ export default function App() {
     }
   }, [store.tasks]);
 
-  /** Executa uma ação marcando o projeto como ocupado e atualizando no final. */
-  async function act(id: number, work: () => Promise<void>) {
+  /** Executa uma ação marcando o projeto como ocupado e atualizando no final. Devolve o erro, ou vazio. */
+  async function act(id: number, work: () => Promise<unknown>): Promise<string> {
+    let failed = "";
     setBusy((b) => new Set(b).add(id));
     setError("");
     try {
@@ -471,6 +471,7 @@ export default function App() {
     } catch (e) {
       // Cancelar foi escolha do usuário: não é uma falha.
       if (!isBackendMessage(e, "composeCanceled")) setFailure({ text: String(e), project: id });
+      failed = String(e);
     }
     await reload(true);
     setBusy((b) => {
@@ -478,18 +479,21 @@ export default function App() {
       next.delete(id);
       return next;
     });
+    return failed;
   }
 
   /** `environment`: depois de subir, abre também os comandos salvos do projeto. */
-  async function start(id: number, service: string | null, environment = false) {
+  async function start(id: number, service: string | null, environment = false): Promise<Conflict[]> {
     // Sem compose não há o que subir: "Iniciar ambiente" só abre os comandos salvos.
     const target = data?.projects.find((p) => p.id === id);
     const conflicts = target && !usesDocker(target) ? [] : await api.up(id, service);
     setPending(conflicts.length ? { id, service, environment, conflicts } : null);
+    if (!conflicts.length && target && usesDocker(target)) void offerWatch([id]);
     if (!conflicts.length && environment) {
       await runSavedCommands(id);
       setTab("terminals");
     }
+    return conflicts;
   }
 
   const up = (id: number, service: string | null) => act(id, () => start(id, service));
@@ -564,6 +568,7 @@ export default function App() {
       }
     }
     setPending(blocked);
+    void offerWatch(start.filter(usesDocker).map((p) => p.id));
     setError(problems.join("\n"));
     await reload(true);
     setBusy((b) => new Set([...b].filter((id) => !ids.includes(id))));
@@ -603,6 +608,41 @@ export default function App() {
     if (launch) setAiLaunch(launch);
     setScreen("ai-hub");
   };
+
+  /** Um comando de voz já entendido (e confirmado, quando precisa). Usa os mesmos caminhos dos botões. */
+  async function runVoice(cmd: VoiceCmd) {
+    if (cmd.action === "screen") {
+      if (cmd.screen === "overview") openProject(null);
+      else if (cmd.screen === "ai-hub") openAiHub();
+      else if (cmd.screen === "routines") openRoutines();
+      else setScreen(cmd.screen as typeof screen);
+      return;
+    }
+    const p = data?.projects.find((x) => x.id === cmd.project);
+    if (!p) return notifyAway(tr.voice.failed, tr.voice.projectGone, "danger");
+    if (cmd.action === "open") return openProject(p.id);
+    if (!usesDocker(p)) return notifyAway(tr.voice.failed, tr.voice.noDocker(p.name), "warn");
+    if (cmd.action === "logs") {
+      openProject(p.id);
+      return setTab("logs");
+    }
+    if (busy.has(p.id)) return notifyAway(tr.voice.failed, tr.voice.busy(p.name), "warn");
+    let blocked = false;
+    const failed = await act(p.id, cmd.action === "up" ? async () => void (blocked = (await start(p.id, null)).length > 0) : () => api.down(p.id));
+    // Porta ocupada: a pergunta de sempre aparece na janela principal.
+    if (blocked) void invoke("voice_show_main");
+    else if (failed) notifyAway(tr.voice.failed, `${p.name}: ${failed}`, "danger");
+    else notifyAway(p.name, cmd.action === "up" ? tr.voice.isUp : tr.voice.isDown, "success");
+  }
+  const voiceNow = useRef(runVoice);
+  voiceNow.current = runVoice;
+  useEffect(() => {
+    const off = listen<VoiceCmd>("voice-run", (e) => void voiceNow.current(e.payload)).catch(() => () => {});
+    return () => void off.then((f) => f());
+  }, []);
+  // "Suba os containers", sem nome, vale para o projeto aberto.
+  const openId = project?.id ?? null;
+  useEffect(() => void invoke("voice_here", { project: openId }).catch(() => {}), [openId]);
 
   function executeSnippet(snippet: SnippetItem, resolvedCommand?: string, targetProjectId?: number | null) {
     if (!resolvedCommand && snippet.variables.length > 0) {
@@ -712,9 +752,6 @@ export default function App() {
     () => (data ? { ...data, projects: visibleProjects } : null),
     [data, visibleProjects],
   );
-  const filteredProjects = visibleProjects.filter((p) =>
-    !projectQuery.trim() || `${p.name} ${p.env} ${p.branch ?? ""}`.toLowerCase().includes(projectQuery.toLowerCase()),
-  );
   const conflict = pending?.conflicts[0];
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
@@ -742,6 +779,8 @@ export default function App() {
       { id: "act:timesheet", group: tr.app.productivity, label: tr.common.timesheetWeeklyReport, icon: <IconClock size={15} />, run: () => setTimesheetOpen(true) },
       { id: "act:workspaces", group: tr.app.organization, label: tr.app.manageWorkspaces, icon: <IconLayers size={15} />, run: () => setWorkspaceModalOpen(true) },
       { id: "act:standup", group: tr.app.productivity, label: tr.app.dailyStandupWithAi, icon: <IconSparkles size={15} />, run: () => setStandupOpen(true) },
+      { id: "act:note", group: tr.app.productivity, label: tr.quickNote.title, hint: tr.quickNote.about, icon: <IconEdit size={15} />, run: () => void invoke("note_open") },
+      { id: "act:voice", group: tr.app.productivity, label: tr.voice.title, hint: tr.voice.hint, icon: <IconMic size={15} />, run: () => void invoke("voice_listen") },
       { id: "act:cleanup", group: "Docker", label: tr.app.dockerDiskCleanupPrune, icon: <IconArchive size={15} />, run: () => setCleanupOpen(true) },
       { id: "act:add-proj", group: tr.common.project, label: tr.app.addNewProject, icon: <IconPlus size={15} />, run: () => setAdding(true) },
       { id: "act:reload", group: tr.app.system, label: tr.app.refreshDockerStatus, icon: <IconRefresh size={15} />, run: () => reload(true) },
@@ -957,6 +996,22 @@ export default function App() {
     { id: "compare", label: tr.app.compareDbEnv, icon: <IconColumns size={16} />, open: () => setCompareOpen(true) },
     { id: "timesheet", label: "Timesheet", icon: <IconClock size={16} />, open: () => setTimesheetOpen(true) },
   ];
+  const seen = new Set(visibleProjects.map((p) => p.id));
+  const failing = healthChecks.filter((c) => seen.has(c.project_id) && healthResults[c.id] && !healthResults[c.id].ok);
+  const outdated = visibleProjects.filter((p) => (updates[p.id]?.length ?? 0) > 0);
+  const need = (id: string, on: unknown, icon: Attention["icon"], text: () => string, open: () => void, danger = false): Attention[] => (on ? [{ id, icon, text: text(), open, danger }] : []);
+  /** O que espera a pessoa fora da Visão geral. Tudo já estava carregado para o menu. */
+  const attention: Attention[] = [
+    ...need("ai", waitingAiCount, <IconCpu size={14} />, () => tr.workspace.aiWaiting(waitingAiCount), () => openAiHub("sessions")),
+    ...need("health", failing.length, <IconAlert size={14} />, () => (failing.length === 1 ? tr.workspace.routeDown(failing[0].label, names.current.get(failing[0].project_id) ?? "") : tr.workspace.routesDown(failing.length)), () => openProject(failing[0].project_id), true),
+    ...visibleProjects.filter((p) => p.error).slice(0, 2).flatMap((p) => need(`error:${p.id}`, true, <IconAlert size={14} />, () => tr.workspace.projectError(p.name), () => openProject(p.id), true)),
+    ...need("errors", errorCount, <IconAlert size={14} />, () => tr.errors.menuCount(errorCount), () => setScreen("errors")),
+    ...need("routines", routineCount, <IconCalendar size={14} />, () => tr.routines.menuCount(routineCount), () => openRoutines()),
+    ...need("digest", digestNeed, <IconSun size={14} />, () => tr.workspace.digestWaiting(digestNeed), () => setScreen("digest")),
+    ...need("org", orgCount, <IconUsers size={14} />, () => tr.inbox.menuCount(orgCount), () => setScreen("org")),
+    ...need("servers", serversBlocked, <IconServer size={14} />, () => tr.app.connectionsBlockedDisconnectAll, () => setScreen("servers")),
+    ...need("updates", outdated.length, <IconRefresh size={14} />, () => (outdated.length === 1 ? tr.workspace.updatesPending(outdated[0].name) : tr.workspace.updatesPendingMany(outdated.length)), () => openProject(outdated[0].id)),
+  ];
   const footItems: SideItem[] = [
     { id: "remote", label: tr.common.remoteAccess, icon: <IconZap size={16} />, open: () => setRemoteOpen(true) },
     { id: "settings", label: tr.common.appSettings, icon: <IconSettings size={16} />, active: settings, open: () => setScreen("settings") },
@@ -982,13 +1037,7 @@ export default function App() {
     )}
     <div className={"layout" + (rail ? " railed" : "")} inert={welcome.state === "open"}>
       <nav className={rail ? "rail" : undefined} aria-label={tr.app.mainMenu}>
-        <SideBrand rail={rail} setRail={collapse}>
-          {data && dockerCount > 0 && (
-            <span className="brand-pill" title={tr.app.of({ total, dockerCount, upLabel })}>
-              {total}/{dockerCount}
-            </span>
-          )}
-        </SideBrand>
+        <SideBrand rail={rail} setRail={setRail} />
 
         <div className="nav-group">
           <SideSearch rail={rail} openPalette={() => setPaletteOpen(true)} openSearch={() => setGlobalSearchOpen(true)} />
@@ -998,89 +1047,33 @@ export default function App() {
         </div>
 
         <div className="side-mid">
-          <div className="side-head side-projects-head">
-            {!rail && <IconFolder size={15} />}
-            {!rail && <span className="grow">{tr.app.projects}</span>}
-            {!rail && data && <span className="count">{visibleProjects.length}</span>}
-            {!rail && (
-              <button
-                className="ghost icon-btn"
-                title={tr.app.manageWorkspaces}
-                aria-label={tr.app.manageWorkspaces}
-                onClick={() => setWorkspaceModalOpen(true)}
-              >
-                <IconLayers size={14} />
-              </button>
-            )}
-            <button
-              className="ghost icon-btn"
-              title={tr.app.addProject}
-              aria-label={tr.app.addProject}
-              onClick={() => setAdding(true)}
-            >
-              <IconPlus size={14} />
-            </button>
-          </div>
-
-          {!rail && workspaces.length > 0 && (
-            <div className="ws-bar" role="tablist" aria-label={tr.app.filterByWorkspace}>
-              <button
-                type="button"
-                className={"ws-chip" + (activeWorkspace === "all" ? " active" : "")}
-                onClick={() => setActiveWorkspace("all")}
-              >
-                {tr.common.all3}
-              </button>
-              {workspaces.map((ws) => (
-                <button
-                  key={ws.name}
-                  type="button"
-                  className={"ws-chip" + (activeWorkspace === ws.name ? " active" : "")}
-                  onClick={() => setActiveWorkspace(ws.name)}
-                >
-                  <span className="ws-dot" style={{ background: ws.color }} />
-                  {workspaceLabel(ws.name)}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {!rail && data && data.projects.length > 4 && (
-            <div className="side-search">
-              <IconSearch size={13} />
-              <input
-                aria-label={tr.app.filterProjects}
-                placeholder={tr.app.filterProjects2}
-                value={projectQuery}
-                onChange={(e) => setProjectQuery(e.target.value)}
-              />
-            </div>
-          )}
-
-          <div className="side-projects" style={{ minHeight: Math.min(filteredProjects.length, 3) * (rail ? 42 : 46) + 8 }}>
-            {filteredProjects.map((p) => (
-              <SideProject
-                key={p.id}
-                project={p}
-                rail={rail}
-                active={p.id === project?.id}
-                status={dot(p)}
-                color={workspaces.find((ws) => ws.name === p.workspace)?.color}
-                updates={!!updates[p.id]}
-                terminals={sessionsOf(p.id).some((x) => !x.exited)}
-                open={() => openProject(p.id)}
-              />
-            ))}
-          </div>
-
           <SideTools items={toolItems} rail={rail} />
+          <SideProjects
+            projects={data?.projects ?? []}
+            workspaces={workspaces}
+            rail={rail}
+            add={() => setAdding(true)}
+            manage={() => setWorkspaceModalOpen(true)}
+            active={(p) => p.id === project?.id}
+            status={dot}
+            updates={(p) => (updates[p.id]?.length ?? 0) > 0}
+            terminals={(p) => sessionsOf(p.id).some((x) => !x.exited)}
+            open={openProject}
+          />
         </div>
 
         <div className="side-foot">
-          {footItems.map((i) => (
-            <SideLink key={i.id} item={i} rail={rail} />
-          ))}
-          <AppVersion rail={rail} expand={() => collapse(false)} openLanguage={() => setScreen("settings")} />
+          {rail ? (
+            footItems.map((i) => <SideLink key={i.id} item={i} rail />)
+          ) : (
+            <div className="side-foot-row">
+              <SideLink item={footItems[1]} rail={false} />
+              <button className="ghost icon-btn" title={footItems[0].label} aria-label={footItems[0].label} onClick={footItems[0].open}>
+                {footItems[0].icon}
+              </button>
+            </div>
+          )}
+          <AppVersion rail={rail} expand={() => setRail(false)} openLanguage={() => setScreen("settings")} />
         </div>
       </nav>
 
@@ -1179,7 +1172,9 @@ export default function App() {
                 <span>{tr.app.combinedBoardForAllProjects}</span>
               ) : data ? (
                 <span>
-                  {dockerCount > 0
+                  {dockerCount > 0 && total === 0
+                    ? tr.workspace.nothingRunningOf(data.projects.length)
+                    : dockerCount > 0
                     ? tr.app.ofPortsInUse({ total, dockerCount, upLabel, n: data.ports.length })
                     : tr.app.projectsNoneWithDocker(data.projects.length)}
                 </span>
@@ -1191,11 +1186,22 @@ export default function App() {
 
           <div className="row">
             {store.running && (
-              <button className="pause" title={tr.app.stopTheTimer} onClick={() => store.change(api.stopTimer)}>
+              <button className="pause topbar-timer" title={`${tr.app.stopTheTimer}: ${store.running.title}`} onClick={() => store.change(api.stopTimer)}>
                 <IconPause size={14} />
                 <span className="mono">{clock(elapsed(store.running))}</span>
-                <span>{store.running.title}</span>
+                <span className="ellipsis">{store.running.title}</span>
               </button>
+            )}
+            {/* Vale para a Visão geral: o menu mostra sempre todos os projetos. */}
+            {!project && !screen && workspaces.length > 1 && hasProjects && (
+              <select aria-label={tr.app.filterByWorkspace} className="ws-scope" value={activeWorkspace} onChange={(e) => setActiveWorkspace(e.target.value)}>
+                <option value="all">{tr.app.allWorkspaces}</option>
+                {workspaces.map((ws) => (
+                  <option key={ws.name} value={ws.name}>
+                    {workspaceLabel(ws.name)}
+                  </option>
+                ))}
+              </select>
             )}
             {/* O resumo do dia tem o seu próprio Atualizar. */}
             {!digestScreen && (
@@ -1377,10 +1383,6 @@ export default function App() {
                 }}
                 startWork={(launch) => openAiHub("sessions", launch)}
                 explain={setExplaining}
-                createTask={async (id, title, notes) => {
-                  await api.addTask(id, title, notes);
-                  await store.reload();
-                }}
               />
             )}
 
@@ -1471,59 +1473,54 @@ export default function App() {
 
           {visibleSnapshot && !screen && !project && data && data.projects.length > 0 && (
             <>
-              <OverviewStats
-                data={visibleSnapshot}
-                openTasksCount={openTasksCount}
-                openTasks={() => setScreen("tasks")}
-              />
               <OverviewCockpit
                 projects={visibleProjects}
-                stats={stats}
-                statsHistory={statsHistory}
-                healthChecks={healthChecks}
-                healthResults={healthResults}
                 tasks={store.tasks}
+                attention={attention}
+                ai={{ open: activeAiList.length, waiting: waitingAiCount }}
                 onOpenTasks={() => setScreen("tasks")}
+                onOpenTask={(task) => {
+                  setJump({ project: task.project_id, task: task.id });
+                  setTab("tasks");
+                  openProject(task.project_id);
+                }}
                 onOpenProject={openProject}
                 onStartTimer={(taskId) => store.change(() => api.startTimer(taskId))}
+                onStopTimer={() => store.change(api.stopTimer)}
                 onOpenStandup={() => setStandupOpen(true)}
-                onOpenCleanup={() => setCleanupOpen(true)}
-                onOpenSettings={() => setScreen("settings")}
+                onOpenTimesheet={() => setTimesheetOpen(true)}
+                onOpenAi={(tab) => openAiHub(tab)}
               />
-              <Profiles projects={data.projects} busy={activating} activate={activate} onError={setError} />
               <div className="section-block">
                 <div className="section-head">
                   <div className="section-title">
-                    <IconBox size={17} />
                     <h2>{tr.app.projects}</h2>
                     <span className="section-count">{visibleProjects.length}</span>
+                    <RunningNow projects={visibleProjects} stats={stats} statsHistory={statsHistory} />
                   </div>
                   <button className="ghost" onClick={() => setCompareOpen(true)}>
                     <IconColumns size={14} />
                     {tr.app.compareDbEnv2}
                   </button>
-                  <button className="ghost" onClick={() => setTimesheetOpen(true)}>
-                    <IconClock size={14} />
-                    Timesheet
-                  </button>
                   <button className="ghost" onClick={() => setCleanupOpen(true)}>
                     <IconArchive size={14} />
                     {tr.common.dockerCleanup}
                   </button>
-                  <button className="dashed" onClick={() => setAdding(true)}>
+                  <button onClick={() => setAdding(true)}>
                     <IconPlus size={14} />
                     {tr.app.newProject}
                   </button>
                 </div>
+                <Profiles projects={data.projects} busy={activating} activate={activate} onError={setError} />
                 <Overview
                   data={visibleSnapshot}
                   stats={stats}
-                  statsHistory={statsHistory}
                   healthChecks={healthChecks}
                   healthResults={healthResults}
                   busy={busy}
                   toggle={toggle}
                   openProject={openProject}
+                  updates={(p) => (updates[p.id]?.length ?? 0) > 0}
                   stoppingPorts={stoppingPorts}
                   stopPort={stopPort}
                   editPort={(p, port, current) => setEditingPort({ projectId: p.id, projectName: p.name, port, current })}
@@ -1786,90 +1783,32 @@ export default function App() {
   );
 }
 
-function OverviewStats({
-  data,
-  openTasksCount,
-  openTasks,
-}: {
-  data: Snapshot;
-  openTasksCount: number;
-  openTasks: () => void;
-}) {
-  const activeProjects = data.projects.filter((p) => level(p) !== "off").length;
-  const dockerProjects = data.projects.filter(usesDocker).length;
-  const totalServices = data.projects.reduce((sum, p) => sum + p.services.length, 0);
-  const runningServices = data.projects.reduce((sum, p) => sum + running(p), 0);
-  const pct = dockerProjects ? Math.round((activeProjects / dockerProjects) * 100) : 0;
-
+/** O que está no ar agora, ao lado do título dos projetos. Parado, não mostra zeros. */
+function RunningNow({ projects, stats, statsHistory }: { projects: Project[]; stats: Record<string, ServiceStat>; statsHistory: Record<string, { cpu: number[] }> }) {
+  const up = projects.filter((p) => running(p) > 0);
+  if (!up.length) return <span className="running-now">{tr.workspace.nothingRunning}</span>;
+  const keys = new Set(up.flatMap((p) => p.services.map((s) => `${p.id}:${s.name}`)));
+  const pick = <T,>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).filter(([key]) => keys.has(key)));
+  const use = usage(pick(stats), pick(statsHistory));
   return (
-    <section className="stats-grid" aria-label={tr.app.environmentSummary}>
-      <div className="stat-card">
-        <div className="stat-top">
-          <span>{tr.app.projectsRunning2}</span>
-          <span className={"stat-icon" + (activeProjects > 0 ? " neon" : "")}>
-            <IconOverview size={15} />
-          </span>
-        </div>
-        <div className="stat-val mono">
-          {activeProjects}
-          <span className="muted small"> / {dockerProjects}</span>
-        </div>
-        <div className="meter">
-          <div className="meter-fill" style={{ width: `${pct}%` }} />
-        </div>
-      </div>
-
-      <div className="stat-card">
-        <div className="stat-top">
-          <span>{tr.app.activeContainers}</span>
-          <span className={"stat-icon" + (runningServices > 0 ? " neon" : "")}>
-            <IconBox size={15} />
-          </span>
-        </div>
-        <div className="stat-val mono">
-          {runningServices}
-          <span className="muted small"> / {totalServices}</span>
-        </div>
-        <div className="stat-sub">{runningServices === 0 ? tr.app.noServicesRunning : tr.app.containersRunningNow}</div>
-      </div>
-
-      <div className="stat-card">
-        <div className="stat-top">
-          <span>{tr.app.exposedPorts}</span>
-          <span className={"stat-icon" + (data.ports.length > 0 ? " neon" : "")}>
-            <IconPlug size={15} />
-          </span>
-        </div>
-        <div className="stat-val mono">{data.ports.length}</div>
-        <div className="stat-sub">{data.ports.length ? tr.app.mappedToLocalhost : tr.app.allPortsFree}</div>
-      </div>
-
-      <button className="stat-card clickable" onClick={openTasks}>
-        <div className="stat-top">
-          <span>{tr.app.openTasks}</span>
-          <span className="stat-icon">
-            <IconTasks size={15} />
-          </span>
-        </div>
-        <div className="stat-val mono">{openTasksCount}</div>
-        <div className="stat-sub row">
-          <span className="grow">{tr.app.openTheGeneralBoard}</span>
-          <IconChevronRight size={13} />
-        </div>
-      </button>
-    </section>
+    <span className="running-now">
+      <span className="dot on" />
+      {tr.workspace.runningSummary(up.length, up.reduce((sum, p) => sum + running(p), 0))}
+      {use.measured && <span className="mono">{tr.workspace.cpuAndMemory(use.cpu, use.memory)}</span>}
+      {use.series.length > 1 && <Sparkline values={use.series} max={Math.max(100, ...use.series)} width={72} height={18} label={tr.workspace.aggregateCpuSeries} />}
+    </span>
   );
 }
 
 function Overview(props: {
   data: Snapshot;
   stats: Record<string, ServiceStat>;
-  statsHistory: Record<string, { cpu: number[]; memPct: number[] }>;
   healthChecks: HealthCheck[];
   healthResults: Record<number, HealthResult>;
   busy: Set<number>;
   toggle: (p: Project) => void;
   openProject: (id: number) => void;
+  updates: (p: Project) => boolean;
   stoppingPorts: Set<string>;
   stopPort: (row: PortRow) => void;
   editPort: (p: Project, port: number, current?: PortLabel) => void;
@@ -1893,105 +1832,73 @@ function Overview(props: {
     const failed = tested.filter((r) => !r.ok).length;
     const allOk = tested.length === checks.length && failed === 0;
     return (
-      <div className="row">
-        <span className={"pill " + (failed > 0 ? "err-pill" : allOk ? "ok-pill" : "")}>
-          HTTP: {failed > 0 ? tr.app.failures(failed) : tested.length ? `${tested.length}/${checks.length} OK` : tr.app.routes(checks.length)}
-        </span>
-      </div>
+      <span className={"pill " + (failed > 0 ? "err-pill" : allOk ? "ok-pill" : "")}>
+        HTTP: {failed > 0 ? tr.app.failures(failed) : tested.length ? `${tested.length}/${checks.length} OK` : tr.app.routes(checks.length)}
+      </span>
     );
   };
 
+  // O que está no ar vem primeiro; o resto fica na ordem de sempre.
+  const ordered = [...props.data.projects].sort((a, b) => Number(running(b) > 0) - Number(running(a) > 0));
+
   return (
     <>
-      <div className="cards">
-        {props.data.projects.map((p) => {
+      <ul className="proj-list">
+        {ordered.map((p) => {
           const st = level(p);
-          const upCount = running(p);
-          const pct = p.services.length ? Math.round((upCount / p.services.length) * 100) : 0;
+          const docker = usesDocker(p);
           const ports = p.services.filter((s) => s.state === "running").flatMap((s) => s.ports);
-          const svcStats = p.services.map((s) => props.stats[`${p.id}:${s.name}`]).filter((x): x is ServiceStat => !!x);
-          const cpuSum = svcStats.reduce((sum, s) => sum + (parseFloat(s.cpu) || 0), 0);
-
-          if (!usesDocker(p)) {
-            return (
-              <section key={p.id} className="card">
-                <div className="row">
-                  <span className="dot none" />
-                  <strong className="card-title grow ellipsis">{p.name}</strong>
-                  <span className="status-badge">{tr.app.noDocker}</span>
-                  <span className="tag">{p.env}</span>
-                </div>
-                <div className="mono muted small ellipsis" title={p.path}>
-                  {p.path}
-                </div>
-                <div className="row small">
-                  <span className="mono grow ellipsis muted">
-                    <IconGitBranch size={13} /> {p.branch ?? tr.app.noGit}
-                  </span>
-                </div>
-                {healthPill(p)}
-                <div className="muted small">{tr.app.thisProjectDoesNotUseDocker}</div>
-                <div className="card-foot">
-                  <span className="grow" />
-                  <button onClick={() => props.openProject(p.id)}>
-                    {tr.common.open}
-                    <IconChevronRight size={14} />
-                  </button>
-                </div>
-              </section>
-            );
-          }
-
+          const use = usage(Object.fromEntries(p.services.flatMap((s) => (props.stats[`${p.id}:${s.name}`] ? [[s.name, props.stats[`${p.id}:${s.name}`]]] : []))), {});
+          const health = healthPill(p);
           return (
-            <section key={p.id} className={"card" + (st === "on" ? " running" : st === "partial" ? " partial" : "")}>
-              <div className="row">
-                <span className={"dot " + st} />
-                <strong className="card-title grow ellipsis">{p.name}</strong>
-                <span className={"status-badge " + st}>{st === "on" ? tr.app.running : st === "partial" ? tr.app.partial : tr.app.stopped}</span>
-                <span className="tag">{p.env}</span>
-              </div>
-
-              <div className="mono muted small ellipsis" title={p.path}>
-                {p.path}
-              </div>
-
-              <div className="row small">
-                <span className="mono grow ellipsis muted">
-                  <IconGitBranch size={13} /> {p.branch ?? tr.app.noGit}
-                </span>
-                <span className="mono muted">
-                  {upCount}/{p.services.length} containers
-                </span>
-              </div>
-
-              <div className="meter">
-                <div className="meter-fill" style={{ width: `${pct}%` }} />
-              </div>
-
-              {svcStats.length > 0 && (
-                <div className="row">
-                  <span className="metric-pill">
-                    <IconCpu size={12} className="ok" />
-                    CPU {decimal(cpuSum, 1)}%
+            <li key={p.id} className={"proj-row" + (docker && st !== "off" ? " up" : "")}>
+              <div className="proj-name">
+                <span className={"dot " + dot(p)} />
+                <div className="proj-name-text">
+                  <span className="proj-title">
+                    <button type="button" className="proj-open ellipsis" title={p.path} onClick={() => props.openProject(p.id)}>
+                      {p.name}
+                    </button>
+                    {props.updates(p) && (
+                      <span className="side-mark warn" title={tr.app.thereArePendingUpdates}>
+                        <IconRefresh size={12} />
+                      </span>
+                    )}
+                    {sessionsOf(p.id).some((x) => !x.exited) && (
+                      <span className="side-mark" title={tr.app.openTerminals}>
+                        <IconTerminal size={12} />
+                      </span>
+                    )}
                   </span>
-                  <span className="metric-pill">{svcStats[0].mem.split(" / ")[0]} ({svcStats.length} proc)</span>
+                  <span className="proj-branch mono ellipsis" title={p.branch ?? undefined}>
+                    <IconGitBranch size={11} /> {p.branch ?? tr.app.noGit}
+                  </span>
                 </div>
-              )}
-              {healthPill(p)}
+              </div>
 
-              <div className="row chips">
+              <div className="proj-state">
+                {!docker ? (
+                  <span title={tr.app.thisProjectDoesNotUseDocker}>{tr.app.noDocker}</span>
+                ) : st === "off" ? (
+                  tr.app.stopped
+                ) : (
+                  <>
+                    <span className={st === "partial" ? "warn" : "proj-on"}>{st === "partial" ? tr.app.partial : tr.app.running}</span>
+                    <span className="mono">{tr.workspace.containersUp(running(p), p.services.length)}</span>
+                  </>
+                )}
+              </div>
+
+              <div className="proj-usage mono">{use.measured && tr.workspace.cpuAndMemory(use.cpu, use.memory)}</div>
+
+              <div className="proj-ports">
                 {ports.map((port, i) => {
                   const lbl = p.port_labels.find((l) => l.port === port);
                   const url = portUrl(port, lbl);
                   const tun = props.tunnels[port];
                   return (
-                    <div key={i} className="row" style={{ gap: "3px" }}>
-                      <button
-                        type="button"
-                        className="port-chip"
-                        title={tr.app.openInTheBrowser(url)}
-                        onClick={() => openUrl(url)}
-                      >
+                    <span key={i} className="proj-port">
+                      <button type="button" className="port-chip" title={tr.app.openInTheBrowser(url)} onClick={() => openUrl(url)}>
                         {lbl ? `${lbl.label} :${port}` : `:${port}`}
                         <IconExternalLink size={11} />
                       </button>
@@ -1999,38 +1906,34 @@ function Overview(props: {
                         type="button"
                         className={tun ? "tunnel-pill" : "ghost icon-btn"}
                         title={tun ? tr.app.tunnelActive(tun.public_url) : tr.app.exposePortThroughPublicTunnel(port)}
+                        aria-label={tun ? tr.app.tunnelActive(tun.public_url) : tr.app.exposePortThroughPublicTunnel(port)}
                         onClick={() => props.onOpenTunnel(port, p.id)}
                       >
                         <IconGlobe size={11} />
                         {tun && <span>Online</span>}
                       </button>
-                    </div>
+                    </span>
                   );
                 })}
-                {!ports.length && <span className="muted small">{tr.app.noActivePorts}</span>}
+                {health}
+                {p.error && <span className="error small wrap">{p.error.split("\n")[0]}</span>}
               </div>
 
-              {p.error && <div className="error small wrap">{p.error.split("\n")[0]}</div>}
-
-              <div className="card-foot">
-                <button
-                  className={st === "off" ? "start" : "stop"}
-                  disabled={props.busy.has(p.id)}
-                  onClick={() => props.toggle(p)}
-                >
-                  {st === "off" ? <IconPlay size={14} /> : <IconStop size={14} />}
-                  {props.busy.has(p.id) ? tr.common.pleaseWait : st === "off" ? tr.app.start2 : tr.app.stop2}
-                </button>
-                <span className="grow" />
-                <button onClick={() => props.openProject(p.id)}>
-                  {tr.common.open}
+              <div className="proj-actions">
+                {docker && (
+                  <button disabled={props.busy.has(p.id)} onClick={() => props.toggle(p)}>
+                    {st === "off" ? <IconPlay size={13} /> : <IconStop size={13} />}
+                    {props.busy.has(p.id) ? tr.common.pleaseWait : st === "off" ? tr.app.start2 : tr.app.stop2}
+                  </button>
+                )}
+                <button className="ghost icon-btn" title={tr.workspace.openProject2(p.name)} aria-label={tr.workspace.openProject2(p.name)} onClick={() => props.openProject(p.id)}>
                   <IconChevronRight size={14} />
                 </button>
               </div>
-            </section>
+            </li>
           );
         })}
-      </div>
+      </ul>
       <Ports
         rows={props.data.ports}
         stopping={props.stoppingPorts}
@@ -2796,6 +2699,11 @@ function ToastStack() {
           <div className="grow">
             <strong>{t.title}</strong>
             {t.body && <div className="muted small wrap">{t.body}</div>}
+            {t.actions && (
+              <div className="row toast-actions">
+                {t.actions.map((a, i) => <button key={a.label} type="button" className={i ? "ghost" : "primary"} onClick={() => { dismissToast(t.id); a.run(); }}>{a.label}</button>)}
+              </div>
+            )}
           </div>
           <button type="button" className="ghost icon-btn" aria-label={tr.app.dismissNotice} onClick={() => dismissToast(t.id)}>
             <IconX size={13} />

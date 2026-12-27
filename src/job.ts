@@ -78,7 +78,7 @@ export type Plan = {
 export type Loss = { files: string[]; files_total: number; commits: string[]; commits_total: number; unread: string | null; token: string };
 
 export const workApi = {
-  prompt: (projectId: number, title: string, body: string, issue: IssueRef | null) => invoke<string>("ai_work_prompt", { projectId, title, body, issue }),
+  prompt: (projectId: number, title: string, body: string, issue: IssueRef | null, taskId?: number) => invoke<string>("ai_work_prompt", { projectId, title, body, issue, taskId }),
   find: (projectId: number, taskId: number | null, issue: number | null) => invoke<AiSessionView[]>("ai_work_find", { projectId, taskId, issue }),
   tasks: () => invoke<AiSessionView[]>("ai_work_tasks"),
   refresh: (ids: string[], maxAge: number) => invoke<{ changed: boolean; errors: [string, string][]; news: [string, string, keyof typeof tr.job.news][] }>("ai_work_refresh", { ids, maxAge }),

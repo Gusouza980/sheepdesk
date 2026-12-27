@@ -319,6 +319,17 @@ fora do Git.
 
 **Ainda não provado:** uma auditoria completa com IA de verdade, com o Claude ou com o Codex.
 
+## Paradas para aprovação
+
+O plano pode pedir que a pessoa aprove algo entre duas fases. O ralph não para nisso: segue, a IA se recusa a mexer, a
+conferência reprova e ele gasta os três ciclos. Aconteceu no pokemonidle, na fase 6 da identidade visual.
+
+- **Como o app reconhece:** pelo texto do `PHASES.md` (`harness/stops.rs`), porque o plugin não define um formato. Um engano só
+  mostra um aviso a mais: a pessoa sempre pode executar. Uma parada escrita só no `PLAN.md` ou de um jeito muito diferente passa.
+- **O que sabe da aprovação:** se o plano diz em que arquivo ela fica, se ele existe. O conteúdo quem confere é a própria fase.
+- **Na tela:** "Até a parada" em **Quantas**, aviso antes de passar por ela, aviso durante, e "espera a sua aprovação" no lugar
+  de "falhou". O app nunca aprova pela pessoa.
+
 ## Fora desta versão
 
 Executar sem o aceite, várias execuções no mesmo projeto, abrir PR sozinho, Cursor e Gemini, Windows sem WSL e editar os

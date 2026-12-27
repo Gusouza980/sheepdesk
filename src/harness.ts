@@ -91,7 +91,9 @@ export type Run = {
   tokens: number | null;
   cost: number | null;
 };
-export type RunPhase = { num: number; title: string; status: string; gates: string[]; tasks: { title: string; status: string }[] };
+export type RunPhase = { num: number; title: string; status: string; gates: string[]; tasks: { title: string; status: string }[]; stop: RunStop | null };
+/** O plano pede uma aprovação antes desta fase. `file` é onde ela fica registrada, se o plano diz. */
+export type RunStop = { text: string; file: string; missing: boolean };
 export type RunLive = { status: string; phase: number; cycle: number; cycles: number; activity: string; last_error: string };
 export type RunView = {
   run: Run;
@@ -122,7 +124,7 @@ export type RunBefore = {
   /** O plano nasceu desta issue. */
   issue: IssueRef | null;
 };
-export type RunOptions = { engine: string; model: string; first: number; all: boolean; test_cmd: string; branch: string; commit_plan: boolean; full?: boolean; accepted: boolean };
+export type RunOptions = { engine: string; model: string; first: number; all: boolean; until?: number; test_cmd: string; branch: string; commit_plan: boolean; full?: boolean; accepted: boolean };
 type RunChanged = { project: number; path: string; status: RunStatus | "waiting" | "phase" };
 type Changed = { project: number; talk: number; step: Step; status: TalkStatus };
 

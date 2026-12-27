@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 
 export type ToastKind = "info" | "success" | "warn" | "danger";
-export type ToastItem = { id: number; title: string; body?: string; kind: ToastKind };
+export type ToastAction = { label: string; run: () => void };
+export type ToastItem = { id: number; title: string; body?: string; kind: ToastKind; actions?: ToastAction[] };
 
 let nextId = 0;
 let items: ToastItem[] = [];
@@ -17,12 +18,12 @@ export function dismissToast(id: number) {
   emit();
 }
 
-/** Um aviso no canto da janela. */
-export function notify(title: string, body?: string, kind: ToastKind = "info") {
+/** Um aviso no canto da janela. Com botões, fica mais tempo: a pessoa precisa ler e decidir. */
+export function notify(title: string, body?: string, kind: ToastKind = "info", actions?: ToastAction[]) {
   const id = ++nextId;
-  items = [...items.slice(-4), { id, title, body, kind }];
+  items = [...items.slice(-4), { id, title, body, kind, actions }];
   emit();
-  window.setTimeout(() => dismissToast(id), kind === "danger" ? 8000 : 5000);
+  window.setTimeout(() => dismissToast(id), actions ? 30_000 : kind === "danger" ? 8000 : 5000);
 }
 
 /**

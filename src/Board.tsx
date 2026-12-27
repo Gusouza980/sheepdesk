@@ -1,3 +1,4 @@
+import TaskImages, { imageBytes, pastedImages } from "./TaskImages";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState } from "react";
@@ -9,6 +10,7 @@ import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
 import IssuesModal from "./IssuesModal";
 import { stageOf, taskLaunch, useTaskWorks } from "./job";
 import { MOST, queueWorks, useQueue } from "./queue";
+import PrepWindow, { usePrep } from "./TaskPrep";
 import QueueSetup from "./QueueSetup";
 import { QueueBar, QueueWindow } from "./TaskQueue";
 import { openTalk } from "./talk";
@@ -133,6 +135,8 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
   /** As tarefas marcadas para a fila, na ordem em que foram marcadas. `null`: não está escolhendo. */
   const [picking, setPicking] = useState<number[] | null>(null);
   const [checking, setChecking] = useState(false);
+  const prep = usePrep();
+  const [preparing, setPreparing] = useState(false);
   const inLine = queue?.items.filter((i) => i.state === "waiting") ?? [];
   const lineOpen = !!queue && queue.status !== "done";
 
@@ -240,6 +244,12 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
           >
             <IconGitHub size={14} />
             {tr.tasks.importIssues}
+          </button>
+        )}
+        {onStartWithAi && queueWorks() && !picking && prep && (
+          <button type="button" title={tr.taskPrep.hint} onClick={() => setPreparing(true)}>
+            {prep.running ? <span className="spinner" /> : <IconCheck size={14} />}
+            {prep.running ? tr.taskPrep.running(prep.done, prep.total) : tr.taskPrep.title}
           </button>
         )}
         {onStartWithAi && queueWorks() && !picking && (
@@ -432,6 +442,22 @@ export default function Board({ projects, project, initialTask, onInitialOpened,
 
       {starting && <StartBranch key={starting.id} task={starting} store={store} onGit={onGit} close={() => setBranching(null)} />}
 
+      {preparing && prep && (
+        <PrepWindow
+          prep={prep}
+          tasks={store.tasks}
+          projects={projects}
+          scope={scope}
+          queueable={(t) => !outOfQueue(t) && !inLine.some((i) => i.task_id === t.id)}
+          toQueue={(ids) => {
+            setPreparing(false);
+            setPicking(ids);
+            setChecking(true);
+          }}
+          close={() => setPreparing(false)}
+        />
+      )}
+
       {checking && (
         <QueueSetup
           tasks={queued}
@@ -555,6 +581,16 @@ function PullPill({ pull: p }: { pull: Task["result"]["pulls"][number] }) {
 }
 
 function EditTask({ task, projects, store, close }: { task: Task; projects: Project[]; store: Props["store"]; close: () => void }) {
+  // As imagens entram e saem na hora: não esperam o Salvar.
+  const [images, setImages] = useState<{ name: string; data: string }[]>([]);
+  const [imageError, setImageError] = useState("");
+  const loadImages = () => api.taskImages(task.id).then(setImages, (e) => setImageError(String(e)));
+  useEffect(() => void loadImages(), [task.id]);
+  async function changeImages(work: () => Promise<unknown>) {
+    setImageError("");
+    await work().catch((e) => setImageError(String(e)));
+    await loadImages();
+  }
   const [title, setTitle] = useState(task.title);
   const [notes, setNotes] = useState(task.notes);
   const [dueDate, setDueDate] = useState(task.due_date ?? "");
@@ -585,7 +621,7 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
 
   return (
     <div className="overlay">
-      <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close()}>
+      <form className="modal" onSubmit={save} onKeyDown={(e) => e.key === "Escape" && close()} onPaste={(e) => void pastedImages(e).then((all) => (all.length ? changeImages(() => api.addTaskImages(task.id, all.map(imageBytes))) : undefined), (x) => setImageError(String(x)))}>
         <h2>{tr.tasks.task}</h2>
         <label>
           {tr.common.title}
@@ -595,6 +631,9 @@ function EditTask({ task, projects, store, close }: { task: Task; projects: Proj
           {tr.tasks.descriptionNotes}
           <textarea rows={task.priority ? 12 : 5} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </label>
+        <TaskImages images={images.map((i) => i.data)} remove={(i) => void changeImages(() => api.removeTaskImage(task.id, images[i].name))} />
+        <span className="muted small">{tr.quickNote.pasteHint}</span>
+        {imageError && <div className="error small wrap" role="alert">{imageError}</div>}
         <div className="row">
           <label className="grow">
             {tr.common.project}

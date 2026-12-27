@@ -11,7 +11,7 @@ mod remote;
 pub mod store;
 mod time;
 
-pub use store::{forget, link_session, restart, unlink_session, Owner, SCHEMA};
+pub use store::{drop_tasks, forget, prepare, link_session, restart, unlink_session, Owner};
 
 use crate::ai_sessions::{self, AiSessionView};
 use crate::digest::{load_key, store_key};
@@ -401,7 +401,8 @@ fn announce(a: &App) {
     }
     let (title, body) = notice_text(&fresh, &names);
     a.errors.memory.lock().unwrap().told = Some(Instant::now());
-    tell(a, &title, &body);
+    let one = if let [n] = fresh.as_slice() { Some(n.id) } else { None };
+    tell_of(a, "errors", &title, &body, one);
 }
 
 fn owner_name(db: &rusqlite::Connection, owner: Owner) -> String {
@@ -416,18 +417,25 @@ fn owner_name(db: &rusqlite::Connection, owner: Owner) -> String {
 struct Told<'a> {
     title: &'a str,
     body: &'a str,
+    /// Quando o aviso é de uma coisa só: a tela oferece o próximo passo nela.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<i64>,
 }
 
 fn tell(a: &App, title: &str, body: &str) {
-    crate::errors::tell_on(a, "errors", title, body);
+    tell_of(a, "errors", title, body, None);
 }
 
 /// Com a janela na frente, um aviso dentro dela (`<area>-notice`); senão, o do sistema, que abre a
 /// tela (`<area>-open`).
 pub(crate) fn tell_on(a: &App, area: &'static str, title: &str, body: &str) {
+    tell_of(a, area, title, body, None);
+}
+
+fn tell_of(a: &App, area: &'static str, title: &str, body: &str, id: Option<i64>) {
     let looking = a.handle.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
     if looking {
-        let _ = a.handle.emit(&format!("{area}-notice"), Told { title, body });
+        let _ = a.handle.emit(&format!("{area}-notice"), Told { title, body, id });
         return;
     }
     let handle = a.handle.clone();
@@ -808,6 +816,69 @@ pub async fn errors_watch_project(app: State<'_, App>, id: i64, docker: bool, pa
         }
         changed(&a, owner);
         Ok(())
+    })
+    .await
+}
+
+/// O que dá para vigiar num projeto sobre o qual a pessoa ainda não decidiu nada.
+#[derive(Serialize)]
+pub struct Offer {
+    id: i64,
+    name: String,
+    docker: bool,
+    paths: Vec<String>,
+}
+
+/// Dos projetos que acabaram de subir, os que ainda não têm resposta em "O que vigiar". Ligado, desligado
+/// ou recusado já é uma resposta: não pergunta de novo. Aqui nada é ligado.
+#[tauri::command]
+pub async fn errors_offers(app: State<'_, App>, ids: Vec<i64>) -> Result<Vec<Offer>, String> {
+    blocking(app, move |a| {
+        let decided = store::watches(&a.db.lock().unwrap())?;
+        let mut out = Vec::new();
+        for id in ids {
+            if decided.iter().any(|w| w.owner == Owner::Project(id)) {
+                continue;
+            }
+            let (Ok(p), Ok(place)) = (a.project(id), location(&a, id)) else { continue };
+            let (docker, paths) = (docker::has_compose(&place.host_dir), local::suggestions(Path::new(&place.host_dir)));
+            if docker || !paths.is_empty() {
+                out.push(Offer { id, name: p.name, docker, paths });
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct Made {
+    task: i64,
+    /// Falso: este erro já tinha uma tarefa.
+    created: bool,
+}
+
+fn task_of(db: &rusqlite::Connection, id: i64, project: i64, title: &str, notes: &str) -> Result<Made, String> {
+    let (g, _, _, projects, _) = owned(db, id)?;
+    if let Some(task) = g.task_id.filter(|t| crate::tasks::exists(db, *t)) {
+        return Ok(Made { task, created: false });
+    }
+    if !projects.iter().any(|p| p.id == project) {
+        return Err(ts!("Este projeto não está associado ao servidor.", "This project is not linked to the server.").into());
+    }
+    let task = crate::tasks::add(db, project, title, notes, None)?;
+    store::set_task(db, id, task)?;
+    Ok(Made { task, created: true })
+}
+
+/// Um erro vira uma tarefa, uma vez só.
+#[tauri::command]
+pub async fn errors_task(app: State<'_, App>, id: i64, project_id: i64, title: String, notes: String) -> Result<Made, String> {
+    blocking(app, move |a| {
+        let made = task_of(&a.db.lock().unwrap(), id, project_id, &title, &notes)?;
+        let _ = a.handle.emit("tasks-changed", ());
+        let _ = a.handle.emit("errors-changed", ());
+        Ok(made)
     })
     .await
 }

@@ -329,9 +329,59 @@ pub fn delete_of_project(db: &Connection, project_id: i64) -> Result<(), String>
     db.execute("DELETE FROM tasks WHERE project_id = ?1", [project_id]).map(|_| ()).map_err(err)
 }
 
+/// Tempo de um projeto num dia. `day` é a posição do intervalo em `bounds`.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DayTime {
+    pub day: usize,
+    pub project_id: i64,
+    pub seconds: i64,
+}
+
+/// Tempo registrado por dia e por projeto. `bounds` são os inícios dos dias no fuso de quem pede, mais o fim do último.
+/// O cronômetro ligado conta até `now`. Um ajuste para menos não desconta: ele não diz de que dia tirar.
+pub fn time_by_day(db: &Connection, bounds: &[i64], now: i64) -> Result<Vec<DayTime>, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT t.project_id, SUM(MAX(0, MIN(COALESCE(e.ended_at, ?3), ?2) - MAX(e.started_at, ?1))) AS secs
+             FROM time_entries e JOIN tasks t ON t.id = e.task_id
+             WHERE e.started_at < ?2 AND COALESCE(e.ended_at, ?3) > ?1
+             GROUP BY t.project_id HAVING secs > 0 ORDER BY t.project_id",
+        )
+        .map_err(err)?;
+    let mut out = Vec::new();
+    // No máximo cinco semanas: a tela pede duas.
+    for (day, pair) in bounds.windows(2).take(35).enumerate() {
+        let rows = stmt.query_map(params![pair[0], pair[1], now], |r| Ok(DayTime { day, project_id: r.get(0)?, seconds: r.get(1)? })).map_err(err)?;
+        for row in rows {
+            out.push(row.map_err(err)?);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tempo_por_dia_e_projeto() {
+        let db = Connection::open_in_memory().unwrap();
+        prepare(&db).unwrap();
+        let a = add(&db, 1, "a", "", None).unwrap();
+        let b = add(&db, 2, "b", "", None).unwrap();
+        let entry = |task: i64, from: i64, to: Option<i64>| {
+            db.execute("INSERT INTO time_entries (task_id, started_at, ended_at) VALUES (?1, ?2, ?3)", params![task, from, to]).unwrap();
+        };
+        entry(a, 50, Some(150)); // atravessa o começo do primeiro dia
+        entry(a, 180, Some(230)); // atravessa a virada
+        entry(b, 120, Some(130));
+        entry(b, 250, None); // cronômetro ligado
+        entry(a, 260, Some(240)); // ajuste para menos
+        entry(a, 900, Some(950)); // fora do período
+        let day = |day, project_id, seconds| DayTime { day, project_id, seconds };
+        assert_eq!(time_by_day(&db, &[100, 200, 300], 280).unwrap(), [day(0, 1, 70), day(0, 2, 10), day(1, 1, 30), day(1, 2, 30)]);
+        assert!(time_by_day(&db, &[100], 280).unwrap().is_empty());
+    }
 
     fn titles(db: &Connection, status: i64) -> Vec<String> {
         list(db).unwrap().into_iter().filter(|t| t.status == status).map(|t| t.title).collect()

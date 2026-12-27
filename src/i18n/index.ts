@@ -28,6 +28,9 @@ import { logs } from "./messages/logs";
 import { online } from "./messages/online";
 import { org } from "./messages/org";
 import { pulls } from "./messages/pulls";
+import { taskPrep } from "./messages/taskPrep";
+import { quickNote } from "./messages/quickNote";
+import { voice } from "./messages/voice";
 import { quality } from "./messages/quality";
 import { remote } from "./messages/remote";
 import { routines } from "./messages/routines";
@@ -79,12 +82,15 @@ export const tr = {
   org,
   pulls,
   quality,
+  quickNote,
+  voice,
   remote,
   routines,
   selfHosted,
   servers,
   start,
   system,
+  taskPrep,
   tasks,
   team,
   terminals,

@@ -22,6 +22,8 @@ const ALLOWED = {
   "servers.ts": ["CONFIRMAR_PRODUCAO"],
   // Nome do idioma no próprio idioma.
   "LanguageSettings.tsx": ["Português"],
+  // Endereço da janelinha dos comandos de voz.
+  "main.tsx": ["#voz"],
   // Nome do arquivo do guia.
   "RemoteServer.tsx": ["acesso-remoto"],
   "org.ts": ["organizacao"],

@@ -77,6 +77,9 @@ struct Config {
     tasks: BTreeSet<i64>,
     /// Entre os com PRs liberados, os que deixam acompanhar e parar execuções, e revisar e enviar trabalhos.
     work: BTreeSet<i64>,
+    /// Responder à IA pelo celular. Exige `work`.
+    #[serde(default)]
+    reply: BTreeSet<i64>,
     /// Avisos no celular com o app fechado (Web Push), enviados por este computador.
     push: bool,
 }
@@ -578,6 +581,9 @@ fn publish_services(app: &App, remote: &Remote) -> Result<(), String> {
         if config.work.contains(&project.id) && config.pr.contains(&project.id) {
             body["work_enabled"] = json!(true);
             body["work_info"] = remote.work_info(app, project.id);
+            if config.reply.contains(&project.id) {
+                body["reply_enabled"] = json!(true);
+            }
         }
         remote.rest("PATCH", &format!("remote_projects?id=eq.{remote_id}"), body)?;
     }
@@ -750,6 +756,7 @@ pub struct Status {
     pr: Vec<i64>,
     tasks: Vec<i64>,
     work: Vec<i64>,
+    reply: Vec<i64>,
     /// Avisos no celular ligados neste computador, e quantos aparelhos recebem (contado na batida).
     push: bool,
     push_devices: Option<usize>,
@@ -790,6 +797,7 @@ fn status_of(remote: &Remote) -> Status {
         pr: config.pr.iter().copied().collect(),
         tasks: config.tasks.iter().copied().collect(),
         work: config.work.iter().copied().collect(),
+        reply: config.reply.iter().copied().collect(),
         push: config.push,
         push_devices: *remote.push.devices.lock().unwrap(),
         error: remote.error.lock().unwrap().clone(),
@@ -1023,6 +1031,7 @@ pub async fn remote_set_project(app: State<'_, App>, id: i64, shared: bool) -> R
                     c.pr.remove(&id);
                     c.tasks.remove(&id);
                     c.work.remove(&id);
+                    c.reply.remove(&id);
                 })?;
                 remote.digest_clear();
                 remote.cancel_pr(Some(id));
@@ -1126,6 +1135,7 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
                 c.pr.remove(&id);
                 c.tasks.remove(&id);
                 c.work.remove(&id);
+                c.reply.remove(&id);
             }
         })?;
         if allowed {
@@ -1138,6 +1148,7 @@ pub async fn remote_set_pr(app: State<'_, App>, id: i64, allowed: bool) -> Resul
             // Sem PRs, também não há tarefas pelo celular (a coluna pode não existir num servidor antigo).
             let _ = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "tasks_enabled": false }));
             let _ = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "work_enabled": false, "work_info": null }));
+            let _ = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "reply_enabled": false }));
             remote.rest("DELETE", &format!("pr_requests?project_id=eq.{uuid}"), Value::Null)?;
         }
         let what = on_off(allowed);

@@ -1,0 +1,5 @@
+{
+  "identifier": "note",
+  "windows": ["note", "voice"],
+  "permissions": ["core:default"]
+}

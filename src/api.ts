@@ -208,9 +208,14 @@ export const api = {
   updateTask: (id: number, projectId: number, title: string, notes: string, dueDate: string | null = null) =>
     invoke<void>("update_task", { id, projectId, title, notes, dueDate: dueDate || null }),
   moveTask: (id: number, status: number, before: number | null) => invoke<void>("move_task", { id, status, before }),
+  taskImages: (id: number) => invoke<{ name: string; data: string }[]>("task_images", { id }),
+  addTaskImages: (id: number, images: string[]) => invoke<void>("task_images_add", { id, images }),
+  removeTaskImage: (id: number, name: string) => invoke<void>("task_images_remove", { id, name }),
   deleteTask: (id: number) => invoke<void>("delete_task", { id }),
   startTimer: (id: number) => invoke<void>("start_timer", { id }),
   stopTimer: () => invoke<void>("stop_timer"),
+  /** Segundos registrados por dia e projeto. `bounds`: o início de cada dia e o fim do último, em segundos. */
+  timeByDay: (bounds: number[]) => invoke<{ day: number; project_id: number; seconds: number }[]>("time_by_day", { bounds }),
   taskResultSummary: (id: number, text: string) => invoke<void>("task_result_summary", { id, text }),
   /** O PR deste trabalho vai para a tarefa dele. */
   taskResultPull: (session: string) => invoke<void>("task_result_pull", { session }),

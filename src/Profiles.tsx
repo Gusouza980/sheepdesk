@@ -49,63 +49,32 @@ export default function Profiles({ projects, busy, activate, onError }: Props) {
   const next = confirming && plan(confirming, projects);
 
   return (
-    <div className="section-block">
-      <div className="section-head">
-        <div className="section-title">
-          <IconLayers size={17} />
-          <h2>{tr.workspace.workProfiles}</h2>
-          {profiles.length > 0 && <span className="section-count">{profiles.length}</span>}
-        </div>
-        <button className="dashed" onClick={() => setEditing("new")}>
-          <IconPlus size={14} />
-          {tr.workspace.newProfile}
-        </button>
-      </div>
-      {!profiles.length && (
-        <div className="toolbar-card muted small">
-          {tr.workspace.groupProjectsYouUseTogetherTo}
-        </div>
-      )}
-      {profiles.length > 0 && (
-        <div className="cards">
-          {profiles.map((profile) => {
-            const linked = profile.projects.map(nameOf).filter((x): x is string => Boolean(x));
-            const scriptCount = profile.scripts?.length ?? 0;
-            return (
-              <section key={profile.id} className="card profile">
-                <div className="row">
-                  <strong className="card-title grow ellipsis">{profile.name}</strong>
-                  {profile.wait_health && <span className="pill ok-pill">{tr.workspace.orderedStack}</span>}
-                  <span className="tag">{tr.workspace.projects(linked.length)}</span>
-                  {scriptCount > 0 && <span className="tag">{tr.workspace.scripts(scriptCount)}</span>}
-                </div>
-                <div className="row chips">
-                  {linked.length > 0 ? (
-                    linked.map((n, idx) => (
-                      <span key={`${n}-${idx}`} className="chip">
-                        {profile.wait_health ? `${idx + 1}. ${n}` : n}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="muted small">{tr.workspace.noLinkedProjects}</span>
-                  )}
-                </div>
-                <div className="card-foot">
-                  <button className="primary" disabled={busy || !profile.projects.length} onClick={() => setConfirming(profile)}>
-                    <IconZap size={14} />
-                    {busy ? tr.common.pleaseWait : tr.common.turnOn}
-                  </button>
-                  <span className="grow" />
-                  <button onClick={() => setEditing(profile)}>
-                    <IconEdit size={14} />
-                    {tr.common.edit}
-                  </button>
-                </div>
-              </section>
-            );
-          })}
-        </div>
-      )}
+    <div className="profiles-bar">
+      <span className="profiles-label" title={tr.workspace.groupProjectsYouUseTogetherTo}>
+        <IconLayers size={14} />
+        {tr.workspace.workProfiles}
+      </span>
+      {profiles.map((profile) => {
+        const linked = profile.projects.map(nameOf).filter((x): x is string => Boolean(x));
+        const scripts = profile.scripts?.length ?? 0;
+        return (
+          <span key={profile.id} className="profile-chip">
+            <button disabled={busy || !profile.projects.length} title={linked.length ? [tr.workspace.startsProjects(linked.map((n, i) => (profile.wait_health ? `${i + 1}. ${n}` : n)).join(", ")), scripts > 0 && tr.workspace.scripts(scripts)].filter(Boolean).join(" · ") : tr.workspace.noLinkedProjects} onClick={() => setConfirming(profile)}>
+              <IconZap size={13} />
+              <span className="ellipsis">{profile.name}</span>
+              <span className="profile-count">{linked.length}</span>
+            </button>
+            <button className="icon-btn" title={tr.workspace.editProfileNamed(profile.name)} aria-label={tr.workspace.editProfileNamed(profile.name)} onClick={() => setEditing(profile)}>
+              <IconEdit size={13} />
+            </button>
+          </span>
+        );
+      })}
+      {!profiles.length && <span className="profiles-hint">{tr.workspace.groupProjectsYouUseTogetherTo}</span>}
+      <button className="ghost small" onClick={() => setEditing("new")}>
+        <IconPlus size={13} />
+        {tr.workspace.newProfile}
+      </button>
 
       {confirming && next && (
         <div className="overlay" onClick={(e) => e.target === e.currentTarget && setConfirming(null)}>

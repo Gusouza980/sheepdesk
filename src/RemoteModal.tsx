@@ -29,6 +29,7 @@ type Status = ServerStatus & {
   pr: number[];
   tasks: number[];
   work: number[];
+  reply: number[];
   push: boolean;
   push_devices: number | null;
   error: string | null;
@@ -470,6 +471,17 @@ export default function RemoteModal({ projects, onClose }: Props) {
                               onChange={(e) => void run("remote_set_work", { id: p.id, allowed: e.target.checked })}
                             />
                             {tr.remote.followRuns}
+                          </label>
+                        )}
+                        {shared && status.pr.includes(p.id) && status.work.includes(p.id) && (
+                          <label className="check muted small" title={tr.remote.replyHint}>
+                            <input
+                              type="checkbox"
+                              checked={status.reply.includes(p.id)}
+                              disabled={busy}
+                              onChange={(e) => void run("remote_set_reply", { id: p.id, allowed: e.target.checked })}
+                            />
+                            {tr.remote.reply}
                           </label>
                         )}
                       </div>

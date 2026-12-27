@@ -6,9 +6,8 @@ import Empty from "./Empty";
 import ErrorWatches from "./ErrorWatches";
 import type { ExplainRequest } from "./Explain";
 import { IconAlert, IconArrowLeft, IconCheck, IconCopy, IconEye, IconEyeOff, IconLogs, IconRefresh, IconRotateCcw, IconSearch, IconServer, IconSparkles, IconTasks } from "./Icons";
-import { errorsApi, errorTask, errorTitle, onErrorsChange, sourceLabel, type ErrorDetail, type ErrorItem, type ErrorList, type ErrorStatus } from "./errors";
+import { errorsApi, makeTask, toTask, errorTitle, onErrorsChange, sourceLabel, type ErrorDetail, type ErrorItem, type ErrorList, type ErrorStatus } from "./errors";
 import { stageOf } from "./job";
-import { notify } from "./notifications";
 import { EnvBadge } from "./OnlinePanel";
 import { ago, type Server } from "./servers";
 import { isoDate, locale, tr } from "./i18n";
@@ -21,7 +20,6 @@ type Props = {
   openServer: (id: number) => void;
   startWork: (launch: InitialLaunch) => void;
   explain: (request: ExplainRequest) => void;
-  createTask: (project: number, title: string, notes: string) => Promise<void>;
   addProject: () => void;
 };
 
@@ -192,7 +190,7 @@ export default function ErrorsScreen(props: Props) {
           ) : (
             <ul className="team-list">
               {list.slice(0, shown).map((e) => (
-                <li key={e.id}>
+                <li key={e.id} className="err-item">
                   <button type="button" id={`err-${e.id}`} className="team-row err-row" onClick={() => setOpen(e.id)}>
                     <span className="team-what">
                       <span className="row err-title"><b>{errorTitle(e)}</b><Mark e={e} /></span>
@@ -208,6 +206,7 @@ export default function ErrorsScreen(props: Props) {
                       <span className="muted small" title={full(e.last_at)}>{tr.errors.lastSeen(ago(e.last_at))}</span>
                     </span>
                   </button>
+                  {e.status === "open" && (e.task_id ? <span className="muted small err-to">{tr.errors.hasTask}</span> : <button type="button" className="ghost err-to" title={tr.errors.createTaskOf(errorTitle(e))} aria-label={tr.errors.createTaskOf(errorTitle(e))} onClick={() => void toTask(e.id, () => setOpen(e.id)).then(load)}><IconTasks size={14} />{tr.errors.createTask}</button>)}
                 </li>
               ))}
             </ul>
@@ -343,16 +342,15 @@ function Detail({ id, close, ...props }: Props & { id: number; close: () => void
         {project !== null && (
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !!e.task_id}
             onClick={() =>
               void run(async () => {
-                const t = errorTask(e);
-                await props.createTask(project, t.title, t.notes);
-                notify(tr.errors.taskCreated, t.title, "success");
+                await makeTask(e, project);
+                await load();
               })
             }
           >
-            <IconTasks size={14} />{tr.errors.createTask}
+            <IconTasks size={14} />{e.task_id ? tr.errors.hasTask : tr.errors.createTask}
           </button>
         )}
         {e.status === "open" && !merged && <button type="button" disabled={busy} onClick={() => set("resolved")}><IconCheck size={14} />{tr.errors.resolve}</button>}

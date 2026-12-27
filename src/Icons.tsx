@@ -113,6 +113,15 @@ export function IconSun(p: IconProps) {
   );
 }
 
+export function IconMic(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <rect x="9" y="2.5" width="6" height="11" rx="3" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4M8.5 21.5h7" />
+    </Icon>
+  );
+}
+
 export function IconGitHub(p: IconProps) {
   return (
     <Icon {...p}>

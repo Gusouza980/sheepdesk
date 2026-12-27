@@ -56,6 +56,11 @@ mod skills;
 mod snippets;
 mod sqlguard;
 mod ssh;
+mod quick_note;
+mod voice;
+mod screen;
+mod task_images;
+mod task_prep;
 mod task_queue;
 mod quota;
 mod task_result;
@@ -128,6 +133,11 @@ struct App {
     harness_runs: harness::Runs,
     work_talks: work_talk::WorkTalks,
     task_queue: task_queue::Gate,
+    task_prep: task_prep::Prep,
+    /// Por que o atalho de anotar não foi ligado. Vazio: está tudo certo.
+    note_error: Arc<Mutex<[String; 2]>>,
+    note_shot: Arc<Mutex<Option<Result<String, String>>>>,
+    pub(crate) voice: Arc<voice::Voice>,
 }
 
 #[derive(Serialize)]
@@ -523,6 +533,8 @@ async fn remove_project(app: State<'_, App>, id: i64) -> Result<(), String> {
         a.harness_runs.stop(id);
         let db = a.db.lock().unwrap();
         db::remove(&db, id)?;
+        task_images::sweep(&a.data_dir, &db);
+        errors::drop_tasks(&db)?;
         a.routines.drop_stale(&db);
         Ok(())
     })
@@ -1212,7 +1224,14 @@ async fn delete_profile(app: State<'_, App>, id: i64) -> Result<(), String> {
 
 #[tauri::command]
 async fn delete_task(app: State<'_, App>, id: i64) -> Result<(), String> {
-    with_db(app, move |db| tasks::delete(db, id)).await
+    blocking(app, move |a| {
+        let db = a.db.lock().unwrap();
+        tasks::delete(&db, id)?;
+        errors::drop_tasks(&db)?;
+        task_images::forget(&a.data_dir, id);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1223,6 +1242,11 @@ async fn start_timer(app: State<'_, App>, id: i64) -> Result<(), String> {
 #[tauri::command]
 async fn stop_timer(app: State<'_, App>) -> Result<(), String> {
     with_db(app, |db| tasks::stop_timer(db, now())).await
+}
+
+#[tauri::command]
+async fn time_by_day(app: State<'_, App>, bounds: Vec<i64>) -> Result<Vec<tasks::DayTime>, String> {
+    with_db(app, move |db| tasks::time_by_day(db, &bounds, now())).await
 }
 
 #[tauri::command]
@@ -1295,6 +1319,7 @@ fn tray_menu<M: Manager<tauri::Wry>>(app: &M, state: &TrayState) -> tauri::Resul
     let mut builder = MenuBuilder::new(app)
         .text("open", ts!("Abrir SheepDesk", "Open SheepDesk"))
         .text("palette", ts!("Comando rápido (Ctrl+K)", "Quick command (Ctrl+K)"))
+        .text("note", ts!("Anotar tarefa", "Note a task"))
         .separator();
     for p in &state.projects {
         let (up, total) = (p.up, p.total);
@@ -1327,6 +1352,7 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_window(app),
+            "note" => quick_note::open(app),
             "palette" => {
                 show_window(app);
                 let _ = app.emit("open-command-palette", ());
@@ -1380,11 +1406,12 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         // Precisa ser o primeiro: abrir de novo só mostra a janela que está na bandeja.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == quick_note::FLAG) { quick_note::open(app) } else { show_window(app) }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -1410,6 +1437,10 @@ pub fn run() {
                 harness_runs: Default::default(),
                 work_talks: Default::default(),
                 task_queue: Default::default(),
+                task_prep: Default::default(),
+                note_error: Default::default(),
+                note_shot: Default::default(),
+                voice: Default::default(),
             };
             remote::start(state.clone());
             servers::start(&state);
@@ -1417,19 +1448,37 @@ pub fn run() {
             errors::start(state.clone());
             routines::start(state.clone());
             task_queue::start(state.clone());
-            app.manage(state);
+            task_images::sweep(&state.data_dir, &state.db.lock().unwrap());
+            app.manage(state.clone());
             create_tray(app)?;
+            quick_note::start(&state);
+            voice::start(&state);
             Ok(())
         })
         .on_window_event(|window, event| {
             // Com containers, terminais, cronômetro, avisos da equipe, vigia de erros, rotinas, conversas ou execuções ativos, fechar a janela só esconde o app.
             if let WindowEvent::CloseRequested { api, .. } = event {
+                // A janelinha de anotar fecha de verdade.
+                if window.label() != "main" {
+                    if window.label() == voice::WINDOW {
+                        voice::cancel(&window.state::<App>());
+                    }
+                    return;
+                }
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() || app.harness_runs.any() || app.work_talks.any() || task_queue::going(&app) {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() || app.harness_runs.any() || app.work_talks.any() || app.task_prep.any() || task_queue::going(&app) {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    voice::cancel(&app);
+                    // Sozinhas, elas manteriam o app rodando sem a janela principal.
+                    for label in [quick_note::WINDOW, voice::WINDOW] {
+                        if let Some(small) = window.get_webview_window(label) {
+                            let _ = small.destroy();
+                        }
+                    }
                 }
             }
         })
@@ -1451,6 +1500,30 @@ pub fn run() {
             errors::errors_watch_server,
             errors::errors_notices,
             errors::errors_check,
+            errors::errors_offers,
+            errors::errors_task,
+            quick_note::note_status,
+            quick_note::note_set,
+            quick_note::note_open,
+            quick_note::note_shot,
+            quick_note::note_close,
+            quick_note::note_projects,
+            quick_note::note_save,
+            voice::voice_status,
+            voice::voice_set,
+            voice::voice_install,
+            voice::voice_install_cancel,
+            voice::voice_remove,
+            voice::voice_view,
+            voice::voice_listen,
+            voice::voice_finish,
+            voice::voice_close,
+            voice::voice_run,
+            voice::voice_here,
+            voice::voice_show_main,
+            task_images::task_images,
+            task_images::task_images_add,
+            task_images::task_images_remove,
             routines::routines_list,
             routines::routines_count,
             routines::routines_save,
@@ -1487,6 +1560,7 @@ pub fn run() {
             remote::remote_set_pr,
             remote::remote_set_tasks,
             remote::works::remote_set_work,
+            remote::works::remote_set_reply,
             remote::remote_set_push,
             remote::remote_push_test,
             remote::remote_push_clear,
@@ -1741,6 +1815,11 @@ pub fn run() {
             start_timer,
             stop_timer,
             set_task_time,
+            time_by_day,
+            task_prep::task_prep_view,
+            task_prep::task_prep_start,
+            task_prep::task_prep_cancel,
+            task_prep::task_prep_apply,
             task_queue::task_queue_add,
             task_queue::task_queue_pause,
             task_queue::task_queue_stop,
@@ -1964,6 +2043,7 @@ pub fn run() {
                 let _ = tasks::stop_timer(&state.db.lock().unwrap(), now());
                 routines::shutdown(&state);
                 state.harness.shutdown();
+                state.task_prep.shutdown();
                 state.task_queue.close();
                 state.work_talks.shutdown();
                 state.harness_runs.shutdown();

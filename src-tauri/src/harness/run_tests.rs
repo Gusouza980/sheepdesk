@@ -179,6 +179,18 @@ fn uma_fase_por_vez_e_depois_o_resto() {
 }
 
 #[test]
+fn vai_so_ate_a_parada_do_plano() {
+    let lab = Lab::new();
+    let id = lab.start(Options { until: 2, ..options() }).unwrap();
+    lab.wait();
+    let run = lab.get(id);
+    assert_eq!((run.first, run.last, run.status.as_str()), (1, 2, "done"));
+    assert_eq!(run.done, BTreeSet::from([1, 2]));
+    assert!(lab.temp.read("bin/args").contains("--to\n2\n"));
+    assert!(lab.start(Options { until: 9, ..options() }).is_err());
+}
+
+#[test]
 fn parar_encerra_tudo_e_a_sobra_nao_se_perde() {
     let lab = Lab::new();
     lab.mode("trava");
