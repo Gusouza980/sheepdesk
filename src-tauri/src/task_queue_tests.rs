@@ -98,6 +98,7 @@ impl Host for Lab {
     fn say(&self, id: &str, text: String) -> Result<(), String> {
         let dir = sessions::get_session(&self.0.db.lock().unwrap(), id)?.worktree_path;
         let launch = Launch {
+            images: None,
             claude: if self.0.real { crate::ai::find_tool("claude").unwrap() } else { Tool { runner: Runner::Native, path: self.0.root.join("bin/claude").to_string_lossy().into() } },
             runner: Runner::Native, dir: dir.clone(), host: dir, home: self.home(), shared: false, from_issue: false, idle: Duration::from_secs(120), tests_limit: Duration::from_secs(20),
         };

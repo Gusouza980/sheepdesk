@@ -8612,3 +8612,147 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .flow-steps p { margin: 0; }
 .flow-steps p + p { margin-top: 6px; }
 .q-end { justify-content: flex-end; }
+
+/* Anotar tarefa: a janelinha do atalho */
+.quick-note {
+  height: 100vh;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--panel);
+}
+
+.note-title {
+  font-size: 15px;
+}
+
+.note-text {
+  flex: 1;
+  min-height: 70px;
+  resize: none;
+}
+
+.task-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.task-image {
+  position: relative;
+}
+
+.task-image > .ghost {
+  padding: 0;
+  height: auto;
+  min-height: 0;
+}
+
+.task-image img {
+  display: block;
+  height: 64px;
+  max-width: 150px;
+  object-fit: cover;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+}
+
+/* Na janelinha dá para reconhecer o print sem abrir. */
+.quick-note .task-image:not(.is-open) img {
+  height: 110px;
+  max-width: 220px;
+}
+
+.task-image.is-open {
+  flex-basis: 100%;
+}
+
+.task-image.is-open img {
+  height: auto;
+  max-height: 50vh;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.task-image-x {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: var(--panel);
+}
+
+.toast-actions {
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.err-item { display: flex; align-items: center; }
+.err-item .err-row { flex: 1; min-width: 0; }
+.err-to { flex: none; margin-right: 12px; }
+
+/* Preparar tarefas */
+.prep-pick { max-height: 40vh; overflow: auto; }
+.prep-pick > li { padding: 6px 0; }
+.prep-pick .check { margin: 0; }
+.prep-why { margin: 0; }
+.prep-ask { display: grid; gap: 4px; }
+.prep-place { margin-right: 8px; overflow-wrap: anywhere; }
+.prep-now { white-space: pre-line; overflow-wrap: anywhere; }
+.prep-parts { display: grid; gap: 10px; margin: 0; padding-left: 20px; }
+.prep-parts textarea { width: 100%; margin-top: 6px; }
+.tag.prep-ready { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.tag.prep-unclear, .tag.prep-big { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
+.prep-ask textarea { min-height: 56px; }
+
+/* Comandos de voz: a janelinha. */
+.voice-window {
+  min-height: 100vh;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--panel);
+  outline: none;
+}
+
+.voice-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.voice-mic {
+  --level: 0;
+  width: 68px;
+  height: 68px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--muted);
+  background: var(--panel-3);
+}
+
+/* O anel acompanha o volume: mostra que o microfone está ouvindo de verdade. */
+.voice-mic.on {
+  color: var(--accent);
+  box-shadow: 0 0 0 calc(2px + var(--level) * 16px) var(--accent-soft-2);
+  transition: box-shadow 90ms linear;
+}
+
+.voice-option {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 10px;
+}

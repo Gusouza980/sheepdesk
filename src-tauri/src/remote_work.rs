@@ -12,6 +12,7 @@ use crate::harness::phone;
 use crate::ssh::cut;
 use crate::work;
 use crate::work_ship as delivery;
+use crate::work_talk;
 use std::sync::atomic::AtomicBool;
 
 /// Ler o que a IA gastou percorre as sessões dela no disco: não a cada batida.
@@ -43,6 +44,8 @@ pub(super) enum WorkAction {
     Diff(String, String),
     Review(String),
     Ship(Ship),
+    /// `turn`: a hora da pergunta que a pessoa leu. Se a conversa andou, a resposta não vale.
+    Reply { id: String, turn: i64, text: String },
     Stop(i64),
 }
 
@@ -59,6 +62,13 @@ impl WorkAction {
                 Some(path) => Ok(WorkAction::Diff(id, path.into())),
                 None => Err(ts!("Arquivo inválido", "Invalid file").into()),
             }),
+            "work_reply" => (|| {
+                let text = pr::clean_text(params["text"].as_str().ok_or_else(bad)?, 8000, true)?;
+                if text.trim().is_empty() {
+                    return Err(ts!("Escreva a resposta.", "Write the answer.").into());
+                }
+                Ok(WorkAction::Reply { id: id()?, turn: params["turn"].as_i64().filter(|t| *t > 0).ok_or_else(bad)?, text })
+            })(),
             "run_stop" => params["run"].as_i64().filter(|r| *r > 0).map(WorkAction::Stop).ok_or_else(bad),
             "work_ship" => (|| {
                 let flag = |key: &str| params[key].as_bool().ok_or_else(bad);
@@ -81,6 +91,7 @@ impl WorkAction {
         match self {
             WorkAction::Review(id) => Some(tr!("Revisar o trabalho {id} com outra IA", "Review work {id} with another AI")),
             WorkAction::Ship(s) => Some(tr!("Enviar o trabalho {} para o PR", "Send work {} to the PR", s.id)),
+            WorkAction::Reply { id, .. } => Some(tr!("Responder à IA no trabalho {id}", "Answer the AI in work {id}")),
             WorkAction::Stop(run) => Some(tr!("Parar a execução {run}", "Stop run {run}")),
             _ => None,
         }
@@ -93,6 +104,16 @@ fn https(url: &str) -> Option<&str> {
 
 fn pull_json(p: &work::PullRef) -> Value {
     json!({ "number": p.number, "title": cut(&p.title, 300), "url": https(&p.url), "state": p.state, "draft": p.draft, "ci": p.ci, "review": p.review })
+}
+
+/// A pergunta da IA, quando a conversa parou à espera da pessoa. `can`: dá para responder daqui; se a IA
+/// mexeu no histórico do Git, é preciso olhar no computador antes.
+fn ask_json(t: &work_talk::Talk) -> Option<Value> {
+    if t.status != "waiting" {
+        return None;
+    }
+    let text = if t.summary.trim().is_empty() { &t.error } else { &t.summary };
+    Some(json!({ "turn": t.updated_at, "why": t.why, "can": t.why != "moved", "text": cut(&hide_secrets(text), 6000) }))
 }
 
 /// O trabalho em poucas linhas. A etapa é a de terminal fechado, a não ser que o ralph esteja nele.
@@ -120,6 +141,7 @@ fn brief(v: &sessions::AiSessionView) -> Value {
         "review": v.work.review,
         "findings": v.work.findings,
         "pull": v.work.pull.as_ref().map(pull_json),
+        "ask": v.work.talk.as_ref().and_then(ask_json),
         "updated_at": v.updated_at,
     })
 }
@@ -246,6 +268,15 @@ impl App {
                 let pull = delivery::ship(self, &s.id, &s.token, s.leave_out, &s.title, &s.body, s.draft)?;
                 Ok(json!({ "pull": pull_json(&pull) }))
             }
+            WorkAction::Reply { id, turn, text } => {
+                owned(self, local, id)?;
+                let talk = work_talk::find(&self.db.lock().unwrap(), id)?;
+                if !talk.as_ref().and_then(ask_json).is_some_and(|q| q["can"] == true && q["turn"] == *turn) {
+                    return Err(ts!("A conversa mudou desde que você abriu. Leia de novo antes de responder.", "The conversation changed since you opened it. Read it again before answering.").into());
+                }
+                work_talk::answer(self, id, text)?;
+                Ok(json!({ "sent": true }))
+            }
             WorkAction::Stop(run) => phone::stop(self, local, *run).map(|_| json!({ "stopping": run })),
         }
     }
@@ -289,6 +320,54 @@ impl Remote {
     }
 }
 
+impl Remote {
+    /// A IA parou com uma pergunta. O aviso não leva o texto: a tela de bloqueio do celular é pública.
+    pub(crate) fn ask_news(&self, local: i64, id: &str, turn: i64, name: &str) -> Option<std::thread::JoinHandle<()>> {
+        if !self.config().work.contains(&local) {
+            return None;
+        }
+        let link = self.project_link(local, &format!("/trabalho/{id}/resumo"));
+        let notice = push::Notice { kind: push::Kind::Ia, title: ts!("A IA precisa de você", "The AI needs you").into(), project: Some(name.into()), tag: format!("pergunta-{id}"), link, only: None };
+        self.notify(notice, Some((format!("pergunta:{id}:{turn}"), 24 * 3600)))
+    }
+}
+
+/// Responder à IA pelo celular, por projeto (precisa dos trabalhos liberados). Desligada por padrão.
+#[tauri::command]
+pub async fn remote_set_reply(app: State<'_, App>, id: i64, allowed: bool) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let remote = &a.remote;
+        let config = remote.config();
+        let Some(uuid) = config.projects.get(&id).cloned() else {
+            return Err(ts!("Libere o projeto antes", "Allow the project first").into());
+        };
+        if allowed && !config.work.contains(&id) {
+            return Err(ts!("Marque \"Acompanhar execuções e trabalhos\" neste projeto antes", "Check \"Follow runs and work\" on this project first").into());
+        }
+        remote.update(|c| {
+            if allowed {
+                c.reply.insert(id);
+            } else {
+                c.reply.remove(&id);
+            }
+        })?;
+        let row = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "reply_enabled": allowed }));
+        if let (Err(e), true) = (&row, allowed) {
+            // Banco antigo: a chave não fica ligada pela metade.
+            remote.update(|c| {
+                c.reply.remove(&id);
+            })?;
+            return Err(e.clone());
+        }
+        if !allowed {
+            remote.rest("DELETE", &format!("pr_requests?project_id=eq.{uuid}&kind=eq.work_reply"), Value::Null)?;
+        }
+        remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), ts!("trabalhos pelo celular", "work from the phone"), ts!("Responder à IA pelo celular", "Answer the AI from the phone"), on_off(allowed), here());
+        Ok(status_of(remote))
+    })
+    .await
+}
+
 /// Trabalhos e execuções pelo celular, por projeto (precisa dos PRs liberados). Desligada por padrão.
 #[tauri::command]
 pub async fn remote_set_work(app: State<'_, App>, id: i64, allowed: bool) -> Result<Status, String> {
@@ -306,6 +385,7 @@ pub async fn remote_set_work(app: State<'_, App>, id: i64, allowed: bool) -> Res
                 c.work.insert(id);
             } else {
                 c.work.remove(&id);
+                c.reply.remove(&id);
             }
         })?;
         let info = if allowed { remote.work_info(&a, id) } else { Value::Null };
@@ -318,7 +398,8 @@ pub async fn remote_set_work(app: State<'_, App>, id: i64, allowed: bool) -> Res
             return Err(e.clone());
         }
         if !allowed {
-            remote.rest("DELETE", &format!("pr_requests?project_id=eq.{uuid}&kind=in.(works,work,work_diff,work_review,work_ship,run_stop)"), Value::Null)?;
+            remote.rest("DELETE", &format!("pr_requests?project_id=eq.{uuid}&kind=in.(works,work,work_diff,work_review,work_ship,work_reply,run_stop)"), Value::Null)?;
+            let _ = remote.rest("PATCH", &format!("remote_projects?id=eq.{uuid}"), json!({ "reply_enabled": false }));
         }
         remote.audit(&a.project(id).map(|p| p.name).unwrap_or_default(), ts!("trabalhos pelo celular", "work from the phone"), ts!("Acompanhar execuções e trabalhos pelo celular", "Follow runs and work from the phone"), on_off(allowed), here());
         Ok(status_of(remote))
@@ -345,6 +426,10 @@ mod tests {
             ("work", json!({ "id": "x".repeat(101) })),
             ("work_diff", json!({ "id": "ai-1-2", "path": "../x" })),
             ("work_diff", json!({ "id": "ai-1-2", "path": "/etc/passwd" })),
+            ("work_reply", json!({ "id": "ai-1-2", "turn": 5, "text": "  " })),
+            ("work_reply", json!({ "id": "ai-1-2", "turn": "5", "text": "sim" })),
+            ("work_reply", json!({ "id": "../x", "turn": 5, "text": "sim" })),
+            ("work_reply", json!({ "id": "ai-1-2", "turn": 5, "text": "x".repeat(8001) })),
             ("run_stop", json!({ "run": 0 })),
             ("run_stop", json!({ "run": "3" })),
             ("work_ship", ship("token", json!("curto"))),

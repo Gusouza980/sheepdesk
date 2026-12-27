@@ -7,8 +7,8 @@
 //! Dois laços: um põe na fila o que chegou a hora, o outro roda a fila, uma execução por vez. Os
 //! limites são conferidos em `run.rs`, logo antes da chamada à IA.
 
-mod collect;
-mod free;
+pub(crate) mod collect;
+pub(crate) mod free;
 mod run;
 mod store;
 

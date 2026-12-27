@@ -113,7 +113,7 @@ const WORKS = (() => {
     const b = el("button", { type: "button", className: "task-card", onclick: () => k.go({ name: "work", pid, id: t.id, tab: "resumo" }) }, [
       el("span", { className: "t-title clamp2", textContent: t.title }),
       el("span", { className: "muted small-t", textContent: known(msg(`work.why.${t.why}`)) }),
-      el("span", { className: "f-marks" }, [stepChip(t), t.pull ? chip(`PR #${t.pull.number}`, "review") : null, el("span", { className: "branch muted", textContent: t.branch })]),
+      el("span", { className: "f-marks" }, [stepChip(t), t.ask ? chip(msg("ask.title"), "stopped") : null, t.pull ? chip(`PR #${t.pull.number}`, "review") : null, el("span", { className: "branch muted", textContent: t.branch })]),
     ]);
     b.dataset.key = `work:${t.id}`;
     return el("li", {}, [b]);
@@ -196,8 +196,63 @@ const WORKS = (() => {
 
   const fact = (label, value, more) => el("div", { className: "kv" }, [el("span", { className: "label", textContent: label }), el("span", { textContent: [value, more].filter(Boolean).join(" · ") })]);
 
+  // ---------------- Responder à IA ----------------
+
+  const answers = new Map();    // o que foi escrito e ainda não foi enviado, por pergunta
+
+  function askCard(k, w, d) {
+    const on = !!w.project.reply_enabled, can = on && d.ask.can;
+    const b = can ? el("button", { type: "button", className: "primary big", disabled: !w.on, textContent: msg("ask.reply"), attrs: { "aria-haspopup": "dialog" }, onclick: () => replySheet(k, w, d) }) : null;
+    if (b) b.dataset.key = "work:reply";
+    return el("section", { className: "ask-card stack", attrs: { "aria-label": msg("ask.title") } }, [
+      el("b", { textContent: msg("ask.title") }),
+      d.ask.text ? k.md(d.ask.text, 6000) : null,
+      b || el("p", { className: "hint", textContent: msg(on ? "ask.onPc" : "ask.off") }),
+    ]);
+  }
+
+  function replySheet(k, w, d) {
+    const pid = w.project.id, q = d.ask, draft = `${d.id}:${q.turn}`;
+    const s = { sending: false, error: "" };
+    const text = el("textarea", { rows: 6, maxLength: 8000, value: answers.get(draft) || "", placeholder: msg("ask.hint"), attrs: { "aria-label": msg("ask.answer") } });
+    text.oninput = () => answers.set(draft, text.value);
+    const redraw = () => { document.activeElement?.blur?.(); if (sheet) renderSheet(true); };
+    function send() {
+      if (!text.value.trim()) { s.error = msg("ask.need"); redraw(); return; }
+      s.sending = true; s.error = "";
+      redraw();
+      const undo = (why) => { s.sending = false; s.error = why || msg("ask.failed"); redraw(); };
+      k.ask(w.project, "work_reply", { id: d.id, turn: q.turn, text: text.value.trim() }, `work_reply:${pid}`, () => {
+        answers.delete(draft);
+        toast(msg("ask.sent"));
+        closeSheet();
+        k.expire(listKey(pid));
+        reload(k, pid, d.id);
+      }, undo).catch((e) => undo(e.message));
+    }
+    openSheet(() => {
+      text.disabled = s.sending;
+      return {
+        title: msg("ask.reply"),
+        subtitle: d.title,
+        tall: true,
+        body: el("div", { className: "pad stack" }, [
+          q.text ? k.md(q.text, 6000) : null,
+          text,
+          el("p", { className: "hint", textContent: msg("ask.sendHint") }),
+          s.error ? el("div", { className: "err-box", attrs: { role: "alert" }, textContent: s.error }) : null,
+        ]),
+        footer: el("div", { className: "row actions" }, [
+          el("button", { type: "button", className: "secondary", textContent: msg("common.cancel"), disabled: s.sending, onclick: closeSheet }),
+          el("button", { type: "button", className: "primary" + (s.sending ? " busy" : ""), disabled: s.sending || !k.where(pid)?.on, attrs: s.sending ? { "aria-busy": "true" } : {}, onclick: send }, [el("span", { textContent: msg("ask.send") })]),
+        ]),
+      };
+    }, { opener: "work:reply", tall: true });
+  }
+
   function summaryTab(k, w, d) {
     const out = [], ship = d.ship, pull = d.pull;
+    if (d.ask) out.push(askCard(k, w, d));
     if (d.task) out.push(fact(msg("work.task"), d.task));
     if (d.issue) out.push(k.extLink(d.issue.url, `Issue #${d.issue.number}`));
     out.push(fact(msg("work.tests"), known(msg(`work.mark.${d.tests}`)), d.tests_label));
@@ -363,12 +418,12 @@ const WORKS = (() => {
     }
   }
 
-  function clear() { stopping.clear(); lastLive.clear(); }
+  function clear() { stopping.clear(); lastLive.clear(); answers.clear(); }
 
   return {
     TABS, summary, kick, clear,
     keys: (route) => route.name === "works" ? [listKey(route.pid)] : [workKey(route.pid, route.id), reviewKey(route.pid)],
-    snapshot: (project) => [project?.work_enabled, liveRun(project), [...stopping]],
+    snapshot: (project) => [project?.work_enabled, project?.reply_enabled, liveRun(project), [...stopping]],
     screen: (k, w, route) => route.name === "works" ? listScreen(k, w) : workScreen(k, w, route),
   };
 })();

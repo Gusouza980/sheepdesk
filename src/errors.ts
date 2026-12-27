@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import type { AiSessionView } from "./AiSessionsTab";
 import { notify } from "./notifications";
 import type { Environment, Server } from "./servers";
-import { tr } from "./i18n";
+import { list, tr } from "./i18n";
 
 export type ErrorStatus = "open" | "resolved" | "ignored";
 export type ErrorItem = {
@@ -26,6 +26,8 @@ export type ErrorItem = {
   first_at: number;
   last_at: number;
   session_id: string | null;
+  /** A tarefa criada a partir dele. */
+  task_id: number | null;
 };
 export type ErrorCounts = { new: number; back: number; watching: boolean };
 export type ErrorList = { items: ErrorItem[]; counts: ErrorCounts; stopped: string[] };
@@ -70,6 +72,8 @@ export const errorsApi = {
   watchProject: (id: number, docker: boolean, paths: string[]) => invoke<void>("errors_watch_project", { id, docker, paths }),
   watchServer: (id: number, sources: string[]) => invoke<void>("errors_watch_server", { id, sources }),
   notices: (on: boolean) => invoke<void>("errors_notices", { on }),
+  offers: (ids: number[]) => invoke<{ id: number; name: string; docker: boolean; paths: string[] }[]>("errors_offers", { ids }),
+  task: (id: number, projectId: number, title: string, notes: string) => invoke<{ task: number; created: boolean }>("errors_task", { id, projectId, title, notes }),
   check: () => invoke<void>("errors_check"),
 };
 
@@ -89,7 +93,8 @@ export function useErrorCount(open: () => void) {
   useEffect(() => {
     const offs = [
       listen("errors-open", open),
-      listen<{ title: string; body: string }>("errors-notice", ({ payload }) => notify(payload.title, payload.body, "warn")),
+      listen<{ title: string; body: string; id?: number }>("errors-notice", ({ payload: { title, body, id } }) =>
+        notify(title, body, "warn", id ? [{ label: tr.errors.createTask, run: () => void toTask(id, open) }, { label: tr.errors.seeNow, run: open }] : [{ label: tr.errors.seeNow, run: open }])),
     ].map((p) => p.catch(() => () => {}));
     return () => offs.forEach((p) => void p.then((off) => off()));
   }, [open]);
@@ -117,4 +122,39 @@ export function errorTask(e: ErrorDetail) {
     title: title.length > 120 ? title.slice(0, 119) + "…" : title,
     notes: [tr.errors.taskNotes(e.name, e.count), e.place, "```\n" + e.sample.replace(/```/g, "'''").slice(0, 3000) + "\n```"].filter(Boolean).join("\n\n"),
   };
+}
+
+/** Um erro vira tarefa num clique. Quando falta escolher o projeto, abre a central. */
+export async function toTask(id: number, choose?: () => void) {
+  try {
+    const e = await errorsApi.detail(id);
+    if (e.projects.length !== 1) return choose?.();
+    await makeTask(e, e.projects[0].id);
+  } catch (x) {
+    notify(tr.errors.taskFailed, String(x), "danger");
+  }
+}
+
+export async function makeTask(e: ErrorDetail, project: number) {
+  const t = errorTask(e);
+  const { created } = await errorsApi.task(e.id, project, t.title, t.notes);
+  notify(created ? tr.errors.taskCreated : tr.errors.taskExists, t.title, created ? "success" : "info");
+}
+
+/** Depois de subir: oferece vigiar os projetos sobre os quais ainda não há resposta. Nada liga sozinho. */
+export async function offerWatch(ids: number[]) {
+  const found = await errorsApi.offers(ids).catch(() => []);
+  if (!found.length) return;
+  const answer = (on: boolean) => async () => {
+    try {
+      for (const p of found) await errorsApi.watchProject(p.id, on && p.docker, on ? p.paths : []);
+      if (on) notify(tr.errors.offerOn, tr.errors.offerOnText, "success");
+    } catch (e) {
+      notify(tr.errors.offerFailed, String(e), "danger");
+    }
+  };
+  notify(tr.errors.offerTitle(list(found.map((p) => p.name))), tr.errors.offerText, "info", [
+    { label: tr.errors.offerYes, run: () => void answer(true)() },
+    { label: tr.errors.offerNo, run: () => void answer(false)() },
+  ]);
 }

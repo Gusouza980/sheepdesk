@@ -126,7 +126,8 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     db.execute_batch(crate::org::PROGRESS_SCHEMA).map_err(err)?;
     db.execute_batch(crate::org::ALERTS_SCHEMA).map_err(err)?;
     db.execute_batch(crate::team_review::SCHEMA).map_err(err)?;
-    db.execute_batch(crate::errors::SCHEMA).map_err(err)?;
+    crate::errors::prepare(&db)?;
+    crate::task_prep::prepare(&db)?;
     db.execute_batch(crate::routines::SCHEMA).map_err(err)?;
     crate::harness::prepare(&db)?;
     Ok(db)

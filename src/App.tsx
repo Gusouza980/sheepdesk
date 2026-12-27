@@ -30,11 +30,12 @@ import Sparkline from "./Sparkline";
 import type { DigestItem } from "./DigestScreen";
 import type { AiHubTab } from "./AiHub";
 import type { AiSessionView, InitialLaunch } from "./AiSessionsTab";
-import { useErrorCount } from "./errors";
+import { offerWatch, useErrorCount } from "./errors";
 import { useRoutineCount } from "./routines";
 import { needsAnswer, stageOf } from "./job";
 import type { SnippetItem } from "./SnippetsModal";
 import type { ActiveTunnel } from "./TunnelModal";
+import type { VoiceCmd } from "./voice";
 import { dismissToast, notify, notifyAway, useToasts } from "./notifications";
 import { serversApi, type Server } from "./servers";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
@@ -81,6 +82,7 @@ import {
   IconColumns,
   IconCommand,
   IconCpu,
+  IconEdit,
   IconDatabase,
   IconEnv,
   IconExternalLink,
@@ -94,6 +96,7 @@ import {
   IconServer,
   IconSettings,
   IconOverview,
+  IconMic,
   IconPause,
   IconPlay,
   IconPlug,
@@ -118,6 +121,7 @@ import {
 import { useHarnessNotices } from "./harness";
 import { openTalk, useOpenTalk, useTalkNotices } from "./talk";
 import { useQueueNotices } from "./queue";
+import { usePrepNotices } from "./TaskPrep";
 import { useInboxCount } from "./inbox";
 import { isBackendMessage, language, tr } from "./i18n";
 
@@ -190,6 +194,7 @@ export default function App() {
   useHarnessNotices(useCallback((id: number) => names.current.get(id) ?? "", []));
   useTalkNotices();
   useQueueNotices();
+  usePrepNotices();
   const talking = useOpenTalk();
   /** Muda a cada clique no aviso ou num resultado do resumo. `run`: o resultado a abrir. */
   const [routinesHome, setRoutinesHome] = useState<{ n: number; run?: number }>({ n: 0 });
@@ -456,8 +461,9 @@ export default function App() {
     }
   }, [store.tasks]);
 
-  /** Executa uma ação marcando o projeto como ocupado e atualizando no final. */
-  async function act(id: number, work: () => Promise<void>) {
+  /** Executa uma ação marcando o projeto como ocupado e atualizando no final. Devolve o erro, ou vazio. */
+  async function act(id: number, work: () => Promise<unknown>): Promise<string> {
+    let failed = "";
     setBusy((b) => new Set(b).add(id));
     setError("");
     try {
@@ -465,6 +471,7 @@ export default function App() {
     } catch (e) {
       // Cancelar foi escolha do usuário: não é uma falha.
       if (!isBackendMessage(e, "composeCanceled")) setFailure({ text: String(e), project: id });
+      failed = String(e);
     }
     await reload(true);
     setBusy((b) => {
@@ -472,18 +479,21 @@ export default function App() {
       next.delete(id);
       return next;
     });
+    return failed;
   }
 
   /** `environment`: depois de subir, abre também os comandos salvos do projeto. */
-  async function start(id: number, service: string | null, environment = false) {
+  async function start(id: number, service: string | null, environment = false): Promise<Conflict[]> {
     // Sem compose não há o que subir: "Iniciar ambiente" só abre os comandos salvos.
     const target = data?.projects.find((p) => p.id === id);
     const conflicts = target && !usesDocker(target) ? [] : await api.up(id, service);
     setPending(conflicts.length ? { id, service, environment, conflicts } : null);
+    if (!conflicts.length && target && usesDocker(target)) void offerWatch([id]);
     if (!conflicts.length && environment) {
       await runSavedCommands(id);
       setTab("terminals");
     }
+    return conflicts;
   }
 
   const up = (id: number, service: string | null) => act(id, () => start(id, service));
@@ -558,6 +568,7 @@ export default function App() {
       }
     }
     setPending(blocked);
+    void offerWatch(start.filter(usesDocker).map((p) => p.id));
     setError(problems.join("\n"));
     await reload(true);
     setBusy((b) => new Set([...b].filter((id) => !ids.includes(id))));
@@ -597,6 +608,41 @@ export default function App() {
     if (launch) setAiLaunch(launch);
     setScreen("ai-hub");
   };
+
+  /** Um comando de voz já entendido (e confirmado, quando precisa). Usa os mesmos caminhos dos botões. */
+  async function runVoice(cmd: VoiceCmd) {
+    if (cmd.action === "screen") {
+      if (cmd.screen === "overview") openProject(null);
+      else if (cmd.screen === "ai-hub") openAiHub();
+      else if (cmd.screen === "routines") openRoutines();
+      else setScreen(cmd.screen as typeof screen);
+      return;
+    }
+    const p = data?.projects.find((x) => x.id === cmd.project);
+    if (!p) return notifyAway(tr.voice.failed, tr.voice.projectGone, "danger");
+    if (cmd.action === "open") return openProject(p.id);
+    if (!usesDocker(p)) return notifyAway(tr.voice.failed, tr.voice.noDocker(p.name), "warn");
+    if (cmd.action === "logs") {
+      openProject(p.id);
+      return setTab("logs");
+    }
+    if (busy.has(p.id)) return notifyAway(tr.voice.failed, tr.voice.busy(p.name), "warn");
+    let blocked = false;
+    const failed = await act(p.id, cmd.action === "up" ? async () => void (blocked = (await start(p.id, null)).length > 0) : () => api.down(p.id));
+    // Porta ocupada: a pergunta de sempre aparece na janela principal.
+    if (blocked) void invoke("voice_show_main");
+    else if (failed) notifyAway(tr.voice.failed, `${p.name}: ${failed}`, "danger");
+    else notifyAway(p.name, cmd.action === "up" ? tr.voice.isUp : tr.voice.isDown, "success");
+  }
+  const voiceNow = useRef(runVoice);
+  voiceNow.current = runVoice;
+  useEffect(() => {
+    const off = listen<VoiceCmd>("voice-run", (e) => void voiceNow.current(e.payload)).catch(() => () => {});
+    return () => void off.then((f) => f());
+  }, []);
+  // "Suba os containers", sem nome, vale para o projeto aberto.
+  const openId = project?.id ?? null;
+  useEffect(() => void invoke("voice_here", { project: openId }).catch(() => {}), [openId]);
 
   function executeSnippet(snippet: SnippetItem, resolvedCommand?: string, targetProjectId?: number | null) {
     if (!resolvedCommand && snippet.variables.length > 0) {
@@ -733,6 +779,8 @@ export default function App() {
       { id: "act:timesheet", group: tr.app.productivity, label: tr.common.timesheetWeeklyReport, icon: <IconClock size={15} />, run: () => setTimesheetOpen(true) },
       { id: "act:workspaces", group: tr.app.organization, label: tr.app.manageWorkspaces, icon: <IconLayers size={15} />, run: () => setWorkspaceModalOpen(true) },
       { id: "act:standup", group: tr.app.productivity, label: tr.app.dailyStandupWithAi, icon: <IconSparkles size={15} />, run: () => setStandupOpen(true) },
+      { id: "act:note", group: tr.app.productivity, label: tr.quickNote.title, hint: tr.quickNote.about, icon: <IconEdit size={15} />, run: () => void invoke("note_open") },
+      { id: "act:voice", group: tr.app.productivity, label: tr.voice.title, hint: tr.voice.hint, icon: <IconMic size={15} />, run: () => void invoke("voice_listen") },
       { id: "act:cleanup", group: "Docker", label: tr.app.dockerDiskCleanupPrune, icon: <IconArchive size={15} />, run: () => setCleanupOpen(true) },
       { id: "act:add-proj", group: tr.common.project, label: tr.app.addNewProject, icon: <IconPlus size={15} />, run: () => setAdding(true) },
       { id: "act:reload", group: tr.app.system, label: tr.app.refreshDockerStatus, icon: <IconRefresh size={15} />, run: () => reload(true) },
@@ -1335,10 +1383,6 @@ export default function App() {
                 }}
                 startWork={(launch) => openAiHub("sessions", launch)}
                 explain={setExplaining}
-                createTask={async (id, title, notes) => {
-                  await api.addTask(id, title, notes);
-                  await store.reload();
-                }}
               />
             )}
 
@@ -2655,6 +2699,11 @@ function ToastStack() {
           <div className="grow">
             <strong>{t.title}</strong>
             {t.body && <div className="muted small wrap">{t.body}</div>}
+            {t.actions && (
+              <div className="row toast-actions">
+                {t.actions.map((a, i) => <button key={a.label} type="button" className={i ? "ghost" : "primary"} onClick={() => { dismissToast(t.id); a.run(); }}>{a.label}</button>)}
+              </div>
+            )}
           </div>
           <button type="button" className="ghost icon-btn" aria-label={tr.app.dismissNotice} onClick={() => dismissToast(t.id)}>
             <IconX size={13} />

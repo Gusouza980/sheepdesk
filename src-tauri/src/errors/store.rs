@@ -299,6 +299,8 @@ pub struct Group {
     pub first_at: i64,
     pub last_at: i64,
     pub session_id: Option<String>,
+    /// A tarefa criada a partir deste erro.
+    pub task_id: Option<i64>,
 }
 
 impl Group {
@@ -307,7 +309,7 @@ impl Group {
     }
 }
 
-const FIELDS: &str = "id, owner, owner_id, source, kind, message, place, sample, status, mark, at_least, count, first_at, last_at, session_id";
+const FIELDS: &str = "id, owner, owner_id, source, kind, message, place, sample, status, mark, at_least, count, first_at, last_at, session_id, task_id";
 
 fn group_row(r: &rusqlite::Row) -> rusqlite::Result<Group> {
     Ok(Group {
@@ -326,6 +328,7 @@ fn group_row(r: &rusqlite::Row) -> rusqlite::Result<Group> {
         first_at: r.get(12)?,
         last_at: r.get(13)?,
         session_id: r.get(14)?,
+        task_id: r.get(15)?,
     })
 }
 
@@ -365,6 +368,25 @@ pub fn set_status(db: &Connection, id: i64, status: &str, now: i64) -> Result<()
         0 => group(db, id).map(|_| ()),
         _ => Ok(()),
     }
+}
+
+/// Liga o erro à tarefa que vai resolvê-lo. A pessoa já o viu.
+pub fn set_task(db: &Connection, id: i64, task: i64) -> Result<(), String> {
+    db.execute("UPDATE error_groups SET task_id = ?2, mark = '' WHERE id = ?1", params![id, task]).map(|_| ()).map_err(err)
+}
+
+/// Desliga dos erros as tarefas que não existem mais: o SQLite reaproveita os números.
+pub fn drop_tasks(db: &Connection) -> Result<(), String> {
+    db.execute("UPDATE error_groups SET task_id = NULL WHERE task_id IS NOT NULL AND task_id NOT IN (SELECT id FROM tasks)", []).map(|_| ()).map_err(err)
+}
+
+/// Bancos de versões anteriores não têm a tarefa do erro.
+pub fn prepare(db: &Connection) -> Result<(), String> {
+    db.execute_batch(SCHEMA).map_err(err)?;
+    if db.prepare("SELECT task_id FROM error_groups").is_err() {
+        db.execute("ALTER TABLE error_groups ADD COLUMN task_id INTEGER", []).map_err(err)?;
+    }
+    Ok(())
 }
 
 /// A pessoa abriu o erro: ele deixa de contar como novo.

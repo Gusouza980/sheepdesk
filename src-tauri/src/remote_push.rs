@@ -86,6 +86,7 @@ pub(super) fn valid_link(link: &str) -> bool {
                 && match tail.as_slice() {
                     [] => true,
                     ["prs"] | ["trabalhos"] => true,
+                    ["trabalho", id, "resumo"] => (1..=100).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
                     ["pr", n, tab] => n.parse::<u32>().is_ok_and(|n| n >= 1) && matches!(*tab, "resumo" | "arquivos" | "review"),
                     ["tarefas", col] => matches!(*col, "a-fazer" | "andamento" | "revisao" | "concluido"),
                     _ => false,
@@ -572,6 +573,9 @@ mod tests {
         remote.run_news(&run, "done", "loja").unwrap().join().unwrap();
         let sent = pushes(&seen);
         assert_eq!(sent.len(), 2);
+        remote.ask_news(7, "ai-1-2", 5, "loja").unwrap().join().unwrap();
+        assert!(remote.ask_news(7, "ai-1-2", 5, "loja").is_none(), "a mesma pergunta avisa uma vez");
+        assert_eq!(decrypt(&pushes(&seen)[2].2)["url"], format!("#/p/{PROJ}/trabalho/ai-1-2/resumo"));
         let last = decrypt(&sent[1].2);
         assert_eq!((last["title"].as_str(), last["body"].as_str()), (Some("Execução das fases concluída"), Some("loja")));
         assert_eq!(last["url"], format!("#/p/{PROJ}/trabalhos"));
@@ -638,10 +642,10 @@ mod tests {
 
     #[test]
     fn links_so_para_telas_do_app() {
-        for ok in ["#/", "#/resumo", &format!("#/p/{PROJ}"), &format!("#/p/{PROJ}/pr/12/resumo"), &format!("#/p/{PROJ}/tarefas/andamento"), &format!("#/p/{PROJ}/prs")] {
+        for ok in ["#/", "#/resumo", &format!("#/p/{PROJ}"), &format!("#/p/{PROJ}/pr/12/resumo"), &format!("#/p/{PROJ}/tarefas/andamento"), &format!("#/p/{PROJ}/prs"), &format!("#/p/{PROJ}/trabalho/ai-1-2/resumo")] {
             assert!(valid_link(ok), "{ok}");
         }
-        for bad in ["", "#/resumo/x", "https://evil.com", "javascript:alert(1)", "#/p/x/pr/1/resumo", &format!("#/p/{PROJ}/pr/0/resumo"), &format!("#/p/{PROJ}/pr/1/<b>"), &format!("#/p/{PROJ}/../x"), "//evil.com"] {
+        for bad in ["", "#/resumo/x", "https://evil.com", "javascript:alert(1)", "#/p/x/pr/1/resumo", &format!("#/p/{PROJ}/pr/0/resumo"), &format!("#/p/{PROJ}/pr/1/<b>"), &format!("#/p/{PROJ}/../x"), &format!("#/p/{PROJ}/trabalho/<b>/resumo"), "//evil.com"] {
             assert!(!valid_link(bad), "{bad}");
         }
     }

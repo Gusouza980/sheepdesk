@@ -1,5 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import LanguageSettings from "./LanguageSettings";
+import NoteSettings from "./NoteSettings";
+import VoiceSettings from "./VoiceSettings";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Action, AI_INSTALL, ai, AiKind, CliStatus, GitHubStatus, Provider, Settings, SettingsView } from "./ai";
 import ConfigBackup from "./ConfigBackup";
@@ -104,6 +106,10 @@ export default function AiSettings({ onImported, section, sectionShown, openWelc
       />
 
       <Doctor asked={target === "doctor"} goTo={setTarget} openWelcome={openWelcome} />
+
+      <NoteSettings />
+
+      <VoiceSettings />
 
       <section className="settings-section">
         <div className="section-head">

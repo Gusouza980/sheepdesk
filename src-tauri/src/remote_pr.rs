@@ -324,6 +324,9 @@ impl Remote {
         if matches!(action, PrAction::Work(_)) && !config.work.contains(&local) {
             return fail(ts!("Acompanhar execuções e trabalhos pelo celular não está liberado para este projeto neste computador", "Following runs and work from the phone is not allowed for this project on this computer"));
         }
+        if matches!(action, PrAction::Work(works::WorkAction::Reply { .. })) && !config.reply.contains(&local) {
+            return fail(ts!("Responder à IA pelo celular não está liberado para este projeto neste computador", "Answering the AI from the phone is not allowed for this project on this computer"));
+        }
         if let PrAction::TaskCreate(_) = action {
             let now = full::now();
             let mut created = self.pr.created.lock().unwrap();
@@ -855,14 +858,23 @@ mod tests {
         for (kind, params) in [("work_ship", ship), ("work_review", json!({ "id": "ai-1-2" })), ("run_stop", json!({ "run": 3 }))] {
             assert!(go(kind, params).contains(r#""status":"done""#), "{kind}");
         }
+        // Ver os trabalhos não basta para responder à IA.
+        let reply = json!({ "id": "ai-1-2", "turn": 5, "text": "resposta secreta" });
+        assert!(go("work_reply", reply.clone()).contains("não está liberado"));
+        let (base, seen) = server(claim("work_reply", reply), false);
+        let r = remote(base, true);
+        r.config.lock().unwrap().work.insert(7);
+        r.config.lock().unwrap().reply.insert(7);
+        r.poll_pr(&host).unwrap().unwrap().join().unwrap();
+        assert!(seen.lock().unwrap().join("\n").contains(r#""status":"done""#));
         // Começar uma execução não existe pelo celular.
         assert!(go("run_start", json!({ "run": 3 })).contains("Pedido inválido"));
-        assert_eq!(host.calls.lock().unwrap().len(), 4);
+        assert_eq!(host.calls.lock().unwrap().len(), 5);
         let audit = std::fs::read_to_string(remote(String::new(), true).audit_file()).unwrap_or_default();
-        for line in ["Enviar o trabalho ai-1-2 para o PR\tfeito\tcelular", "Revisar o trabalho ai-1-2 com outra IA\tfeito\tcelular", "Parar a execução 3\tfeito\tcelular"] {
+        for line in ["Enviar o trabalho ai-1-2 para o PR\tfeito\tcelular", "Revisar o trabalho ai-1-2 com outra IA\tfeito\tcelular", "Parar a execução 3\tfeito\tcelular", "Responder à IA no trabalho ai-1-2\tfeito\tcelular"] {
             assert!(audit.contains(line), "{line}: {audit}");
         }
-        assert!(!audit.contains("corpo secreto"));
+        assert!(!audit.contains("corpo secreto") && !audit.contains("resposta secreta"));
     }
 
     #[test]

@@ -68,7 +68,7 @@ export default function LaunchSession({
   useEffect(() => {
     if (!about) return;
     let on = true;
-    workApi.prompt(projectId, about.title, about.body, issue ?? null).then((text) => on && setPrompt((old) => old || text), (e) => on && setError(String(e)));
+    workApi.prompt(projectId, about.title, about.body, issue ?? null, initial?.taskId).then((text) => on && setPrompt((old) => old || text), (e) => on && setError(String(e)));
     return () => void (on = false);
   }, []);
   const { info, failed } = useFlowInfo(projectId, task);

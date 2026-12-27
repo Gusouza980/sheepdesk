@@ -134,6 +134,13 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
     ("assistant.rs", "comparação que aceita os dois idiomas", &["limite de uso", "limite de consultas", "Não encontrado no Git"]),
     ("clone.rs", "código de erro que a tela reconhece", &["sem-login"]),
     ("config_io.rs", "categoria gravada", &["geral"]),
+    ("quick_note.rs", "argumento da linha de comando", &["--nova-tarefa"]),
+    ("voice/hear.rs", "o que a pessoa fala: os comandos de voz são em português", &[
+        "suba o projeto", "troque o projeto", "abra o projeto", "crie uma tarefa", "cria uma tarefa", "nova tarefa", "visao geral", "resumo do dia", "tarefas", "erros",
+        "central de erros", "servidores", "para", "uma", "projeto", "projetos",
+    ]),
+    ("remote_push.rs", "endereço de uma tela do celular", &["trabalho"]),
+    ("remote_work.rs", "endereço de uma tela do celular", &["/trabalho/{id}/resumo"]),
     ("db.rs", "espaço inicial, gravado no banco", &["INSERT OR IGNORE INTO workspaces"]),
     ("digest.rs", "comparação que aceita os dois idiomas", &["não existe", "limite de consultas", "não encontrado", "permissão negada", "não foi possível falar"]),
     ("digest.rs", "ação gravada no uso de IA; público do resumo", &["resumo do dia", "computador"]),

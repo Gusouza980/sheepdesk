@@ -92,6 +92,7 @@ impl Lab {
         .unwrap();
         card_starts(&db, "s1", 1).unwrap();
         let launch = Launch {
+            images: None,
             claude: Tool { runner: Runner::Native, path: root.join("bin/claude").to_string_lossy().into() },
             runner: Runner::Native, dir: path.clone(), host: path, home: root.join("bin/home"), shared, from_issue: false, idle: Duration::from_secs(20), tests_limit: Duration::from_secs(20),
         };

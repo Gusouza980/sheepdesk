@@ -230,6 +230,8 @@ pub struct Launch {
     pub shared: bool,
     /// O pedido traz texto de outras pessoas.
     pub from_issue: bool,
+    /// A pasta com as capturas da tarefa, quando há: a IA só as abre com esta permissão.
+    pub images: Option<String>,
     pub idle: Duration,
     pub tests_limit: Duration,
 }
@@ -521,7 +523,11 @@ impl WorkTalks {
             let before = position(&repo);
             let resume = history::file(&launch.home, &talk.claude).is_some();
             let (domains, budget, minutes) = work.steps.as_ref().map(|s| (s.domains.clone(), s.budget, s.minutes)).unwrap_or_default();
-            let call = Call { claude: &launch.claude, dir: &launch.dir, args: args(&session.model, &domains, &talk.claude, resume, budget), idle: launch.idle, limit: (minutes > 0).then(|| Duration::from_secs(minutes as u64 * 60)), no_mentions: launch.from_issue };
+            let mut all_args = args(&session.model, &domains, &talk.claude, resume, budget);
+            if let Some(images) = &launch.images {
+                all_args.splice(0..0, ["--add-dir".to_string(), images.clone()]);
+            }
+            let call = Call { claude: &launch.claude, dir: &launch.dir, args: all_args, idle: launch.idle, limit: (minutes > 0).then(|| Duration::from_secs(minutes as u64 * 60)), no_mentions: launch.from_issue };
             let end = engine::exchange(&call, &message, &live, &mut |_, _| {});
             if let Some(read) = live.quota.lock().unwrap().take() {
                 *quota.lock().unwrap() = Some(read);
@@ -593,7 +599,8 @@ fn launch(a: &App, id: &str) -> Result<(AiSessionRecord, Launch), String> {
         let db = a.db.lock().unwrap();
         work::load(&db, id)?.issue.is_some() || s.task_id.is_some_and(|t| tasks::from_issue(&db, t))
     };
-    let launch = Launch { claude, runner: at.runner, dir: at.exec_dir, host: at.host_dir, home: history::claude_home(), shared, from_issue, idle: IDLE, tests_limit: TESTS_LIMIT };
+    let images = s.task_id.filter(|t| !crate::task_images::list(&a.data_dir, *t).is_empty()).map(|t| crate::task_images::dir(&a.data_dir, t).to_string_lossy().into_owned());
+    let launch = Launch { images, claude, runner: at.runner, dir: at.exec_dir, host: at.host_dir, home: history::claude_home(), shared, from_issue, idle: IDLE, tests_limit: TESTS_LIMIT };
     Ok((s, launch))
 }
 
@@ -623,9 +630,26 @@ pub fn say(a: &App, id: &str, text: String) -> Result<(), String> {
         let queued = task_queue::speaks_for(&app.db.lock().unwrap(), &t.session_id);
         let _ = handle.emit("work-talk", Changed { queued, id: t.session_id.clone(), project, title: title.clone(), status: t.status.clone(), why: t.why.clone() });
         let _ = handle.emit("tasks-changed", ());
+        if t.status == "waiting" {
+            let name = app.project(project).map(|p| p.name).unwrap_or_default();
+            app.remote.ask_news(project, &t.session_id, t.updated_at, &name);
+        }
         task_queue::talked(&app, t);
     });
     a.work_talks.say(&a.db, launch, id, text, notify, || if shared { work_start::free(a, project, id) } else { Ok(()) })
+}
+
+/// Uma mensagem da pessoa, pela tela ou pelo celular.
+pub(crate) fn answer(a: &App, id: &str, text: &str) -> Result<(), String> {
+    let text = as_answer(text);
+    if text.is_empty() {
+        return Err(ts!("Escreva uma mensagem.", "Write a message.").into());
+    }
+    let talk = get(&a.db.lock().unwrap(), id)?;
+    if history::file(&history::claude_home(), &talk.claude).is_none() {
+        return Err(ts!("O Claude Code não tem esta conversa. Se o pedido ainda não chegou a ele, use Tentar de novo; senão, comece outro trabalho nesta tarefa.", "Claude Code does not have this conversation. If the request has not reached it yet, use Try again; otherwise, start another work on this task.").into());
+    }
+    say(a, id, text)
 }
 
 /// A conversa foi passada para o terminal, e ele continua aberto.
@@ -666,18 +690,7 @@ pub async fn ai_talk(app: State<'_, App>, id: String) -> Result<View, String> {
 
 #[tauri::command]
 pub async fn ai_talk_send(app: State<'_, App>, id: String, text: String) -> Result<(), String> {
-    blocking(app, move |a| {
-        let text = as_answer(&text);
-        if text.is_empty() {
-            return Err(ts!("Escreva uma mensagem.", "Write a message.").into());
-        }
-        let talk = get(&a.db.lock().unwrap(), &id)?;
-        if history::file(&history::claude_home(), &talk.claude).is_none() {
-            return Err(ts!("O Claude Code não tem esta conversa. Se o pedido ainda não chegou a ele, use Tentar de novo; senão, comece outro trabalho nesta tarefa.", "Claude Code does not have this conversation. If the request has not reached it yet, use Try again; otherwise, start another work on this task.").into());
-        }
-        say(&a, &id, text)
-    })
-    .await
+    blocking(app, move |a| answer(&a, &id, &text)).await
 }
 
 #[tauri::command]
@@ -723,7 +736,9 @@ pub async fn ai_talk_terminal(app: State<'_, App>, id: String) -> Result<String,
         a.db.lock().unwrap().execute("UPDATE ai_session_talks SET status = 'terminal', why = '', error = '' WHERE session_id = ?1", [&id]).map_err(err)?;
         let model = if s.model.is_empty() { String::new() } else { format!(" --model {}", quoted(&s.model)) };
         let domains = work.steps.map(|s| s.domains).unwrap_or_default();
-        Ok(format!("{} --settings {}{model} --resume {}", quoted(&launch.claude.path), quoted(&protection(&domains)), talk.claude))
+        // Antes de `--settings`: `--add-dir` aceita vários valores e engoliria o que viesse solto depois.
+        let images = launch.images.as_deref().map(|d| format!(" --add-dir {}", quoted(d))).unwrap_or_default();
+        Ok(format!("{}{images} --settings {}{model} --resume {}", quoted(&launch.claude.path), quoted(&protection(&domains)), talk.claude))
     })
     .await
 }

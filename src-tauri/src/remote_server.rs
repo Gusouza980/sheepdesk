@@ -23,6 +23,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("20261223000000_duas_etapas", include_str!("../../supabase/migrations/20261223000000_duas_etapas.sql")),
     ("20261224000000_resumo_do_dia", include_str!("../../supabase/migrations/20261224000000_resumo_do_dia.sql")),
     ("20261231000000_trabalhos_no_celular", include_str!("../../supabase/migrations/20261231000000_trabalhos_no_celular.sql")),
+    ("20270101000000_responder_a_ia", include_str!("../../supabase/migrations/20270101000000_responder_a_ia.sql")),
 ];
 
 /// A versão do esquema que este app espera.

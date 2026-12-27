@@ -5,7 +5,7 @@ const P: Owner = Owner::Project(1);
 
 pub fn db() -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(SCHEMA).unwrap();
+    prepare(&db).unwrap();
     db
 }
 
@@ -131,7 +131,7 @@ fn o_banco_nao_guarda_segredo() {
     let file = dir.join("t.db");
     let key = concat!("sk_", "live_", "51HabcdefGHIJKLmnopQRSTuv");
     let mut db = Connection::open(&file).unwrap();
-    db.execute_batch(SCHEMA).unwrap();
+    prepare(&db).unwrap();
     on(&db, 100);
     let text = format!("cobrar ana@loja.com password=Trocar123! {key}");
     ingest(&mut db, P, 100, &batch(&[&text, r#"{"exception":"[object] (App\\Erro(code: 0): token=Zz9Zz9Zz9Zz9 at /app/a.php:1)"}"#], 100), 110).unwrap();

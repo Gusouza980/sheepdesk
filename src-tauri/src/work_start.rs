@@ -213,7 +213,7 @@ pub struct FlowInfo {
 }
 
 #[cfg(unix)]
-fn free_space(dir: &std::path::Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &std::path::Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut all: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -222,7 +222,7 @@ fn free_space(dir: &std::path::Path) -> Option<u64> {
 }
 
 #[cfg(not(unix))]
-fn free_space(_: &std::path::Path) -> Option<u64> {
+pub(crate) fn free_space(_: &std::path::Path) -> Option<u64> {
     None
 }
 

@@ -224,6 +224,16 @@ Your phone can then show how the phases are going and their usage, stop a run, r
 
 Without the SQL, everything you had keeps working: only this part is unavailable.
 
+### From database version 14 to 15 (answer the AI)
+
+1. In the app, under **Remote access**, click **Copy update SQL** and run it in the SQL Editor (it's the `supabase/migrations/20270101000000_responder_a_ia.sql` file).
+2. Deploy the new PWA.
+3. In the app, for each project that already has **Follow runs and work** checked, check **Answer the AI**. It's off by default.
+
+When a task's conversation stops because the AI needs you, your phone gets a notification without the question's text. Open it to read the question and send the answer; the AI goes on working on the computer with protection on. If the conversation moved on in the meantime, the answer isn't used. If the AI changed the Git history, you need to look at the work on the computer first.
+
+Without the SQL, everything you had keeps working: only answering is unavailable.
+
 ## For developers
 
 - A new migration in `supabase/migrations/` must recreate `sheepdesk_schema_version()` with the next number, be added to `MIGRATIONS` (`src-tauri/src/remote_server.rs`), and bump `SCHEMA` in `web/app.js`. A test checks all three.
