@@ -8,6 +8,7 @@ mod kit;
 pub(crate) mod phone;
 pub(crate) mod run;
 mod security;
+mod stops;
 mod talk;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -449,6 +450,10 @@ pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: Strin
         if audit {
             other_files.append(&mut plan_files);
         }
+        let mut phases = run::phases(&text, &if audit { security::done(&root) } else { run::done(&root, &path, &text, &runs) });
+        if !audit {
+            stops::mark(&root, &path, &text, &mut phases);
+        }
         Ok(Before {
             needs_branch: run::protected(&repo, &locked(&a, project)?, &branch),
             exists: matches!(repo.branch_sha(&suggested), Ok(Some(_))),
@@ -460,7 +465,7 @@ pub async fn harness_run_before(app: Managed<'_, App>, project: i64, path: Strin
             test_cmd: run::test_command(&root),
             sail: run::sail(&root),
             engines: ["claude", "codex"].into_iter().filter(|e| ai::find_tool(e).is_some()).collect(),
-            phases: run::phases(&text, &if audit { security::done(&root) } else { run::done(&root, &path, &text, &runs) }),
+            phases,
             outside: run::outside(&root),
             issue,
         })
@@ -589,6 +594,9 @@ pub async fn harness_run(app: Managed<'_, App>, project: i64, path: String, id: 
         let work = sessions::get_session(&a.db.lock().unwrap(), &run.work).is_ok();
         let text = docs::read(&root, &path).map(|c| c.text).unwrap_or_default();
         let mut phases = run::phases(&text, &run.done);
+        if !run.audit() {
+            stops::mark(&root, &path, &text, &mut phases);
+        }
         let live = a.harness_runs.pid(project, run.id).map(|pid| run::state_of(&root, pid, &mut phases));
         let (mut commits, mut left) = (vec![], vec![]);
         if let Ok(repo) = repo(&location) {

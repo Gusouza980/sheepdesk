@@ -7930,6 +7930,39 @@ pre.lib-text { max-height: 420px; overflow: auto; background: var(--deep); color
 .hn-files { margin-top: 6px; max-height: 180px; overflow: auto; }
 .hn-files li, .hn-commits li { overflow-wrap: anywhere; padding: 2px 0; }
 .hn-commits { padding: 0 16px 14px; }
+.hn-held {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.hn-block > .hn-held {
+  margin: 0 16px 14px;
+}
+
+.hn-held p,
+.hn-held blockquote {
+  margin: 0;
+}
+
+.hn-stop {
+  display: grid;
+  gap: 8px;
+  color: var(--text);
+}
+
+.hn-stop blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--warn-border);
+  white-space: pre-line;
+}
+
+.hn-needs {
+  margin-left: 8px;
+  color: #ffd089;
+  border-color: var(--warn-border);
+}
+
 .hn-reason { margin: 0 16px 16px; padding: 10px 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; border-radius: 8px; background: var(--deep); user-select: text; }
 .hn-phase { align-items: flex-start; }
 .hn-phase summary, .hn-log summary { cursor: pointer; }

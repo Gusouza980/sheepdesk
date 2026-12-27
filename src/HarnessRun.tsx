@@ -1,7 +1,7 @@
 // Projeto > Planejamento > Execução: o ralph com tela. Antes, durante e depois de rodar as fases de um plano.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconAlert, IconArrowLeft, IconCheck } from "./Icons";
-import { SURFACE, harnessApi, onRunChanged, type Run, type RunBefore, type RunLive, type RunPhase, type RunView } from "./harness";
+import { SURFACE, harnessApi, onRunChanged, type Run, type RunBefore, type RunLive, type RunPhase, type RunStop, type RunView } from "./harness";
 import { formatTokens, formatUsd } from "./usageFormat";
 import { tr } from "./i18n";
 
@@ -12,6 +12,29 @@ const ago = (from: number, to: number) => {
   return h ? `${h}h ${m}min` : m ? `${m}min ${s % 60}s` : `${s}s`;
 };
 const seconds = () => Math.floor(Date.now() / 1000);
+
+/** A fase ainda espera uma aprovação, pelo que dá para saber. */
+const holds = (p: RunPhase) => !!p.stop && p.status !== "done" && (!p.stop.file || p.stop.missing);
+
+/** A fase que segurou a execução (ou onde ela parou como o plano manda). Sem o arquivo no plano, só o motivo do ralph diz se foi por isto. */
+function heldBy({ run, phases }: RunView): RunPhase | undefined {
+  if (run.status === "failed") {
+    const stuck = phases.find((p) => p.num >= run.first && p.status !== "done");
+    return stuck?.stop && (stuck.stop.file ? stuck.stop.missing : /sem alterar nenhum arquivo/.test(run.reason)) ? stuck : undefined;
+  }
+  const next = run.status === "done" && run.last > 0 ? phases.find((p) => p.num > run.last) : undefined;
+  return next && holds(next) ? next : undefined;
+}
+
+function StopText({ stop }: { stop: RunStop }) {
+  return (
+    <div className="hn-stop small">
+      <blockquote className="wrap">{stop.text}</blockquote>
+      {stop.missing && <p className="wrap">{tr.harnessRun.stopFile} <code>{stop.file}</code></p>}
+      <p>{tr.harnessRun.stopHow}</p>
+    </div>
+  );
+}
 
 export default function HarnessRun({ project, path, title, ready, back, changed, goGit, goSetup, openWork }: {
   project: number;
@@ -135,6 +158,7 @@ function Going({ project, audit, view, live }: { project: number; audit: boolean
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
+  const held = view.phases.find((p) => p.num === live.phase && p.stop?.missing)?.stop;
   return (
     <section className={`hn-block hn-going${live.status === "waiting" ? " is-waiting" : ""}`}>
       <div className="hn-block-head">
@@ -172,6 +196,12 @@ function Going({ project, audit, view, live }: { project: number; audit: boolean
           </div>
         </div>
       )}
+      {held && (
+        <div className="banner warning hn-held" role="status">
+          <strong>{tr.harnessRun.heldLive}</strong>
+          <StopText stop={held} />
+        </div>
+      )}
       {live.cycle > 1 && live.last_error && <p className="small muted wrap hn-none">{tr.harnessRun.lastError(live.last_error)}</p>}
       <p className="small muted hn-none">{audit ? tr.harnessSecurity.dontTouch : tr.harnessRun.dontTouch}{view.run.engine === "codex" && ` ${tr.harnessRun.codexNote}`}</p>
     </section>
@@ -186,6 +216,7 @@ function Result({ view, audit, seeProblems, done, goGit, openWork }: { view: Run
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const good = run.status === "done";
+  const held = audit ? undefined : heldBy(view);
   async function leave(keep: boolean) {
     setBusy(true);
     setError("");
@@ -204,7 +235,7 @@ function Result({ view, audit, seeProblems, done, goGit, openWork }: { view: Run
       <div className="hn-block-head">
         <span className={`hn-number is-${good ? "ready" : "bad"}`} aria-hidden="true">{good ? <IconCheck size={13} /> : <IconAlert size={13} />}</span>
         <div className="grow">
-          <h2>{(audit ? tr.harnessSecurity : tr.harnessRun).result(run.status)}</h2>
+          <h2>{held && !good ? tr.harnessRun.heldTitle(held.num) : (audit ? tr.harnessSecurity : tr.harnessRun).result(run.status)}</h2>
           <p className="small muted">{(audit ? tr.harnessSecurity : tr.harnessRun).range(run.first, run.last)}, {run.ended_at ? ago(run.started_at, run.ended_at) : ""}, {run.branch}</p>
           <Spent run={run} />
         </div>
@@ -212,7 +243,13 @@ function Result({ view, audit, seeProblems, done, goGit, openWork }: { view: Run
         {commits.length > 0 && <button type="button" onClick={goGit}>{tr.harnessRun.openGit}</button>}
         {view.work && commits.length > 0 && !left.length && <button type="button" className={good ? "primary" : ""} onClick={() => openWork(run.work)}>{tr.harnessRun.openWork}</button>}
       </div>
-      {run.reason && <pre className="hn-reason">{run.reason}</pre>}
+      {held?.stop && (
+        <div className="banner warning hn-held">
+          {good ? <strong>{tr.harnessRun.stopNext(held.num)}</strong> : <p className="small">{tr.harnessRun.heldText}</p>}
+          <StopText stop={held.stop} />
+        </div>
+      )}
+      {run.reason && !held && <pre className="hn-reason">{run.reason}</pre>}
       {commits.length > 0 && (
         <ul className="hn-commits small">
           {commits.map((c) => <li key={c.hash}><code>{c.hash}</code> {c.subject}</li>)}
@@ -270,6 +307,7 @@ function Phases({ list, view, audit }: { list: RunPhase[]; view: RunView | null;
             <span className={`hn-number is-${state === "done" ? "ready" : state === "failed" ? "bad" : state}`} aria-hidden="true">{state === "done" ? <IconCheck size={13} /> : now && live ? <span className="spinner" /> : p.num}</span>
             <div className="grow">
               <strong>{p.title}</strong>
+              {holds(p) && <span className="tag hn-needs">{tr.harnessRun.needsYou}</span>}
               <details open={now || undefined}>
                 <summary className="small muted">{(audit ? tr.harnessSecurity.items : tr.harnessRun.tasks)(p.tasks.filter((t) => t.status === "done" || t.status === "finding").length, p.tasks.length)}</summary>
                 <ul className="hn-tasks small">
@@ -308,7 +346,8 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
 }) {
   const next = before.phases.find((p) => p.status !== "done");
   const [first, setFirst] = useState(next?.num ?? 0);
-  const [all, setAll] = useState(false);
+  const [span, setSpan] = useState<"one" | "stop" | "all">("one");
+  const [approved, setApproved] = useState(false);
   const [engine, setEngine] = useState(() => (last && before.engines.includes(last.run.engine) ? last.run.engine : before.engines[0] ?? "claude"));
   const [model, setModel] = useState(last?.run.model ?? "");
   const [test, setTest] = useState(last?.run.test_cmd || before.test_cmd);
@@ -320,12 +359,17 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
 
   const blocked = !ready ? "setup" : before.outside ? "outside" : before.other_files.length ? "files" : !before.engines.length ? "engine" : "";
   const useBranch = other || before.needs_branch;
+  // A fase escolhida que espera, e a próxima parada depois dela.
+  const own = before.phases.find((p) => p.num === first && holds(p))?.stop ?? null;
+  const ahead = before.phases.find((p) => p.num > first && holds(p));
+  const until = ahead ? before.phases[before.phases.indexOf(ahead) - 1].num : 0;
+  const far = span === "stop" && until <= first ? "one" : span;
 
   async function start() {
     setBusy(true);
     setError("");
     try {
-      await harnessApi.runStart(project, path, { engine, model: engine === "claude" ? model : "", first, all, test_cmd: test, branch: useBranch ? branch : "", commit_plan: before.plan_files.length > 0, accepted });
+      await harnessApi.runStart(project, path, { engine, model: engine === "claude" ? model : "", first, all: far === "all", until: far === "stop" ? until : 0, test_cmd: test, branch: useBranch ? branch : "", commit_plan: before.plan_files.length > 0, accepted });
       started();
     } catch (e) {
       setError(String(e));
@@ -402,15 +446,16 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
         <div className="hn-grid">
           <label>
             <span>{tr.harnessRun.from}</span>
-            <select value={first} onChange={(e) => setFirst(Number(e.target.value))}>
+            <select value={first} onChange={(e) => { setFirst(Number(e.target.value)); setApproved(false); }}>
               {!next && <option value={0}>{tr.harnessRun.choose}</option>}
               {before.phases.map((p) => <option key={p.num} value={p.num}>{p.num}. {p.title}{p.status === "done" ? ` (${tr.harnessRun.phaseState("done")})` : ""}</option>)}
             </select>
           </label>
           <label>
             <span>{tr.harnessRun.howMany}</span>
-            <select value={all ? "all" : "one"} onChange={(e) => setAll(e.target.value === "all")}>
+            <select value={far} onChange={(e) => setSpan(e.target.value as typeof span)}>
               <option value="one">{tr.harnessRun.onlyOne}</option>
+              {until > first && <option value="stop">{tr.harnessRun.untilStop(until)}</option>}
               <option value="all">{tr.harnessRun.untilEnd}</option>
             </select>
           </label>
@@ -432,6 +477,25 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
             </label>
           )}
         </div>
+        {own && (
+          <div className="banner warning hn-held">
+            <strong>{tr.harnessRun.stopOwn(first)}</strong>
+            {/* O resultado logo acima já traz o texto. */}
+            {(!last || heldBy(last)?.num !== first) && <StopText stop={own} />}
+            <label className="check small">
+              <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} />
+              <span>{own.missing ? tr.harnessRun.runAnyway : tr.harnessRun.approved}</span>
+            </label>
+            {own.missing && <button type="button" onClick={recheck}>{tr.harness.checkAgain}</button>}
+          </div>
+        )}
+        {far === "all" && ahead?.stop && (
+          <div className="banner warning hn-held">
+            <strong>{tr.harnessRun.stopAhead(ahead.num)}</strong>
+            <StopText stop={ahead.stop} />
+            <button type="button" onClick={() => setSpan("stop")}>{until > first ? tr.harnessRun.stopThere(until) : tr.harnessRun.onlyPhase(first)}</button>
+          </div>
+        )}
         <label>
           <span>{tr.harnessRun.test}</span>
           <input type="text" className="mono" value={test} onChange={(e) => setTest(e.target.value)} spellCheck={false} />
@@ -467,9 +531,9 @@ function Form({ project, path, before, last, ready, started, recheck, goGit, goS
         </div>
         {error && <div role="alert" className="error small wrap">{error}</div>}
         <div className="hn-send">
-          <button type="submit" className="primary" disabled={busy || !accepted || !first || (useBranch && !branch.trim())}>
+          <button type="submit" className="primary" disabled={busy || !accepted || !first || (!!own && !approved) || (useBranch && !branch.trim())}>
             {busy && <span className="spinner" />}
-            {busy ? tr.harnessRun.preparing : all ? tr.harnessRun.startAll(first) : tr.harnessRun.startOne(first)}
+            {busy ? tr.harnessRun.preparing : far === "all" ? tr.harnessRun.startAll(first) : far === "stop" ? tr.harnessRun.startUntil(first, until) : tr.harnessRun.startOne(first)}
           </button>
         </div>
       </form>

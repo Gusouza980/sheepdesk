@@ -158,6 +158,8 @@ pub struct Phase {
     /// A IA terminou, escreveu algo, os testes passam, outra IA confirmou.
     pub gates: Vec<String>,
     pub tasks: Vec<Task>,
+    /// O plano pede uma aprovação antes desta fase.
+    pub stop: Option<super::stops::Stop>,
 }
 
 fn unticked(line: &str) -> Option<&str> {
@@ -174,7 +176,7 @@ pub fn phases(text: &str, done: &BTreeSet<u32>) -> Vec<Phase> {
             inside = head.is_some();
             if let Some((num, title)) = head {
                 let status = if done.contains(&num) { "done" } else { "pending" };
-                all.push(Phase { num, title: title.into(), status: status.into(), gates: vec!["pending".into(); 4], tasks: vec![] });
+                all.push(Phase { num, title: title.into(), status: status.into(), gates: vec!["pending".into(); 4], tasks: vec![], stop: None });
             }
         } else if let (true, Some(task), Some(phase)) = (inside, unticked(line), all.last_mut()) {
             let title = task.trim_start_matches("**Task:**").replace("**", "").replace('`', "");
@@ -405,6 +407,9 @@ pub struct Options {
     pub first: u32,
     /// Só a primeira, ou até o fim.
     pub all: bool,
+    /// Até esta fase, quando o plano pede uma parada no meio. Zero: não vale.
+    #[serde(default)]
+    pub until: u32,
     pub test_cmd: String,
     /// Vazia: usa a branch atual.
     pub branch: String,
@@ -438,6 +443,9 @@ pub fn ready(root: &Path, repo: &Repo, locked: &[String], path: &str, o: &Option
         let all = phases(text, &BTreeSet::new());
         if text.lines().any(|l| l.starts_with("## Phase") && !docs::phase(l)) || all.is_empty() {
             return Err(ts!("O arquivo de fases está fora do formato. Ajuste antes de executar.", "The phases file is in the wrong format. Fix it before running.").into());
+        }
+        if o.until > 0 && !all.iter().any(|p| p.num == o.until) {
+            return Err(ts!("Esta fase não existe no plano.", "This phase is not in the plan.").into());
         }
         all.iter().any(|p| p.num == o.first).then_some(o.first).ok_or_else(|| ts!("Esta fase não existe no plano.", "This phase is not in the plan.").into())
     };
@@ -490,7 +498,7 @@ pub fn ready(root: &Path, repo: &Repo, locked: &[String], path: &str, o: &Option
         engine: o.engine.clone(),
         model: if o.engine == "claude" { o.model.clone() } else { String::new() },
         first,
-        last: if o.all { 0 } else { first },
+        last: if o.all { 0 } else { o.until.max(first) },
         test_cmd: test_cmd.into(),
         branch: repo.head()?.branch,
         start_commit: repo.head_sha()?,
