@@ -39,7 +39,7 @@ const GROUPS: { id: string; name: () => string; tabs: Tab[] }[] = [
   { id: "you", name: () => tr.inbox.groupYou, tabs: ["you", "settings"] },
 ];
 /** Aonde ir dentro da organização. `n` recomeça a aba com o item já aberto. */
-type Target = Pick<InboxItem, "project" | "target"> & { kind: InboxItem["kind"] | "config" };
+type Target = Pick<InboxItem, "project" | "target" | "kind">;
 type Place = { tab: Tab; n: number; item?: Target };
 type Props = {
   /** Muda quando a pessoa clica em uma notificação: volta para a caixa. */
@@ -213,8 +213,8 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
   const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.flatMap((id) => tabs.find((t) => t.id === id) ?? []) }));
   const group = groups.find((g) => g.tabs.some((t) => t.id === shown))!;
   const start = place.item;
-  // Quem publica precisa saber que alguém espera, em qualquer aba.
-  const asked = view.projects.map((p) => ({ p, n: view.configs?.publishes.includes(p.id) ? view.configs.requests.filter((r) => r.project_id === p.id).length : 0 })).filter((x) => x.n > 0);
+  // Estes abrem o kit do projeto, e não a biblioteca.
+  const inKit = start?.kind === "config_request" || start?.kind === "config_left";
   function go(tab: Tab, item?: Target) {
     const to = GROUPS.find((g) => g.tabs.includes(tab))!.id;
     setLast((l) => ({ ...l, [to]: tab }));
@@ -223,7 +223,7 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
   function openItem(item: InboxItem) {
     // Uma aprovação é notícia: aberta, foi vista. O resto some quando for resolvido.
     if (item.kind === "approved") void inboxApi.see(item.keys, true).catch(() => {});
-    const to: Record<InboxItem["kind"], Tab> = { review: "review", again: "review", changes: "review", approved: "review", handoff: "handoffs", reply: "handoffs", skill_approval: "skills", skill_update: "skills", kit: "join", collision: "collisions" };
+    const to: Record<InboxItem["kind"], Tab> = { review: "review", again: "review", changes: "review", approved: "review", handoff: "handoffs", reply: "handoffs", skill_approval: "skills", skill_update: "skills", kit: "join", collision: "collisions", config_request: "skills", config: "join", config_left: "skills" };
     go(to[item.kind], item);
   }
 
@@ -237,12 +237,6 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
           <button type="button" onClick={() => go("settings")}>{tr.org.tabSettings}</button>
         </div>
       )}
-      {asked.map(({ p, n }) => (
-        <div key={p.id} className="banner info small">
-          <span className="grow">{tr.configs.requestsBanner(n, p.name)}</span>
-          <button type="button" onClick={() => go("skills", { kind: "config", project: p.id, target: "" })}>{tr.configs.seeRequests}</button>
-        </div>
-      ))}
       {status.schema.state === "newer" && <div className="banner info small">{tr.org.schemaNewer(status.schema.version, status.schema_required)}</div>}
 
       <div className="row between org-head">
@@ -299,7 +293,7 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
         {shown === "daily" && <OrgDaily {...props} />}
         {shown === "join" && <OrgJoin {...props} setStatus={setStatus} start={start?.project} projects={projects} local={local} openProject={openProject} changed={changed} onError={setError} />}
         {shown === "rules" && <TeamRules {...props} />}
-        {shown === "skills" && <Library {...props} start={start && start.kind !== "config" ? { version: start.target, update: start.kind === "skill_update" } : undefined} kit={start?.kind === "config" ? start.project : undefined} local={local} setStatus={setStatus} onError={setError} />}
+        {shown === "skills" && <Library {...props} start={start && !inKit ? { version: start.target, update: start.kind === "skill_update" } : undefined} kit={inKit ? start?.project : undefined} local={local} setStatus={setStatus} onError={setError} />}
         {shown === "members" && <OrgMembers {...props} invite={() => setInviting(true)} />}
         {shown === "teams" && <OrgTeams {...props} />}
         {shown === "projects" && <OrgProjects {...props} projects={projects} openProject={openProject} changed={changed} onError={setError} />}

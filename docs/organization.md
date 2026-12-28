@@ -95,6 +95,8 @@ out of the menu count.
 - A PR with no chosen reviewer shows up for everyone who can review it, until someone presses **I'm reviewing** or gives a verdict.
 - In projects you set aside in Join the team, only what was asked of you by name shows up.
 - New kit steps only show up for people who already checked a step in that project.
+- From [Team settings](#team-settings) you get: who is waiting for you to release them, files ready for a project on this
+  computer, and who left with values that still work.
 - File collisions sit at the end of the list and never become a system notification.
 
 ### Alerts on the computer
@@ -215,6 +217,7 @@ Someone who already works on the project publishes its configuration files (`.en
 certificate), and whoever joins gets them ready. For development only: don't publish production credentials.
 
 **Publish**, in **Projects and skills › Skills › Project kits**. Administrators, tech leads, and whoever leads the project's team can publish.
+Under **Who else can publish**, they let other devs publish and release people in that project.
 1. Choose the files. The app suggests the ones Git ignores, and none is selected for you. A file already in the repository can't go in.
 2. Say what is **personal**. In a `.env`, it is per variable; in other files, select the text. A personal value doesn't leave the
    computer: whoever joins sees the name and your hint.
@@ -228,13 +231,19 @@ certificate), and whoever joins gets them ready. For development only: don't pub
 4. Fill in the personal values, choose the files, see the preview, and write. In the `.env`, what you already have stays. Any other
    file that already exists is replaced only if you ask. The last write can be undone for 30 days.
 
+**When a new version comes out**, it shows up in **For you**. The app shows what changed since the version you had and preselects what
+only the team changed; what you edited stays as it is. Whatever left the settings stays in your folder. Nothing is written without your
+click. The comparison needs the earlier version to still be stored.
+
 - **What the database stores:** the content and file names, encrypted. The key that opens them never goes there.
 - **Needs the system keychain** (keyring on Linux, Credential Manager on Windows). Without it, the feature doesn't work on that
   computer.
 - **Have at least two released people who can publish.** If all of them lose their keys, nobody recovers the content: publish again
   from someone's folder. A formatted computer has to ask again.
-- **Someone left?** They lose access to the stored settings, but what they already downloaded stays with them. Replace the values in
-  each service and publish a new version.
+- **Someone left the project?** They lose access to the stored settings, but what they already downloaded stays with them. Whoever
+  publishes gets a notice and sees, under **Who left**, which values that person knew, by name only: the ones still in use, the ones no
+  longer in the settings, and the ones already changed. Replace them in each service, publish a new version, and mark it as resolved. If
+  the computer doing the check can't open one of that person's versions, the app says it can't be sure.
 - **"Can run code"** marks files that make programs run something. It is a hint, not a guarantee: read before accepting.
 
 ## Team tasks
@@ -324,6 +333,7 @@ User, key, password, and connection string have no field and never go to the org
   sent to the leads.
 - **The team, administrators, and tech leads:** the team's dailies.
 - **Supabase project owner:** the whole database. For Team settings, everything except the content and the file names.
+- **Whoever publishes settings in the project:** which versions each person could open, also after they leave.
 - **Never sent:** how much time or AI each person uses, which skills each person installed, the progress in Join the team, what each
   person saw or turned off in alerts, folders,
   code, `.env` values (unless someone publishes them, encrypted, in Team settings), AI conversations, terminals, databases, which servers each person uses, with
@@ -380,6 +390,9 @@ only a notice.
 don't depend on the database.
 
 **Version 6** adds Team settings. Without it, the kit shows only a notice.
+
+**Version 7** adds the list of what to replace when someone leaves. With the database on version 6, the rest of Team settings works as
+before. Anyone who left before the update is not on the list.
 
 On your own Supabase server, the SQL Editor may use a different role from the one that created the tables. The SQL switches
 to the owner by itself. If it can't, it says which role that is and changes nothing: run the same SQL in the database

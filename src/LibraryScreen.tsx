@@ -389,7 +389,7 @@ function Kit(p: Shared & { folders: Map<string, number> }) {
           </ul>
         )}
       </section>
-      <TeamConfigs key={`configs:${project}`} view={view} project={project} hasFolder={folder !== null} setStatus={p.setStatus} />
+      <TeamConfigs key={`configs:${project}`} status={p.status} view={view} edits={edits} project={project} hasFolder={folder !== null} setStatus={p.setStatus} />
       <ProjectStart key={project} view={view} project={project} edits={edits} busy={busy} hasFolder={folder !== null} setStatus={p.setStatus} />
       {file && <RulesFileDialog project={project} file={file} close={(changed) => { setFile(null); if (changed) readRules(); }} />}
     </>

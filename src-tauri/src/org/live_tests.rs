@@ -27,13 +27,14 @@ fn psql_with(connection: &str, sql: &str) -> Result<String, String> {
 }
 
 const PASSWORD: &str = "Senha-de-teste-local-9!";
-const TABLES: [&str; 33] = [
+const TABLES: [&str; 35] = [
     "organizations", "org_members", "org_teams", "org_team_members", "org_projects", "org_project_teams", "org_invites", "org_audit",
     "org_review_settings", "org_rules", "org_review_claims", "org_pre_reviews",
     "org_skill_settings", "org_skills", "org_skill_versions", "org_skill_files", "org_kit_skills",
     "org_kit_env", "org_kit_steps", "org_handoffs", "org_handoff_replies", "org_dailies",
     "org_task_settings", "org_environments", "org_servers", "org_incidents", "org_incident_notes",
     "org_devices", "org_config_publishers", "org_config_versions", "org_config_contents", "org_config_requests", "org_config_grants",
+    "org_config_readers", "org_config_settled",
 ];
 
 /// Volta ao projeto vazio.
@@ -336,11 +337,11 @@ fn isolamento_completo() {
             assert_eq!(ana.raw("POST", &format!("rpc/{name}"), args).1["code"], "42501", "o gancho é só do Auth");
         }
     }
-    assert_eq!(seen, 70);
-    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok", "host_ok", "log_dirs_ok", "purge_incidents", "require_incident", "check_owner", "fold", "key_ok", "from_base64", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices", "require_config", "require_device", "keep_grant", "empty_config"] {
+    assert_eq!(seen, 71);
+    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok", "host_ok", "log_dirs_ok", "purge_incidents", "require_incident", "check_owner", "fold", "key_ok", "from_base64", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices", "require_config", "require_device", "keep_grant", "empty_config", "keep_reader", "config_left"] {
         assert_eq!(ana.raw("POST", &format!("rpc/{name}"), json!({})).0, 404, "{name}");
         let schema = psql(&format!("select bool_or(has_function_privilege('authenticated', p.oid, 'execute')) from pg_proc p where p.pronamespace = 'sheepdesk_org'::regnamespace and p.proname = '{name}'")).unwrap();
-        assert_eq!(schema == "t", ["orgs", "managed_skills", "my_handoffs", "fold", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices"].contains(&name), "{name}");
+        assert_eq!(schema == "t", ["orgs", "managed_skills", "my_handoffs", "fold", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices", "config_left"].contains(&name), "{name}");
     }
 
     // Papéis: ninguém se promove -----------------------------------------------------------------------
@@ -1917,7 +1918,7 @@ fn configuracoes_da_equipe_de_ponta_a_ponta() {
 
     let configs::Seen::Open(o) = f.look(&api) else { panic!("liberado e confirmado") };
     let values = [("TOKEN".to_string(), "da-fabi".to_string())].into();
-    let plan = config_disk::plan(&f.at, &o.package, &o.hash, None, &values).unwrap();
+    let plan = config_disk::plan(&f.at, &o.package, None, &o.hash, None, &values).unwrap();
     let done = config_disk::write(&f.db.lock().unwrap(), 1, &f.at, &plan, &plan.token, &[]).unwrap();
     assert!(done.len() == 2 && done.iter().all(|w| w.error.is_empty()), "{done:?}");
     assert_eq!(std::fs::read_to_string(f.file(".env")).unwrap(), "DB=time\nTOKEN=da-fabi\n");
@@ -1939,7 +1940,14 @@ fn configuracoes_da_equipe_de_ponta_a_ponta() {
     let configs::Seen::Ask(who) = f.look(&api) else { panic!("novo autor") };
     f.confirm(&api, &who.code).unwrap();
     let configs::Seen::Open(o) = f.look(&api) else { panic!() };
-    let plan = config_disk::plan(&f.at, &o.package, &o.hash, None, &Default::default()).unwrap();
+    // A versão que ela já tinha ainda abre, só para comparar, e não conta como andar para trás.
+    let (had, old) = configs::base(&fabi.org, &f.db, &f.me, &api, Some(1), o.number).unwrap().expect("a versão 1 ainda abre");
+    assert!(had == 1 && configs::base(&fabi.org, &f.db, &f.me, &api, None, o.number).unwrap().is_none() && configs::base(&fabi.org, &f.db, &f.me, &api, Some(2), 2).unwrap().is_none());
+    assert_eq!(config_disk::changes(&old, &o.package).iter().map(|c| (c.path.as_str(), c.state)).collect::<Vec<_>>(), [(".env", "changed"), ("config/local.json", "removed")]);
+    let next = config_disk::plan(&f.at, &o.package, Some(&old), &o.hash, None, &Default::default()).unwrap();
+    assert_eq!(next.files[0].view.lines.iter().map(|l| l.state).collect::<Vec<_>>(), ["replaced", "kept"], "só a equipe mudou");
+    assert!(matches!(f.look(&api), configs::Seen::Open(_)));
+    let plan = config_disk::plan(&f.at, &o.package, None, &o.hash, None, &Default::default()).unwrap();
     assert_eq!(plan.files[0].view.lines.iter().map(|l| l.state).collect::<Vec<_>>(), ["differs", "kept"]);
     assert_eq!(plan.files[0].view.lines[0].team, "novo");
 
@@ -1951,4 +1959,96 @@ fn configuracoes_da_equipe_de_ponta_a_ponta() {
     // E um banco que esconde a última versão não consegue uma publicação por cima.
     psql_with("PSQL_OTHER", "delete from public.org_config_versions where number = 2").unwrap();
     assert!(e.sending(&api, &[env(&["TOKEN"])], &[]).is_err());
+}
+
+/// O banco já tinha liberações quando ganhou o registro de quem podia abrir o quê.
+#[test]
+#[ignore]
+fn o_que_trocar_quando_alguem_sai_e_atualizacao_da_versao_6() {
+    wipe();
+    let old = server::MIGRATIONS[..6].iter().map(|m| m.1).collect::<Vec<_>>().join("\n");
+    psql_with("PSQL_OTHER", &format!("begin;\n{old}\ncommit;\nnotify pgrst, 'reload schema';")).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let created = |r: Result<Value, String>| r.unwrap().as_str().unwrap().to_string();
+    let (ana, zeca) = (Person::found("ana", "Equipe"), Person::found("zeca", "Outra"));
+    let red = created(ana.act(Action::SaveTeam { team: None, name: "Vermelho".into() }));
+    let (edu, fabi, gil) = (ana.bring("edu", "lead", None, "dev"), ana.bring("fabi", "dev", Some(&red), "dev"), ana.bring("gil", "dev", Some(&red), "dev"));
+    let api = created(ana.act(project("Api", "https://github.com/time/api", false, &[&red])));
+    let (a, e, f) = (Machine::new(&ana, "a"), Machine::new(&edu, "e"), Machine::new(&fabi, "f"));
+    let env: config_disk::Selected = serde_json::from_value(json!({ "path": ".env", "personal": [] })).unwrap();
+    let publish = |text: &str| {
+        std::fs::write(a.file(".env"), text).unwrap();
+        a.publish(&api, std::slice::from_ref(&env)).unwrap();
+    };
+    publish("DB_SENHA=um\nCHAVE=c\n");
+    let asked = f.request(&api);
+    a.release(&api, &asked).unwrap();
+
+    // Na versão 6, o app novo diz o que falta e o resto segue.
+    let needs = configs::left(&ana.org, &a.db, &a.me, &api, &fabi.id()).unwrap_err();
+    assert!(needs.contains('7'), "{needs}");
+    let kept = || TABLES[27..33].iter().map(|t| psql_with("PSQL_OTHER", &format!("select jsonb_agg(to_jsonb(t) order by t::text) from public.{t} t")).unwrap()).collect::<Vec<_>>();
+    let before = kept();
+    for _ in 0..2 {
+        psql_with("PSQL_OTHER", &server::schema_sql()).unwrap();
+    }
+    assert_eq!(kept(), before);
+    std::thread::sleep(Duration::from_secs(2));
+    ana.org.refresh().unwrap();
+
+    let state = |p: &Person| p.org.rpc("sheepdesk_org_config_state", json!({ "p_org": p.org_id() })).map_err(Fail::text).unwrap()["left"].clone();
+    let settle = |p: &Person, org: &Person, user: &str, n: u32| p.org.rpc("sheepdesk_org_settle_config", json!({ "p_org": org.org_id(), "p_project": api, "p_user": user, "p_number": n })).map_err(Fail::text);
+    assert_eq!(ana.rows("org_config_readers").len(), 2, "as liberações de antes entram no registro");
+    assert!(fabi.rows("org_config_readers").is_empty() && zeca.rows("org_config_readers").is_empty(), "só quem publica lê");
+    assert_eq!(state(&ana), json!([]), "ninguém saiu");
+    said(settle(&ana, &ana, &fabi.id(), 1), "not_found");
+
+    publish("DB_SENHA=dois\nCHAVE=c\nNOVA_CHAVE=n\n");
+    let asked = e.request(&api);
+    a.release(&api, &asked).unwrap();
+    e.confirm(&api, &a.me.keys.device().code()).unwrap();
+    // Tirar o acesso não apaga o registro: ela pode ter baixado antes.
+    let own = ana.rows("org_devices").into_iter().find(|d| d["user_id"] == fabi.id().as_str()).unwrap();
+    ana.org.rpc("sheepdesk_org_revoke_config", json!({ "p_org": ana.org_id(), "p_project": api, "p_device": own["id"] })).map_err(Fail::text).unwrap();
+    let id = fabi.id();
+    ana.act(Action::RemoveMember { user: id.clone() }).unwrap();
+    publish("DB_SENHA=tres\nCHAVE=c\nNOVA_CHAVE=n\n");
+
+    assert_eq!(state(&ana), json!([{ "project_id": api, "user_id": id, "name": "fabi", "numbers": [1, 2] }]));
+    assert_eq!(state(&edu).as_array().unwrap().len(), 1);
+    assert!(state(&gil) == json!([]) && state(&zeca) == json!([]));
+    let show = |l: &configs::Left| l.items.iter().map(|i| format!("{} {}", i.name, i.state)).collect::<Vec<_>>().join(", ");
+    let left = configs::left(&ana.org, &a.db, &a.me, &api, &id).unwrap();
+    assert_eq!((left.number, left.now, left.closed.len(), show(&left).as_str()), (2, 3, 0, "CHAVE same, NOVA_CHAVE same, DB_SENHA changed"));
+    // Edu nunca abriu a versão 1: o que sobra fica em dúvida, em vez de parecer resolvido.
+    let left = configs::left(&edu.org, &e.db, &e.me, &api, &id).unwrap();
+    assert_eq!((left.closed.clone(), show(&left).as_str()), (vec![1], "CHAVE same, NOVA_CHAVE same, DB_SENHA unsure"));
+    assert!(configs::left(&ana.org, &a.db, &a.me, &api, &gil.id()).is_err());
+
+    // Dar por trocado: só quem publica, e vale para todos.
+    said(settle(&gil, &ana, &id, 2), "forbidden");
+    said(settle(&zeca, &ana, &id, 2), "not_member");
+    said(settle(&edu, &ana, &id, 9), "not_found");
+    settle(&edu, &ana, &id, 2).unwrap();
+    assert_eq!(state(&ana), json!([]));
+    assert!(ana.values("org_audit", "event").contains("config.settled"));
+
+    // Sair só do time também conta, e quem volta a ver o projeto deixa a lista.
+    let g = Machine::new(&gil, "g");
+    let asked = g.request(&api);
+    a.release(&api, &asked).unwrap();
+    let about = gil.org.rpc("sheepdesk_org_about_me", json!({ "p_org": gil.org_id() })).map_err(Fail::text).unwrap();
+    assert_eq!(about["config_reads"], json!([{ "project": "Api", "numbers": [3] }]));
+    ana.act(Action::SetTeamMember { team: red.clone(), user: gil.id(), role: None }).unwrap();
+    assert_eq!(state(&ana)[0]["numbers"], json!([3]));
+    ana.act(Action::SetTeamMember { team: red.clone(), user: gil.id(), role: Some("dev".into()) }).unwrap();
+    assert_eq!(state(&ana), json!([]));
+
+    // Nada se grava direto.
+    for table in &TABLES[33..] {
+        for method in ["POST", "PATCH", "DELETE"] {
+            let (status, _) = ana.raw(method, &format!("{table}?org_id=eq.{}", ana.org_id()), json!({ "org_id": ana.org_id() }));
+            assert!(status == 403 || status == 401, "{method} {table}: {status}");
+        }
+    }
 }

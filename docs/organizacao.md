@@ -95,6 +95,8 @@ contagem do menu.
 - PR sem revisor escolhido aparece para todos os que podem revisar, até alguém tocar em **Estou revisando** ou dar um veredito.
 - Nos projetos marcados com **Não trabalho neste**, só aparece o que pediram a você pelo nome.
 - Os passos novos do kit aparecem só para quem já marcou algum passo daquele projeto.
+- Das [Configurações da equipe](#configurações-da-equipe) aparecem: quem espera a sua liberação, arquivos prontos para um projeto que
+  está neste computador e quem saiu levando valores que ainda valem.
 - A colisão de arquivos fica em **Quando puder** e nunca vira notificação do sistema.
 
 ### Avisos no computador
@@ -214,6 +216,7 @@ Quem já trabalha no projeto publica os arquivos de configuração (`.env`, `con
 quem chega os recebe prontos. Use só para desenvolvimento: não publique credencial de produção.
 
 **Publicar**, em **Projetos e skills › Skills › Kit dos projetos**. Podem publicar administradores, tech leads e quem lidera o time do projeto.
+Em **Quem mais pode publicar**, eles autorizam outros devs a publicar e a liberar pessoas naquele projeto.
 1. Escolha os arquivos. O app sugere os que o Git ignora, e nenhum vem marcado. Arquivo que já está no repositório não entra.
 2. Diga o que é **pessoal**. Em `.env`, é por variável; nos outros, selecione o trecho. O valor pessoal não sai do computador: quem
    chega vê o nome e a sua dica.
@@ -227,13 +230,19 @@ quem chega os recebe prontos. Use só para desenvolvimento: não publique creden
 4. Preencha os valores pessoais, escolha os arquivos, veja a prévia e grave. No `.env`, o que você já tem fica. Outro arquivo que já
    existe só é trocado se você pedir. A última gravação pode ser desfeita por 30 dias.
 
+**Quando sai uma versão nova**, ela aparece em **Para você**. O app mostra o que mudou desde a versão que você tinha e já vem marcado o que
+só a equipe mudou; o que você alterou fica como está. O que saiu das configurações continua na sua pasta. Nada é gravado sem o seu clique.
+A comparação depende de a versão anterior ainda estar guardada.
+
 - **O que o banco guarda:** o conteúdo e os nomes dos arquivos encriptados. A chave que abre nunca vai para ele.
 - **Precisa do cofre do sistema** (chaveiro no Linux, Gerenciador de Credenciais no Windows). Sem ele, o recurso não funciona
   naquele computador.
 - **Tenha pelo menos duas pessoas liberadas que possam publicar.** Se todas perderem as chaves, ninguém recupera o conteúdo: publique de
   novo a partir da pasta de alguém. Computador formatado pede liberação outra vez.
-- **Alguém saiu?** A pessoa perde o acesso às configurações guardadas, mas o que ela já baixou continua com ela. Troque os
-  valores nos serviços e publique uma versão nova.
+- **Alguém saiu do projeto?** A pessoa perde o acesso às configurações guardadas, mas o que ela já baixou continua com ela. Quem publica
+  recebe um aviso e vê, em **Quem saiu**, quais valores ela conhecia, só pelo nome: os que ainda estão em uso, os que saíram das
+  configurações e os que já mudaram. Troque nos serviços, publique uma versão nova e marque como resolvido. Se o computador de quem confere
+  não abre uma das versões dela, o app diz que não dá para ter certeza.
 - **"Pode executar"** marca arquivos que fazem programas rodarem algo. É uma pista, não garantia: leia antes de aceitar.
 
 ## Tarefas da equipe
@@ -318,6 +327,7 @@ Usuário, chave, senha e texto de conexão não têm campo e nunca vão para o b
   menos que ela tenha ido para os líderes.
 - **O time, administradores e tech leads:** os dailies do time.
 - **Dono do projeto Supabase:** o banco inteiro. Das Configurações da equipe, ele vê tudo menos o conteúdo e os nomes dos arquivos.
+- **Quem publica configurações no projeto:** quais versões cada pessoa pôde abrir, também depois que ela sai.
 - **Nunca enviado:** quanto tempo ou IA cada um usa, quais skills cada um instalou, o progresso em Entrar no time, o que cada um viu ou
   desligou nos avisos, pastas, código, valores do
   `.env` (a menos que alguém os publique, encriptados, nas Configurações da equipe), conversas com a IA, terminais, bancos, os servidores que cada um usa, com que usuário e chave, e se importou algum. Os avisos de
@@ -374,6 +384,9 @@ A **versão 5** acrescenta Tarefas, Falta publicar, Servidores e Incidentes. Sem
 Métricas não dependem do banco.
 
 A **versão 6** acrescenta as Configurações da equipe. Sem ela, o kit mostra só um aviso.
+
+A **versão 7** acrescenta a lista do que trocar quando alguém sai. Com o banco na versão 6, o resto das Configurações da equipe funciona como
+antes. Quem saiu antes da atualização não aparece na lista.
 
 No Supabase do próprio servidor, o SQL Editor pode usar um papel diferente do que criou as tabelas. O SQL troca para o
 dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o mesmo SQL no terminal do banco

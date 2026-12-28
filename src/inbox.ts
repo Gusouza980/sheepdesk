@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { notify } from "./notifications";
 import { tr } from "./i18n";
 
-export const KINDS = ["review", "again", "changes", "approved", "handoff", "reply", "skill_approval", "skill_update", "kit", "collision"] as const;
+export const KINDS = ["review", "again", "changes", "approved", "handoff", "reply", "skill_approval", "skill_update", "kit", "collision", "config_request", "config", "config_left"] as const;
 export type InboxKind = (typeof KINDS)[number];
 export type InboxItem = {
   kind: InboxKind;
@@ -88,4 +88,7 @@ export const kindName = (k: InboxKind) =>
     skill_update: tr.inbox.kindSkillUpdate,
     kit: tr.inbox.kindKit,
     collision: tr.inbox.kindCollision,
+    config_request: tr.inbox.kindConfigRequest,
+    config: tr.inbox.kindConfig,
+    config_left: tr.inbox.kindConfigLeft,
   })[k];

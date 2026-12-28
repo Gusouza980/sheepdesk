@@ -115,6 +115,7 @@ export function OrgYou({ status, view, role, busy, act, run, onError }: OrgProps
                     <li key={c.id}>{tr.configs.aboutComputer(c.name, when(c.at))} <button type="button" className="ghost" disabled={busy} onClick={() => window.confirm(tr.configs.aboutRemoveConfirm(c.name)) && void run("org_config_remove_device", { device: c.id })}>{tr.configs.aboutRemove}</button></li>
                   ))}
                   {about.configs.map((c) => <li key={`${c.project}:${c.number}`}>{tr.configs.aboutPublished(c.project, c.number, when(c.at))}</li>)}
+                  {about.config_reads?.map((c) => <li key={`read:${c.project}`}>{tr.configs.aboutRead(c.project, c.numbers)}</li>)}
                 </ul>
                 <p className="muted small org-p">{tr.configs.aboutContent}</p>
               </div>

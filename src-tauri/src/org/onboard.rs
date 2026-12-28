@@ -75,6 +75,15 @@ pub(super) fn applied(a: &App, project: &str, number: u32) -> Result<(), String>
     mark(&a.db.lock().unwrap(), &scope(a)?, project, &format!("config:{number}"), true)
 }
 
+/// A versão das configurações que esta máquina tem.
+pub(super) fn applied_number(a: &App, project: &str) -> Result<Option<u32>, String> {
+    Ok(newest_config(&marks(&a.db.lock().unwrap(), &scope(a)?, project)?))
+}
+
+fn newest_config(done: &[String]) -> Option<u32> {
+    done.iter().filter_map(|d| d.strip_prefix("config:")?.parse().ok()).max()
+}
+
 pub(super) fn not_applied(a: &App, project: &str) -> Result<(), String> {
     let (server, org) = scope(a)?;
     a.db.lock().unwrap().execute("DELETE FROM org_progress WHERE server = ?1 AND org = ?2 AND project = ?3 AND step LIKE 'config:%'", params![server, org, project]).map(|_| ()).map_err(|e| e.to_string())

@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { bytes } from "./agentSkills";
 import { CodeCheck, Runs } from "./ConfigParts";
-import { configsApi, runsText, type Choice, type Confirm, type Incoming, type Opened, type Written } from "./configs";
+import { configsApi, runsText, type Change, type Choice, type Confirm, type Incoming, type Opened, type Written } from "./configs";
 import DiffView from "./DiffView";
 import { parseDiff } from "./diff";
 import { IconAlert, IconCheck } from "./Icons";
@@ -40,12 +40,17 @@ export default function ConfigPull({ view, project, close, same }: Props) {
       setBusy(false);
     }
   }
+  /** O app sugere trocar o que a pessoa nunca mudou. A decisão continua dela. */
+  function start(got: Opened) {
+    setData(got);
+    setTake(Object.fromEntries(got.files.map((f) => [f.path, f.take])));
+    setReplace(Object.fromEntries(got.files.map((f) => [f.path, f.lines.filter((l) => l.state === "replaced").map((l) => l.name)])));
+  }
   const load = () => run(async () => {
     const got = await configsApi.pull(project, null, {});
     if (got.state === "confirm") return setAsking(got);
     setAsking(null);
-    setData(got);
-    setTake(Object.fromEntries(got.files.map((f) => [f.path, f.take])));
+    start(got);
   });
   useEffect(() => { void load(); }, [project]);
 
@@ -65,9 +70,7 @@ export default function ConfigPull({ view, project, close, same }: Props) {
       return setAsking(got);
     }
     if (got.number !== data!.number) {
-      setData(got);
-      setTake(Object.fromEntries(got.files.map((f) => [f.path, f.take])));
-      return;
+      return start(got);
     }
     setPlan(got);
   });
@@ -137,6 +140,7 @@ export default function ConfigPull({ view, project, close, same }: Props) {
     <Dialog title={title} busy={busy} close={() => close(false)}>
       {!data && !error && <p className="muted small org-p">{tr.common.loading}</p>}
       {data && <p className="muted small org-p">{tr.configs.pullFrom(name(data.author), name(data.by))}</p>}
+      {data && data.since > 0 && <Changes since={data.since} changes={data.changes} />}
       {nothing && <p className="org-p"><IconCheck size={13} /> {tr.configs.allSame}</p>}
       {wanted.length > 0 && (
         <form className="stack work-env" onSubmit={(e) => { e.preventDefault(); void preview(); }}>
@@ -169,7 +173,7 @@ export default function ConfigPull({ view, project, close, same }: Props) {
                       <>
                         <label className="lib-check">
                           <input type="checkbox" checked={!!take[f.path]} onChange={(e) => setTake({ ...take, [f.path]: e.target.checked })} />
-                          <span>{swaps ? tr.configs.useTeam : merges ? tr.configs.completeThis : tr.configs.writeThis}{swaps && <span className="muted small"> {tr.configs.useTeamText}</span>}</span>
+                          <span>{swaps ? tr.configs.useTeam : merges ? tr.configs.completeThis : tr.configs.writeThis}{swaps && <span className="muted small"> {f.behind && `${tr.configs.behind}. `}{tr.configs.useTeamText}</span>}</span>
                         </label>
                         {take[f.path] && f.git === "exposed" && (
                           <label className="lib-check">
@@ -194,6 +198,21 @@ export default function ConfigPull({ view, project, close, same }: Props) {
           : <button type="button" className="primary" disabled={busy || !data || !choices.some((c) => c.take)} onClick={() => void preview()}>{tr.configs.preview}</button>}
       </div>
     </Dialog>
+  );
+}
+
+function Changes({ since, changes }: { since: number; changes: Change[] }) {
+  if (!changes.length) return <p className="small org-p">{tr.configs.changedNothing(since)}</p>;
+  return (
+    <div>
+      <strong className="small">{tr.configs.changedSince(since)}</strong>
+      <ul className="lib-list">
+        {changes.map((c) => {
+          const parts = [c.added.length > 0 && tr.configs.changeAdded(c.added.join(", ")), c.changed.length > 0 && tr.configs.changeChanged(c.changed.join(", ")), c.removed.length > 0 && tr.configs.changeRemoved(c.removed.join(", "))].filter(Boolean);
+          return <li key={c.path} className="small wrap"><code>{c.path}</code> <span className="muted">{parts.join("; ") || tr.configs[`change_${c.state}`]}</span></li>;
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -232,11 +251,11 @@ function Lines({ file, personal, shown, changes, chosen, choose }: { file: Incom
       {rows.map((l) => (
         <li key={l.name} className="row small">
           <div className="grow">
-            <code>{l.name}</code> <span className={l.state === "differs" ? "lib-warn" : "muted"}>{tr.configs[`line_${chosen?.includes(l.name) ? "replaced" : l.state}`]}</span>
+            <code>{l.name}</code> <span className={l.state === "differs" ? "lib-warn" : "muted"}>{tr.configs[`line_${!choose ? l.state : chosen?.includes(l.name) ? "replaced" : l.state === "replaced" ? "differs" : l.state}`]}{l.behind && ` (${tr.configs.behind})`}</span>
             {shown && l.mine && <div className="muted mono cfg-value">{tr.configs.mine}: {value(l.mine)}</div>}
             {shown && l.team && <div className="muted mono cfg-value">{!personal.includes(l.name) && `${tr.configs.fromTeam}: `}{value(l.team)}</div>}
           </div>
-          {choose && l.state === "differs" && <label className="lib-check"><input type="checkbox" checked={!!chosen?.includes(l.name)} onChange={(e) => choose(l.name, e.target.checked)} /><span>{tr.configs.useTeamValue}</span></label>}
+          {choose && (l.state === "differs" || l.state === "replaced") && <label className="lib-check"><input type="checkbox" checked={!!chosen?.includes(l.name)} onChange={(e) => choose(l.name, e.target.checked)} /><span>{tr.configs.useTeamValue}</span></label>}
         </li>
       ))}
     </ul>

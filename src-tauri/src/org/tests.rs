@@ -271,7 +271,7 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
     let sql = sql();
     let name = |rest: &str| rest.trim_start().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')).next().unwrap().to_string();
     let tables: BTreeSet<String> = sql.split("create table ").skip(1).map(name).collect();
-    assert_eq!(tables.len(), 33, "tabela nova: suba este número e inclua-a no teste de isolamento: {tables:?}");
+    assert_eq!(tables.len(), 35, "tabela nova: suba este número e inclua-a no teste de isolamento: {tables:?}");
     let revoke: String = sql.split("revoke all on public.").skip(1).map(|p| p.split(';').next().unwrap()).collect();
     for t in &tables {
         assert!(t.starts_with("public."), "{t}");
@@ -293,7 +293,7 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
         functions.insert(f);
     }
     let public: Vec<&String> = functions.iter().filter(|f| f.starts_with("public.")).collect();
-    assert_eq!(public.len(), 71, "função nova: suba este número e confira as permissões: {public:?}");
+    assert_eq!(public.len(), 72, "função nova: suba este número e confira as permissões: {public:?}");
     let revoked: String = sql.split("revoke execute on function\n").skip(1).map(|p| p.split(';').next().unwrap()).collect();
     for f in &public {
         assert!(revoked.contains(&format!("{f}(")), "{f} fica executável por todos");
@@ -367,10 +367,10 @@ fn a_leitura_dos_avisos_pede_pouco_e_descobre_quem_saiu() {
     let asked = |from: usize| seen.lock().unwrap()[from..].iter().map(|r| r.lines().next().unwrap_or("").split(' ').take(2).collect::<Vec<_>>().join(" ").split('?').next().unwrap_or("").replace("/rest/v1/", "")).collect::<Vec<_>>();
     let mark = || seen.lock().unwrap().len();
 
-    // Com o resto já lido nesta execução: quatro consultas pequenas.
+    // Com o resto já lido nesta execução: cinco consultas pequenas.
     let from = mark();
     assert!(!org.read_quietly(false).unwrap());
-    assert_eq!(asked(from), ["POST rpc/sheepdesk_org_me", "POST rpc/sheepdesk_org_work_state", "GET org_handoff_replies", "GET org_review_claims"]);
+    assert_eq!(asked(from), ["POST rpc/sheepdesk_org_me", "POST rpc/sheepdesk_org_work_state", "GET org_handoff_replies", "GET org_review_claims", "POST rpc/sheepdesk_org_config_state"]);
     let view = org.status().view.unwrap();
     assert_eq!(view["work"]["talk"]["h1"], json!({ "at": "T1", "authors": ["ana"] }));
     assert_eq!(view["review"]["claims"][0]["number"], 1);

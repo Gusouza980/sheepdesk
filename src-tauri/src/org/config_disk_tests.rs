@@ -112,16 +112,16 @@ fn completa_o_env_sem_trocar_o_que_a_pessoa_tem() {
     put_in(&l, ".gitignore", ".env\n");
     put_in(&l, ".env", "# meu\r\nMINE=1\r\nHOST=meu-host\r\nVAZIA=\r\nTOKEN=ja-tenho\r\nMESMA='x'");
     let p = pack_of(&[(".env", "HOST=equipe\nVAZIA=cheia\nTOKEN={{sheepdesk:TOKEN}}\nMESMA=x\nKEY=\"a\nb\"\nOUTRO={{sheepdesk:OUTRO}}\nURL=pg://u:{{sheepdesk:SENHA}}@h\n")], &["TOKEN", "OUTRO", "SENHA"]);
-    let first = plan(&l, &p, "1", None, &vals(&[])).unwrap();
+    let first = plan(&l, &p, None, "1", None, &vals(&[])).unwrap();
     let v = &first.files[0].view;
     assert_eq!(v.lines.iter().map(|x| (x.name.as_str(), x.state)).collect::<Vec<_>>(), [("HOST", "differs"), ("VAZIA", "filled"), ("TOKEN", "kept"), ("MESMA", "same"), ("KEY", "new"), ("OUTRO", "empty"), ("URL", "new")]);
     assert_eq!((v.needs.join(","), v.blocked.join(","), v.take), ("OUTRO,SENHA".into(), "SENHA".into(), true));
     assert!(!first.files[0].writes(), "um pedaço de valor faltando impede gravar");
     assert!(!first.complete(), "falta preencher: o passo continua aberto");
-    assert!(plan(&l, &p, "1", Some(&[Choice { path: ".env".into(), take: false, replace: vec![] }]), &vals(&[])).unwrap().complete(), "deixar de fora é uma escolha");
+    assert!(plan(&l, &p, None, "1", Some(&[Choice { path: ".env".into(), take: false, replace: vec![] }]), &vals(&[])).unwrap().complete(), "deixar de fora é uma escolha");
 
     let base = db();
-    let full = plan(&l, &p, "1", Some(&[take(".env", &[])]), &vals(&[("SENHA", "s"), ("OUTRO", "")])).unwrap();
+    let full = plan(&l, &p, None, "1", Some(&[take(".env", &[])]), &vals(&[("SENHA", "s"), ("OUTRO", "")])).unwrap();
     assert!(full.complete());
     assert_eq!(write(&base, 1, &l, &full, &first.token, &[]).unwrap_err(), STALE, "a prévia era outra");
     assert_eq!(write(&base, 1, &l, &full, &full.token, &[]).unwrap(), [Written { path: ".env".into(), error: String::new() }]);
@@ -130,12 +130,12 @@ fn completa_o_env_sem_trocar_o_que_a_pessoa_tem() {
     assert_eq!(see(&l, ".env"), "# meu\r\nMINE=1\r\nHOST=meu-host\r\nVAZIA=\r\nTOKEN=ja-tenho\r\nMESMA='x'");
 
     // Trocar é por variável, e o valor pessoal nunca é trocado.
-    let swap = plan(&l, &p, "1", Some(&[take(".env", &["HOST", "TOKEN"])]), &vals(&[("SENHA", "s"), ("OUTRO", "com espaço"), ("TOKEN", "novo")])).unwrap();
+    let swap = plan(&l, &p, None, "1", Some(&[take(".env", &["HOST", "TOKEN"])]), &vals(&[("SENHA", "s"), ("OUTRO", "com espaço"), ("TOKEN", "novo")])).unwrap();
     write(&base, 1, &l, &swap, &swap.token, &[]).unwrap();
     let now = see(&l, ".env");
     assert!(now.contains("HOST=equipe\r\n") && now.contains("TOKEN=ja-tenho") && now.contains("OUTRO='com espaço'"), "{now}");
     for bad in [vals(&[("NADA", "x")]), vals(&[("OUTRO", "a\nHOST=x")])] {
-        assert!(plan(&l, &p, "1", None, &bad).is_err());
+        assert!(plan(&l, &p, None, "1", None, &bad).is_err());
     }
     let _ = fs::remove_dir_all(dir);
 }
@@ -150,7 +150,7 @@ fn outros_arquivos_so_trocam_a_pedido_e_dao_para_desfazer() {
         &[("a.json", "{\"k\": \"{{sheepdesk:K}}\"}\n"), ("novo/dir/b.toml", "x = 1\n"), ("docker-compose.override.yml", "services: {}\n"), ("NO-GIT.txt", "troca\n"), ("c.json", "{\"k\": \"{{sheepdesk:K}}\"}\n")],
         &["K"],
     );
-    let first = plan(&l, &p, "1", None, &vals(&[])).unwrap();
+    let first = plan(&l, &p, None, "1", None, &vals(&[])).unwrap();
     let show: Vec<(&str, &str, bool, bool)> = first.files.iter().map(|f| (f.view.path.as_str(), f.view.state, f.view.take, f.view.problem.is_empty())).collect();
     // No Windows, maiúsculas não separam arquivos: é o mesmo que já está no Git. Nos dois casos, é recusado.
     let twin = if cfg!(windows) { "differs" } else { "new" };
@@ -159,7 +159,7 @@ fn outros_arquivos_so_trocam_a_pedido_e_dao_para_desfazer() {
 
     let base = db();
     let all: Vec<Choice> = p.files.iter().map(|f| take(&f.path, &[])).collect();
-    let full = plan(&l, &p, "1", Some(&all), &vals(&[("K", "a\"b\\c")])).unwrap();
+    let full = plan(&l, &p, None, "1", Some(&all), &vals(&[("K", "a\"b\\c")])).unwrap();
     let done = write(&base, 7, &l, &full, &full.token, &["novo/dir/b.toml".into()]).unwrap();
     assert_eq!(done.iter().map(|d| (d.path.as_str(), d.error.as_str())).collect::<Vec<_>>(), [("a.json", ""), ("novo/dir/b.toml", ""), ("docker-compose.override.yml", ""), ("c.json", "")]);
     assert_eq!(see(&l, "a.json"), "{\"k\": \"a\\\"b\\\\c\"}\n", "o valor entra como texto de JSON");
@@ -168,7 +168,7 @@ fn outros_arquivos_so_trocam_a_pedido_e_dao_para_desfazer() {
     assert_eq!((git["novo/dir/b.toml"], git["a.json"]), ("ignored", "exposed"));
 
     // De novo: já está igual, e o valor pessoal foi reconhecido no próprio arquivo.
-    let again = plan(&l, &p, "1", None, &vals(&[])).unwrap();
+    let again = plan(&l, &p, None, "1", None, &vals(&[])).unwrap();
     assert!(again.files.iter().filter(|f| f.view.problem.is_empty()).all(|f| f.view.state == "same" && f.view.needs.is_empty() && !f.view.take));
 
     assert_eq!(undoable(&base, 7).unwrap().len(), 4);
@@ -190,17 +190,75 @@ fn link_simbolico_e_arquivo_mudado_nao_sao_gravados() {
     std::os::unix::fs::symlink(dir.join("fora/x.json"), Path::new(&l.host_dir).join("x.json")).unwrap();
     let p = pack_of(&[("pasta/y.json", "1"), ("x.json", "2"), ("ok.json", "3")], &[]);
     let all: Vec<Choice> = p.files.iter().map(|f| take(&f.path, &[])).collect();
-    let ready = plan(&l, &p, "1", Some(&all), &vals(&[])).unwrap();
+    let ready = plan(&l, &p, None, "1", Some(&all), &vals(&[])).unwrap();
     assert!(!ready.files[0].view.problem.is_empty() && !ready.files[1].view.problem.is_empty());
     // A pasta foi trocada por um link depois da prévia.
     let p2 = pack_of(&[("d/z.json", "1")], &[]);
-    let late = plan(&l, &p2, "1", None, &vals(&[])).unwrap();
+    let late = plan(&l, &p2, None, "1", None, &vals(&[])).unwrap();
     std::os::unix::fs::symlink(dir.join("fora"), Path::new(&l.host_dir).join("d")).unwrap();
     assert!(!write(&db(), 1, &l, &late, &late.token, &[]).unwrap()[0].error.is_empty());
-    let changed = plan(&l, &pack_of(&[("ok.json", "3")], &[]), "1", None, &vals(&[])).unwrap();
+    let changed = plan(&l, &pack_of(&[("ok.json", "3")], &[]), None, "1", None, &vals(&[])).unwrap();
     put_in(&l, "ok.json", "meu");
     assert_eq!(write(&db(), 1, &l, &changed, &changed.token, &[]).unwrap()[0].error, envfile::CHANGED);
     assert_eq!((see(&l, "ok.json"), fs::read_to_string(dir.join("fora/x.json")).unwrap(), fs::read_dir(dir.join("fora")).unwrap().count()), ("meu".into(), "fora\n".into(), 1));
     assert!(source(&l, "x.json", None).is_err());
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn numa_versao_nova_so_sugere_trocar_o_que_a_pessoa_nunca_mudou() {
+    let (dir, l) = lab("versoes");
+    let old = pack_of(&[(".env", "HOST=um\nPORTA=1\nSAI=x\nTOKEN={{sheepdesk:TOKEN}}\n"), ("a.json", "{ \"url\": \"um\",\n  \"k\": \"{{sheepdesk:K}}\" }\n"), ("b.json", "1\n"), ("run.sh", "echo 1\n"), ("sai.txt", "x\n"), ("igual.txt", "=\n")], &["TOKEN", "K"]);
+    let new = pack_of(&[(".env", "# outro\nHOST=dois\nPORTA=2\nNOVA=n\nTOKEN={{sheepdesk:TOKEN}}\n"), ("a.json", "{ \"url\": \"dois\",\n  \"chave\": \"{{sheepdesk:K}}\" }\n"), ("b.json", "2\n"), ("run.sh", "echo 2\n"), ("igual.txt", "=\n"), ("c.txt", "c\n")], &["TOKEN", "K"]);
+    put_in(&l, ".env", "HOST='um'\r\nPORTA=9\r\nTOKEN=meu\r\n");
+    put_in(&l, "a.json", "{ \"url\": \"um\",\r\n  \"k\": \"minha\" }\r\n");
+    put_in(&l, "b.json", "mexi\n");
+    put_in(&l, "run.sh", "echo 1\n");
+    put_in(&l, "igual.txt", "=\n");
+
+    let got = plan(&l, &new, Some(&old), "2", None, &vals(&[])).unwrap();
+    let of = |p: &Plan, path: &str| p.files.iter().position(|f| f.view.path == path).unwrap();
+    let env = &got.files[of(&got, ".env")];
+    let lines: Vec<_> = env.view.lines.iter().map(|l| (l.name.as_str(), l.state, l.behind)).collect();
+    assert_eq!(lines, [("HOST", "replaced", true), ("PORTA", "differs", false), ("NOVA", "new", false), ("TOKEN", "kept", false)]);
+    assert_eq!(String::from_utf8_lossy(&env.after), "HOST=dois\r\nPORTA=9\r\nTOKEN=meu\r\nNOVA=n\r\n");
+    let show = |path: &str| { let v = &got.files[of(&got, path)].view; (v.state, v.behind, v.take) };
+    assert_eq!(show("a.json"), ("differs", true, true));
+    assert!(got.files[of(&got, "a.json")].view.needs.is_empty(), "o valor pessoal é achado pelo texto da versão anterior");
+    assert_eq!(String::from_utf8_lossy(&got.files[of(&got, "a.json")].after), "{ \"url\": \"dois\",\n  \"chave\": \"minha\" }\n");
+    assert_eq!(show("b.json"), ("differs", false, false), "o que a pessoa mudou não é trocado");
+    assert_eq!(show("run.sh"), ("differs", true, false), "o que pode executar nunca vem marcado");
+    assert_eq!(show("igual.txt"), ("same", false, false));
+    // A escolha da pessoa vale mais que a sugestão.
+    let kept = plan(&l, &new, Some(&old), "2", Some(&[take(".env", &[])]), &vals(&[])).unwrap();
+    assert_eq!((kept.files[0].view.lines[0].state, kept.files[0].view.lines[0].behind), ("differs", true));
+    // Sem a versão anterior, tudo o que existe fica.
+    let blind = plan(&l, &new, None, "2", None, &vals(&[])).unwrap();
+    assert!(blind.files.iter().all(|f| !f.view.behind) && blind.files[0].view.lines[0].state == "differs");
+
+    let all = changes(&old, &new);
+    let names: Vec<_> = all.iter().map(|c| (c.path.as_str(), c.state)).collect();
+    assert_eq!(names, [(".env", "changed"), ("a.json", "changed"), ("b.json", "changed"), ("run.sh", "changed"), ("c.txt", "new"), ("sai.txt", "removed")]);
+    assert_eq!((all[0].added.join(","), all[0].changed.join(","), all[0].removed.join(",")), ("NOVA".into(), "HOST,PORTA".into(), "SAI".into()));
+    assert!(changes(&new, &new).is_empty());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn diz_o_que_trocar_quando_alguem_sai() {
+    let one = pack_of(&[(".env", "APP=x\nDB_PASSWORD=um\nAPI_KEY=k\nVELHA_SENHA=v\nVAZIA=\nTOKEN={{sheepdesk:TOKEN}}\n"), ("a.json", "{\"senha\": 1}\n"), ("b.txt", "b\n")], &["TOKEN"]);
+    let two = pack_of(&[(".env", "APP=x\nDB_PASSWORD=dois\nAPI_KEY=k\nURL=postgres://u:s@h/db\n"), ("a.json", "{\"senha\": 2}\n"), ("b.txt", "b\n")], &[]);
+    let say = |all: Vec<Exposed>| all.into_iter().map(|e| (if e.name.is_empty() { e.path } else { e.name }, e.state, e.secret)).collect::<Vec<_>>();
+    let is = |n: &str, s: &'static str, k: bool| (n.to_string(), s, k);
+    assert_eq!(
+        say(exposed(std::slice::from_ref(&one), Some(&two), true)),
+        [is("API_KEY", "same", true), is("APP", "same", false), is("b.txt", "same", false), is("VELHA_SENHA", "removed", true), is("DB_PASSWORD", "changed", true), is("a.json", "changed", true)],
+        "o que é pessoal ou vazio não entra, nem o que ela nunca viu"
+    );
+    // Trocar e voltar ao valor antigo não conta como trocado.
+    assert_eq!(say(exposed(&[one.clone(), two.clone()], Some(&one), true)).iter().find(|e| e.0 == "DB_PASSWORD").unwrap().1, "same");
+    // Faltou abrir uma versão dela: o resto fica em dúvida.
+    let some = say(exposed(std::slice::from_ref(&one), Some(&two), false));
+    assert!(some.contains(&is("URL", "unsure", true)) && some.contains(&is("DB_PASSWORD", "unsure", true)) && some.contains(&is("API_KEY", "same", true)));
+    assert!(say(exposed(&[one], None, true)).iter().all(|e| e.1 == "removed"));
 }

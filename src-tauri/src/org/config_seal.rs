@@ -320,12 +320,18 @@ fn unwrap(me: &Keys, trust: &Trust, version: &Version, grant: &Grant) -> Result<
     Ok(key)
 }
 
-/// Abre uma versão liberada para este computador. O resultado ainda passa por `config_files::Package::decode`.
-pub fn open(me: &Keys, trust: &Trust, version: &Version, grant: &Grant) -> Result<Zeroizing<Vec<u8>>, Refusal> {
+/// Abre uma versão anterior, só para comparar com a atual. As assinaturas valem do mesmo jeito; só não conta
+/// como a última vista, porque aqui voltar no número é o que se quer. Nada do que sai daqui é para gravar.
+pub fn look_back(me: &Keys, trust: &Trust, version: &Version, grant: &Grant) -> Result<Zeroizing<Vec<u8>>, Refusal> {
     let key = unwrap(me, trust, version, grant)?;
     let (nonce, text) = version.content.split_first_chunk::<NONCE>().ok_or(Refusal::Tampered)?;
     let bound = version.place.bind("sheepdesk-config-content-v1", &[&version.author.digest()]);
-    let package = Zeroizing::new(unsealed(&key, nonce, text, &bound)?);
+    Ok(Zeroizing::new(unsealed(&key, nonce, text, &bound)?))
+}
+
+/// Abre uma versão liberada para este computador. O resultado ainda passa por `config_files::Package::decode`.
+pub fn open(me: &Keys, trust: &Trust, version: &Version, grant: &Grant) -> Result<Zeroizing<Vec<u8>>, Refusal> {
+    let package = look_back(me, trust, version, grant)?;
     // Só o que abriu conta como visto: um número falso não trava os próximos.
     trust.saw(&version.place, &hash(&version.content))?;
     Ok(package)

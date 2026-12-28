@@ -3,6 +3,7 @@
 //! Aqui só se calcula, a partir do que já foi lido da organização, das filas de PR e do disco. Nada
 //! é guardado no banco da organização: ninguém sabe o que está na caixa de outra pessoa.
 
+use super::configs::News;
 use super::envmodel;
 use super::*;
 use crate::agent_skills::pack;
@@ -29,6 +30,12 @@ pub enum Kind {
     Kit,
     /// O trabalho local dela mexe nos mesmos arquivos de um PR de outra pessoa.
     Collision,
+    /// Alguém espera liberação para as configurações da equipe.
+    ConfigRequest,
+    /// Há configurações da equipe para um projeto que está neste computador.
+    Config,
+    /// Alguém saiu e conhecia valores das configurações.
+    ConfigLeft,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -262,6 +269,32 @@ pub fn env_missing(work: &Value, project: &str, folder: &Path) -> Vec<(String, S
     envmodel::lacking(folder, &onboard::model(work, project))
 }
 
+/// O que as configurações da equipe pedem. O título fica vazio: a tela escreve a frase, e a notificação leva
+/// só o nome do projeto.
+pub fn configs(snapshot: &Value, news: Vec<News>) -> Vec<Item> {
+    let person = |id: &str| list(&snapshot["members"]).find(|m| m["user_id"] == id).map(|m| plain(text(&m["name"]))).unwrap_or_default();
+    let base = |kind, project: String, key: String, target: String, who: String, level, since: String| Item {
+        kind,
+        keys: vec![key],
+        source: "configs".into(),
+        project_name: list(&snapshot["projects"]).find(|p| p["id"] == project.as_str()).map(|p| text(&p["name"]).to_string()).unwrap_or_default(),
+        project,
+        title: String::new(),
+        target,
+        who,
+        direct: false,
+        level,
+        since,
+    };
+    news.into_iter().map(|n| match n {
+        // Quem ainda não foi liberado é avisado uma vez por projeto, não a cada versão.
+        News::Ready { project, open: false, author, at, .. } => base(Kind::Config, project.clone(), format!("config:{project}:ask"), "ask".into(), person(&author), 2, at),
+        News::Ready { project, number, author, at, .. } => base(Kind::Config, project.clone(), format!("config:{project}:{number}"), "open".into(), person(&author), 1, at),
+        News::Asked { project, device, user, at, can } => base(Kind::ConfigRequest, project.clone(), format!("config-ask:{project}:{device}:{at}"), device, person(&user), if can { 0 } else { 1 }, at),
+        News::Left { project, user, name, number } => base(Kind::ConfigLeft, project.clone(), format!("config-left:{project}:{user}:{number}"), user, plain(&name), 1, String::new()),
+    }).collect()
+}
+
 // O texto da notificação -------------------------------------------------------------------------
 
 fn one(kind: Kind) -> &'static str {
@@ -276,6 +309,9 @@ fn one(kind: Kind) -> &'static str {
         Kind::SkillUpdate => ts!("Atualização de skill", "Skill update"),
         Kind::Kit => ts!("Novidade no kit do projeto", "New in the project kit"),
         Kind::Collision => ts!("Mesmos arquivos em outro PR", "Same files in another PR"),
+        Kind::ConfigRequest => ts!("Pedido de liberação de configurações", "Request to release settings"),
+        Kind::Config => ts!("Configurações da equipe para você", "Team settings for you"),
+        Kind::ConfigLeft => ts!("Alguém saiu: confira o que trocar", "Someone left: check what to replace"),
     }
 }
 
@@ -292,6 +328,9 @@ fn many(kind: Kind, n: usize) -> String {
             Kind::SkillUpdate => ts!("1 atualização de skill", "1 skill update"),
             Kind::Kit => ts!("1 kit com novidade", "1 kit with news"),
             Kind::Collision => ts!("1 PR nos mesmos arquivos", "1 PR on the same files"),
+            Kind::ConfigRequest => ts!("1 pedido de liberação", "1 release request"),
+            Kind::Config => ts!("configurações de 1 projeto", "settings for 1 project"),
+            Kind::ConfigLeft => ts!("1 saída com valores para trocar", "1 departure with values to replace"),
         }
         .into();
     }
@@ -306,6 +345,9 @@ fn many(kind: Kind, n: usize) -> String {
         Kind::SkillUpdate => tr!("{n} atualizações de skill", "{n} skill updates"),
         Kind::Kit => tr!("{n} kits com novidade", "{n} kits with news"),
         Kind::Collision => tr!("{n} PRs nos mesmos arquivos", "{n} PRs on the same files"),
+        Kind::ConfigRequest => tr!("{n} pedidos de liberação", "{n} release requests"),
+        Kind::Config => tr!("configurações de {n} projetos", "settings for {n} projects"),
+        Kind::ConfigLeft => tr!("{n} saídas com valores para trocar", "{n} departures with values to replace"),
     }
 }
 

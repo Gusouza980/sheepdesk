@@ -155,8 +155,8 @@ pub struct Org {
     offline: Arc<Mutex<Option<String>>>,
     /// Uma operação de rede por vez: uma leitura lenta não grava por cima de uma saída da conta.
     gate: Arc<Mutex<()>>,
-    /// A última versão das configurações da equipe baixada: (qual, resposta do banco). Encriptada.
-    configs: Arc<Mutex<Option<(String, Arc<Value>)>>>,
+    /// As últimas versões das configurações da equipe baixadas: (qual, resposta do banco). Encriptadas.
+    configs: Arc<Mutex<Vec<(String, Arc<Value>)>>>,
     /// O que os avisos já leram nesta execução.
     pub watch: alerts::Watch,
 }
@@ -336,7 +336,7 @@ impl Org {
 
     fn clear_view(&self) {
         *self.view.lock().unwrap() = View::default();
-        *self.configs.lock().unwrap() = None;
+        self.configs.lock().unwrap().clear();
         let _ = std::fs::remove_file(&self.cache);
     }
 
@@ -494,7 +494,7 @@ impl Org {
         Ok(work)
     }
 
-    /// A leitura dos avisos: só o que muda a toda hora, em duas a quatro consultas pequenas. `false`:
+    /// A leitura dos avisos: só o que muda a toda hora, em duas a cinco consultas pequenas. `false`:
     /// falta o resto ou mudou algo maior (organização, papel), e é preciso ler tudo.
     fn read_light(&self) -> Result<bool, Fail> {
         let schema = *self.schema.lock().unwrap();
@@ -510,10 +510,15 @@ impl Org {
         }
         let work = if version >= 4 { Some(self.work(&org)?) } else { None };
         let claims = if version >= 2 { Some(self.rows(&format!("org_review_claims?select=project_id,number,user_id,since&org_id=eq.{org}&since=gte.{}", crate::team_review::iso(crate::now() - 14 * 86_400)))?) } else { None };
+        // Quem pediu liberação está parado, esperando.
+        let configs = if version >= 6 { Some(self.rpc("sheepdesk_org_config_state", json!({ "p_org": org }))?) } else { None };
         let mut view = self.view.lock().unwrap();
         let Some(snapshot) = view.snapshot.as_mut() else { return Ok(false) };
         if let Some(work) = work {
             snapshot["work"] = work;
+        }
+        if let Some(configs) = configs {
+            snapshot["configs"] = configs;
         }
         if let Some(claims) = claims {
             snapshot["review"]["claims"] = json!(claims);

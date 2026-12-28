@@ -106,14 +106,15 @@ function Row({ item: i, open, see }: { item: InboxItem; open: () => void; see: (
   const kit = [named > 0 && tr.inbox.missing(i.title, named - Math.min(named, 4)), steps > 0 && tr.inbox.steps(steps)].filter(Boolean).join(". ");
   // Quem pediu mudanças ou aprovou, contra de quem é o PR ou a passagem.
   const who = i.who && (i.kind === "changes" || i.kind === "approved" || i.kind === "skill_approval" ? tr.inbox.by(i.who) : tr.inbox.from(i.who));
+  const config = i.kind === "config_request" ? tr.inbox.configRequest(i.who || tr.work.someone) : i.kind === "config_left" ? tr.inbox.configLeft(i.who || tr.work.someone) : i.kind === "config" ? (i.target === "ask" ? tr.inbox.configAsk : tr.inbox.configOpen) : "";
   return (
     <li className="inbox-item">
       <button type="button" className="team-row" onClick={open}>
         <span className={"team-turn" + (i.seen ? "" : i.kind === "changes" ? " is-changes" : i.level === 0 ? " is-waiting" : "")}>{kindName(i.kind)}</span>
         <span className="team-what">
-          <span className="team-title"><b>{i.kind === "kit" ? i.project_name : i.title}</b>{pull && <> <span className="muted mono">#{i.target}</span></>}</span>
+          <span className="team-title"><b>{i.kind === "kit" || config ? i.project_name : i.title}</b>{pull && <> <span className="muted mono">#{i.target}</span></>}</span>
           <span className="muted small">
-            {i.kind === "kit" ? kit : [i.project_name, who, i.kind === "review" && (i.direct ? tr.inbox.askedYou : tr.inbox.askedTeam)].filter(Boolean).join(" · ")}
+            {config || (i.kind === "kit" ? kit : [i.project_name, who, i.kind === "review" && (i.direct ? tr.inbox.askedYou : tr.inbox.askedTeam)].filter(Boolean).join(" · "))}
           </span>
         </span>
         {i.since ? <span className="team-when small" title={new Date(i.since).toLocaleString()}><IconClock size={12} /> {ago(i.since)}</span> : <span />}

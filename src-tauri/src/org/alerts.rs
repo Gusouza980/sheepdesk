@@ -241,6 +241,16 @@ fn collect(a: &App) -> Result<Found, String> {
         let mine = mine.filter(|_| steps.is_some()).unwrap_or_default();
         found.add(format!("collision:{}", p.id), collide::items(p, &entries, &mine));
     }
+    // Também na pasta do mesmo repositório que a pessoa ainda não ligou: é assim que quem adicionou o projeto por
+    // fora de Entrar no time descobre que há configurações.
+    let mut had = std::collections::BTreeMap::new();
+    for ((p, l), steps) in projects.iter().zip(&local).zip(&steps) {
+        if steps.is_some() && !l.differs() && l.folder().is_some() {
+            had.insert(p.id.clone(), onboard::applied_number(a, &p.id)?);
+        }
+    }
+    let ids: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
+    found.add("configs".into(), inbox::configs(&snapshot, configs::news(a, &snapshot["configs"], &ids, &had)?));
     // Só nos projetos cuja pasta a pessoa ligou, e que ela não deixou de lado.
     for ((p, l), steps) in projects.iter().zip(&local).zip(steps).filter(|((_, l), _)| !l.differs()) {
         let Some(folder) = l.linked().and_then(|id| a.project(id).ok()) else { continue };

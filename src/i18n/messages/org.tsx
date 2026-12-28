@@ -285,6 +285,7 @@ export const org = messages(
         case "config.requested": return `${who} pediu liberação das configurações do projeto ${target}`;
         case "config.released": return `${who} liberou as configurações do projeto ${d.project} para ${target} (${d.device})`;
         case "config.revoked": return `${who} tirou o acesso de ${target} (${d.device}) às configurações do projeto ${d.project}`;
+        case "config.settled": return `${who} marcou como trocado o que ${target} conhecia das configurações do projeto ${d.project}`;
         case "config.publisher_added": return `${who} deixou ${target} publicar configurações do projeto ${d.project}`;
         case "config.publisher_removed": return `${who} deixou de permitir que ${target} publique configurações do projeto ${d.project}`;
         default: return `${who}: ${event} ${target}`;
@@ -563,6 +564,7 @@ export const org = messages(
         case "config.requested": return `${who} asked to be released for the settings of the project ${target}`;
         case "config.released": return `${who} released the settings of the project ${d.project} for ${target} (${d.device})`;
         case "config.revoked": return `${who} removed the access of ${target} (${d.device}) to the settings of the project ${d.project}`;
+        case "config.settled": return `${who} marked as replaced what ${target} knew from the settings of the project ${d.project}`;
         case "config.publisher_added": return `${who} let ${target} publish settings for the project ${d.project}`;
         case "config.publisher_removed": return `${who} no longer lets ${target} publish settings for the project ${d.project}`;
         default: return `${who}: ${event} ${target}`;

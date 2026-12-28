@@ -12,6 +12,7 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ("20261229000000_teamwork", include_str!("../../../supabase-org/migrations/20261229000000_teamwork.sql")),
     ("20261230000000_delivery", include_str!("../../../supabase-org/migrations/20261230000000_delivery.sql")),
     ("20270103000000_configs", include_str!("../../../supabase-org/migrations/20270103000000_configs.sql")),
+    ("20270110000000_config_left", include_str!("../../../supabase-org/migrations/20270110000000_config_left.sql")),
 ];
 
 /// A versão do banco da organização que este app conhece.

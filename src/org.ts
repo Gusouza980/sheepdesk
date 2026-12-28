@@ -35,7 +35,7 @@ export type View = {
   /** Vazio até a versão 5. */
   delivery?: DeliveryState | null;
   /** Vazio até a versão 6. O resumo para a tela vem de `configsApi.overview`. */
-  configs?: { requests: { project_id: string; device_id: string }[]; publishes: string[]; versions: { project_id: string; number: number }[] } | null;
+  configs?: object | null;
 };
 
 export type Membership = { id: string; name: string; role: Role; mfa_required: boolean };
@@ -82,6 +82,8 @@ export type AboutMe = { profile: Omit<Member, "user_id">; teams: { name: string;
   incident_notes?: { title: string; kind: NoteKind | "opened" | "closed" | "reopened"; body: string; at: string }[];
   computers?: { id: string; name: string; at: string }[];
   configs?: { project: string; number: number; at: string }[];
+  /** A partir da versão 7: as versões que a pessoa pôde abrir. */
+  config_reads?: { project: string; numbers: number[] }[];
 };
 
 /** Executa um comando que devolve o estado novo; `false` se falhou (o erro já aparece na tela). */

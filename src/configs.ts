@@ -19,6 +19,10 @@ export type ConfigSummary = {
   mine: "none" | "requested" | "released";
   requests: Computer[];
   released: Computer[];
+  /** Quem publica sem editar o projeto. */
+  publishers: string[];
+  /** Quem saiu e conhecia valores que ninguém deu por trocados. */
+  left: { user: string; name: string; numbers: number[] }[];
   undo: string[];
 };
 export type ConfigOverview = { code: string; vault: string; projects: ConfigSummary[] };
@@ -51,7 +55,11 @@ export type PublishPlan = {
 };
 
 export type Choice = { path: string; take: boolean; replace: string[] };
-export type Line = { name: string; state: "new" | "filled" | "same" | "differs" | "replaced" | "kept" | "empty"; mine: string; team: string };
+export type Line = { name: string; state: "new" | "filled" | "same" | "differs" | "replaced" | "kept" | "empty"; mine: string; team: string; /** Só a equipe mudou: o daqui ainda é o da versão anterior. */ behind: boolean };
+export type Change = { path: string; state: "new" | "changed" | "removed"; added: string[]; changed: string[]; removed: string[] };
+export type Exposed = { path: string; name: string; state: "same" | "unsure" | "removed" | "changed"; secret: boolean };
+/** O que alguém que saiu conhecia. `closed`: versões que este computador não abre. */
+export type Left = { number: number; items: Exposed[]; closed: number[]; now: number; confirm: Confirm | null };
 export type Incoming = {
   path: string;
   kind: FileKind;
@@ -60,6 +68,7 @@ export type Incoming = {
   git: GitState;
   runs: string[];
   state: "new" | "same" | "differs";
+  behind: boolean;
   problem: string;
   take: boolean;
   text: string | null;
@@ -68,7 +77,7 @@ export type Incoming = {
   needs: string[];
   blocked: string[];
 };
-export type Opened = { state: "open"; number: number; author: string; by: string; personal: Personal[]; files: Incoming[]; token: string };
+export type Opened = { state: "open"; number: number; author: string; by: string; /** A versão que esta máquina já tinha. Zero: sem comparação. */ since: number; changes: Change[]; personal: Personal[]; files: Incoming[]; token: string };
 export type Pull = Opened | ({ state: "confirm" } & Confirm);
 export type Written = { path: string; error: string };
 
@@ -80,6 +89,9 @@ export const configsApi = {
   revoke: (project: string, device: string) => invoke<OrgStatus>("org_config_revoke", { project, device }),
   remove: (project: string, number: number) => invoke<OrgStatus>("org_config_delete", { project, number }),
   removeDevice: (device: string) => invoke<OrgStatus>("org_config_remove_device", { device }),
+  publisher: (project: string, user: string, allowed: boolean) => invoke<OrgStatus>("org_config_publisher", { project, user, allowed }),
+  left: (project: string, user: string) => invoke<Left>("org_config_left", { project, user }),
+  settle: (project: string, user: string, number: number) => invoke<OrgStatus>("org_config_settle", { project, user, number }),
   start: (project: string) => invoke<Start>("org_config_start", { project }),
   sources: (project: string, paths: string[]) => invoke<Loaded[]>("org_config_sources", { project, paths }),
   publishPlan: (project: string, files: Selected[], skip: string[]) => invoke<PublishPlan>("org_config_publish_plan", { project, files, skip }),

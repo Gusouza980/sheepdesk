@@ -4,7 +4,7 @@
 //! pacote (`config_files`) e a pasta do projeto (`config_disk`). O que o banco responde sobre quem publicou,
 //! liberou ou foi liberado só vale depois de conferido contra as assinaturas.
 
-use super::config_disk::{self as disk, Built, Candidate, Choice, Incoming, Notice, Outgoing, Selected, Source, Written};
+use super::config_disk::{self as disk, Built, Candidate, Change, Choice, Exposed, Incoming, Notice, Outgoing, Selected, Source, Written};
 use super::config_files::{Package, Personal};
 use super::config_seal::{self as seal, Device, Grant, Keys, Place, Refusal, Trust, Version};
 use super::*;
@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 pub const NEEDS_UPDATE: Msg = msg!("As Configurações da equipe precisam da versão 6 do banco da organização. Quem administra atualiza em Ajustes, copiando o SQL.", "Team settings need version 6 of the organization's database. Whoever manages it updates it in Settings by copying the SQL.");
 const NOT_RELEASED: Msg = msg!("Este computador ainda não foi liberado para estas configurações.", "This computer has not been released for these settings yet.");
+const NEEDS_LEFT: Msg = msg!("Saber o que trocar quando alguém sai precisa da versão 7 do banco da organização. Quem administra atualiza em Ajustes, copiando o SQL.", "Knowing what to replace when someone leaves needs version 7 of the organization's database. Whoever manages it updates it in Settings by copying the SQL.");
 const MOVED: Msg = msg!("As configurações mudaram enquanto você olhava. Veja de novo.", "The settings changed while you were looking. Open them again.");
 
 /// A conta conectada e as chaves deste computador para ela.
@@ -91,11 +92,16 @@ fn find(org: &Org, me: &Me, project: &str) -> Result<Found, String> {
     let number = |v: &Value| v["number"].as_u64().unwrap_or(0) as u32;
     let top = versions.first().map(number).unwrap_or(0);
     let Some(v) = versions.iter().find(|v| v["removed_at"].is_null()) else { return Ok(Found { top, current: None }) };
-    let n = number(v);
+    Ok(Found { top, current: Some(granted(org, me, project, v)?) })
+}
+
+/// Uma versão com as liberações dela.
+fn granted(org: &Org, me: &Me, project: &str, v: &Value) -> Result<Current, String> {
+    let n = v["number"].as_u64().unwrap_or(0) as u32;
     let rows = org.rows(&format!("org_config_grants?select=*&project_id=eq.{project}&number=eq.{n}&order=created_at&limit=1000"))?;
     let grants = rows.iter().filter_map(|g| Some((str_of(&g["device_id"]), Grant { by: device(&me.org, g, "granter_")?, wrapped: bytes(&g["wrapped"]), signature: bytes(&g["signature"]) }))).collect();
     let hash = bytes(&v["hash"]).try_into().map_err(|_| Refusal::Tampered.text())?;
-    Ok(Found { top, current: Some(Current { number: n, hash, grants }) })
+    Ok(Current { number: n, hash, grants })
 }
 
 /// Os computadores e os projetos em que esta conta publica, agora.
@@ -116,7 +122,7 @@ fn place(me: &Me, project: &str, number: u32) -> Place {
 /// O conteúdo encriptado. Fica na memória enquanto a tela está aberta, sempre encriptado.
 fn download(org: &Org, me: &Me, project: &str, current: &Current) -> Result<Version, String> {
     let key = format!("{} {project} {} {}", me.org, current.number, base64_encode(&current.hash));
-    let known = org.configs.lock().unwrap().clone().filter(|(k, _)| *k == key).map(|(_, v)| v);
+    let known = org.configs.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
     let value = match known {
         Some(v) => v,
         None => {
@@ -125,7 +131,12 @@ fn download(org: &Org, me: &Me, project: &str, current: &Current) -> Result<Vers
                 return Err(NOT_RELEASED.into());
             }
             let v = Arc::new(v);
-            *org.configs.lock().unwrap() = Some((key, v.clone()));
+            let mut kept = org.configs.lock().unwrap();
+            // A atual e a que se compara com ela.
+            if kept.len() >= 2 {
+                kept.remove(0);
+            }
+            kept.push((key, v.clone()));
             v
         }
     };
@@ -175,6 +186,28 @@ fn open(org: &Org, db: &Mutex<Connection>, me: &Me, project: &str, state: &Value
         Err(Refusal::Unknown(d)) => Ok(Seen::Ask(Confirm::of(&d))),
         Err(e) => Err(e.text()),
     }
+}
+
+/// Uma versão anterior, para comparar. `None`: o conteúdo já saiu do banco, este computador não foi liberado
+/// para ela, ou ela não confere.
+fn past(org: &Org, db: &Mutex<Connection>, me: &Me, project: &str, state: &Value, number: u32) -> Result<Option<Package>, String> {
+    let rows = org.rows(&format!("org_config_versions?select=number,hash&project_id=eq.{project}&number=eq.{number}&removed_at=is.null"))?;
+    let Some(row) = rows.first() else { return Ok(None) };
+    let version = granted(org, me, project, row)?;
+    let Some(grant) = my_id(state, me).and_then(|id| version.grants.iter().find(|(d, _)| *d == id)).map(|(_, g)| g.clone()) else { return Ok(None) };
+    let version = download(org, me, project, &version)?;
+    match seal::look_back(&me.keys, &me.trust(&db.lock().unwrap()), &version, &grant) {
+        Ok(raw) => Ok(Package::decode(&raw).ok()),
+        Err(Refusal::Failed(e)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// A versão que esta máquina já tinha, se é mais antiga que a atual e ainda dá para abrir. Sem ela, só não
+/// há comparação: não impede puxar.
+pub(super) fn base(org: &Org, db: &Mutex<Connection>, me: &Me, project: &str, had: Option<u32>, now: u32) -> Result<Option<(u32, Package)>, String> {
+    let Some(had) = had.filter(|n| *n < now) else { return Ok(None) };
+    Ok(past(org, db, me, project, &fresh(org)?, had)?.map(|p| (had, p)))
 }
 
 pub(super) fn look(org: &Org, db: &Mutex<Connection>, me: &Me, project: &str) -> Result<Seen, String> {
@@ -341,6 +374,95 @@ pub(super) fn publish(org: &Org, db: &Mutex<Connection>, me: &Me, project: &str,
     me.trust(&db.lock().unwrap()).saw(&version.place, &seal::hash(&version.content)).map_err(|e| e.text())
 }
 
+// Quando alguém sai -------------------------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Left {
+    /// A versão mais nova que a pessoa podia abrir: dar por trocado vale até ela.
+    pub number: u32,
+    pub items: Vec<Exposed>,
+    /// Versões dela que este computador não abre.
+    pub closed: Vec<u32>,
+    /// A versão atual. Zero: não há.
+    pub now: u32,
+    pub confirm: Option<Confirm>,
+}
+
+/// O que a pessoa conhecia, comparado com o que vale hoje. Só nomes saem daqui.
+pub(super) fn left(org: &Org, db: &Mutex<Connection>, me: &Me, project: &str, user: &str) -> Result<Left, String> {
+    let (state, found) = (fresh(org)?, find(org, me, project)?);
+    if !state["left"].is_array() {
+        return Err(NEEDS_LEFT.into());
+    }
+    let row = list(&state["left"]).find(|l| l["project_id"] == project && l["user_id"] == user).ok_or(MOVED)?;
+    let mut numbers: Vec<u32> = list(&row["numbers"]).filter_map(|n| n.as_u64()).map(|n| n as u32).collect();
+    numbers.sort_unstable();
+    let mut out = Left { number: numbers.last().copied().unwrap_or(0), items: vec![], closed: vec![], now: found.current.as_ref().map_or(0, |c| c.number), confirm: None };
+    let current = match open(org, db, me, project, &state, &found)? {
+        Seen::Open(o) => Some(o.package),
+        Seen::Nothing => None,
+        Seen::Ask(c) => {
+            out.confirm = Some(c);
+            return Ok(out);
+        }
+        Seen::Closed => {
+            out.closed = numbers;
+            return Ok(out);
+        }
+    };
+    let mut seen = Vec::new();
+    for n in numbers {
+        let package = if n == out.now { current.clone() } else { past(org, db, me, project, &state, n)? };
+        match package {
+            Some(p) => seen.push(p),
+            None => out.closed.push(n),
+        }
+    }
+    out.items = disk::exposed(&seen, current.as_ref(), out.closed.is_empty());
+    Ok(out)
+}
+
+// Para você ---------------------------------------------------------------------------------------------------
+
+/// O que as configurações da equipe pedem desta pessoa.
+#[derive(Debug, PartialEq)]
+pub enum News {
+    /// Há arquivos prontos. `open`: este computador já foi liberado.
+    Ready { project: String, number: u32, open: bool, author: String, at: String },
+    /// Alguém espera liberação. `can`: este computador abre a versão atual, então pode liberar.
+    Asked { project: String, device: String, user: String, at: String, can: bool },
+    Left { project: String, user: String, name: String, number: u32 },
+}
+
+fn news_in(all: Vec<Summary>, had: &BTreeMap<String, Option<u32>>, vault: bool) -> Vec<News> {
+    let mut out = Vec::new();
+    for s in all {
+        // Só nos projetos que estão neste computador. Sem o cofre, não dá para saber se ele foi liberado.
+        if let Some(had) = had.get(&s.project).filter(|_| vault && s.number > 0) {
+            if had.is_none_or(|n| n < s.number) && s.mine != "requested" {
+                out.push(News::Ready { project: s.project.clone(), number: s.number, open: s.mine == "released", author: s.author.clone(), at: s.at.clone() });
+            }
+        }
+        if s.publishes {
+            let can = s.mine == "released";
+            out.extend(s.requests.into_iter().filter(|r| !r.here).map(|r| News::Asked { project: s.project.clone(), device: r.device, user: r.user, at: r.at, can }));
+            out.extend(s.left.into_iter().map(|l| News::Left { project: s.project.clone(), number: l.numbers.iter().copied().max().unwrap_or(0), user: l.user, name: l.name }));
+        }
+    }
+    out
+}
+
+/// Sem rede. `had`: os projetos que estão neste computador e a versão que cada um já tem.
+pub(super) fn news(a: &App, state: &Value, projects: &[String], had: &BTreeMap<String, Option<u32>>) -> Result<Vec<News>, String> {
+    // Ninguém publicou, pediu ou saiu: não há por que tocar no cofre.
+    if ["versions", "requests", "left"].iter().all(|k| list(&state[*k]).next().is_none()) {
+        return Ok(vec![]);
+    }
+    let (server, org, user) = account(&a.org)?;
+    let keys = Keys::load(&a.org.secrets, &server, &org, &user);
+    Ok(news_in(overview(state, &org, projects, keys.as_ref().ok().and_then(|k| k.as_ref())), had, keys.is_ok()))
+}
+
 // O resumo, sem rede -----------------------------------------------------------------------------------------
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -357,6 +479,14 @@ pub struct Computer {
 }
 
 #[derive(Debug, PartialEq, Serialize)]
+pub struct Gone {
+    user: String,
+    /// O nome como era: a pessoa pode não estar mais na organização.
+    name: String,
+    numbers: Vec<u32>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Summary {
     project: String,
     /// Zero: sem configurações.
@@ -368,6 +498,10 @@ pub struct Summary {
     mine: &'static str,
     requests: Vec<Computer>,
     released: Vec<Computer>,
+    /// Quem publica sem editar o projeto.
+    publishers: Vec<String>,
+    /// Quem saiu e conhecia valores que ninguém deu por trocados.
+    left: Vec<Gone>,
     /// Arquivos da última gravação que dá para desfazer.
     undo: Vec<String>,
 }
@@ -405,6 +539,8 @@ fn overview(state: &Value, org: &str, projects: &[String], keys: Option<&Keys>) 
             mine: if has(&grants) { "released" } else if has(&requests) { "requested" } else { "none" },
             requests: requests.iter().filter_map(|r| computer(r["device_id"].as_str()?, &r["created_at"], true)).collect(),
             released: grants.iter().filter_map(|g| computer(g["device_id"].as_str()?, &Value::Null, g["eligible"] == true)).collect(),
+            publishers: list(&state["publishers"]).filter(of).map(|x| str_of(&x["user_id"])).collect(),
+            left: list(&state["left"]).filter(of).map(|l| Gone { user: str_of(&l["user_id"]), name: pack::visible(&str_of(&l["name"])).0, numbers: list(&l["numbers"]).filter_map(|n| n.as_u64()).map(|n| n as u32).collect() }).collect(),
             undo: vec![],
         }
     }).collect()
@@ -463,6 +599,7 @@ pub async fn org_config_request(app: State<'_, App>, project: String) -> Result<
     turn(app, project, |a, p| {
         request(&a.org, &create_me(&a.org)?, p)?;
         a.org.refresh()?;
+        alerts::changed(a);
         Ok(a.org.status())
     })
     .await
@@ -484,6 +621,7 @@ pub async fn org_config_release(app: State<'_, App>, project: String, device: St
     turn(app, project, move |a, p| {
         let confirm = release(&a.org, &a.db, &me(&a.org)?, p, &device, &code)?;
         a.org.refresh()?;
+        alerts::changed(a);
         Ok(Released { confirm, status: a.org.status() })
     })
     .await
@@ -494,6 +632,7 @@ pub async fn org_config_release(app: State<'_, App>, project: String, device: St
 pub async fn org_config_revoke(app: State<'_, App>, project: String, device: String) -> Result<Status, String> {
     turn(app, project, move |a, p| {
         a.org.change("sheepdesk_org_revoke_config", json!({ "p_org": a.org.org_id()?, "p_project": p, "p_device": device }))?;
+        alerts::changed(a);
         Ok(a.org.status())
     })
     .await
@@ -503,7 +642,34 @@ pub async fn org_config_revoke(app: State<'_, App>, project: String, device: Str
 pub async fn org_config_delete(app: State<'_, App>, project: String, number: u32) -> Result<Status, String> {
     turn(app, project, move |a, p| {
         a.org.change("sheepdesk_org_delete_config", json!({ "p_org": a.org.org_id()?, "p_project": p, "p_number": number }))?;
-        *a.org.configs.lock().unwrap() = None;
+        a.org.configs.lock().unwrap().clear();
+        alerts::changed(a);
+        Ok(a.org.status())
+    })
+    .await
+}
+
+/// Deixa (ou não) alguém que não edita o projeto publicar e liberar nele.
+#[tauri::command]
+pub async fn org_config_publisher(app: State<'_, App>, project: String, user: String, allowed: bool) -> Result<Status, String> {
+    turn(app, project, move |a, p| {
+        a.org.change("sheepdesk_org_set_config_publisher", json!({ "p_org": a.org.org_id()?, "p_project": p, "p_user": user, "p_allowed": allowed }))?;
+        Ok(a.org.status())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn org_config_left(app: State<'_, App>, project: String, user: String) -> Result<Left, String> {
+    turn(app, project, move |a, p| left(&a.org, &a.db, &me(&a.org)?, p, &user)).await
+}
+
+/// Os valores que a pessoa conhecia até esta versão foram trocados. Vale para todos que publicam.
+#[tauri::command]
+pub async fn org_config_settle(app: State<'_, App>, project: String, user: String, number: u32) -> Result<Status, String> {
+    turn(app, project, move |a, p| {
+        a.org.change("sheepdesk_org_settle_config", json!({ "p_org": a.org.org_id()?, "p_project": p, "p_user": user, "p_number": number }))?;
+        alerts::changed(a);
         Ok(a.org.status())
     })
     .await
@@ -586,6 +752,7 @@ pub async fn org_config_publish(app: State<'_, App>, project: String, files: Vec
         // Quem publicou já tem estes arquivos.
         onboard::applied(a, p, sending.plan.number)?;
         a.org.refresh()?;
+        alerts::changed(a);
         Ok(a.org.status())
     })
     .await
@@ -595,7 +762,8 @@ pub async fn org_config_publish(app: State<'_, App>, project: String, files: Vec
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Pull {
     Confirm(Confirm),
-    Open { number: u32, author: String, by: String, personal: Vec<Personal>, files: Vec<Incoming>, token: String },
+    /// `since`: a versão que esta máquina já tinha. Zero: nenhuma, ou não dá mais para abri-la.
+    Open { number: u32, author: String, by: String, since: u32, changes: Vec<Change>, personal: Vec<Personal>, files: Vec<Incoming>, token: String },
 }
 
 /// Abre a versão atual e compara com a pasta. Sem `choices`, com a sugestão inicial. Não grava.
@@ -603,12 +771,15 @@ pub enum Pull {
 pub async fn org_config_pull(app: State<'_, App>, project: String, choices: Option<Vec<Choice>>, values: BTreeMap<String, String>) -> Result<Pull, String> {
     turn(app, project, move |a, p| {
         let location = onboard::place(a, p)?.1;
-        match look(&a.org, &a.db, &me(&a.org)?, p)? {
+        let me = me(&a.org)?;
+        match look(&a.org, &a.db, &me, p)? {
             Seen::Nothing | Seen::Closed => Err(NOT_RELEASED.into()),
             Seen::Ask(c) => Ok(Pull::Confirm(c)),
             Seen::Open(o) => {
-                let plan = disk::plan(&location, &o.package, &o.hash, choices.as_deref(), &values)?;
-                Ok(Pull::Open { number: o.number, author: o.author, by: o.by, personal: o.package.personal, files: plan.files.into_iter().map(|f| f.view).collect(), token: plan.token })
+                let old = base(&a.org, &a.db, &me, p, onboard::applied_number(a, p)?, o.number)?;
+                let plan = disk::plan(&location, &o.package, old.as_ref().map(|(_, p)| p), &o.hash, choices.as_deref(), &values)?;
+                let changes = old.as_ref().map(|(_, old)| disk::changes(old, &o.package)).unwrap_or_default();
+                Ok(Pull::Open { number: o.number, author: o.author, by: o.by, since: old.map_or(0, |(n, _)| n), changes, personal: o.package.personal, files: plan.files.into_iter().map(|f| f.view).collect(), token: plan.token })
             }
         }
     })
@@ -620,8 +791,10 @@ pub async fn org_config_pull(app: State<'_, App>, project: String, choices: Opti
 pub async fn org_config_write(app: State<'_, App>, project: String, choices: Vec<Choice>, values: BTreeMap<String, String>, token: String, hide: Vec<String>) -> Result<Vec<Written>, String> {
     turn(app, project, move |a, p| {
         let (id, location) = onboard::place(a, p)?;
-        let Seen::Open(o) = look(&a.org, &a.db, &me(&a.org)?, p)? else { return Err(MOVED.into()) };
-        let plan = disk::plan(&location, &o.package, &o.hash, Some(&choices), &values)?;
+        let me = me(&a.org)?;
+        let Seen::Open(o) = look(&a.org, &a.db, &me, p)? else { return Err(MOVED.into()) };
+        let old = base(&a.org, &a.db, &me, p, onboard::applied_number(a, p)?, o.number)?;
+        let plan = disk::plan(&location, &o.package, old.as_ref().map(|(_, p)| p), &o.hash, Some(&choices), &values)?;
         let done = disk::write(&a.db.lock().unwrap(), id, &location, &plan, &token, &hide)?;
         // O que ficou de fora de propósito não segura o passo; o que falta preencher, sim.
         if plan.complete() && done.iter().all(|w| w.error.is_empty()) {

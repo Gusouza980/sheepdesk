@@ -3,7 +3,8 @@
 Quem já trabalha no projeto prepara os arquivos de configuração e os publica encriptados no banco da organização. Quem chega
 clona, recebe a liberação de uma pessoa e puxa os arquivos para a própria máquina, prontos para usar.
 
-Estado: etapas 1 e 2 implementadas. Falta a revisão da criptografia por outra pessoa **antes de distribuir**, e a etapa 3.
+Estado: as três etapas estão implementadas. As etapas 1 e 2 saíram na versão 1.2.0, marcadas como experimentais. Ainda falta a revisão da
+criptografia por outra pessoa.
 
 ## Decisões
 
@@ -54,6 +55,10 @@ A espera não trava o resto: ele pode preencher o `.env` à mão, como hoje.
 
 ### Quando sai uma versão nova
 Quem já foi liberado vê **Há configurações novas**, com a diferença para o que tem na máquina. Nada é atualizado sozinho.
+
+A base da comparação é a versão que ele gravou por último, se ainda está entre as 5 guardadas. Com ela, o app distingue o que só a equipe
+mudou, que já vem marcado, do que o dev alterou, que fica. Arquivo que pode executar código nunca vem marcado. Abrir a versão antiga
+confere as mesmas assinaturas, mas não conta como a última vista.
 
 ## Quais arquivos
 
@@ -112,11 +117,16 @@ O acesso às liberações acaba junto com o acesso ao projeto, e a próxima vers
 com ela. Por isso o app mostra a quem publica **o que precisa ser trocado**: os valores da equipe nas versões que ela podia abrir. Trocar é
 feito no serviço de cada um, e o app não faz isso sozinho.
 
+- As liberações somem com a pessoa, então o banco guarda à parte quem pôde abrir cada versão. Revogar não apaga esse registro.
+- A comparação é feita no computador de quem publica, com as versões que ele abre, e mostra só nomes. Versão que ele não abre deixa os valores
+  em dúvida, nunca como resolvidos.
+- **Marcar como resolvido** vale para todos que publicam, até a versão que a pessoa conhecia.
+
 ### Quando a chave se perde
 Computador novo ou formatado pede liberação de novo. Se ninguém mais consegue abrir, o conteúdo não tem recuperação: alguém publica outra
 versão a partir da própria pasta. A tela recomenda ter pelo menos duas pessoas liberadas que possam publicar.
 
-## Banco (versão 6)
+## Banco (versões 6 e 7)
 
 | Tabela | Guarda |
 |---|---|
@@ -126,6 +136,8 @@ versão a partir da própria pasta. A tela recomenda ter pelo menos duas pessoas
 | `org_config_contents` | conteúdo encriptado, à parte para só os liberados lerem |
 | `org_config_requests` | pedido de liberação por computador e projeto |
 | `org_config_grants` | versão, computador, chave encriptada, assinatura e chaves públicas de quem liberou |
+| `org_config_readers` (7) | quem pôde abrir cada versão, com o nome da época |
+| `org_config_settled` (7) | até qual versão os valores conhecidos por quem saiu já foram trocados |
 
 - Tudo com RLS. Conteúdo e liberação só para quem vê o projeto, conferido a cada leitura. Cada pessoa lê as liberações dos
   próprios computadores. Quem publica lê todas as do projeto, porque precisa conferi-las para a próxima versão; elas não abrem nada para ele.
@@ -157,10 +169,8 @@ A parte de criptografia da etapa 1 deve ser revisada por alguém que não a escr
 - `org/config_disk.rs`: ler da pasta de quem publica, comparar, gravar e desfazer na de quem recebe.
 - `org/configs.rs`: os comandos, que juntam o banco com as três partes acima.
 - `ConfigPublish.tsx`, `TeamConfigs.tsx` (no kit) e `ConfigPull.tsx` (em Entrar no time).
-- `supabase-org/migrations/20270103000000_configs.sql`: as tabelas e as permissões.
-
-Enquanto a etapa 3 não chega, o pedido de liberação aparece como faixa no alto da tela da organização, e não em **Para você**. O banco já
-aceita devs autorizados a publicar, mas não há tela para autorizá-los.
+- `supabase-org/migrations/20270103000000_configs.sql` e `20270110000000_config_left.sql`: as tabelas e as permissões.
+- `org/inbox.rs` e `org/alerts.rs`: o que vai para **Para você**. O pedido de liberação entra na leitura de 5 em 5 minutos.
 
 ## Fica para depois
 - Atualização automática e liberação automática.

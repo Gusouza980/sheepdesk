@@ -192,3 +192,23 @@ fn a_notificacao_nao_leva_o_que_e_sensivel() {
     assert_eq!(with(Lang::En, Lang::En, || notice(&all)).unwrap(), ("4 new items for you".into(), "2 reviews, 1 handoff, 1 kit with news".into()));
     assert_eq!(notice(&[]), None);
 }
+
+#[test]
+fn configuracoes_na_caixa_sem_nome_de_pessoa_na_notificacao() {
+    let snapshot = json!({ "projects": [{ "id": "p1", "name": "API" }], "members": [{ "user_id": "u", "name": "Fabi\u{202e}" }] });
+    let ready = |number, open| News::Ready { project: "p1".into(), number, open, author: "u".into(), at: "x".into() };
+    let all = configs(&snapshot, vec![
+        ready(2, true),
+        ready(2, false),
+        News::Asked { project: "p1".into(), device: "d".into(), user: "u".into(), at: "y".into(), can: true },
+        News::Left { project: "p1".into(), user: "saiu".into(), name: "Gil".into(), number: 4 },
+    ]);
+    assert_eq!(all.iter().map(|i| (i.kind, i.level, i.target.as_str())).collect::<Vec<_>>(), [(Kind::Config, 1, "open"), (Kind::Config, 2, "ask"), (Kind::ConfigRequest, 0, "d"), (Kind::ConfigLeft, 1, "saiu")]);
+    assert_eq!(configs(&snapshot, vec![ready(3, false)])[0].keys, all[1].keys, "quem não foi liberado não é avisado a cada versão");
+    assert_ne!(configs(&snapshot, vec![ready(3, true)])[0].keys, all[0].keys);
+    assert!(!all[2].who.contains('\u{202e}') && all[3].who == "Gil" && all.iter().all(|i| i.project_name == "API"));
+    for i in &all {
+        let (title, body) = with(Lang::Pt, Lang::Pt, || notice(std::slice::from_ref(i))).unwrap();
+        assert!(!title.is_empty() && body == "API", "{title}: {body}");
+    }
+}

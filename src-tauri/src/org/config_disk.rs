@@ -615,6 +615,8 @@ pub struct Line {
     pub state: &'static str,
     pub mine: String,
     pub team: String,
+    /// O valor daqui ainda é o que a equipe usava na versão que esta máquina tinha: só a equipe mudou.
+    pub behind: bool,
 }
 
 /// Um arquivo recebido, comparado com o desta máquina.
@@ -628,6 +630,8 @@ pub struct Incoming {
     pub runs: Vec<String>,
     /// `new`, `same` ou `differs`.
     pub state: &'static str,
+    /// O arquivo daqui ainda é o da versão que esta máquina tinha: só a equipe mudou.
+    pub behind: bool,
     /// Não pode ser gravado, e por quê.
     pub problem: String,
     pub take: bool,
@@ -679,11 +683,28 @@ fn check_values(package: &Package, values: &Values) -> Result<(), String> {
     Ok(())
 }
 
-/// Completa um `.env` que já existe: o que tem valor fica, a menos que a pessoa peça para trocar.
-fn merge(mine: &str, team: &str, values: &Values, replace: &[String]) -> (String, Vec<Line>, BTreeSet<String>, BTreeSet<String>) {
+/// O último valor que a equipe dá a cada variável. Fora: as pessoais e as vazias.
+fn team_values(text: &str) -> BTreeMap<&str, String> {
+    let mut out = BTreeMap::new();
+    for s in spans(text) {
+        let Some(name) = s.name else { continue };
+        let value = value_of(s.raw);
+        if envmodel::empty(&value) || s.raw.contains(pack_files::MARK) {
+            out.remove(name);
+        } else {
+            out.insert(name, envmodel::unquote(&value));
+        }
+    }
+    out
+}
+
+/// Completa um `.env` que já existe: o que tem valor fica, a menos que a pessoa peça para trocar. `replace`
+/// vazio de escolha (`None`): sugere trocar só o que ela nunca mudou desde a versão `base`.
+fn merge(mine: &str, team: &str, base: Option<&str>, values: &Values, replace: Option<&[String]>) -> (String, Vec<Line>, BTreeSet<String>, BTreeSet<String>) {
     let windows = mine.contains("\r\n");
     let mut parts: Vec<(Option<String>, String)> = spans(mine).into_iter().map(|s| (s.name.map(Into::into), s.raw.to_string())).collect();
     let (mut lines, mut needs, mut blocked) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+    let base = base.map(team_values).unwrap_or_default();
     let mut last: BTreeMap<&str, &str> = BTreeMap::new();
     let mut order = Vec::new();
     for s in spans(team) {
@@ -701,11 +722,12 @@ fn merge(mine: &str, team: &str, values: &Values, replace: &[String]) -> (String
         let (filled, missing) = fill_env(raw, values);
         let team_value = value_of(&filled);
         let show = |v: &str| pack::visible(v).0;
-        let mut line = Line { name: name.into(), state: "same", mine: current.as_deref().map(show).unwrap_or_default(), team: if marks.is_empty() { show(&team_value) } else { String::new() } };
+        let mut line = Line { name: name.into(), state: "same", mine: current.as_deref().map(show).unwrap_or_default(), team: if marks.is_empty() { show(&team_value) } else { String::new() }, behind: false };
         if let Some(current) = &current {
             let personal = !marks.is_empty();
             let same = envmodel::unquote(current) == envmodel::unquote(&team_value);
-            let swap = !personal && !same && replace.iter().any(|r| r == name);
+            line.behind = !personal && !same && base.get(name).is_some_and(|b| *b == envmodel::unquote(current));
+            let swap = !personal && !same && replace.map_or(line.behind, |all| all.iter().any(|r| r == name));
             line.state = if swap { "replaced" } else if personal { "kept" } else if same { "same" } else { "differs" };
             if !swap {
                 lines.push(line);
@@ -738,10 +760,15 @@ fn merge(mine: &str, team: &str, values: &Values, replace: &[String]) -> (String
     (parts.into_iter().map(|p| p.1).collect(), lines, needs, blocked)
 }
 
-fn prepare(root: &Path, f: &File, git: &'static str, typed: &Values, choice: Option<&Choice>) -> Ready {
+/// Só a quebra de linha não é diferença.
+fn plain(b: &[u8]) -> Vec<u8> {
+    std::str::from_utf8(b).map(|t| t.replace("\r\n", "\n").into_bytes()).unwrap_or_else(|_| b.to_vec())
+}
+
+fn prepare(root: &Path, f: &File, base: Option<&File>, git: &'static str, typed: &Values, choice: Option<&Choice>) -> Ready {
     let kind = kind(&f.path, &f.bytes);
     let mut view = Incoming {
-        path: f.path.clone(), kind, size: f.bytes.len(), sha256: hex(&f.bytes), git, runs: pack_files::runs(f), state: "new", problem: String::new(), take: false,
+        path: f.path.clone(), kind, size: f.bytes.len(), sha256: hex(&f.bytes), git, runs: pack_files::runs(f), state: "new", behind: false, problem: String::new(), take: false,
         text: None, diff: None, lines: vec![], needs: vec![], blocked: vec![],
     };
     let before = read(root, &f.path).unwrap_or_else(|e| { view.problem = e; None });
@@ -749,11 +776,12 @@ fn prepare(root: &Path, f: &File, git: &'static str, typed: &Values, choice: Opt
         view.problem = tr!("`{}` já faz parte do repositório. O SheepDesk não grava por cima.", "`{}` is already part of the repository. SheepDesk does not write over it.", f.path);
     }
     let mine = before.as_deref().and_then(|b| std::str::from_utf8(b).ok());
-    let replace = choice.map(|c| c.replace.as_slice()).unwrap_or_default();
+    let base = base.filter(|b| self::kind(&b.path, &b.bytes) == kind);
+    let old = base.filter(|_| kind != Kind::Binary).map(|b| text(&b.bytes));
     let mut after = f.bytes.clone();
     match (kind, mine) {
         (Kind::Env, Some(mine)) => {
-            let (text, lines, needs, blocked) = merge(mine, text(&f.bytes), typed, replace);
+            let (text, lines, needs, blocked) = merge(mine, text(&f.bytes), old, typed, choice.map(|c| c.replace.as_slice()));
             view.needs = needs.into_iter().collect();
             view.blocked = blocked.into_iter().collect();
             view.lines = lines;
@@ -773,7 +801,13 @@ fn prepare(root: &Path, f: &File, git: &'static str, typed: &Values, choice: Opt
         }
         (Kind::Text, _) => {
             let template = text(&f.bytes);
-            let known = mine.map(|m| recover(&f.path, template, m)).unwrap_or_default();
+            // O texto em volta pode ter mudado: o da versão anterior ainda acha o valor pessoal.
+            let before = mine.zip(old).map(|(m, o)| recover(&f.path, o, m)).unwrap_or_default();
+            view.behind = mine.zip(old).is_some_and(|(m, o)| {
+                let (was, missing) = fill(&f.path, o, &before);
+                missing.is_empty() && plain(was.as_bytes()) == plain(m.as_bytes())
+            });
+            let known: Values = before.into_iter().chain(mine.map(|m| recover(&f.path, template, m)).unwrap_or_default()).collect();
             view.needs = pack_files::marks(template).unwrap_or_default().into_iter().filter(|n| !known.contains_key(n)).collect();
             // O digitado agora vale mais que o que já estava no arquivo.
             let values: Values = known.into_iter().chain(typed.clone()).collect();
@@ -781,10 +815,8 @@ fn prepare(root: &Path, f: &File, git: &'static str, typed: &Values, choice: Opt
             view.blocked = missing.into_iter().collect();
             after = out.into_bytes();
         }
-        (Kind::Binary, _) => {}
+        (Kind::Binary, _) => view.behind = before.is_some() && before.as_deref() == base.map(|b| b.bytes.as_slice()),
     }
-    // Só a quebra de linha não é diferença.
-    let plain = |b: &[u8]| std::str::from_utf8(b).map(|t| t.replace("\r\n", "\n").into_bytes()).unwrap_or_else(|_| b.to_vec());
     if let Some(b) = &before {
         view.state = if plain(b) == plain(&after) { "same" } else { "differs" };
         if view.state == "same" {
@@ -794,14 +826,17 @@ fn prepare(root: &Path, f: &File, git: &'static str, typed: &Values, choice: Opt
             view.diff = mine.map(|_| pack::diff(&pack::visible(old).0, &pack::visible(new).0));
         }
     }
+    view.behind &= view.state == "differs";
     view.text = (kind != Kind::Binary).then(|| pack::visible(text(&after)).0);
-    // Sem escolha ainda: o que só acrescenta vem marcado; o que troca um arquivo ou pode executar código, não.
-    view.take = view.problem.is_empty() && choice.map_or(view.runs.is_empty() && view.state != "same" && (view.state == "new" || kind == Kind::Env), |c| c.take);
+    // Sem escolha ainda: vem marcado o que só acrescenta e o que a pessoa nunca mudou. O que troca algo dela
+    // ou pode executar código, não.
+    view.take = view.problem.is_empty() && choice.map_or(view.runs.is_empty() && view.state != "same" && (view.state == "new" || view.behind || kind == Kind::Env), |c| c.take);
     Ready { view, before, after }
 }
 
-/// O que cada arquivo faria nesta máquina. `None`: a sugestão inicial. Não grava.
-pub fn plan(location: &Location, package: &Package, version: &str, choices: Option<&[Choice]>, values: &Values) -> Result<Plan, String> {
+/// O que cada arquivo faria nesta máquina. `base`: a versão que ela já tinha, se ainda dá para abrir.
+/// `choices` ausente: a sugestão inicial. Não grava.
+pub fn plan(location: &Location, package: &Package, base: Option<&Package>, version: &str, choices: Option<&[Choice]>, values: &Values) -> Result<Plan, String> {
     let values: Values = values.iter().filter(|(_, v)| !v.is_empty()).map(|(n, v)| (n.clone(), v.clone())).collect();
     check_values(package, &values)?;
     let git = git_states(location, &package.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>())?;
@@ -809,7 +844,7 @@ pub fn plan(location: &Location, package: &Package, version: &str, choices: Opti
     let none = |path: &str| Choice { path: path.into(), take: false, replace: vec![] };
     let files: Vec<Ready> = package.files.iter().map(|f| {
         let choice = choices.map(|all| all.iter().find(|c| c.path == f.path).cloned().unwrap_or_else(|| none(&f.path)));
-        prepare(root, f, git[&f.path], &values, choice.as_ref())
+        prepare(root, f, base.and_then(|b| b.files.iter().find(|o| o.path == f.path)), git[&f.path], &values, choice.as_ref())
     }).collect();
     let mut parts = vec![version.to_string()];
     for f in &files {
@@ -817,6 +852,122 @@ pub fn plan(location: &Location, package: &Package, version: &str, choices: Opti
     }
     let token = token(&parts.iter().map(String::as_str).collect::<Vec<_>>());
     Ok(Plan { files, token })
+}
+
+// Entre versões ------------------------------------------------------------------------------------------
+
+/// O que mudou em um arquivo de uma versão para outra. Só nomes, nenhum valor.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Change {
+    pub path: String,
+    /// `new`, `changed` ou `removed`.
+    pub state: &'static str,
+    /// Em um `.env`: as variáveis que entraram, mudaram e saíram.
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// O último trecho de cada variável, com ou sem marcador.
+fn blocks(text: &str) -> BTreeMap<&str, String> {
+    spans(text).into_iter().filter_map(|s| Some((s.name?, envmodel::unquote(&value_of(s.raw))))).collect()
+}
+
+pub fn changes(old: &Package, new: &Package) -> Vec<Change> {
+    let find = |p: &'_ Package, path: &str| p.files.iter().position(|f| f.path == path);
+    let mut out = Vec::new();
+    for f in &new.files {
+        let mut c = Change { path: f.path.clone(), state: "new", added: vec![], changed: vec![], removed: vec![] };
+        if let Some(o) = find(old, &f.path).map(|i| &old.files[i]) {
+            if plain(&o.bytes) == plain(&f.bytes) {
+                continue;
+            }
+            c.state = "changed";
+            if [o, f].iter().all(|x| kind(&x.path, &x.bytes) == Kind::Env) {
+                let (was, now) = (blocks(text(&o.bytes)), blocks(text(&f.bytes)));
+                c.added = now.keys().filter(|n| !was.contains_key(*n)).map(|n| n.to_string()).collect();
+                c.changed = now.iter().filter(|(n, v)| was.get(*n).is_some_and(|w| w != *v)).map(|(n, _)| n.to_string()).collect();
+                c.removed = was.keys().filter(|n| !now.contains_key(*n)).map(|n| n.to_string()).collect();
+                // Só comentário ou ordem: nada a dizer.
+                if c.added.is_empty() && c.changed.is_empty() && c.removed.is_empty() {
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+    }
+    out.extend(old.files.iter().filter(|f| find(new, &f.path).is_none()).map(|f| Change { path: f.path.clone(), state: "removed", added: vec![], changed: vec![], removed: vec![] }));
+    out
+}
+
+/// Algo da equipe que uma pessoa que saiu podia ler. Só o nome.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Exposed {
+    pub path: String,
+    /// A variável. Vazio: o arquivo inteiro.
+    pub name: String,
+    /// `same`: ainda é o que ela conhecia. `unsure`: não deu para abrir a versão dela. `removed`: saiu das
+    /// configurações, mas pode valer no serviço. `changed`: já é outro.
+    pub state: &'static str,
+    /// Tem cara de senha ou chave. É uma pista.
+    pub secret: bool,
+}
+
+/// Parece um segredo? Pelo nome da variável, ou por uma senha dentro de um endereço.
+fn secret(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    ["SECRET", "SENHA", "TOKEN", "PASS", "PWD", "KEY", "CHAVE", "PRIVATE", "CREDENTIAL", "AUTH", "DSN", "SALT", "CERT"].iter().any(|w| name.contains(w)) || value.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@')))
+}
+
+/// O que cada pacote traz da equipe: por variável em um `.env`, inteiro nos outros.
+fn team_items(p: &Package) -> BTreeMap<(String, String), (Vec<u8>, bool)> {
+    let mut out = BTreeMap::new();
+    for f in &p.files {
+        match kind(&f.path, &f.bytes) {
+            Kind::Env => out.extend(team_values(text(&f.bytes)).into_iter().map(|(n, v)| ((f.path.clone(), n.to_string()), (v.clone().into_bytes(), secret(n, &v))))),
+            Kind::Text => {
+                // Uma palavra dessas em qualquer lugar do arquivo já merece um olhar.
+                let any = text(&f.bytes).lines().any(|l| secret(l, l));
+                out.insert((f.path.clone(), String::new()), (plain(&f.bytes), any));
+            }
+            Kind::Binary => {
+                out.insert((f.path.clone(), String::new()), (f.bytes.clone(), true));
+            }
+        }
+    }
+    out
+}
+
+/// O que precisa ser trocado depois que alguém sai. `seen`: as versões dela que deu para abrir. `all`: não
+/// faltou nenhuma. `now`: a versão atual.
+pub fn exposed(seen: &[Package], now: Option<&Package>, all: bool) -> Vec<Exposed> {
+    let now = now.map(team_items).unwrap_or_default();
+    let mut found: BTreeMap<(String, String), (&'static str, bool)> = BTreeMap::new();
+    for (key, (value, secret)) in seen.iter().flat_map(team_items) {
+        let state = match now.get(&key) {
+            Some((v, _)) if *v == value => "same",
+            Some(_) => "changed",
+            None => "removed",
+        };
+        let entry = found.entry(key).or_insert((state, false));
+        // Basta uma das versões dela ter o valor de hoje.
+        if state == "same" {
+            entry.0 = state;
+        }
+        entry.1 |= secret;
+    }
+    if !all {
+        for (key, (_, secret)) in now {
+            let entry = found.entry(key).or_insert(("unsure", secret));
+            if entry.0 == "changed" {
+                *entry = ("unsure", entry.1 | secret);
+            }
+        }
+    }
+    let mut out: Vec<Exposed> = found.into_iter().map(|((path, name), (state, secret))| Exposed { path, name, state, secret }).collect();
+    let rank = |s: &str| ["same", "unsure", "removed", "changed"].iter().position(|x| *x == s);
+    out.sort_by_key(|e| (rank(e.state), !e.secret));
+    out
 }
 
 #[derive(Debug, PartialEq, Serialize)]

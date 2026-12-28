@@ -33,3 +33,29 @@ fn o_resumo_diz_o_que_falta_neste_computador() {
     // Outras chaves, por exemplo depois de formatar: é outro computador.
     assert_eq!(overview(&state, "o", &["p".into()], None)[0].mine, "none");
 }
+
+#[test]
+fn o_que_vai_para_voce() {
+    let (mine, theirs) = (Keys::generate("o", A), Keys::generate("o", B));
+    let version = |p: &str, n: u32| json!({ "project_id": p, "number": n, "author_id": B, "created_at": "x" });
+    let grant = |p: &str, n: u32| json!({ "project_id": p, "number": n, "device_id": "d1", "eligible": true });
+    let state = json!({
+        "publishes": ["p", "r"],
+        "devices": [row("d1", A, &mine), row("d2", B, &theirs)],
+        "versions": [version("p", 3), version("q", 1), version("r", 1), version("s", 1)],
+        "grants": [grant("p", 3), grant("s", 1)],
+        "requests": [{ "project_id": "p", "device_id": "d2", "created_at": "y" }, { "project_id": "r", "device_id": "d1", "created_at": "y" }, { "project_id": "r", "device_id": "d2", "created_at": "z" }],
+        "left": [{ "project_id": "p", "user_id": "u", "name": "Fabi", "numbers": [1, 2] }, { "project_id": "q", "user_id": "u", "name": "Fabi", "numbers": [1] }],
+    });
+    let ids = ["p", "q", "r", "s"].map(String::from);
+    let had: BTreeMap<String, Option<u32>> = [("p", Some(2)), ("q", None), ("r", None), ("s", Some(1))].map(|(p, n)| (p.to_string(), n)).into();
+    let ready = |p: &str, number, open| News::Ready { project: p.into(), number, open, author: B.into(), at: "x".into() };
+    let asked = |p: &str, at: &str, can| News::Asked { project: p.into(), device: "d2".into(), user: B.into(), at: at.into(), can };
+    let got = news_in(overview(&state, "o", &ids, Some(&mine)), &had, true);
+    // `r`: já pediu, não há o que fazer; `s`: já tem a versão. O próprio pedido não é para ele mesmo liberar.
+    assert_eq!(got, [ready("p", 3, true), asked("p", "y", true), News::Left { project: "p".into(), user: "u".into(), name: "Fabi".into(), number: 2 }, ready("q", 1, false), asked("r", "z", false)]);
+    // Sem pasta aqui, ou sem o cofre, só o que depende de quem publica.
+    let got = news_in(overview(&state, "o", &ids, None), &had, false);
+    assert!(got.iter().all(|n| !matches!(n, News::Ready { .. })) && got.len() == 4, "{got:?}");
+    assert!(news_in(overview(&state, "o", &ids, Some(&mine)), &BTreeMap::new(), true).iter().all(|n| !matches!(n, News::Ready { .. })));
+}
