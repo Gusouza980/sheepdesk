@@ -152,7 +152,9 @@ fn outros_arquivos_so_trocam_a_pedido_e_dao_para_desfazer() {
     );
     let first = plan(&l, &p, "1", None, &vals(&[])).unwrap();
     let show: Vec<(&str, &str, bool, bool)> = first.files.iter().map(|f| (f.view.path.as_str(), f.view.state, f.view.take, f.view.problem.is_empty())).collect();
-    assert_eq!(show, [("a.json", "differs", false, true), ("novo/dir/b.toml", "new", true, true), ("docker-compose.override.yml", "new", false, true), ("NO-GIT.txt", "new", false, false), ("c.json", "new", true, true)]);
+    // No Windows, maiúsculas não separam arquivos: é o mesmo que já está no Git. Nos dois casos, é recusado.
+    let twin = if cfg!(windows) { "differs" } else { "new" };
+    assert_eq!(show, [("a.json", "differs", false, true), ("novo/dir/b.toml", "new", true, true), ("docker-compose.override.yml", "new", false, true), ("NO-GIT.txt", twin, false, false), ("c.json", "new", true, true)]);
     assert_eq!(first.files[1].view.git, "exposed");
 
     let base = db();
