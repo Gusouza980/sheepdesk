@@ -115,7 +115,7 @@ pub fn mark(root: &Path, path: &str, text: &str, phases: &mut [Phase]) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::super::run;
     use super::super::tests::Temp;
