@@ -27,7 +27,7 @@ fn psql_with(connection: &str, sql: &str) -> Result<String, String> {
 }
 
 const PASSWORD: &str = "Senha-de-teste-local-9!";
-const TABLES: [&str; 35] = [
+const TABLES: [&str; 36] = [
     "organizations", "org_members", "org_teams", "org_team_members", "org_projects", "org_project_teams", "org_invites", "org_audit",
     "org_review_settings", "org_rules", "org_review_claims", "org_pre_reviews",
     "org_skill_settings", "org_skills", "org_skill_versions", "org_skill_files", "org_kit_skills",
@@ -35,6 +35,7 @@ const TABLES: [&str; 35] = [
     "org_task_settings", "org_environments", "org_servers", "org_incidents", "org_incident_notes",
     "org_devices", "org_config_publishers", "org_config_versions", "org_config_contents", "org_config_requests", "org_config_grants",
     "org_config_readers", "org_config_settled",
+    "org_kit_recipes",
 ];
 
 /// Volta ao projeto vazio.
@@ -337,8 +338,8 @@ fn isolamento_completo() {
             assert_eq!(ana.raw("POST", &format!("rpc/{name}"), args).1["code"], "42501", "o gancho é só do Auth");
         }
     }
-    assert_eq!(seen, 71);
-    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok", "host_ok", "log_dirs_ok", "purge_incidents", "require_incident", "check_owner", "fold", "key_ok", "from_base64", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices", "require_config", "require_device", "keep_grant", "empty_config", "keep_reader", "config_left"] {
+    assert_eq!(seen, 72);
+    for name in ["bootstrap", "drop_member", "require_role", "require_project", "require_standards", "log", "orgs", "code_hash", "managed_skills", "require_skill_scope", "safe_path", "keep_version", "my_handoffs", "require_handoff", "purge_work", "env_note_ok", "host_ok", "log_dirs_ok", "purge_incidents", "require_incident", "check_owner", "fold", "key_ok", "from_base64", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices", "require_config", "require_device", "keep_grant", "empty_config", "keep_reader", "config_left", "recipe_text_ok", "recipe_number_ok", "recipe_ok"] {
         assert_eq!(ana.raw("POST", &format!("rpc/{name}"), json!({})).0, 404, "{name}");
         let schema = psql(&format!("select bool_or(has_function_privilege('authenticated', p.oid, 'execute')) from pg_proc p where p.pronamespace = 'sheepdesk_org'::regnamespace and p.proname = '{name}'")).unwrap();
         assert_eq!(schema == "t", ["orgs", "managed_skills", "my_handoffs", "fold", "to_base64", "sees_project", "config_projects", "my_devices", "config_devices", "config_left"].contains(&name), "{name}");
@@ -1071,7 +1072,7 @@ fn upgrade_and_work() {
     let everybody = [&ana, &bia, &davi, &edu, &fabi, &zeca];
     for p in everybody {
         p.org.refresh().unwrap();
-        assert_eq!(p.org.status().view.unwrap()["work"], json!({ "env": [], "steps": [], "handoffs": [] }), "{}", p.name);
+        assert_eq!(p.org.status().view.unwrap()["work"], json!({ "env": [], "recipes": [], "steps": [], "handoffs": [] }), "{}", p.name);
     }
     let rpc = |p: &Person, name: &str, args: Value| {
         let mut args = args;
@@ -2051,4 +2052,110 @@ fn o_que_trocar_quando_alguem_sai_e_atualizacao_da_versao_6() {
             assert!(status == 403 || status == 401, "{method} {table}: {status}");
         }
     }
+}
+
+/// A receita de preparar o ambiente: quem publica, quem lê e o que o banco recusa.
+#[test]
+#[ignore]
+fn receita_da_equipe_e_atualizacao_da_versao_7() {
+    wipe();
+    let old = server::MIGRATIONS[..7].iter().map(|m| m.1).collect::<Vec<_>>().join("\n");
+    psql_with("PSQL_OTHER", &format!("begin;\n{old}\ncommit;\nnotify pgrst, 'reload schema';")).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let created = |r: Result<Value, String>| r.unwrap().as_str().unwrap().to_string();
+    let (ana, zeca) = (Person::found("ana", "Equipe"), Person::found("zeca", "Outra"));
+    let red = created(ana.act(Action::SaveTeam { team: None, name: "Vermelho".into() }));
+    let blue = created(ana.act(Action::SaveTeam { team: None, name: "Azul".into() }));
+    let (bia, fabi, davi) = (ana.bring("bia", "dev", Some(&red), "lead"), ana.bring("fabi", "dev", Some(&red), "dev"), ana.bring("davi", "dev", Some(&blue), "dev"));
+    let api = created(ana.act(project("Api", "https://github.com/time/api", false, &[&red])));
+    ana.org.rpc("sheepdesk_org_save_kit_steps", json!({ "p_org": ana.org_id(), "p_project": api, "p_body": "Pedir a VPN" })).unwrap();
+
+    // Na versão 7, o app novo funciona e só não tem a receita.
+    ana.org.refresh().unwrap();
+    assert_eq!(ana.org.status().schema, server::Schema::Outdated(7));
+    let work = |p: &Person| p.org.rpc("sheepdesk_org_work_state", json!({ "p_org": p.org_id() })).map_err(Fail::text).unwrap();
+    assert!(work(&ana)["recipes"].is_null());
+    let kept = || TABLES[..35].iter().map(|t| psql_with("PSQL_OTHER", &format!("select jsonb_agg(to_jsonb(t) order by t::text) from public.{t} t")).unwrap()).collect::<Vec<_>>();
+    let before = kept();
+    for _ in 0..2 {
+        psql_with("PSQL_OTHER", &server::schema_sql()).unwrap();
+    }
+    assert_eq!(kept(), before);
+    std::thread::sleep(Duration::from_secs(2));
+    ana.org.refresh().unwrap();
+    assert_eq!(ana.org.status().schema, server::Schema::Current);
+
+    let save = |p: &Person, steps: &Value, number: i32| p.org.rpc("sheepdesk_org_save_kit_recipe", json!({ "p_org": ana.org_id(), "p_project": api, "p_steps": steps, "p_number": number })).map_err(Fail::text);
+    let step = |c: &str| json!({ "kind": "command", "name": "Instalar", "os": "any", "command": c, "service": null, "done_if": "vendor", "wipes": false, "retry": 60 });
+    let good = json!([
+        step("composer install"),
+        { "kind": "keep", "name": "Vite", "os": "linux", "command": "npm run dev", "service": "node" },
+        { "kind": "containers", "name": "Subir", "os": "any" },
+        { "kind": "wait", "name": "Esperar", "os": "any", "url": "http://localhost:8000", "status": 0, "seconds": 120 },
+        { "kind": "manual", "name": "VPN", "os": "any", "text": "Peça à infra" },
+    ]);
+    // Quem lidera o time publica; dev, outro time e outra organização, não.
+    said(save(&fabi, &good, 0), "forbidden");
+    assert!(save(&davi, &good, 0).is_err());
+    said(save(&zeca, &good, 0), "not_member");
+    save(&bia, &good, 0).unwrap();
+    // O que o app escreve é o que o banco guarda e o que chega a quem lê.
+    let got = recipes::of(&work(&fabi), &api).unwrap();
+    assert_eq!((got.number, got.author.as_str(), json!(got.steps.unwrap())), (1, "bia", good.clone()));
+    // Quem publicou não é avisado da própria mudança.
+    assert!(!got.mine && recipes::of(&work(&bia), &api).unwrap().mine);
+    for p in [&davi, &zeca] {
+        assert_eq!(work(p)["recipes"], json!([]), "{}", p.name);
+        assert!(p.rows("org_kit_recipes").is_empty());
+    }
+    assert_eq!(work(&ana)["steps"][0]["body"], "Pedir a VPN");
+
+    // Duas pessoas ao mesmo tempo: a segunda precisa ver a primeira.
+    said(save(&ana, &json!([step("npm ci")]), 0), "recipe_moved");
+    save(&ana, &json!([step("npm ci")]), 1).unwrap();
+    said(save(&bia, &good, 1), "recipe_moved");
+    said(save(&bia, &json!([]), 1), "recipe_moved");
+
+    let with = |key: &str, value: Value| {
+        let mut s = step("npm ci");
+        s[key] = value;
+        json!([s])
+    };
+    let without = |key: &str| {
+        let mut s = step("npm ci");
+        s.as_object_mut().unwrap().remove(key);
+        json!([s])
+    };
+    for bad in [
+        json!({}), json!("x"), json!(["x"]), json!([{}]), json!(vec![step("x"); 21]),
+        with("token", json!("x")), with("kind", json!("outro")), with("kind", Value::Null), with("os", json!("mac")), with("name", json!("")), with("name", json!("a\nb")),
+        with("command", json!("")), with("command", json!("x".repeat(1001))), with("command", json!("a\u{1b}b")), with("command", json!("curl https://eu:senha@x.com")), with("command", json!(1)),
+        with("service", json!("-x")), with("service", json!("a b")), with("wipes", json!("sim")), with("retry", json!(601)), with("retry", json!(-1)), with("retry", json!(1.5)), with("retry", json!("9")),
+        without("command"), without("service"), without("retry"), without("os"), without("kind"),
+        json!([{ "kind": "wait", "name": "x", "os": "any", "url": "http://localhost", "status": 0, "seconds": 0 }]),
+        json!([{ "kind": "manual", "name": "x", "os": "any", "text": "" }]),
+        json!([{ "kind": "containers", "name": "x", "os": "any", "command": "rm" }]),
+    ] {
+        let refused = save(&ana, &bad, 2).unwrap_err();
+        assert_eq!(refused, server::text_of("sheepdesk_org:bad_recipe").unwrap(), "{bad}");
+    }
+    assert!(ana.org.rpc("sheepdesk_org_save_kit_recipe", json!({ "p_org": ana.org_id(), "p_project": api, "p_steps": null, "p_number": 2 })).is_err());
+
+    for method in ["POST", "PATCH", "DELETE"] {
+        let (status, _) = ana.raw(method, &format!("org_kit_recipes?org_id=eq.{}", ana.org_id()), json!({ "org_id": ana.org_id() }));
+        assert!(status == 403 || status == 401, "{method}: {status}");
+    }
+    let about = |p: &Person| p.org.rpc("sheepdesk_org_about_me", json!({ "p_org": p.org_id() })).map_err(Fail::text).unwrap()["recipes"].clone();
+    assert_eq!((about(&ana)[0]["project"].as_str(), about(&bia)), (Some("Api"), json!([])));
+    assert!(ana.values("org_audit", "event").contains("kit.recipe"));
+
+    // Quem publicou sai e a receita fica. Lista vazia tira do kit; o projeto apagado leva a dele.
+    save(&bia, &good, 2).unwrap();
+    ana.act(Action::RemoveMember { user: bia.id() }).unwrap();
+    assert_eq!(recipes::of(&work(&fabi), &api).unwrap().author, "bia");
+    save(&ana, &json!([]), 3).unwrap();
+    assert_eq!(work(&fabi)["recipes"], json!([]));
+    save(&ana, &good, 0).unwrap();
+    ana.act(Action::DeleteProject { project: api.clone() }).unwrap();
+    assert_eq!(psql_with("PSQL_OTHER", "select count(*) from public.org_kit_recipes").unwrap(), "0");
 }

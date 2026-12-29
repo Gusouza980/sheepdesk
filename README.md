@@ -64,6 +64,7 @@ It runs on your machine, uses the Docker and Git you already have, and doesn't r
 - **Scheduled routines**: on the days and times you choose, check dependencies for vulnerabilities, gather the week's errors, summarize the week, review what came into the main branch, or answer a request of your own. A routine only reads, the AI is only called when there is something new, and a daily cap and your budget are checked before each call. They run while the app is open or in the tray
 - **Database** (MySQL, MariaDB, PostgreSQL): console, explorer, migrations, backup, and restore
 - **Infra**: Redis, development mailbox, and queues
+- **Set up environment**: keep the steps that take the project from clone to responding (dependencies, containers, database, server). The app suggests the recipe from the files in the folder; you check and approve the commands, follow each one, and continue from where it stopped if something fails. Commands the app recognizes as destructive ask for confirmation every time. In an organization, whoever runs the project publishes the recipe for the team. The app points out missing programs and, if a step fails, prepares the request for AI help for you to check
 - **.env**: creates it from `.env.example`, points out missing variables, and keeps presets
 - **HTTP**: a client to test your API, with requests saved per project
 - **Tests**: detects and runs the project's test suite

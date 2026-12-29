@@ -80,6 +80,26 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
+/// O status de um endereço deste computador, sem seguir redirecionamentos nem passar por proxy. O certificado
+/// de desenvolvimento costuma ser próprio, e nada é enviado: não é conferido.
+pub fn local_status(url: &str) -> Result<u16, String> {
+    #[allow(deprecated)]
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .disable_verification(true)
+        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .user_agent("SheepDesk")
+        .build()
+        .into();
+    agent.get(url).call().map(|r| r.status().as_u16()).map_err(|e| e.to_string())
+}
+
 fn probe_with(agent: &ureq::Agent, check: &HealthCheck) -> HealthResult {
     let url = match valid_url(&check.url) {
         Ok(u) => u,

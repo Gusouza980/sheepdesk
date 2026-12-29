@@ -46,13 +46,15 @@ type Props = {
   home: number;
   projects: Project[];
   openProject: (id: number) => void;
+  /** Abre o preparo do ambiente de uma pasta daqui. */
+  setUp: (id: number) => void;
   changed: () => void;
   startWithAi: (launch: InitialLaunch) => void;
   openSettings: () => void;
   openServers: () => void;
 };
 
-export default function OrgScreen({ home, projects, openProject, changed, startWithAi, openSettings, openServers }: Props) {
+export default function OrgScreen({ home, projects, openProject, setUp, changed, startWithAi, openSettings, openServers }: Props) {
   const [status, setStatus] = useState<OrgStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -223,7 +225,7 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
   function openItem(item: InboxItem) {
     // Uma aprovação é notícia: aberta, foi vista. O resto some quando for resolvido.
     if (item.kind === "approved") void inboxApi.see(item.keys, true).catch(() => {});
-    const to: Record<InboxItem["kind"], Tab> = { review: "review", again: "review", changes: "review", approved: "review", handoff: "handoffs", reply: "handoffs", skill_approval: "skills", skill_update: "skills", kit: "join", collision: "collisions", config_request: "skills", config: "join", config_left: "skills" };
+    const to: Record<InboxItem["kind"], Tab> = { review: "review", again: "review", changes: "review", approved: "review", handoff: "handoffs", reply: "handoffs", skill_approval: "skills", skill_update: "skills", kit: "join", collision: "collisions", config_request: "skills", config: "join", config_left: "skills", recipe: "join" };
     go(to[item.kind], item);
   }
 
@@ -291,9 +293,9 @@ export default function OrgScreen({ home, projects, openProject, changed, startW
         {shown === "servers" && <OrgServers {...props} local={local} openServers={openServers} />}
         {shown === "handoffs" && <OrgHandoffs {...props} start={start?.target} projects={projects} local={local} setStatus={setStatus} openProject={openProject} startWithAi={startWithAi} goJoin={() => go("join")} />}
         {shown === "daily" && <OrgDaily {...props} />}
-        {shown === "join" && <OrgJoin {...props} setStatus={setStatus} start={start?.project} projects={projects} local={local} openProject={openProject} changed={changed} onError={setError} />}
+        {shown === "join" && <OrgJoin {...props} setStatus={setStatus} start={start?.project} projects={projects} local={local} openProject={openProject} setUp={setUp} changed={changed} onError={setError} />}
         {shown === "rules" && <TeamRules {...props} />}
-        {shown === "skills" && <Library {...props} start={start && !inKit ? { version: start.target, update: start.kind === "skill_update" } : undefined} kit={inKit ? start?.project : undefined} local={local} setStatus={setStatus} onError={setError} />}
+        {shown === "skills" && <Library {...props} start={start && !inKit ? { version: start.target, update: start.kind === "skill_update" } : undefined} kit={inKit ? start?.project : undefined} local={local} setStatus={setStatus} setUp={setUp} onError={setError} />}
         {shown === "members" && <OrgMembers {...props} invite={() => setInviting(true)} />}
         {shown === "teams" && <OrgTeams {...props} />}
         {shown === "projects" && <OrgProjects {...props} projects={projects} openProject={openProject} changed={changed} onError={setError} />}

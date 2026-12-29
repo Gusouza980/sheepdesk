@@ -106,7 +106,7 @@ function Row({ item: i, open, see }: { item: InboxItem; open: () => void; see: (
   const kit = [named > 0 && tr.inbox.missing(i.title, named - Math.min(named, 4)), steps > 0 && tr.inbox.steps(steps)].filter(Boolean).join(". ");
   // Quem pediu mudanças ou aprovou, contra de quem é o PR ou a passagem.
   const who = i.who && (i.kind === "changes" || i.kind === "approved" || i.kind === "skill_approval" ? tr.inbox.by(i.who) : tr.inbox.from(i.who));
-  const config = i.kind === "config_request" ? tr.inbox.configRequest(i.who || tr.work.someone) : i.kind === "config_left" ? tr.inbox.configLeft(i.who || tr.work.someone) : i.kind === "config" ? (i.target === "ask" ? tr.inbox.configAsk : tr.inbox.configOpen) : "";
+  const config = i.kind === "config_request" ? tr.inbox.configRequest(i.who || tr.work.someone) : i.kind === "config_left" ? tr.inbox.configLeft(i.who || tr.work.someone) : i.kind === "config" ? (i.target === "ask" ? tr.inbox.configAsk : tr.inbox.configOpen) : i.kind === "recipe" ? tr.inbox.recipe(i.who || tr.work.someone) : "";
   return (
     <li className="inbox-item">
       <button type="button" className="team-row" onClick={open}>

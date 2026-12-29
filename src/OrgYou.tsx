@@ -106,6 +106,12 @@ export function OrgYou({ status, view, role, busy, act, run, onError }: OrgProps
                 </ul>
               </div>
             )}
+            {!!about.recipes?.length && (
+              <div className="org-wide">
+                <h3>{tr.setup.about} <span className="muted">({tr.setup.aboutWho})</span></h3>
+                <ul className="team-plain small">{about.recipes.map((r) => <li key={r.project}>{tr.setup.aboutOne(r.project, when(r.at))}</li>)}</ul>
+              </div>
+            )}
             {about.computers && about.configs && (
               <div className="org-wide">
                 <h3>{tr.configs.about} <span className="muted">({tr.configs.aboutWho})</span></h3>

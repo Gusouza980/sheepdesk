@@ -36,6 +36,8 @@ pub enum Kind {
     Config,
     /// Alguém saiu e conhecia valores das configurações.
     ConfigLeft,
+    /// A equipe mudou a receita de Preparar ambiente que a pessoa já usou aqui.
+    Recipe,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -295,6 +297,27 @@ pub fn configs(snapshot: &Value, news: Vec<News>) -> Vec<Item> {
     }).collect()
 }
 
+/// A receita da equipe mudou para quem já a usou. Cada versão avisa uma vez.
+pub fn recipe(project: &TeamProject, team: &recipes::Team) -> Item {
+    Item {
+        kind: Kind::Recipe,
+        keys: vec![format!("recipe:{}:{}", project.id, team.number)],
+        source: recipe_source(&project.id),
+        project: project.id.clone(),
+        project_name: project.name.clone(),
+        title: String::new(),
+        target: project.id.clone(),
+        who: team.author.clone(),
+        direct: false,
+        level: 2,
+        since: team.at.clone(),
+    }
+}
+
+pub fn recipe_source(project: &str) -> String {
+    format!("recipe:{project}")
+}
+
 // O texto da notificação -------------------------------------------------------------------------
 
 fn one(kind: Kind) -> &'static str {
@@ -312,6 +335,7 @@ fn one(kind: Kind) -> &'static str {
         Kind::ConfigRequest => ts!("Pedido de liberação de configurações", "Request to release settings"),
         Kind::Config => ts!("Configurações da equipe para você", "Team settings for you"),
         Kind::ConfigLeft => ts!("Alguém saiu: confira o que trocar", "Someone left: check what to replace"),
+        Kind::Recipe => ts!("A receita do ambiente mudou", "The environment recipe changed"),
     }
 }
 
@@ -331,6 +355,7 @@ fn many(kind: Kind, n: usize) -> String {
             Kind::ConfigRequest => ts!("1 pedido de liberação", "1 release request"),
             Kind::Config => ts!("configurações de 1 projeto", "settings for 1 project"),
             Kind::ConfigLeft => ts!("1 saída com valores para trocar", "1 departure with values to replace"),
+            Kind::Recipe => ts!("1 receita que mudou", "1 changed recipe"),
         }
         .into();
     }
@@ -348,6 +373,7 @@ fn many(kind: Kind, n: usize) -> String {
         Kind::ConfigRequest => tr!("{n} pedidos de liberação", "{n} release requests"),
         Kind::Config => tr!("configurações de {n} projetos", "settings for {n} projects"),
         Kind::ConfigLeft => tr!("{n} saídas com valores para trocar", "{n} departures with values to replace"),
+        Kind::Recipe => tr!("{n} receitas que mudaram", "{n} changed recipes"),
     }
 }
 

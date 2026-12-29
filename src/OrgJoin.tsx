@@ -4,7 +4,7 @@ import { api, type Project } from "./api";
 import { Code } from "./ConfigParts";
 import ConfigPull from "./ConfigPull";
 import { configsApi, type ConfigOverview, type ConfigSummary } from "./configs";
-import { IconAlert, IconCheck, IconDownload, IconEye, IconPlay, IconPlug } from "./Icons";
+import { IconAlert, IconCheck, IconDownload, IconEye, IconHammer, IconPlay, IconPlug } from "./Icons";
 import { kitRows, libraryApi, type Job, type LocalLibrary } from "./library";
 import { Dialog, InstallDialog } from "./LibraryDialogs";
 import { notify } from "./notifications";
@@ -12,10 +12,11 @@ import type { OrgProps } from "./OrgPeople";
 import { LinkDialog } from "./OrgProjects";
 import { CloneDialog, CloneProgress, startClone, useCloneJob } from "./Repos";
 import { orgApi, type Local, type OrgStatus, type TeamProject } from "./org";
+import { setupView, useSetupVersion } from "./setup";
 import { workApi, type Containers, type EnvFileState, type EnvPlan, type JoinEntry } from "./work";
 import { tr } from "./i18n";
 
-type Props = OrgProps & { projects: Project[]; local: Local[]; setStatus: (s: OrgStatus) => void; openProject: (id: number) => void; changed: () => void; onError: (text: string) => void; /** O projeto a mostrar aberto ao entrar. */ start?: string };
+type Props = OrgProps & { projects: Project[]; local: Local[]; setStatus: (s: OrgStatus) => void; openProject: (id: number) => void; /** Abre o preparo do ambiente de uma pasta daqui. */ setUp: (id: number) => void; changed: () => void; onError: (text: string) => void; /** O projeto a mostrar aberto ao entrar. */ start?: string };
 type Opened =
   | { kind: "clone" | "link" | "containers" | "configs"; project: TeamProject }
   | { kind: "env"; project: TeamProject; file: EnvFileState }
@@ -29,6 +30,9 @@ export default function OrgJoin(props: Props) {
   const [opened, setOpened] = useState<Opened | null>(null);
   const clone = useCloneJob();
   const ready = !!view.work;
+  // O preparo roda fora desta tela: o que ele concluiu aparece aqui.
+  useSetupVersion();
+  const setups = (entries ?? []).map((e) => { const v = e.local === null ? undefined : setupView(e.local); return `${v?.hash}:${v?.run?.status}`; }).join();
 
   const reload = useCallback(() => {
     if (!ready) return;
@@ -36,7 +40,7 @@ export default function OrgJoin(props: Props) {
     if (view.skills) libraryApi.local().then(setSkills, () => {});
     if (view.configs) configsApi.overview().then(setConfigs, (e) => onError(String(e)));
   }, [ready, view.skills, view.configs, onError]);
-  useEffect(reload, [reload, view.work, projects, local]);
+  useEffect(reload, [reload, view.work, projects, local, setups]);
 
   if (!ready) return <div className="banner warning small"><span className="grow">{tr.work.needsUpdate}</span></div>;
   if (view.projects.length === 0) return <div className="empty"><p className="muted">{tr.work.joinEmpty}</p></div>;
@@ -175,8 +179,8 @@ function ProjectCard(p: Props & { project: TeamProject; entry: JoinEntry; skills
       ),
     });
   }
-  // Sem Docker no projeto, o passo não existe.
-  if (here && entry.docker) {
+  // Sem Docker no projeto, o passo não existe. Com uma receita que já sobe os containers, sobraria.
+  if (here && entry.docker && !(entry.setup?.containers && !entry.setup.problem)) {
     const up = !!mine?.services.length && mine.services.every((s) => s.state === "running");
     steps.push({
       id: "containers", title: tr.work.stepContainers, ok: up || marked("containers"),
@@ -187,6 +191,25 @@ function ProjectCard(p: Props & { project: TeamProject; entry: JoinEntry; skills
             <button type="button" onClick={() => p.open({ kind: "containers", project })}><IconEye size={14} />{tr.work.containersSee}</button>
             <Mark step="containers" />
           </div>
+        </>
+      ),
+    });
+  }
+  const setup = entry.setup;
+  if (setup) {
+    const live = here && !!setupView(entry.local!)?.live;
+    const ok = !setup.problem && (setup.state === "done" || marked(setup.id));
+    steps.push({
+      id: "setup", title: tr.setup.title, ok,
+      body: setup.problem ? <p className="small lib-warn">{setup.problem}</p> : (
+        <>
+          <p className="muted small">{!here ? tr.setup.joinNeedsFolder : live ? tr.setup.running : setup.state === "done" ? tr.setup.joinDone : setup.state === "started" ? tr.setup.joinStarted : setup.state === "changed" ? tr.setup.joinChanged : tr.setup.joinText(setup.steps)}</p>
+          {here && (
+            <div className="row work-actions">
+              <button type="button" className={ok ? "ghost" : ""} onClick={() => p.setUp(entry.local!)}><IconHammer size={14} />{live ? tr.setup.joinFollow : ok ? tr.setup.joinAgain : setup.state === "started" ? tr.setup.joinContinue : tr.setup.joinSee}</button>
+              {setup.state !== "done" && !live && <Mark step={setup.id} />}
+            </div>
+          )}
         </>
       ),
     });

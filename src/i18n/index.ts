@@ -36,6 +36,7 @@ import { remote } from "./messages/remote";
 import { routines } from "./messages/routines";
 import { selfHosted } from "./messages/selfHosted";
 import { servers } from "./messages/servers";
+import { setup } from "./messages/setup";
 import { start } from "./messages/start";
 import { system } from "./messages/system";
 import { tasks } from "./messages/tasks";
@@ -88,6 +89,7 @@ export const tr = {
   routines,
   selfHosted,
   servers,
+  setup,
   start,
   system,
   taskPrep,

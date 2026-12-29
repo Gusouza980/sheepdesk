@@ -48,7 +48,7 @@ fn preferred_service(services: &[String], preferred: &[&str], exclude: Option<&s
 }
 
 /// Serviços que podem ser o do PHP, do mais provável para o menos.
-fn php_candidates<'a>(running: &[&'a str]) -> Vec<&'a str> {
+pub(crate) fn php_candidates<'a>(running: &[&'a str]) -> Vec<&'a str> {
     const NAMES: [&str; 7] = ["php", "app", "laravel", "php-fpm", "api", "backend", "web"];
     let rank = |s: &str| NAMES.iter().position(|n| *n == s).or_else(|| s.contains("php").then_some(NAMES.len()));
     let mut found: Vec<&str> = running.iter().copied().filter(|s| rank(s).is_some()).collect();

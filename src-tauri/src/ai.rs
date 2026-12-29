@@ -103,7 +103,7 @@ impl Context {
 // ---------------------------------------------------------------- ferramentas (CLI)
 
 /// Um shell de login não carrega tudo o que o terminal carrega: completa o PATH.
-const PRELUDE: &str = r#"export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"; [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; "#;
+pub(crate) const PRELUDE: &str = r#"export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"; [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; "#;
 
 pub fn prelude() -> String {
     // Em depuração, uma pasta com ferramentas de mentira pode ser posta na frente.

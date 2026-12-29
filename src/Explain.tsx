@@ -43,6 +43,9 @@ export default function Explain({ request, openSettings, close }: Props) {
   const [chars, setChars] = useState<number | null>(null);
   const running = chars !== null;
   const alive = useRef(true);
+  const box = useRef<HTMLDivElement>(null);
+  // Esc e Tab valem para esta janela, e não para a que estiver por baixo.
+  useEffect(() => box.current?.focus(), []);
 
   useEffect(() => {
     alive.current = true;
@@ -81,7 +84,7 @@ export default function Explain({ request, openSettings, close }: Props) {
 
   return (
     <div className="overlay">
-      <div className="modal wide" role="dialog" aria-label={tr.common.explainWithAi} onKeyDown={(e) => e.key === "Escape" && !running && leave()}>
+      <div className="modal wide" role="dialog" aria-modal="true" tabIndex={-1} ref={box} aria-label={tr.common.explainWithAi} onKeyDown={(e) => e.key === "Escape" && !running && leave()}>
         <div className="row">
           <IconSparkles size={18} className="ok" />
           <h2 className="grow">{request.title}</h2>
@@ -99,7 +102,7 @@ export default function Explain({ request, openSettings, close }: Props) {
               className="mono explain-text"
               aria-label={tr.logs.textToSend}
               spellCheck={false}
-              value={text ?? "Juntando o erro e os logs..."}
+              value={text ?? tr.logs.collecting}
               disabled={text === null || running}
               onChange={(e) => setText(e.target.value)}
             />

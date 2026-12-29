@@ -38,6 +38,8 @@ import type { ActiveTunnel } from "./TunnelModal";
 import type { VoiceCmd } from "./voice";
 import { dismissToast, notify, notifyAway, useToasts } from "./notifications";
 import { serversApi, type Server } from "./servers";
+import SetupDialog from "./SetupDialog";
+import { setupView, useSetupEvents, useSetupVersion } from "./setup";
 import { aiSessions, closeProjectSessions, GENERAL, getVersion, openTerminal, sessionsOf, subscribe } from "./terminals";
 
 const TaskStart = lazy(() => import("./TaskStart"));
@@ -251,6 +253,21 @@ export default function App() {
   const [tunneling, setTunneling] = useState<{ port: number; projectId: number | null } | null>(null);
   const [browsingFiles, setBrowsingFiles] = useState<{ projectId: number; service: string } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  /** O projeto com o preparo do ambiente aberto. */
+  const [settingUp, setSettingUp] = useState<number | null>(null);
+  useSetupVersion();
+  const setupNames = useRef<Project[]>([]);
+  setupNames.current = data?.projects ?? [];
+  useSetupEvents((id, view) => {
+    void reload(true);
+    const name = setupNames.current.find((p) => p.id === id)?.name;
+    // Quem parou foi a própria pessoa: não há o que avisar.
+    if (!name || !view.run || view.run.status === "stopped") return;
+    const step = view.steps[view.run.at];
+    if (view.run.status === "done") return notifyAway(tr.setup.noticeDone(name), "", "info");
+    const waiting = view.run.status !== "failed";
+    notifyAway(waiting ? tr.setup.noticeWaiting(name) : tr.setup.noticeFailed(name), step ? tr.setup.noticeStep(view.run.at + 1, step.name) : "", waiting ? "info" : "danger");
+  });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspace, setActiveWorkspace] = useState<string>("all");
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
@@ -834,6 +851,13 @@ export default function App() {
         run: () => act(project.id, () => start(project.id, null, true)),
       });
       list.push({
+        id: `proj:setup:${project.id}`,
+        group: project.name,
+        label: tr.setup.of(project.name),
+        icon: <IconHammer size={15} />,
+        run: () => setSettingUp(project.id),
+      });
+      list.push({
         id: `proj:audit:${project.id}`,
         group: project.name,
         label: tr.app.auditDependenciesOf(project.name),
@@ -1217,6 +1241,12 @@ export default function App() {
               </button>
             )}
             {project && <EditorButton projectId={project.id} onError={setError} />}
+            {project && (
+              <button title={tr.setup.hint} onClick={() => setSettingUp(project.id)}>
+                {setupView(project.id)?.live ? <span className="spinner" aria-hidden="true" /> : <IconHammer size={14} />}
+                {setupView(project.id)?.live ? tr.setup.running : tr.setup.title}
+              </button>
+            )}
             {project && usesDocker(project) && (
               <button
                 className={level(project) === "off" ? "start" : "stop"}
@@ -1437,6 +1467,7 @@ export default function App() {
                   setTab("containers");
                   openProject(id);
                 }}
+                setUp={setSettingUp}
                 changed={() => reload(true)}
                 startWithAi={(launch) => openAiHub("sessions", launch)}
                 openSettings={() => setScreen("settings")}
@@ -1588,10 +1619,6 @@ export default function App() {
         </div>
       </main>
 
-      {explaining && (
-        <Explain request={explaining} openSettings={() => setScreen("settings")} close={() => setExplaining(null)} />
-      )}
-
       {taskLaunching && data && (
         <Suspense fallback={null}>
           <TaskStart
@@ -1706,6 +1733,31 @@ export default function App() {
             }}
             onClose={() => setTimesheetOpen(false)}
           />
+        )}
+
+        {(data?.projects ?? []).filter((p) => p.id === settingUp).map((p) => (
+          <SetupDialog
+            key={p.id}
+            project={p}
+            close={() => setSettingUp(null)}
+            explain={setExplaining}
+            goTerminals={() => {
+              setSettingUp(null);
+              openProject(p.id);
+              setTab("terminals");
+            }}
+            openTerminal={() => {
+              openTerminal({ projectId: p.id, title: shellName(p), shell: "default" });
+              setSettingUp(null);
+              openProject(p.id);
+              setTab("terminals");
+            }}
+          />
+        ))}
+
+        {/* Depois do preparo, que pode estar aberto por baixo. */}
+        {explaining && (
+          <Explain request={explaining} openSettings={() => { setSettingUp(null); setScreen("settings"); }} close={() => setExplaining(null)} />
         )}
 
         {auditingProject && (

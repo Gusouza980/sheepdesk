@@ -8767,3 +8767,41 @@ textarea.mono.cfg-text { font-family: var(--mono, monospace); width: 100%; resiz
   text-align: left;
   gap: 10px;
 }
+
+/* Preparar ambiente */
+/* Só a lista rola: o aviso e os botões do passo da vez ficam sempre à vista. */
+.modal.setup-modal { width: min(860px, 96vw); outline: none; display: flex; flex-direction: column; overflow: hidden; }
+.setup-modal > * { flex: none; }
+.setup-modal > .setup-steps { flex: 0 1 auto; min-height: 120px; overflow: auto; padding-right: 4px; }
+.setup-head { display: grid; gap: 2px; min-width: 0; }
+.setup-pre { white-space: pre-wrap; }
+.setup-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.setup-step { display: flex; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.setup-step.is-current { border-color: var(--accent-border); background: var(--accent-soft); }
+.setup-step.is-current.is-failed, .setup-step.is-asking, .setup-step.is-current.is-stopped { border-color: var(--warn-border); background: var(--warn-bg); }
+.setup-step.is-skipped, .setup-step.is-other { opacity: .65; }
+.setup-mark { flex: none; width: 22px; height: 22px; display: grid; place-items: center; color: var(--muted); font-size: 12px; }
+.is-done > .setup-mark, .is-already > .setup-mark { color: var(--accent); }
+.is-failed > .setup-mark, .is-stopped > .setup-mark { color: var(--warn); }
+.setup-body { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.setup-line { flex-wrap: wrap; gap: 8px; }
+.setup-log-btn { margin-left: auto; }
+.setup-command { font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; justify-self: start; }
+.setup-text { margin: 0; overflow-wrap: anywhere; }
+.setup-log { height: auto; max-height: 220px; }
+.tag.setup-wipes { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
+.setup-foot { flex-wrap: wrap; gap: 10px; }
+.setup-foot .row { flex-wrap: wrap; }
+.setup-edit { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.setup-fields { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.setup-fields > label { flex: 1 1 150px; min-width: 0; }
+.setup-fields > .setup-wide, .setup-fields > .setup-name { flex: 3 1 260px; }
+.setup-fields > .setup-check { flex: 1 1 220px; padding-bottom: 8px; }
+.setup-tools { flex: none; gap: 2px; }
+.setup-up svg { transform: rotate(-90deg); }
+.setup-down svg { transform: rotate(90deg); }
+.setup-read { max-height: min(46vh, 420px); overflow: auto; }
+.setup-needs { align-items: flex-start; }
+.setup-needs ul { list-style: none; max-height: 30vh; overflow: auto; margin: 6px 0; padding: 0; display: grid; gap: 8px; }
+.setup-needs li { display: grid; gap: 2px; }
+.setup-needs .link { font-size: inherit; }

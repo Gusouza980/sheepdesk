@@ -24,6 +24,7 @@ pub mod library;
 mod links;
 pub mod metrics;
 pub mod onboard;
+pub mod recipes;
 pub mod repo;
 mod server;
 mod standards;

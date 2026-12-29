@@ -84,6 +84,8 @@ export type AboutMe = { profile: Omit<Member, "user_id">; teams: { name: string;
   configs?: { project: string; number: number; at: string }[];
   /** A partir da versão 7: as versões que a pessoa pôde abrir. */
   config_reads?: { project: string; numbers: number[] }[];
+  /** A partir da versão 8. */
+  recipes?: { project: string; at: string }[];
 };
 
 /** Executa um comando que devolve o estado novo; `false` se falhou (o erro já aparece na tela). */

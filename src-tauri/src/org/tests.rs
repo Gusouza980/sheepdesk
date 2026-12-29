@@ -271,7 +271,7 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
     let sql = sql();
     let name = |rest: &str| rest.trim_start().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')).next().unwrap().to_string();
     let tables: BTreeSet<String> = sql.split("create table ").skip(1).map(name).collect();
-    assert_eq!(tables.len(), 35, "tabela nova: suba este número e inclua-a no teste de isolamento: {tables:?}");
+    assert_eq!(tables.len(), 36, "tabela nova: suba este número e inclua-a no teste de isolamento: {tables:?}");
     let revoke: String = sql.split("revoke all on public.").skip(1).map(|p| p.split(';').next().unwrap()).collect();
     for t in &tables {
         assert!(t.starts_with("public."), "{t}");
@@ -293,7 +293,7 @@ fn tudo_no_banco_da_organizacao_tem_as_protecoes() {
         functions.insert(f);
     }
     let public: Vec<&String> = functions.iter().filter(|f| f.starts_with("public.")).collect();
-    assert_eq!(public.len(), 72, "função nova: suba este número e confira as permissões: {public:?}");
+    assert_eq!(public.len(), 73, "função nova: suba este número e confira as permissões: {public:?}");
     let revoked: String = sql.split("revoke execute on function\n").skip(1).map(|p| p.split(';').next().unwrap()).collect();
     for f in &public {
         assert!(revoked.contains(&format!("{f}(")), "{f} fica executável por todos");

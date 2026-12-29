@@ -229,7 +229,7 @@ export const org = messages(
     activityEmpty: "Nada registrado ainda.",
     activityHelp: "As 200 ações administrativas mais recentes. O registro é feito pelo banco e ninguém o altera pelo app.",
     bySql: "SQL Editor",
-    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean; version?: number; skill?: string; pending?: boolean; approval?: string; name?: string; sha?: string; mode?: string; host?: string; project?: string; number?: number; device?: string }) => {
+    event: (event: string, who: string, target: string, d: { role?: string; from?: string; team?: string; repo?: string; days?: number; active?: boolean; version?: number; skill?: string; pending?: boolean; approval?: string; name?: string; sha?: string; mode?: string; host?: string; project?: string; number?: number; device?: string; count?: number }) => {
       const role = (r?: string) => (r === "admin" ? "administrador" : r === "lead" ? "tech lead" : r === "dev" ? "desenvolvedor" : (r ?? ""));
       switch (event) {
         case "org.created": return `${who} criou a organização ${target}`;
@@ -269,6 +269,7 @@ export const org = messages(
         case "kit.skill": return `${who} pôs a skill ${d.skill}, versão ${d.version}, no kit do projeto ${target}`;
         case "kit.removed": return `${who} tirou a skill ${d.skill} do kit do projeto ${target}`;
         case "kit.env": return `${who} mudou o modelo do .env do projeto ${target}`;
+        case "kit.recipe": return d.count ? `${who} publicou a receita de preparar o ambiente do projeto ${target} (${d.count === 1 ? "1 passo" : `${d.count} passos`})` : `${who} tirou do kit a receita de preparar o ambiente do projeto ${target}`;
         case "kit.steps": return `${who} mudou os primeiros passos do projeto ${target}`;
         case "tasks.settings": return `${who} mudou onde as tarefas ${target ? `do projeto ${target}` : "da organização"} são acompanhadas`;
         case "environment.saved": return `${who} salvou o ambiente ${d.name} do projeto ${target}`;
@@ -548,6 +549,7 @@ export const org = messages(
         case "kit.skill": return `${who} put the skill ${d.skill}, version ${d.version}, in the kit of the project ${target}`;
         case "kit.removed": return `${who} removed the skill ${d.skill} from the kit of the project ${target}`;
         case "kit.env": return `${who} changed the .env template of the project ${target}`;
+        case "kit.recipe": return d.count ? `${who} published the environment setup recipe of the project ${target} (${d.count === 1 ? "1 step" : `${d.count} steps`})` : `${who} removed the environment setup recipe of the project ${target} from the kit`;
         case "kit.steps": return `${who} changed the first steps of the project ${target}`;
         case "tasks.settings": return `${who} changed where ${target ? `the project ${target}'s` : "the organization's"} tasks are tracked`;
         case "environment.saved": return `${who} saved the environment ${d.name} of the project ${target}`;

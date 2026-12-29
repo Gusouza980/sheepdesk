@@ -97,6 +97,8 @@ contagem do menu.
 - Os passos novos do kit aparecem só para quem já marcou algum passo daquele projeto.
 - Das [Configurações da equipe](#configurações-da-equipe) aparecem: quem espera a sua liberação, arquivos prontos para um projeto que
   está neste computador e quem saiu levando valores que ainda valem.
+- Quando a receita de **Preparar ambiente** muda, só é avisado quem já aprovou uma versão dela no computador. O aviso some quando você
+  aprova a nova ou marca o passo como feito.
 - A colisão de arquivos fica em **Quando puder** e nunca vira notificação do sistema.
 
 ### Avisos no computador
@@ -198,6 +200,11 @@ O kit também guarda o que ajuda quem chega: o **modelo do `.env`**, com o nome 
 os **primeiros passos**, um por linha. Valores não entram: o banco não tem campo para eles e recusa descrição com cara de
 senha. Essa busca não reconhece tudo, então não escreva senhas ali.
 
+Em **Preparar ambiente**, o kit guarda a receita: os passos que levam o projeto do clone até responder. Monte e teste na sua
+pasta ligada, depois clique em **Publicar para a equipe** e confira a lista antes de enviar. É uma receita por projeto, igual
+para todas as branches. Publica quem já edita o kit. São comandos que rodam no computador dos outros: mantenha só o necessário e
+deixe valores secretos no `.env`.
+
 ## Entrar no time
 Em **Projetos e skills › Entrar no time**, cada projeto que você vê vira uma lista do que falta neste computador. Dá para parar e voltar
 depois. O progresso fica só aqui: a equipe não vê quem fez o quê. Cada ação depende de um clique seu.
@@ -209,6 +216,13 @@ depois. O progresso fica só aqui: a equipe não vê quem fez o quê. Cada açã
   se o Git não ignora o arquivo. O que você preenche aqui não sai do computador.
 - **Containers:** aparece só em projeto com Docker Compose. O app mostra o comando, os serviços e os arquivos antes de subir.
   Subir executa código do repositório; faça isso só se confia nele.
+- **Preparar ambiente:** aparece quando a equipe publicou uma receita. Você vê todos os comandos, aprova e acompanha cada passo. Nada
+  roda antes disso. Eles rodam com as suas permissões, sem isolamento, então leia mesmo vindo da equipe. Se a receita mudar, o
+  passo volta a ficar por fazer e pede nova aprovação, com o que mudou marcado. Se você ajustou a receita no seu computador, ela
+  só é trocada quando você pedir. Quando a receita já sobe os containers, o passo Containers não aparece.
+  Antes de rodar, o app avisa os programas que os comandos usam e não estão no computador, e se o Docker está parado. Ele não instala
+  nada, não confere versões e não impede de continuar. Se um passo falhar, **Pedir ajuda à IA** monta um texto com a receita e o fim da
+  saída. Você confere, edita e só então envia à IA que configurou. A IA responde, mas não muda a receita nem roda nada.
 - **Skills da equipe** e **primeiros passos** vêm do kit.
 
 ## Configurações da equipe
@@ -321,6 +335,8 @@ Usuário, chave, senha e texto de conexão não têm campo e nunca vão para o b
   recusada: só quem a publicou e quem decide.
 - **Quem vê o projeto:** também o modelo do `.env`, os primeiros passos, os ambientes, os servidores e os incidentes, com o nome de quem
   os abriu, é responsável ou escreveu neles. Quem sai da organização some deles, e o texto fica.
+- **Quem vê o projeto:** a receita de Preparar ambiente, com o nome de quem publicou a atual, também depois que a pessoa sai. Quem a
+  rodou, o que falhou e a saída dos comandos não saem do computador de cada um.
 - **Quem vê o projeto:** que há configurações publicadas, a data, o tamanho e quem publicou. O conteúdo, só os computadores liberados.
 - **Quem publica no projeto:** o nome e o código dos computadores que pediram ou têm liberação.
 - **Quem enviou e quem recebeu:** a passagem de bastão e as respostas. Os outros administradores e tech leads não veem, a
@@ -387,6 +403,8 @@ A **versão 6** acrescenta as Configurações da equipe. Sem ela, o kit mostra s
 
 A **versão 7** acrescenta a lista do que trocar quando alguém sai. Com o banco na versão 6, o resto das Configurações da equipe funciona como
 antes. Quem saiu antes da atualização não aparece na lista.
+
+A **versão 8** acrescenta a receita de Preparar ambiente no kit. Sem ela, o preparo funciona só com a receita de cada computador.
 
 No Supabase do próprio servidor, o SQL Editor pode usar um papel diferente do que criou as tabelas. O SQL troca para o
 dono sozinho. Se não puder, ele diz qual é o papel e não altera nada: rode o mesmo SQL no terminal do banco

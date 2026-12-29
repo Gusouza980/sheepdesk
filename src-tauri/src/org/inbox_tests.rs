@@ -194,6 +194,17 @@ fn a_notificacao_nao_leva_o_que_e_sensivel() {
 }
 
 #[test]
+fn receita_que_mudou_avisa_uma_vez_por_versao() {
+    let team = |number| recipes::Team { number, author: "Fabi".into(), at: "x".into(), mine: false, steps: Ok(vec![]) };
+    let p = project("anyone", true);
+    let (a, b) = (recipe(&p, &team(2)), recipe(&p, &team(3)));
+    assert_ne!(a.keys, b.keys);
+    assert_eq!((a.source.as_str(), a.level, a.who.as_str()), ("recipe:p1", 2, "Fabi"));
+    let (title, body) = with(Lang::Pt, Lang::Pt, || notice(&[a])).unwrap();
+    assert_eq!((title.as_str(), body.as_str()), ("A receita do ambiente mudou", "API"));
+}
+
+#[test]
 fn configuracoes_na_caixa_sem_nome_de_pessoa_na_notificacao() {
     let snapshot = json!({ "projects": [{ "id": "p1", "name": "API" }], "members": [{ "user_id": "u", "name": "Fabi\u{202e}" }] });
     let ready = |number, open| News::Ready { project: "p1".into(), number, open, author: "u".into(), at: "x".into() };

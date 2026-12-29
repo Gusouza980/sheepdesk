@@ -74,6 +74,17 @@ pub fn local(a: &App, projects: &[(String, String)]) -> Result<Vec<Local>, Strin
     Ok(projects.iter().map(|(id, key)| find(id, key, linked(&db, id), &origins)).collect())
 }
 
+/// O projeto da equipe a que esta pasta está ligada, se o repositório dela for mesmo o dele.
+pub fn team_of(a: &App, id: i64, projects: &[(String, String)]) -> Option<String> {
+    let path = a.project(id).ok()?.path;
+    let linked: Vec<_> = {
+        let db = a.db.lock().unwrap();
+        projects.iter().filter(|(p, _)| linked(&db, p) == Some(id)).collect()
+    };
+    let here = linked.first().and_then(|_| origin(&path, &a.gitlab_base_url()))?;
+    linked.into_iter().find(|(_, key)| repo::same(&here, key)).map(|(p, _)| p.clone())
+}
+
 fn find(id: &str, key: &str, linked: Option<i64>, origins: &[(i64, Option<Repo>)]) -> Local {
     let same = |o: &Option<Repo>| o.as_ref().is_some_and(|o| repo::same(o, key));
     let current = origins.iter().find(|(i, _)| Some(*i) == linked);

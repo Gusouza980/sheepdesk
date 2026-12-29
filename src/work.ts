@@ -1,6 +1,7 @@
 // Trabalho em equipe: entrar no time, passar o bastão e o daily. Tipos e comandos.
 import { invoke } from "@tauri-apps/api/core";
 import type { OrgStatus, View } from "./org";
+import type { StepView } from "./setup";
 import { tr } from "./i18n";
 
 export type EnvVar = { file: string; name: string; note: string };
@@ -18,7 +19,8 @@ export type Handoff = {
   closed_at: string | null;
   replies: number;
 };
-export type WorkState = { env: (EnvVar & { project_id: string })[]; steps: { project_id: string; body: string }[]; handoffs: Handoff[] };
+export type WorkState = { env: (EnvVar & { project_id: string })[]; steps: { project_id: string; body: string }[]; /** A partir da versão 8. O conteúdo conferido vem de `workApi.recipe`. */ recipes?: object[]; handoffs: Handoff[] };
+export type TeamRecipe = { number: number; author: string; at: string; steps: StepView[]; problem: string };
 
 export type EnvFileState = {
   file: string;
@@ -38,6 +40,7 @@ export type JoinEntry = {
   files: EnvFileState[];
   docker: boolean;
   steps: { id: string; text: string }[];
+  setup: { id: string; steps: number; containers: boolean; problem: string; state: "new" | "changed" | "started" | "done" } | null;
   done: string[];
 };
 export type EnvValue = { name: string; value: string };
@@ -61,6 +64,9 @@ export const workApi = {
   envNames: (project: string) => invoke<EnvVar[]>("org_kit_env_names", { project }),
   saveEnv: (project: string, vars: EnvVar[]) => invoke<OrgStatus>("org_save_kit_env", { project, vars }),
   saveSteps: (project: string, body: string) => invoke<OrgStatus>("org_save_kit_steps", { project, body }),
+  recipe: (project: string) => invoke<TeamRecipe | null>("org_recipe", { project }),
+  publishRecipe: (project: string, hash: string, number: number) => invoke<OrgStatus>("org_publish_recipe", { project, hash, number }),
+  removeRecipe: (project: string, number: number) => invoke<OrgStatus>("org_remove_recipe", { project, number }),
 
   preview: (draft: HandoffDraft) => invoke<HandoffPreview>("org_handoff_preview", { draft }),
   send: (draft: HandoffDraft, token: string) => invoke<OrgStatus>("org_handoff_send", { draft, token }),

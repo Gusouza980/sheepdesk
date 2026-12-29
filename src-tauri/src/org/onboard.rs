@@ -31,7 +31,9 @@ pub struct Entry {
     files: Vec<FileState>,
     docker: bool,
     steps: Vec<Step>,
-    /// O que a pessoa já marcou: `hidden`, `env`, `containers`, `kit`, `config:<versão>` ou o id de um passo.
+    /// A receita da equipe, se houver.
+    setup: Option<recipes::Progress>,
+    /// O que a pessoa já marcou: `hidden`, `env`, `containers`, `kit`, `config:<versão>`, `setup:<receita>` ou o id de um passo.
     done: Vec<String>,
 }
 
@@ -56,13 +58,18 @@ fn marks(db: &Connection, (server, org): &(String, String), project: &str) -> Re
 }
 
 fn mark(db: &Connection, (server, org): &(String, String), project: &str, step: &str, done: bool) -> Result<(), String> {
-    let id = step.strip_prefix("step:").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let id = step.strip_prefix("step:").or(step.strip_prefix("setup:")).is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
     let config = step.strip_prefix("config:").is_some_and(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
     if !id && !config && !["hidden", "env", "containers", "kit"].contains(&step) {
         return Err(ts!("Passo desconhecido", "Unknown step").into());
     }
     let sql = if done { "INSERT OR IGNORE INTO org_progress (server, org, project, step) VALUES (?1, ?2, ?3, ?4)" } else { "DELETE FROM org_progress WHERE server = ?1 AND org = ?2 AND project = ?3 AND step = ?4" };
     db.execute(sql, params![server, org, project, step]).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// A pessoa marcou este passo como feito.
+pub(super) fn marked(a: &App, project: &str, step: &str) -> Result<bool, String> {
+    Ok(marks(&a.db.lock().unwrap(), &scope(a)?, project)?.iter().any(|m| m == step))
 }
 
 fn scope(a: &App) -> Result<(String, String), String> {
@@ -113,6 +120,7 @@ fn entry(a: &App, project: &TeamProject, here: &links::Local, state: &Value, don
     let body = state["steps"].as_array().into_iter().flatten().find(|s| s["project_id"] == project.id.as_str()).and_then(|s| s["body"].as_str()).unwrap_or("");
     let folder = here.linked().and_then(|id| a.project(id).ok());
     let location = folder.as_ref().and_then(|p| crate::runner::resolve(&p.path).ok());
+    let local = folder.as_ref().map(|p| p.id).filter(|_| !here.differs());
     Entry {
         project: project.id.clone(),
         address,
@@ -124,6 +132,7 @@ fn entry(a: &App, project: &TeamProject, here: &links::Local, state: &Value, don
         files: location.as_ref().filter(|_| !here.differs()).map(|l| envmodel::files(l, &model(state, &project.id))).unwrap_or_default(),
         docker: location.is_some_and(|l| crate::docker::has_compose(&l.host_dir)),
         steps: steps(body),
+        setup: recipes::progress(a, state, &project.id, local),
         done,
     }
 }
@@ -159,7 +168,7 @@ pub async fn org_join_mark(app: State<'_, App>, project: String, step: String, d
 }
 
 /// A pasta que a pessoa ligou a este projeto. Uma pasta de outro repositório não serve.
-fn folder(a: &App, project: &str) -> Result<i64, String> {
+pub(super) fn folder(a: &App, project: &str) -> Result<i64, String> {
     let project = team_projects(a)?.into_iter().find(|p| p.id == project).ok_or_else(|| server::text_of("sheepdesk_org:not_found").unwrap_or_default())?;
     links::local(a, &[(project.id, project.key)])?.first().filter(|l| !l.differs()).and_then(links::Local::linked).ok_or_else(|| ts!("Ligue primeiro uma pasta deste computador ao projeto.", "First link a folder on this computer to the project.").into())
 }
@@ -294,7 +303,8 @@ mod tests {
         assert!(marks(&db, &two, "p").unwrap().is_empty() && marks(&db, &one, "q").unwrap().is_empty());
         mark(&db, &one, "p", "env", false).unwrap();
         assert_eq!(marks(&db, &one, "p").unwrap(), [list[0].id.clone()]);
-        assert!(["outra coisa", "config:", "config:x", "config:1 "].iter().all(|s| mark(&db, &one, "p", s, true).is_err()));
+        assert!(mark(&db, &two, "p", "setup:0123456789abcdef", true).is_ok());
+        assert!(["outra coisa", "setup:", "setup:todas", "config:", "config:x", "config:1 "].iter().all(|s| mark(&db, &one, "p", s, true).is_err()));
         mark(&db, &one, "p", "config:12", true).unwrap();
         assert_ne!(steps("Ler o README novo")[0].id, list[1].id, "passo reescrito volta a ficar por fazer");
         assert_eq!(steps("a\u{202e}b")[0].text, "a⟦U+202E⟧b");

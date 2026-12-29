@@ -52,6 +52,7 @@ mod search;
 mod secrets;
 mod serverdb;
 mod servers;
+mod setup;
 mod skills;
 mod snippets;
 mod sqlguard;
@@ -123,6 +124,7 @@ struct App {
     jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// `compose up` em andamento, por projeto.
     composing: compose_run::Running,
+    setup: setup::Setup,
     handle: AppHandle,
     remote: remote::Remote,
     org: org::Org,
@@ -531,6 +533,7 @@ async fn remove_project(app: State<'_, App>, id: i64) -> Result<(), String> {
         a.harness.cancel_project(id);
         a.work_talks.cancel_project(id);
         a.harness_runs.stop(id);
+        a.setup.stop(id);
         let db = a.db.lock().unwrap();
         db::remove(&db, id)?;
         task_images::sweep(&a.data_dir, &db);
@@ -1429,6 +1432,7 @@ pub fn run() {
                 data_dir,
                 jobs: Default::default(),
                 composing: Default::default(),
+                setup: Default::default(),
                 handle: app.handle().clone(),
                 digest: Default::default(),
                 errors: Default::default(),
@@ -1468,7 +1472,7 @@ pub fn run() {
                 let app = window.state::<App>();
                 let timing = tasks::timer_running(&app.db.lock().unwrap());
                 let working = !app.jobs.lock().unwrap().is_empty();
-                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() || app.harness_runs.any() || app.work_talks.any() || app.task_prep.any() || task_queue::going(&app) {
+                if timing || working || app.awake.active() || app.terminals.any() || app.remote.enabled() || org::alerts::watching(&app) || errors::watching(&app) || routines::watching(&app) || app.harness.any() || app.harness_runs.any() || app.work_talks.any() || app.task_prep.any() || app.setup.any() || task_queue::going(&app) {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
@@ -1616,6 +1620,9 @@ pub fn run() {
             org::onboard::org_kit_env_names,
             org::onboard::org_save_kit_env,
             org::onboard::org_save_kit_steps,
+            org::recipes::org_recipe,
+            org::recipes::org_publish_recipe,
+            org::recipes::org_remove_recipe,
             org::configs::org_config_overview,
             org::configs::org_config_request,
             org::configs::org_config_confirm,
@@ -1758,6 +1765,17 @@ pub fn run() {
             health::health_save,
             health::health_delete,
             health::health_check_all,
+            setup::setup_state,
+            setup::setup_suggest,
+            setup::setup_save,
+            setup::setup_use_team,
+            setup::setup_needs,
+            setup::setup_help_text,
+            setup::setup_approve,
+            setup::setup_run,
+            setup::setup_stop,
+            setup::setup_log,
+            setup::setup_opened,
             redis::redis_services,
             redis::redis_scan,
             redis::redis_get,
@@ -2047,6 +2065,7 @@ pub fn run() {
                 routines::shutdown(&state);
                 state.harness.shutdown();
                 state.task_prep.shutdown();
+                state.setup.shutdown();
                 state.task_queue.close();
                 state.work_talks.shutdown();
                 state.harness_runs.shutdown();

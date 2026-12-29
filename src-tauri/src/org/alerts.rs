@@ -258,6 +258,8 @@ fn collect(a: &App) -> Result<Found, String> {
         let Ok(location) = crate::runner::resolve(&folder.path) else { continue };
         let env = inbox::env_missing(&snapshot["work"], &p.id, Path::new(&location.host_dir));
         let skills = needs.missing.get(&p.id).cloned().unwrap_or_default();
+        let recipe = recipes::news(a, &snapshot["work"], &p.id, folder.id)?;
+        found.add(inbox::recipe_source(&p.id), recipe.map(|t| inbox::recipe(p, &t)).into_iter().collect());
         found.add(format!("kit:{}", p.id), inbox::kit(p, &skills, &env, &steps).into_iter().collect());
     }
     found.sort();

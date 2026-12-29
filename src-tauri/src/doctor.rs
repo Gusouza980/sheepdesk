@@ -48,9 +48,15 @@ impl Check {
         self.command = command.into();
         self
     }
-    fn link(mut self, link: &str) -> Check {
+    pub(crate) fn link(mut self, link: &str) -> Check {
         self.link = link.into();
         self
+    }
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+    pub(crate) fn fine(&self) -> bool {
+        self.state == State::Ok
     }
     fn detail(mut self, raw: &str, private: &Private) -> Check {
         let line: String = raw.lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect::<Vec<_>>().join(" ");
@@ -87,7 +93,7 @@ fn items(enterprise: bool) -> Vec<Item> {
 
 /// O que não pode aparecer num relato público.
 #[derive(Clone, Default)]
-struct Private {
+pub(crate) struct Private {
     homes: Vec<String>,
     user: String,
     /// Nomes e pastas dos projetos.
@@ -129,7 +135,7 @@ fn replace_word(text: &str, word: &str, with: &str) -> String {
 }
 
 /// Pastas de usuário de qualquer pessoa: "/home/ana/x" vira "~/x".
-fn hide_homes(text: &str) -> String {
+pub(crate) fn hide_homes(text: &str) -> String {
     let mut out = text.to_string();
     for root in ["/home/", "/Users/", "\\Users\\"] {
         let mut from = 0;
@@ -212,7 +218,7 @@ fn ask(tool: &Tool, args: &[&str]) -> Result<String, String> {
     ask_at(&tool.runner, &tool.path, args)
 }
 
-fn ask_at(runner: &Runner, program: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) fn ask_at(runner: &Runner, program: &str, args: &[&str]) -> Result<String, String> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut command = runner.build(None, program, args);
     // Grupo próprio: o prazo encerra também o que o programa abriu.
@@ -236,7 +242,7 @@ fn in_path(program: &str) -> bool {
 }
 
 /// O comando de instalação do sistema da pessoa; vazio quando não se sabe qual é.
-fn install(deb: &str, rpm: &str, arch: &str, windows: &str) -> String {
+pub(crate) fn install(deb: &str, rpm: &str, arch: &str, windows: &str) -> String {
     let found = |program: &str| !cfg!(windows) && in_path(program);
     if cfg!(windows) {
         format!("winget install --id {windows} -e")
@@ -290,8 +296,8 @@ fn failed(error: &str, private: &Private) -> Check {
     Check::new(State::Attention, ts!("Encontrado, mas não funcionou", "Found, but it did not work")).fix(ts!("Rode o programa em um terminal para ver o que acontece.", "Run the program in a terminal to see what happens."), "").detail(error, private)
 }
 
-fn docker(private: &Private) -> Check {
-    let Some(tool) = ai::find_tool("docker") else {
+pub(crate) fn docker(tool: Option<Tool>, private: &Private) -> Check {
+    let Some(tool) = tool else {
         return Check::new(State::Optional, ts!("Não instalado", "Not installed"))
             .fix(ts!("Só é preciso para projetos com containers. O guia oficial mostra como instalar.", "Only needed for projects with containers. The official guide shows how to install it."), if cfg!(windows) { install("", "", "", "Docker.DockerDesktop") } else { String::new() })
             .link("https://docs.docker.com/get-started/get-docker/");
@@ -402,7 +408,7 @@ pub(crate) fn examine(a: &App, id: &str) -> Check {
     let private = Private::of(a);
     match id {
         "git" => git(&private),
-        "docker" => docker(&private),
+        "docker" => docker(ai::find_tool("docker"), &private),
         "wsl" => wsl(),
         "github" => account(a.github_account(), &private),
         "gitlab" => account(a.gitlab_account(), &private),

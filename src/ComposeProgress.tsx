@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
+import { setupLive, useSetupVersion } from "./setup";
 import { tr } from "./i18n";
 
 type Job = { lines: string[]; since: number; cancelling: boolean };
@@ -63,7 +64,10 @@ export default function ComposeProgress({ projects }: { projects: { id: number; 
     };
   }, []);
 
-  const active = jobs.size > 0;
+  // No preparo do ambiente, a saída já aparece no passo.
+  useSetupVersion();
+  const shown = [...jobs].filter(([id]) => !setupLive(id));
+  const active = shown.length > 0;
   useEffect(() => {
     if (!active) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -86,7 +90,7 @@ export default function ComposeProgress({ projects }: { projects: { id: number; 
 
   return (
     <div className="compose-progress">
-      {[...jobs].map(([id, job]) => (
+      {shown.map(([id, job]) => (
         <div key={id} className="compose-job">
           <div className="compose-job-head">
             <span className="spinner" aria-hidden="true" />

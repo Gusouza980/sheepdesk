@@ -64,6 +64,7 @@ Ele roda na sua máquina, usa o Docker e o Git que você já tem e não exige mu
 - **Rotinas agendadas**: nos dias e horas que você escolher, procure vulnerabilidades nas dependências, junte os erros da semana, resuma a semana, revise o que entrou na branch principal ou responda a um pedido seu. Uma rotina só lê, a IA só é chamada quando há novidade, e um teto diário e o seu orçamento são conferidos antes de cada chamada. Rodam com o app aberto ou na bandeja
 - **Banco** (MySQL, MariaDB, PostgreSQL): console, explorador, migrations, backup e restauração
 - **Infra**: Redis, caixa de e-mail de desenvolvimento e filas
+- **Preparar ambiente**: guarde os passos que levam o projeto do clone até responder (dependências, containers, banco, servidor). O app sugere a receita pelos arquivos da pasta; você confere e aprova os comandos, acompanha cada um e continua de onde parou se algo falhar. Comando que o app reconhece como destrutivo pede confirmação toda vez. Numa organização, quem cuida do projeto publica a receita para a equipe. O app avisa os programas que faltam e, se um passo falhar, prepara o pedido de ajuda à IA para você conferir
 - **.env**: cria a partir do `.env.example`, aponta variáveis faltando e guarda presets
 - **HTTP**: cliente para testar a API, com requisições salvas por projeto
 - **Testes**: detecta e roda a suíte do projeto

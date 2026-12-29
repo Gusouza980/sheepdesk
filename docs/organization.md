@@ -97,6 +97,8 @@ out of the menu count.
 - New kit steps only show up for people who already checked a step in that project.
 - From [Team settings](#team-settings) you get: who is waiting for you to release them, files ready for a project on this
   computer, and who left with values that still work.
+- When the **Set up environment** recipe changes, only people who already approved a version of it on their computer are told. The item
+  goes away once you approve the new one or mark the step as done.
 - File collisions sit at the end of the list and never become a system notification.
 
 ### Alerts on the computer
@@ -199,6 +201,11 @@ The kit also holds what helps newcomers: the **`.env` template**, with the varia
 **first steps**, one per line. Values don't go in: the database has no field for them and refuses a description that looks
 like a password. That search does not recognize everything, so don't write passwords there.
 
+In **Set up environment**, the kit keeps the recipe: the steps that take the project from clone to responding. Build and test it in
+your linked folder, then click **Publish to the team** and check the list before sending. There is one recipe per project, the same
+for every branch. Whoever already edits the kit can publish. These are commands that run on other people's computers: keep only what
+is needed, and leave secret values in `.env`.
+
 ## Join the team
 In **Projects and skills › Join the team**, each project you can see becomes a list of what is missing on this computer. You can stop and
 come back later. The progress stays here: the team doesn't see who did what. Every action needs your click.
@@ -210,6 +217,14 @@ come back later. The progress stays here: the team doesn't see who did what. Eve
   It warns you if Git does not ignore the file. What you fill in here doesn't leave the computer.
 - **Containers:** shows up only in projects with Docker Compose. The app shows the command, services, and files before
   starting. Starting runs code from the repository; do it only if you trust it.
+- **Set up environment:** shows up when the team published a recipe. You see every command, approve, and follow each step. Nothing
+  runs before that. They run with your permissions, with no isolation, so read them even though they come from the team. If the
+  recipe changes, the step goes back to pending and asks for a new approval, with the changes flagged. If you adjusted the recipe on
+  your computer, it is only replaced when you ask. When the recipe already starts the containers, the Containers step is hidden.
+  Before running, the app points out programs the commands use that are not on the computer, and whether Docker is stopped. It installs
+  nothing, does not check versions, and does not stop you from continuing. If a step fails, **Ask the AI for help** builds a text with
+  the recipe and the end of the output. You check it, edit it, and only then send it to the AI you set up. The AI answers, but does not
+  change the recipe or run anything.
 - **Team skills** and **first steps** come from the kit.
 
 ## Team settings
@@ -326,6 +341,8 @@ User, key, password, and connection string have no field and never go to the org
   approval or was rejected: only its publisher and whoever decides.
 - **Whoever sees the project:** also the `.env` template, the first steps, the environments, the servers, and the incidents, with the
   name of who opened them, is responsible, or wrote in them. When someone leaves, their name goes away and the text stays.
+- **Whoever sees the project:** the Set up environment recipe, with the name of who published the current one, even after they leave.
+  Who ran it, what failed, and the command output never leave each person's computer.
 - **Whoever sees the project:** that there are published settings, their date, size, and who published them. The content, only released
   computers.
 - **Whoever publishes in the project:** the name and code of the computers that asked for or have a release.
@@ -393,6 +410,8 @@ don't depend on the database.
 
 **Version 7** adds the list of what to replace when someone leaves. With the database on version 6, the rest of Team settings works as
 before. Anyone who left before the update is not on the list.
+
+**Version 8** adds the Set up environment recipe to the kit. Without it, setup works only with each computer's own recipe.
 
 On your own Supabase server, the SQL Editor may use a different role from the one that created the tables. The SQL switches
 to the owner by itself. If it can't, it says which role that is and changes nothing: run the same SQL in the database

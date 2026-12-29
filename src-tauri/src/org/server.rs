@@ -13,6 +13,7 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ("20261230000000_delivery", include_str!("../../../supabase-org/migrations/20261230000000_delivery.sql")),
     ("20270103000000_configs", include_str!("../../../supabase-org/migrations/20270103000000_configs.sql")),
     ("20270110000000_config_left", include_str!("../../../supabase-org/migrations/20270110000000_config_left.sql")),
+    ("20270117000000_recipes", include_str!("../../../supabase-org/migrations/20270117000000_recipes.sql")),
 ];
 
 /// A versão do banco da organização que este app conhece.
@@ -157,6 +158,8 @@ pub(super) fn text_of(message: &str) -> Option<String> {
             "bad_env" => ts!("O modelo do .env aceita só o nome de cada variável e uma descrição curta, sem sinal de igual e sem nada com cara de senha ou chave.", "The .env template takes only the name of each variable and a short description, with no equals sign and nothing that looks like a password or key."),
             "env_repeated" => ts!("O modelo do .env tem a mesma variável duas vezes no mesmo arquivo.", "The .env template has the same variable twice in the same file."),
             "bad_steps" => ts!("Os primeiros passos passam do limite de 4000 caracteres ou têm caracteres inválidos.", "The first steps exceed the 4000-character limit or contain invalid characters."),
+            "bad_recipe" => ts!("O banco não aceitou esta receita. Confira os textos dos passos: sem quebra de linha e sem endereço com senha.", "The database did not accept this recipe. Check the text of the steps: no line breaks and no address with a password."),
+            "recipe_moved" => ts!("Outra pessoa mudou a receita deste projeto. Confira a atual antes de publicar a sua.", "Someone else changed this project's recipe. Check the current one before publishing yours."),
             "cannot_receive" => ts!("Esse destino não vê o projeto, então não pode receber a passagem.", "That recipient does not see the project, so they cannot receive the handoff."),
             "bad_handoff" => ts!("A passagem está sem título, longa demais ou com caracteres inválidos.", "The handoff has no title, is too long or contains invalid characters."),
             "handoff_closed" => ts!("Esta passagem foi encerrada. Reabra para responder.", "This handoff is closed. Reopen it to reply."),

@@ -12,10 +12,11 @@ import type { Local, OrgStatus } from "./org";
 import { when } from "./org";
 import ProjectStart from "./ProjectStart";
 import TeamConfigs from "./TeamConfigs";
+import TeamRecipe from "./TeamRecipe";
 import { canSetStandards } from "./team";
 import { tr } from "./i18n";
 
-type Props = OrgProps & { local: Local[]; setStatus: (s: OrgStatus) => void; onError: (text: string) => void; /** A versão a conferir (ou a instalar) ao entrar. */ start?: { version: string; update: boolean }; /** Abre no kit deste projeto. */ kit?: string };
+type Props = OrgProps & { local: Local[]; setStatus: (s: OrgStatus) => void; /** Abre o preparo do ambiente de uma pasta daqui. */ setUp: (id: number) => void; onError: (text: string) => void; /** A versão a conferir (ou a instalar) ao entrar. */ start?: { version: string; update: boolean }; /** Abre no kit deste projeto. */ kit?: string };
 type Opened =
   | { kind: "publish" }
   | { kind: "review"; skill: LibrarySkill; version: SkillVersion }
@@ -292,6 +293,9 @@ function Kit(p: Shared & { folders: Map<string, number> }) {
   const [file, setFile] = useState<RulesFile | null>(null);
   const current = view.projects.find((x) => x.id === project);
   const folder = p.folders.get(project) ?? null;
+  const here = p.local.find((l) => l.project === project);
+  // A receita só vai e volta de uma pasta ligada de propósito.
+  const linked = here && !here.differs ? here.linked : null;
   const active = view.review?.rules.filter((r) => r.active && (r.project_id === null || r.project_id === project)).length ?? 0;
 
   const readRules = useCallback(() => {
@@ -390,6 +394,7 @@ function Kit(p: Shared & { folders: Map<string, number> }) {
         )}
       </section>
       <TeamConfigs key={`configs:${project}`} status={p.status} view={view} edits={edits} project={project} hasFolder={folder !== null} setStatus={p.setStatus} />
+      <TeamRecipe key={`recipe:${project}`} view={view} project={project} edits={edits} folder={linked} setStatus={p.setStatus} setUp={p.setUp} />
       <ProjectStart key={project} view={view} project={project} edits={edits} busy={busy} hasFolder={folder !== null} setStatus={p.setStatus} />
       {file && <RulesFileDialog project={project} file={file} close={(changed) => { setFile(null); if (changed) readRules(); }} />}
     </>
