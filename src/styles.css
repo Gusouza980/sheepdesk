@@ -8768,6 +8768,20 @@ textarea.mono.cfg-text { font-family: var(--mono, monospace); width: 100%; resiz
   gap: 10px;
 }
 
+.voice-option { white-space: normal; }
+.voice-option:has(.voice-what > :nth-child(2)) { height: auto; padding-block: 8px; }
+/* Com muitas opções, só a lista rola: Cancelar fica sempre à vista. */
+.voice-window:has(> .stack) { height: 100vh; }
+.voice-window > .stack { min-height: 0; overflow: auto; }
+/* O motivo de não poder trocar precisa ser lido. */
+.voice-option:disabled { opacity: 1; }
+.voice-option:disabled .wrap:first-child { color: var(--muted); }
+.voice-what { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.voice-more { flex-wrap: wrap; }
+.voice-more select { max-width: 100%; }
+.voice-aliases { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.quick-note select.is-doubt { border-color: var(--warn-border); background: var(--warn-bg); }
+
 /* Preparar ambiente */
 /* Só a lista rola: o aviso e os botões do passo da vez ficam sempre à vista. */
 .modal.setup-modal { width: min(860px, 96vw); outline: none; display: flex; flex-direction: column; overflow: hidden; }

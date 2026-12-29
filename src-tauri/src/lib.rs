@@ -139,6 +139,7 @@ struct App {
     /// Por que o atalho de anotar não foi ligado. Vazio: está tudo certo.
     note_error: Arc<Mutex<[String; 2]>>,
     note_shot: Arc<Mutex<Option<Result<String, String>>>>,
+    note_draft: Arc<Mutex<Option<quick_note::Dictated>>>,
     pub(crate) voice: Arc<voice::Voice>,
 }
 
@@ -1444,6 +1445,7 @@ pub fn run() {
                 task_prep: Default::default(),
                 note_error: Default::default(),
                 note_shot: Default::default(),
+                note_draft: Default::default(),
                 voice: Default::default(),
             };
             remote::start(state.clone());
@@ -1510,6 +1512,7 @@ pub fn run() {
             quick_note::note_set,
             quick_note::note_open,
             quick_note::note_shot,
+            quick_note::note_draft,
             quick_note::note_close,
             quick_note::note_projects,
             quick_note::note_save,
@@ -1524,6 +1527,12 @@ pub fn run() {
             voice::voice_close,
             voice::voice_run,
             voice::voice_here,
+            voice::voice_prefer,
+            voice::voice_fix,
+            voice::voice_help,
+            voice::voice_switch,
+            voice::voice_alias_add,
+            voice::voice_alias_remove,
             voice::voice_show_main,
             task_images::task_images,
             task_images::task_images_add,

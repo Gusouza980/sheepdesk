@@ -4,16 +4,18 @@
 //! Aqui ficam o estado e a janelinha; quem faz a ação é a janela principal, pelos mesmos caminhos dos botões.
 
 pub mod hear;
+mod help;
 mod kit;
 mod listen;
+pub mod names;
 
 use crate::digest::{load_key, store_key};
 use crate::{blocking, db, App};
-use hear::{Action, Answer, Cmd, World};
+use hear::{Action, Answer, Cmd, Lang, World};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -26,11 +28,15 @@ const PREFS: &str = "voice";
 pub struct Prefs {
     pub on: bool,
     pub keys: String,
+    /// O idioma da fala, que não é o do app.
+    pub lang: Lang,
+    /// Oferecer a ajuda da IA quando nada foi entendido.
+    pub help: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { on: false, keys: "Ctrl+Alt+V".into() }
+        Prefs { on: false, keys: "Ctrl+Alt+V".into(), lang: Lang::Pt, help: false }
     }
 }
 
@@ -42,8 +48,35 @@ enum View {
     /// `hold`: pelo atalho, soltar termina. Pelo botão, um clique termina.
     Listening { hold: bool },
     Thinking,
-    Heard { said: Vec<String>, answer: Answer, names: Vec<(i64, String)> },
+    Heard(Box<Heard>),
     Problem { text: String },
+}
+
+#[derive(Clone, Serialize)]
+struct Heard {
+    said: Vec<String>,
+    answer: Answer,
+    names: Vec<(i64, String)>,
+    /// O título das tarefas que aparecem nas opções.
+    tasks: Vec<(i64, String)>,
+    /// Para trocar de branch: como está cada projeto das opções.
+    places: Vec<Place>,
+    /// Dizer qual é o projeto certo adianta.
+    fixable: bool,
+    /// Depois de uma correção: os nomes que podem virar apelido deste projeto.
+    teach: Option<(i64, Vec<String>)>,
+    /// A ajuda da IA está ligada e pode servir.
+    help: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct Place {
+    project: i64,
+    branch: String,
+    /// Arquivos alterados sem commit: vão junto na troca.
+    files: usize,
+    /// Por que não dá para trocar agora.
+    blocked: String,
 }
 
 enum Order {
@@ -65,6 +98,9 @@ pub struct Voice {
     installing: AtomicBool,
     stop: AtomicBool,
     seen: AtomicU64,
+    /// A última fala, para corrigir ou pedir ajuda. Só na memória.
+    last: Mutex<Vec<String>>,
+    asking: Mutex<Arc<AtomicBool>>,
 }
 
 fn prefs(db: &rusqlite::Connection) -> Prefs {
@@ -106,6 +142,8 @@ pub fn start(a: &App) {
                 Order::Cancel => {
                     now = None;
                     app.voice.turn.fetch_add(1, Ordering::SeqCst);
+                    app.voice.asking.lock().unwrap().store(true, Ordering::SeqCst);
+                    app.voice.last.lock().unwrap().clear();
                     *app.voice.view.lock().unwrap() = View::Idle;
                 }
             }
@@ -142,6 +180,7 @@ fn show(a: &App, view: View) {
 
 fn begin(a: &App, hold: bool) -> Option<listen::Recording> {
     let turn = a.voice.turn.fetch_add(1, Ordering::SeqCst) + 1;
+    a.voice.asking.lock().unwrap().store(true, Ordering::SeqCst);
     if !kit::ready(&a.data_dir) {
         window(&a.handle);
         show(a, View::Problem { text: ts!("Baixe os modelos de voz em Configurações antes de usar.", "Download the voice models in Settings before using it.").into() });
@@ -166,9 +205,59 @@ fn begin(a: &App, hold: bool) -> Option<listen::Recording> {
 }
 
 fn world(a: &App) -> Result<World, String> {
-    let projects = db::list(&a.db.lock().unwrap())?.into_iter().map(|p| hear::Project { id: p.id, name: p.name }).collect::<Vec<_>>();
+    let db = a.db.lock().unwrap();
+    let known = names::list(&db)?;
+    let of = |id: i64| known.iter().filter(|n| n.project == id).map(|n| n.name.clone()).collect();
+    let projects = db::list(&db)?.into_iter().map(|p| hear::Project { aliases: of(p.id), id: p.id, name: p.name }).collect::<Vec<_>>();
     let here = Some(a.voice.here.load(Ordering::SeqCst)).filter(|id| projects.iter().any(|p| p.id == *id));
-    Ok(World { projects, here })
+    let mut tasks = crate::tasks::list(&db)?;
+    let timing = tasks.iter().any(|t| t.running_since.is_some());
+    tasks.retain(|t| t.status != crate::tasks::DONE && t.running_since.is_none());
+    tasks.sort_by_key(|t| std::cmp::Reverse(t.id));
+    let tasks = tasks.into_iter().map(|t| hear::Task { doing: t.status == crate::tasks::DOING, id: t.id, project: t.project_id, title: t.title }).collect();
+    let app = a.clone();
+    let seen: Mutex<std::collections::HashMap<i64, Vec<hear::Branch>>> = Mutex::default();
+    let branches = move |id: i64| {
+        let mut seen = seen.lock().unwrap();
+        // Sem Git, ou com o Git falhando, não há branch para escolher: a troca nem é oferecida.
+        seen.entry(id).or_insert_with(|| app.repo(id).and_then(|r| r.branches()).unwrap_or_default().into_iter().map(|b| hear::Branch { name: b.name, remote: b.remote }).collect()).clone()
+    };
+    Ok(World { projects, here, lang: prefs(&db).lang, tasks, timing, branches: Box::new(branches), fixed: None })
+}
+
+/// Tudo o que a janelinha precisa para mostrar a resposta e confirmar.
+fn told(a: &App, said: Vec<String>, answer: Answer, w: &mut World, helped: bool) -> View {
+    let options: &[Cmd] = match &answer {
+        Answer::Ask { options } => options,
+        Answer::Do { cmd } => std::slice::from_ref(cmd),
+        _ => &[],
+    };
+    let tasks = w.tasks.iter().filter(|t| options.iter().any(|o| o.task == Some(t.id))).map(|t| (t.id, t.title.clone())).collect();
+    let mut places: Vec<Place> = Vec::new();
+    for id in options.iter().filter(|o| o.action == Action::Branch).filter_map(|o| o.project) {
+        if places.iter().any(|p| p.project == id) {
+            continue;
+        }
+        let place = a.repo(id).and_then(|r| r.changes()).map(|h| (h.branch, h.files.len()));
+        let blocked = place.as_ref().err().cloned().or_else(|| crate::work_start::free(a, id, "").err()).unwrap_or_default();
+        let (branch, files) = place.unwrap_or_default();
+        places.push(Place { project: id, branch, files, blocked });
+    }
+    let teach = w.fixed.and_then(|id| {
+        let mine = |n: &String| w.projects.iter().any(|p| hear::same(&p.name, n) || p.aliases.iter().any(|x| hear::same(x, n)));
+        let new: Vec<String> = hear::leftover(&said, w, &answer).into_iter().filter(|n| !mine(n)).collect();
+        (!new.is_empty() && matches!(answer, Answer::Ask { .. })).then_some((id, new))
+    });
+    let about_project = matches!(answer, Answer::Nothing | Answer::NoBranch { .. } | Answer::Project) || options.iter().any(|o| o.project.is_some());
+    let fixable = !helped && w.fixed.is_none() && about_project && !matches!(answer, Answer::Do { .. }) && {
+        w.fixed = w.projects.first().map(|p| p.id);
+        let any = w.fixed.is_some() && !matches!(hear::understand(&said, w), Answer::Nothing | Answer::Idle | Answer::NoTask | Answer::Task { .. });
+        w.fixed = None;
+        any
+    };
+    let help = !helped && matches!(answer, Answer::Nothing | Answer::NoBranch { .. } | Answer::Project) && prefs(&a.db.lock().unwrap()).help;
+    let names = w.projects.iter().map(|p| (p.id, p.name.clone())).collect();
+    View::Heard(Box::new(Heard { said, answer, names, tasks, places, fixable, teach, help }))
 }
 
 fn finish(a: &App, rec: listen::Recording, hold: bool) {
@@ -190,23 +279,50 @@ fn finish(a: &App, rec: listen::Recording, hold: bool) {
     // Fora da fila: apertar o atalho de novo descarta esta fala e começa outra.
     std::thread::spawn(move || {
         let view = world(&a)
-            .and_then(|w| {
-                let said = listen::transcribe(&a.data_dir, &raw, &hear::hint(&w))?;
+            .and_then(|mut w| {
+                let said = listen::transcribe(&a.data_dir, &raw, &hear::hint(&w), w.lang)?;
                 let answer = hear::understand(&said, &w);
-                Ok(View::Heard { said, answer, names: w.projects.into_iter().map(|p| (p.id, p.name)).collect() })
+                *a.voice.last.lock().unwrap() = said.clone();
+                Ok(told(&a, said, answer, &mut w, false))
             })
             .unwrap_or_else(|text| View::Problem { text });
-        // Fechou a janelinha ou já falou de novo: isto não vale mais.
-        if turn != a.voice.turn.load(Ordering::SeqCst) || a.handle.get_webview_window(WINDOW).is_none() {
-            return;
+        deliver(&a, turn, view);
+    });
+}
+
+/// Mostra a resposta e faz o que não precisa de confirmação.
+fn deliver(a: &App, turn: u64, view: View) {
+    // Fechou a janelinha ou já falou de novo: isto não vale mais.
+    if turn != a.voice.turn.load(Ordering::SeqCst) || a.handle.get_webview_window(WINDOW).is_none() {
+        return;
+    }
+    if let View::Heard(h) = &view {
+        if let Answer::Task { draft } = &h.answer {
+            // A janelinha da voz sai da frente antes do retrato da tela.
+            close(a);
+            if draft.shot {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let mut said: Vec<&String> = h.said.iter().filter(|s| !s.is_empty()).collect();
+            said.dedup();
+            return crate::quick_note::dictated(a, draft.clone(), said.first().map(|s| s.to_string()).unwrap_or_default());
         }
-        show(&a, view.clone());
-        if let View::Heard { answer: Answer::Do { cmd }, .. } = view {
-            if let Err(text) = run(&a, cmd) {
-                show(&a, View::Problem { text });
+    }
+    show(a, view.clone());
+    if let View::Heard(h) = view {
+        if let Answer::Do { cmd } = h.answer {
+            if let Err(text) = run(a, cmd) {
+                show(a, View::Problem { text });
             }
         }
-    });
+    }
+}
+
+fn close(a: &App) {
+    cancel(a);
+    if let Some(w) = a.handle.get_webview_window(WINDOW) {
+        let _ = w.destroy();
+    }
 }
 
 /// Entrega o comando à janela principal, que o faz pelo mesmo caminho dos botões.
@@ -217,8 +333,8 @@ fn run(a: &App, cmd: Cmd) -> Result<(), String> {
     if let Some(id) = cmd.project {
         db::get(&a.db.lock().unwrap(), id)?;
     }
-    // Containers sobem e descem sem tirar a pessoa do que está fazendo.
-    if !matches!(cmd.action, Action::Up | Action::Down) {
+    // Só o que é para ver tira a pessoa do que está fazendo.
+    if matches!(cmd.action, Action::Open | Action::Logs | Action::Screen) {
         crate::show_window(&a.handle);
     }
     a.handle.emit_to("main", "voice-run", cmd).map_err(|e| e.to_string())
@@ -233,8 +349,8 @@ fn window(app: &AppHandle) {
     }
     let made = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html#voz".into()))
         .title(ts!("Comando de voz", "Voice command"))
-        .inner_size(460.0, 260.0)
-        .min_inner_size(380.0, 220.0)
+        .inner_size(480.0, 400.0)
+        .min_inner_size(380.0, 240.0)
         .center()
         .always_on_top(true)
         .skip_taskbar(true)
@@ -261,11 +377,23 @@ pub struct Status {
     installing: bool,
     seen: u64,
     total: u64,
+    aliases: Vec<names::Alias>,
+    projects: Vec<(i64, String)>,
+    /// Quem responderia a ajuda da IA.
+    helper: String,
 }
 
 fn status(a: &App) -> Status {
     let v = &a.voice;
+    let (aliases, projects) = {
+        let db = a.db.lock().unwrap();
+        (names::list(&db).unwrap_or_default(), db::list(&db).unwrap_or_default().into_iter().map(|p| (p.id, p.name)).collect())
+    };
+    let helper = a.settings().ok().and_then(|s| crate::ai::provider(&s.explain.provider).ok()).map(|p| p.name.to_string()).unwrap_or_default();
     Status {
+        aliases,
+        projects,
+        helper,
         prefs: prefs(&a.db.lock().unwrap()),
         supported: kit::supported(),
         wayland: crate::quick_note::wayland(),
@@ -286,7 +414,7 @@ pub async fn voice_status(app: State<'_, App>) -> Result<Status, String> {
 pub async fn voice_set(app: State<'_, App>, on: bool, keys: String) -> Result<Status, String> {
     blocking(app, move |a| {
         let before = prefs(&a.db.lock().unwrap());
-        let next = Prefs { on, keys: keys.trim().to_string() };
+        let next = Prefs { on, keys: keys.trim().to_string(), ..before.clone() };
         if next.on && crate::quick_note::uses(&a.db.lock().unwrap(), &next.keys) {
             return Err(ts!("Este atalho já é o de anotar tarefa. Escolha outro.", "This shortcut is already used to note a task. Choose another.").into());
         }
@@ -387,10 +515,7 @@ pub fn voice_finish(app: State<'_, App>) {
 
 #[tauri::command]
 pub fn voice_close(app: State<'_, App>) {
-    cancel(&app);
-    if let Some(w) = app.handle.get_webview_window(WINDOW) {
-        let _ = w.destroy();
-    }
+    close(&app);
 }
 
 /// A opção que a pessoa escolheu na janelinha.
@@ -409,4 +534,94 @@ pub fn voice_here(app: State<'_, App>, project: Option<i64>) {
 #[tauri::command]
 pub fn voice_show_main(handle: AppHandle) {
     crate::show_window(&handle);
+}
+
+#[tauri::command]
+pub async fn voice_prefer(app: State<'_, App>, lang: Lang, help: bool) -> Result<Status, String> {
+    blocking(app, move |a| {
+        let next = Prefs { lang, help, ..prefs(&a.db.lock().unwrap()) };
+        store_key(&a.db.lock().unwrap(), PREFS, &serde_json::to_string(&next).map_err(|e| e.to_string())?)?;
+        Ok(status(&a))
+    })
+    .await
+}
+
+fn last(a: &App) -> Result<Vec<String>, String> {
+    Some(a.voice.last.lock().unwrap().clone()).filter(|s| !s.is_empty()).ok_or_else(|| ts!("Fale o comando de novo.", "Say the command again.").into())
+}
+
+/// A pessoa disse qual era o projeto: entende a mesma fala de novo, agora com ele.
+#[tauri::command]
+pub async fn voice_fix(app: State<'_, App>, project: i64) -> Result<(), String> {
+    blocking(app, move |a| {
+        let turn = a.voice.turn.load(Ordering::SeqCst);
+        let (said, mut w) = (last(&a)?, world(&a)?);
+        db::get(&a.db.lock().unwrap(), project)?;
+        w.fixed = Some(project);
+        let answer = hear::understand(&said, &w);
+        deliver(&a, turn, told(&a, said, answer, &mut w, false));
+        Ok(())
+    })
+    .await
+}
+
+/// Manda à IA o texto que está na tela. O que ela escolher ainda precisa ser confirmado.
+#[tauri::command]
+pub async fn voice_help(app: State<'_, App>) -> Result<(), String> {
+    blocking(app, |a| {
+        if !prefs(&a.db.lock().unwrap()).help {
+            return Err(ts!("A ajuda da IA está desligada em Configurações.", "AI help is turned off in Settings.").into());
+        }
+        let turn = a.voice.turn.load(Ordering::SeqCst);
+        let (said, mut w) = (last(&a)?, world(&a)?);
+        let about = match hear::understand(&said, &w) {
+            Answer::NoBranch { project } => vec![project],
+            _ => w.here.into_iter().collect(),
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        *a.voice.asking.lock().unwrap() = stop.clone();
+        let settings = a.settings()?;
+        let action = &settings.explain;
+        let context = a.ai_context(&settings);
+        let asked = help::request(&said, &w, &about);
+        let answer = crate::ai_usage::ask_tracked(&a.db, None, &action.provider, &action.model, "low", "voice", help::RULES.get(), &asked, &context, &stop, &mut |_| {}, None)?;
+        let answer = help::pick(&answer, &w).map(|cmd| Answer::Ask { options: vec![cmd] }).unwrap_or(Answer::Nothing);
+        deliver(&a, turn, told(&a, said, answer, &mut w, true));
+        Ok(())
+    })
+    .await
+}
+
+/// A troca de branch já confirmada. Confere de novo na hora: uma IA pode ter começado na pasta.
+#[tauri::command]
+pub async fn voice_switch(app: State<'_, App>, project: i64, branch: hear::Branch) -> Result<(), String> {
+    blocking(app, move |a| {
+        crate::work_start::free(&a, project, "")?;
+        a.repo(project)?.switch(&branch.name, branch.remote)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn voice_alias_add(app: State<'_, App>, project: i64, names: Vec<String>) -> Result<Status, String> {
+    blocking(app, move |a| {
+        {
+            let db = a.db.lock().unwrap();
+            let lang = prefs(&db).lang;
+            for name in names.iter().take(2) {
+                names::add(&db, project, name, lang)?;
+            }
+        }
+        Ok(status(&a))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn voice_alias_remove(app: State<'_, App>, name: String) -> Result<Status, String> {
+    blocking(app, move |a| {
+        names::remove(&a.db.lock().unwrap(), &name)?;
+        Ok(status(&a))
+    })
+    .await
 }

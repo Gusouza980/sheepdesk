@@ -14,6 +14,8 @@ export default function VoiceSettings() {
   const [seen, setSeen] = useState<number | null>(null);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
+  const [alias, setAlias] = useState("");
+  const [owner, setOwner] = useState(0);
 
   const read = () => invoke<VoiceStatus>("voice_status").then((v) => {
     setS(v);
@@ -37,8 +39,10 @@ export default function VoiceSettings() {
     setError("");
     try {
       setS(await invoke<VoiceStatus>(command, args));
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     }
   };
   const install = async () => {
@@ -70,8 +74,39 @@ export default function VoiceSettings() {
               <span className="grow" />
               <button type="button" onClick={() => void invoke("voice_listen")}><IconMic size={14} />{tr.voice.tryIt}</button>
             </div>
-            <p className="muted small wrap">{tr.voice.examples}</p>
+            <p className="muted small wrap">{s.lang === "en" ? tr.voice.examplesEn : tr.voice.examples}</p>
             <p className="muted small wrap">{tr.voice.safety}</p>
+            <div className="row">
+              <span className="small">{tr.voice.language}</span>
+              <select aria-label={tr.voice.language} value={s.lang} onChange={(e) => void run("voice_prefer", { lang: e.target.value, help: s.help })}>
+                <option value="pt">{tr.voice.langPt}</option>
+                <option value="en">{tr.voice.langEn}</option>
+              </select>
+            </div>
+            {s.lang === "en" && <p className="muted small wrap">{tr.voice.enNote}</p>}
+            <label className="check"><input type="checkbox" checked={s.help} onChange={(e) => void run("voice_prefer", { lang: s.lang, help: e.target.checked })} />{tr.voice.aiHelp}</label>
+            <p className="muted small wrap">{tr.voice.aiHelpAbout(s.helper)}</p>
+            <h3>{tr.voice.aliases}</h3>
+            <p className="muted small wrap">{tr.voice.aliasesAbout}</p>
+            {s.aliases.length > 0 && (
+              <ul className="voice-aliases">
+                {s.aliases.map((a) => (
+                  <li key={a.name} className="row">
+                    <span className="wrap grow">“{a.name}” → {s.projects.find(([id]) => id === a.project)?.[1]}</span>
+                    <button type="button" className="ghost" aria-label={tr.voice.aliasRemove(a.name)} onClick={() => void run("voice_alias_remove", { name: a.name })}>{tr.voice.remove}</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {s.projects.length > 0 && (
+              <form className="row" onSubmit={(e) => { e.preventDefault(); void run("voice_alias_add", { project: owner || s.projects[0][0], names: [alias] }).then((ok) => ok && setAlias("")); }}>
+                <input className="grow" aria-label={tr.voice.aliasName} placeholder={tr.voice.aliasName} value={alias} maxLength={40} onChange={(e) => setAlias(e.target.value)} />
+                <select aria-label={tr.common.project} value={owner || s.projects[0][0]} onChange={(e) => setOwner(Number(e.target.value))}>
+                  {s.projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                </select>
+                <button type="submit" disabled={!alias.trim()}>{tr.common.add}</button>
+              </form>
+            )}
             <div className="row">
               {asking ? (
                 <><span className="small wrap grow">{tr.voice.removeAsk}</span><button type="button" onClick={() => setAsking(false)}>{tr.common.cancel}</button><button type="button" className="danger" onClick={() => { setAsking(false); void run("voice_remove"); }}>{tr.voice.remove}</button></>

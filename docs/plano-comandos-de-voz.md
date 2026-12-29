@@ -2,7 +2,7 @@
 
 Segurar um atalho, falar e o SheepDesk fazer: "suba os containers do datacenter", "troque o portal para a main", "crie uma tarefa no projeto datacenter com o título…".
 
-Situação: **etapa 1 implementada**, só no Linux (x86_64). As etapas 2 e 3 ainda não começaram.
+Situação: **as três etapas implementadas**, só no Linux (x86_64). O inglês ainda não foi medido com voz de verdade.
 
 ## O problema
 
@@ -181,17 +181,34 @@ Medido de novo com o código do app, nas 52 gravações que valem para a etapa 1
 
 Para repetir: os testes `transcreve_gravacoes` e `mede_com_gravacoes`, com as gravações fora do repositório.
 
-### Etapa 2: branches e tarefas
+### Etapa 2: branches, tarefas e cronômetro (feita)
 
-- Trocar de branch, com a trava para IA trabalhando.
-- Criar tarefa, ditando título e descrição, com ou sem o print da tela.
-- Cronômetro.
+- **Trocar de branch:** sempre confirma, mostrando a branch atual e quantos arquivos alterados vão junto. É recusada se uma IA ou o ralph trabalha na pasta, conferido ao mostrar e de novo ao trocar. As branches que já estão no computador vêm primeiro; as que só existem no servidor aparecem se nenhuma delas servir.
+- **Criar tarefa:** abre a janelinha da anotação preenchida, e nada é guardado sem a pessoa. O texto é o do Parakeet, que escreve melhor frases livres. "Com print" traz o retrato da tela. Um projeto que não ficou claro aparece em destaque. Se já havia algo escrito, o ditado entra no fim da descrição.
+- **Cronômetro:** "comece o cronômetro na tarefa…" procura entre as tarefas abertas. Sem dizer qual, mostra as em andamento. "Pare o cronômetro" para na hora.
 
-### Etapa 3: aprender e ajudar
+O que ficou diferente do plano: a trava de IA trabalhando vale só para a voz. Os botões da tela Git e do quadro continuam como eram.
 
-- Corrigir um nome oferece guardar o apelido. Um apelido nunca vale para dois projetos.
-- Ajuda opcional do Claude quando nada foi reconhecido.
-- Comandos em inglês, com medição própria.
+Medido com o código do app nas 80 gravações da etapa 0, agora com as de branch e tarefa. As regras novas foram escritas vendo só a metade de ajuste:
+
+| | Ajuste | Reservada |
+|---|---|---|
+| Certo, na hora | 6 | 9 |
+| Certo, perguntando ou abrindo a tarefa | 24 | 21 |
+| Não era comando e não fez nada | 10 | 10 |
+| Errou, não entendeu ou perguntou sem o certo | 0 | 0 |
+
+Em tarefa, "certo" quer dizer o projeto certo: título e descrição ainda saem com erros. Em 1 das 8 gravações de tarefa, a palavra "descrição" foi mal ouvida e tudo ficou no título. É a mesma voz de antes, e parte da metade reservada já aparecia nos resultados da etapa 0. O cronômetro não tem gravações: só foi testado com texto.
+
+Um erro da etapa 1 apareceu aqui e foi corrigido: "portal" soa como "para" e era descartado como palavra de ligação.
+
+### Etapa 3: aprender e ajudar (feita)
+
+- **Corrigir o projeto:** "Era outro projeto…" entende a mesma fala com o projeto escolhido, confirma e oferece guardar o nome ouvido como apelido. Apelidos também são criados e apagados em Configurações, e nunca valem para dois projetos.
+- **Ajuda da IA:** desligada por padrão. Ligada, mostra um botão quando nada foi entendido. Só o clique envia o texto, os nomes dos projetos e as branches (até 60) do projeto em questão, a quem explica erros nas configurações de IA. A resposta só vale se existir na lista, e ainda é confirmada. Criar tarefa e começar o cronômetro ficam de fora.
+- **Inglês:** escolhido em Configurações, separado do idioma do app. Como não foi medido, **nunca age na hora**: sempre confirma.
+
+Falta: gravar frases em inglês e medir, para decidir se ele pode agir na hora; e medir o cronômetro com voz.
 
 ## Riscos
 

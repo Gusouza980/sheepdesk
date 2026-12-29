@@ -109,6 +109,7 @@ pub fn open(file: &Path) -> Result<Connection, String> {
     crate::database::prepare(&db)?;
     db.execute_batch(crate::health::SCHEMA).map_err(err)?;
     db.execute_batch(crate::setup::SCHEMA).map_err(err)?;
+    db.execute_batch(crate::voice::names::SCHEMA).map_err(err)?;
     db.execute_batch(crate::envfile::SCHEMA).map_err(err)?;
     db.execute_batch(crate::httpclient::SCHEMA).map_err(err)?;
     crate::profiles::prepare(&db)?;
@@ -174,6 +175,7 @@ pub fn remove(db: &Connection, id: i64) -> Result<(), String> {
     crate::database::forget_project(db, id)?;
     crate::health::forget_project(db, id)?;
     crate::setup::forget_project(db, id)?;
+    crate::voice::names::forget_project(db, id)?;
     crate::envfile::forget_project(db, id)?;
     crate::httpclient::forget_project(db, id)?;
     crate::profiles::forget_project(db, id)?;

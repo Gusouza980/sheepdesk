@@ -153,7 +153,7 @@ fn one(engine: &Path, program: &str, args: &[String], sound: &[u8]) -> Result<St
 }
 
 /// As duas transcrições, na ordem Parakeet e Whisper. As opções são as da medição.
-pub fn transcribe(data: &Path, raw: &[u8], hint: &str) -> Result<Vec<String>, String> {
+pub fn transcribe(data: &Path, raw: &[u8], hint: &str, lang: super::hear::Lang) -> Result<Vec<String>, String> {
     let dir = kit::folder(data);
     let engine = dir.join(kit::ENGINE.name);
     let sound = wav(raw);
@@ -164,7 +164,7 @@ pub fn transcribe(data: &Path, raw: &[u8], hint: &str) -> Result<Vec<String>, St
     let text = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut first = text(&["-m", &model(&kit::PARAKEET), "-np", "-f", "-", "-t"]);
     first.push((cores / 4).clamp(2, 4).to_string());
-    let mut second = text(&["-m", &model(&kit::WHISPER), "-l", "pt", "-nt", "-np", "-f", "-", "-of", "/dev/null", "--prompt", hint, "-ac", &window.to_string(), "-t"]);
+    let mut second = text(&["-m", &model(&kit::WHISPER), "-l", if lang == super::hear::Lang::En { "en" } else { "pt" }, "-nt", "-np", "-f", "-", "-of", "/dev/null", "--prompt", hint, "-ac", &window.to_string(), "-t"]);
     second.push((cores / 2).clamp(2, 6).to_string());
     let (a, b) = std::thread::scope(|s| {
         let a = s.spawn(|| one(&engine, "parakeet-cli", &first, &sound));
@@ -200,13 +200,21 @@ mod tests {
         let var = |n: &str| std::env::var(n).unwrap();
         let mut all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(var("VOICE_HEARD")).unwrap()).unwrap();
         let names: Vec<String> = serde_json::from_value(all["projects"].clone()).unwrap();
-        let world = super::super::hear::World { here: None, projects: names.into_iter().enumerate().map(|(i, name)| super::super::hear::Project { id: i as i64, name }).collect() };
+        let world = super::super::hear::World {
+            projects: names.into_iter().enumerate().map(|(i, name)| super::super::hear::Project { id: i as i64, name, aliases: vec![] }).collect(),
+            here: None,
+            lang: Default::default(),
+            tasks: vec![],
+            timing: false,
+            branches: Box::new(|_| vec![]),
+            fixed: None,
+        };
         let hint = super::super::hear::hint(&world);
         let mut times = Vec::new();
         for case in all["cases"].as_array_mut().unwrap() {
             let file = std::fs::read(Path::new(&var("VOICE_WAVS")).join(format!("{}.wav", case["id"].as_str().unwrap()))).unwrap();
             let since = Instant::now();
-            case["heard"] = transcribe(Path::new(&var("VOICE_DATA")), &file[44..], &hint).unwrap().into();
+            case["heard"] = transcribe(Path::new(&var("VOICE_DATA")), &file[44..], &hint, world.lang).unwrap().into();
             times.push(since.elapsed().as_secs_f32());
         }
         times.sort_by(f32::total_cmp);

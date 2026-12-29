@@ -635,9 +635,19 @@ export default function App() {
       else setScreen(cmd.screen as typeof screen);
       return;
     }
+    if (cmd.action === "start" || cmd.action === "stop") {
+      let failed = "";
+      await store.change(() => (cmd.action === "start" && cmd.task ? api.startTimer(cmd.task) : api.stopTimer()).catch((e) => void (failed = String(e))));
+      return failed ? notifyAway(tr.voice.failed, failed, "danger") : undefined;
+    }
     const p = data?.projects.find((x) => x.id === cmd.project);
     if (!p) return notifyAway(tr.voice.failed, tr.voice.projectGone, "danger");
     if (cmd.action === "open") return openProject(p.id);
+    if (cmd.action === "branch") {
+      if (busy.has(p.id)) return notifyAway(tr.voice.failed, tr.voice.busy(p.name), "warn");
+      const failed = await act(p.id, () => invoke("voice_switch", { project: p.id, branch: cmd.branch }));
+      return failed ? notifyAway(tr.voice.failed, `${p.name}: ${failed}`, "danger") : notifyAway(p.name, tr.voice.switched(cmd.branch?.name ?? ""), "success");
+    }
     if (!usesDocker(p)) return notifyAway(tr.voice.failed, tr.voice.noDocker(p.name), "warn");
     if (cmd.action === "logs") {
       openProject(p.id);

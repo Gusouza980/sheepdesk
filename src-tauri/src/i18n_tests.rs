@@ -138,7 +138,7 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
     ("quick_note.rs", "argumento da linha de comando", &["--nova-tarefa"]),
     ("voice/hear.rs", "o que a pessoa fala: os comandos de voz são em português", &[
         "suba o projeto", "troque o projeto", "abra o projeto", "crie uma tarefa", "cria uma tarefa", "nova tarefa", "visao geral", "resumo do dia", "tarefas", "erros",
-        "central de erros", "servidores", "para", "uma", "projeto", "projetos",
+        "central de erros", "servidores", "para", "uma", "projeto", "projetos", "tarefa",
     ]),
     ("remote_push.rs", "endereço de uma tela do celular", &["trabalho"]),
     ("remote_work.rs", "endereço de uma tela do celular", &["/trabalho/{id}/resumo"]),

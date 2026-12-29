@@ -270,6 +270,11 @@ impl Repo {
         })
     }
 
+    /// Só os nomes: bem mais rápido do que o estado completo.
+    pub fn branches(&self) -> Result<Vec<Branch>, String> {
+        self.git(&["for-each-ref", "--format=%(HEAD)%09%(refname)%09%(upstream:short)", "refs/heads", "refs/remotes"]).map(|t| only_new_remotes(parse_branches(&t)))
+    }
+
     pub fn log_page(&self, skip: u32, limit: u32) -> Result<LogPage, String> {
         let limit = limit.clamp(1, 100);
         let skip_arg = format!("--skip={skip}");
@@ -1083,6 +1088,12 @@ fn parse_branches(text: &str) -> Vec<Branch> {
         .collect()
 }
 
+/// Uma branch do servidor que já existe aqui aparece uma vez só.
+fn only_new_remotes(all: Vec<Branch>) -> Vec<Branch> {
+    let here: std::collections::HashSet<String> = all.iter().filter(|b| !b.remote).map(|b| b.name.clone()).collect();
+    all.into_iter().filter(|b| !b.remote || !b.name.split_once('/').is_some_and(|(_, n)| here.contains(n))).collect()
+}
+
 fn parse_log(text: &str) -> Vec<Commit> {
     text.lines()
         .filter_map(|line| {
@@ -1268,6 +1279,12 @@ pub fn current_branch(host_dir: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branch_do_servidor_que_ja_existe_aqui_aparece_uma_vez() {
+        let all = parse_branches("*\trefs/heads/main\torigin/main\n \trefs/heads/feat/a\t\n \trefs/remotes/origin/main\t\n \trefs/remotes/origin/HEAD\t\n \trefs/remotes/origin/feat/b\t\n");
+        assert_eq!(only_new_remotes(all).iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["main", "feat/a", "origin/feat/b"]);
+    }
 
     #[test]
     fn le_a_contagem_de_linhas() {

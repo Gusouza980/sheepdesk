@@ -107,19 +107,46 @@ fn open_with_shot(app: &AppHandle) {
         // Quem segura as teclas repete o atalho: um retrato por vez.
         static BUSY: Mutex<()> = Mutex::new(());
         let Ok(_one) = BUSY.try_lock() else { return };
-        let already = app.get_webview_window(WINDOW);
-        if let Some(w) = &already {
-            let _ = w.hide();
-            // O tempo de o sistema redesenhar o que estava atrás.
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
-        let taken = crate::screen::shot(&app).map(|png| format!("data:image/png;base64,{}", crate::httpclient::base64_encode(&png)));
-        *app.state::<App>().note_shot.lock().unwrap() = Some(taken);
-        window(&app);
-        if already.is_some() {
-            let _ = app.emit_to(WINDOW, "note-shot", ());
-        }
+        with_shot(&app);
     });
+}
+
+fn with_shot(app: &AppHandle) {
+    let already = app.get_webview_window(WINDOW);
+    if let Some(w) = &already {
+        let _ = w.hide();
+        // O tempo de o sistema redesenhar o que estava atrás.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let taken = crate::screen::shot(app).map(|png| format!("data:image/png;base64,{}", crate::httpclient::base64_encode(&png)));
+    *app.state::<App>().note_shot.lock().unwrap() = Some(taken);
+    window(app);
+    if already.is_some() {
+        let _ = app.emit_to(WINDOW, "note-shot", ());
+    }
+}
+
+/// Uma tarefa ditada: abre a janelinha preenchida, para a pessoa conferir e guardar.
+pub fn dictated(a: &App, draft: crate::voice::hear::Draft, said: String) {
+    let (shot, already) = (draft.shot, a.handle.get_webview_window(WINDOW).is_some());
+    *a.note_draft.lock().unwrap() = Some(Dictated { draft, said });
+    if shot { with_shot(&a.handle) } else { window(&a.handle) }
+    if already {
+        let _ = a.handle.emit_to(WINDOW, "note-draft", ());
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct Dictated {
+    #[serde(flatten)]
+    draft: crate::voice::hear::Draft,
+    said: String,
+}
+
+/// O que acabou de ser ditado. Sai uma vez só.
+#[tauri::command]
+pub async fn note_draft(app: State<'_, App>) -> Result<Option<Dictated>, String> {
+    Ok(app.note_draft.lock().unwrap().take())
 }
 
 fn window(app: &AppHandle) {
